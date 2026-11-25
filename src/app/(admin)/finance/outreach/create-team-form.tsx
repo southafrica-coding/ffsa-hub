@@ -4,6 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { DateInput } from "@/components/ui/date-input";
 import { Label } from "@/components/ui/label";
 import {
@@ -175,8 +176,7 @@ export function CreateTeamForm({ programs }: { programs: Program[] }) {
             </div>
             <div>
               <Label>Total Budget (ZAR)</Label>
-              <Input
-                type="number"
+              <NumberInput
                 min="0"
                 step="0.01"
                 value={totalBudget}

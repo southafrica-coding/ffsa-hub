@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { Minus, Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -565,9 +566,7 @@ function LineEditor({
 
       <div className="grid grid-cols-2 items-end gap-3 sm:grid-cols-[1fr_auto_1fr_auto_1.6fr_auto_1fr]">
         <Field label="Amount (R)">
-          <Input
-            type="number"
-            inputMode="decimal"
+          <NumberInput
             min="0"
             step="0.01"
             aria-label="Amount in rand"

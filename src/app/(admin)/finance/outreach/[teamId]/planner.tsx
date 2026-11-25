@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { Copy, Eraser, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import {
   Select,
   SelectContent,
@@ -314,9 +315,7 @@ export function Planner({
                   </div>
                   <div className="relative">
                     <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 font-mono text-[12px] text-[color:var(--text-tertiary)]">R</span>
-                    <Input
-                      type="number"
-                      inputMode="decimal"
+                    <NumberInput
                       min={0}
                       step={10}
                       disabled={!canEdit}

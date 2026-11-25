@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { DateInput } from "@/components/ui/date-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -422,8 +423,7 @@ export function ExpensesTab({
                 </div>
                 <div>
                   <Label>Local Amount</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     value={form.local_amount}
@@ -441,8 +441,7 @@ export function ExpensesTab({
                         ? "Rand charged (from your bank app) *"
                         : "ZAR Amount *"}
                   </Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     required
@@ -466,8 +465,7 @@ export function ExpensesTab({
                 <div>
                   <Label>Exchange Rate</Label>
                   <div className="flex gap-2">
-                    <Input
-                      type="number"
+                    <NumberInput
                       min="0"
                       step="any"
                       value={form.exchange_rate}

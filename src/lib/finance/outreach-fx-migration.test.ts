@@ -44,3 +44,28 @@ describe("migration 404 — preserve FX on non-money expense edits", () => {
     expect(tsx).toContain('step="any"');
   });
 });
+
+describe("outreach money fields hide spinner arrows (Carienke VN3)", () => {
+  const files = [
+    "src/app/(admin)/finance/outreach/[teamId]/expenses-tab.tsx",
+    "src/app/(admin)/finance/outreach/[teamId]/payouts-tab.tsx",
+    "src/app/(admin)/finance/outreach/[teamId]/budget-lines.tsx",
+    "src/app/(admin)/finance/outreach/[teamId]/planner.tsx",
+    "src/app/(admin)/finance/outreach/[teamId]/closeout-tab.tsx",
+    "src/app/(admin)/finance/outreach/create-team-form.tsx",
+  ];
+
+  it("amount and rate fields on the Hub expense form (and other outreach money forms) use NumberInput", () => {
+    const expenses = readFileSync(path.join(ROOT, files[0]), "utf8");
+    expect(expenses).toContain("<NumberInput");
+    expect(expenses).toContain("value={form.local_amount}");
+    expect(expenses).toContain("value={form.zar_amount}");
+    expect(expenses).toContain("value={form.exchange_rate}");
+    // Those three money fields must not still be a raw type=number Input.
+    expect(expenses).not.toMatch(/<Input[\s\S]*type="number"[\s\S]*value=\{form\.(local_amount|zar_amount|exchange_rate)\}/);
+    for (const rel of files) {
+      const src = readFileSync(path.join(ROOT, rel), "utf8");
+      expect(src, rel).toContain('from "@/components/ui/number-input"');
+    }
+  });
+});
