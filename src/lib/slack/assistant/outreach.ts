@@ -13,6 +13,8 @@
  *                   the default, several means "say which".
  *   team channel  → the team linked to that channel, nothing else.
  *   finance staff → may also ask about any team by name in a DM.
+ *   receipts      → team members may log a photo for their own team;
+ *                   budget questions stay owner / co-leader / finance.
  *
  * Uses the service-role client (the bot has no logged-in user), so every
  * query is filtered by the resolved team ids.
@@ -21,7 +23,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { guessCategory, type BudgetCategory } from "@/lib/finance/outreach-budget";
 import { mondayOf, plannerDays, pot, shiftDate } from "@/lib/finance/outreach-plan";
-import { OUTREACH_LEADER_ROLES } from "@/lib/finance/outreach-roles";
+import { OUTREACH_LEADER_ROLES, isOutreachLogRole } from "@/lib/finance/outreach-roles";
+import { memberBudgetAskText } from "@/lib/slack/outreach/receipt-copy";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AdminClient = any;
@@ -105,10 +108,13 @@ type TeamRow = { id: string; team_name: string; country: string | null; slack_en
  * so, which teams it may touch. `none` means "not outreach — fall back to
  * the admin bot rules"; `refuse` carries a reply for the asker.
  */
+export type OutreachScopePurpose = "ask" | "receipts";
+
 export async function resolveOutreachScope(
   admin: AdminClient,
-  args: { hubUserId: string | null; channelId: string; isDM: boolean }
+  args: { hubUserId: string | null; channelId: string; isDM: boolean; purpose?: OutreachScopePurpose }
 ): Promise<OutreachResolution> {
+  const purpose: OutreachScopePurpose = args.purpose ?? "ask";
   // A channel linked to a team is ALWAYS that team's conversation.
   if (!args.isDM) {
     const { data: linked } = await admin
@@ -128,18 +134,30 @@ export async function resolveOutreachScope(
         reason: "I don't know who you are yet — link your Slack on your Hub profile, then ask again.",
       };
     }
-    // The budget is for the team's owner and co-leaders (migration 260);
-    // plain members see the trip, not the money.
+    // Budget Q&A is for the team's owner and co-leaders (migration 260);
+    // team members may still log a receipt photo for this team.
     const memberRole = await membershipRole(admin, team.id, args.hubUserId);
-    const role = memberRole && OUTREACH_LEADER_ROLES.includes(memberRole) ? memberRole : null;
-    if (role === null && !(await isFinanceStaff(admin, args.hubUserId))) {
+    const staff = await isFinanceStaff(admin, args.hubUserId);
+    const mayAsk = !!(memberRole && OUTREACH_LEADER_ROLES.includes(memberRole)) || staff;
+    const mayLog = isOutreachLogRole(memberRole) || staff;
+    if (purpose === "receipts") {
+      if (!mayLog) {
+        return {
+          kind: "refuse",
+          reason: `This channel is for *${team.team_name}*'s expenses, and you're not on that team in the Hub.`,
+        };
+      }
+    } else if (!mayAsk) {
       return {
         kind: "refuse",
         reason: memberRole
-          ? `*${team.team_name}*'s budget is run by its owner and co-leaders, so I can't share it with team members.`
+          ? memberBudgetAskText(team.team_name)
           : `This channel is for *${team.team_name}*'s budget, and you're not on that team in the Hub.`,
       };
     }
+    const role = memberRole && (purpose === "receipts" ? isOutreachLogRole(memberRole) : OUTREACH_LEADER_ROLES.includes(memberRole))
+      ? memberRole
+      : null;
     return {
       kind: "ok",
       scope: {
@@ -158,10 +176,9 @@ export async function resolveOutreachScope(
     .from("outreach_team_members")
     .select("role, outreach_teams!inner(id, team_name, country, slack_enabled, status)")
     .eq("user_id", args.hubUserId)
-    .in("role", OUTREACH_LEADER_ROLES)
     .eq("outreach_teams.slack_enabled", true)
     .is("outreach_teams.archived_at", null); // migration 272
-  const mine: OutreachTeamRef[] = ((rows ?? []) as { role: string; outreach_teams: TeamRow }[]).map(
+  const allMine: OutreachTeamRef[] = ((rows ?? []) as { role: string; outreach_teams: TeamRow }[]).map(
     (r) => ({
       id: r.outreach_teams.id,
       team_name: r.outreach_teams.team_name,
@@ -169,9 +186,21 @@ export async function resolveOutreachScope(
       role: r.role,
     })
   );
+  const mine = allMine.filter((t) =>
+    purpose === "receipts" ? isOutreachLogRole(t.role) : OUTREACH_LEADER_ROLES.includes(t.role ?? "")
+  );
 
   const staff = await isFinanceStaff(admin, args.hubUserId);
-  if (mine.length === 0 && !staff) return { kind: "none" };
+  if (mine.length === 0 && !staff) {
+    const memberTeams = allMine.filter((t) => isOutreachLogRole(t.role));
+    if (purpose === "ask" && memberTeams.length > 0) {
+      return {
+        kind: "refuse",
+        reason: memberBudgetAskText(memberTeams.length === 1 ? memberTeams[0].team_name : null),
+      };
+    }
+    return { kind: "none" };
+  }
 
   let teams = mine;
   if (staff) {
