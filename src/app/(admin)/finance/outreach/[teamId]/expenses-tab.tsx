@@ -37,31 +37,25 @@ import { ReceiptGallery } from "./receipt-gallery";
 import { createClient } from "@/lib/supabase/client";
 import { ExpenseImport } from "./expense-import";
 import { CategoryPicker } from "./category-picker";
+import {
+  EMPTY_OUTREACH_EXPENSE_FORM,
+  applyExpenseFormField,
+  buildExpensePayload,
+  expenseToFormState,
+  formatExchangeRate,
+  isCardAbroad,
+  isPricedByPulls,
+  newestPullForCurrency,
+  type OutreachCashBatchSummary,
+  type OutreachExpenseFormState,
+  type OutreachExpenseRecord,
+} from "@/lib/finance/outreach-expense-form";
 
 // ────────────────────────────────────────────────────────────
 // TYPES
 // ────────────────────────────────────────────────────────────
 
-type Expense = {
-  id: string;
-  team_id: string;
-  category_id: string;
-  expense_date: string;
-  receipt_code: string | null;
-  vendor: string | null;
-  description: string | null;
-  purchaser: string | null;
-  payment_method: string;
-  country: string | null;
-  local_currency: string | null;
-  local_amount: number | null;
-  zar_amount: number;
-  exchange_rate: number | null;
-  cash_batch_id: string | null;
-  receipt_path: string | null;
-  notes: string | null;
-  source?: "hub" | "import" | "slack" | null;
-  zar_confirmed?: boolean;
+type Expense = OutreachExpenseRecord & {
   outreach_budget_categories: {
     id: string;
     name: string;
@@ -76,13 +70,7 @@ type Category = {
   sort_order: number;
 };
 
-type CashBatch = {
-  id: string;
-  batch_date: string;
-  zar_withdrawn: number;
-  local_currency: string | null;
-  exchange_rate: number | null;
-};
+type CashBatch = OutreachCashBatchSummary;
 
 const PAYMENT_METHODS = [
   { value: "cash", label: "Cash" },
@@ -119,75 +107,30 @@ export function ExpensesTab({
   const [categories, setCategories] = useState(initialCategories);
   const [addOpen, setAddOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [loading, setLoading] = useState(false);
   const [fetchingRate, setFetchingRate] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [receiptFiles, setReceiptFiles] = useState<File[]>([]);
 
   // Form state
-  const emptyForm = {
-    category_id: "",
-    expense_date: "",
-    receipt_code: "",
-    vendor: "",
-    description: "",
-    purchaser: "",
-    payment_method: "cash",
-    country: "",
-    local_currency: "",
-    local_amount: "",
-    zar_amount: "",
-    exchange_rate: "",
-    cash_batch_id: "",
-    notes: "",
-    // Card abroad: the rand is from the bank app (migration 265).
-    zar_confirmed: false,
-  };
-  const [form, setForm] = useState(emptyForm);
-  const cardAbroad = (f: { payment_method: string; local_currency: string }) =>
-    f.payment_method === "card" && Boolean(f.local_currency) && f.local_currency !== "ZAR";
+  const emptyForm = EMPTY_OUTREACH_EXPENSE_FORM;
+  const [form, setForm] = useState<OutreachExpenseFormState>(emptyForm);
+  const cardAbroad = isCardAbroad;
   const unconfirmedCards = expenses.filter(
     (e) => e.payment_method === "card" && e.local_currency && e.local_currency !== "ZAR" && !e.zar_confirmed
   ).length;
 
   // Cash in a foreign currency is charged to the team's cash pulls, oldest
   // first (migration 263) — nobody picks a batch or types a rate for it.
-  const pricedByPulls = (f: { payment_method: string; local_currency: string }) =>
-    f.payment_method === "cash" && Boolean(f.local_currency) && f.local_currency !== "ZAR";
-  const newestPull = (currency: string) =>
-    [...cashBatches]
-      .filter((b) => b.local_currency === currency && Number(b.exchange_rate) > 0)
-      .sort((a, b) => b.batch_date.localeCompare(a.batch_date))[0];
-  const fromPulls = pricedByPulls(form);
-  const pullForCurrency = fromPulls ? newestPull(form.local_currency) : undefined;
+  const fromPulls = isPricedByPulls(form);
+  const pullForCurrency = fromPulls ? newestPullForCurrency(cashBatches, form.local_currency) : undefined;
 
-  function updateField(field: string, value: string | boolean) {
-    setForm((prev) => {
-      const next = { ...prev, [field]: value };
-      // Typing the rand for a card payment abroad means it came from the bank app.
-      if (field === "zar_amount" && cardAbroad(next)) next.zar_confirmed = true;
-      // Auto-calculate exchange rate
-      if (
-        (field === "local_amount" || field === "zar_amount") &&
-        next.local_amount &&
-        next.zar_amount &&
-        Number(next.zar_amount) > 0
-      ) {
-        next.exchange_rate = (
-          Number(next.local_amount) / Number(next.zar_amount)
-        ).toFixed(6);
-      }
-      // Foreign cash: estimate from the newest pull in that currency. The
-      // database replaces it with the exact oldest-first figure on save.
-      if (["local_amount", "local_currency", "payment_method"].includes(field) && pricedByPulls(next)) {
-        const pull = newestPull(next.local_currency);
-        if (pull && Number(next.local_amount) > 0) {
-          next.exchange_rate = String(pull.exchange_rate);
-          next.zar_amount = (Number(next.local_amount) / Number(pull.exchange_rate)).toFixed(2);
-        }
-      }
-      return next;
-    });
+  function updateField<K extends keyof OutreachExpenseFormState>(
+    field: K,
+    value: OutreachExpenseFormState[K]
+  ) {
+    setForm((prev) => applyExpenseFormField(prev, field, value, cashBatches));
   }
 
   async function fetchExchangeRate() {
@@ -208,7 +151,7 @@ export function ExpensesTab({
       // So exchange_rate = 1 / rate
       const exchangeRate = 1 / rate;
       setForm((prev) => {
-        const next = { ...prev, exchange_rate: exchangeRate.toFixed(6) };
+        const next = { ...prev, exchange_rate: formatExchangeRate(exchangeRate) };
         // Auto-calculate ZAR if local amount is filled
         if (next.local_amount && Number(next.local_amount) > 0) {
           next.zar_amount = (
@@ -242,27 +185,11 @@ export function ExpensesTab({
     setLoading(true);
 
     try {
-      const payload = {
-        team_id: teamId,
-        category_id: form.category_id,
-        expense_date: form.expense_date,
-        receipt_code: form.receipt_code || null,
-        vendor: form.vendor || null,
-        description: form.description || null,
-        purchaser: form.purchaser || null,
-        payment_method: form.payment_method,
-        country: form.country || null,
-        local_currency: form.local_currency || null,
-        local_amount: form.local_amount ? Number(form.local_amount) : null,
-        zar_amount: Number(form.zar_amount),
-        exchange_rate: form.exchange_rate ? Number(form.exchange_rate) : null,
-        zar_confirmed: !cardAbroad(form) || form.zar_confirmed,
-        zar_estimate: cardAbroad(form) && !form.zar_confirmed ? Number(form.zar_amount) : null,
-        zar_confirmed_at: cardAbroad(form) && form.zar_confirmed ? new Date().toISOString() : null,
-        // Set by the database for foreign cash (oldest pull first).
-        cash_batch_id: null,
-        notes: form.notes || null,
-      };
+      const payload = buildExpensePayload({
+        teamId,
+        form,
+        initialExpense: editingId ? editingExpense : null,
+      });
 
       const url = "/api/finance/outreach/expenses";
       const method = editingId ? "PUT" : "POST";
@@ -313,6 +240,7 @@ export function ExpensesTab({
 
       setAddOpen(false);
       setEditingId(null);
+      setEditingExpense(null);
       setForm(emptyForm);
       setReceiptFiles([]);
       router.refresh();
@@ -337,23 +265,8 @@ export function ExpensesTab({
 
   function openEdit(expense: Expense) {
     setEditingId(expense.id);
-    setForm({
-      category_id: expense.category_id,
-      expense_date: expense.expense_date,
-      receipt_code: expense.receipt_code ?? "",
-      vendor: expense.vendor ?? "",
-      description: expense.description ?? "",
-      purchaser: expense.purchaser ?? "",
-      payment_method: expense.payment_method,
-      country: expense.country ?? "",
-      local_currency: expense.local_currency ?? "",
-      local_amount: expense.local_amount != null ? String(expense.local_amount) : "",
-      zar_amount: String(expense.zar_amount),
-      exchange_rate: expense.exchange_rate != null ? String(expense.exchange_rate) : "",
-      cash_batch_id: expense.cash_batch_id ?? "",
-      notes: expense.notes ?? "",
-      zar_confirmed: Boolean(expense.zar_confirmed),
-    });
+    setEditingExpense(expense);
+    setForm(expenseToFormState(expense));
     setAddOpen(true);
   }
 
@@ -390,6 +303,7 @@ export function ExpensesTab({
             setAddOpen(v);
             if (!v) {
               setEditingId(null);
+              setEditingExpense(null);
               setForm(emptyForm);
               setReceiptFiles([]);
               setError(null);
@@ -555,7 +469,7 @@ export function ExpensesTab({
                     <Input
                       type="number"
                       min="0"
-                      step="0.000001"
+                      step="any"
                       value={form.exchange_rate}
                       onChange={(e) =>
                         updateField("exchange_rate", e.target.value)
