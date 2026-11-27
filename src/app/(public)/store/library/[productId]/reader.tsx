@@ -23,8 +23,10 @@ export function Reader({ productId }: { productId: string }) {
     try {
       const res = await fetch(`/api/store/library/${productId}/audio`, { headers: { "x-store-device": getDeviceId() } });
       const body = await res.json().catch(() => ({}));
+      if (!res.ok || body.unavailable) console.warn("[store-reader] background music unavailable", res.status, body.error ?? (body.unavailable ? "unavailable" : ""));
       setMusicUrl(res.ok && typeof body.url === "string" ? body.url : null);
-    } catch {
+    } catch (err) {
+      console.warn("[store-reader] background music request failed", err instanceof Error ? err.message : err);
       setMusicUrl(null);
     }
   }, [productId]);

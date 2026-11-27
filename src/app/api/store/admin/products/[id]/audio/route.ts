@@ -31,7 +31,12 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   // The storage path is ours, never the uploaded file name.
   const path = `${id}/${randomUUID()}.${parsed.value.ext}`;
   const { data: signed, error } = await storeAdminClient().storage.from("store-audio").createSignedUploadUrl(path, { upsert: false });
-  if (error || !signed) return NextResponse.json({ error: error?.message ?? "Couldn't start the upload" }, { status: 500 });
+  if (error || !signed) {
+    console.error("[store-audio] sign upload failed", { productId: id, error: error?.message ?? "no token" });
+    return NextResponse.json({ error: error?.message ?? "Couldn't start the upload" }, { status: 500 });
+  }
+  // No token in the log: just enough to match a sign that's never confirmed.
+  console.info("[store-audio] upload signed", { productId: id, path, size: parsed.value.size });
   return NextResponse.json({ success: true, bucket: "store-audio", path, token: signed.token, maxBytes: MAX_AUDIO_BYTES, expiresIn: SIGNED_UPLOAD_TTL_SECONDS });
 }
 
@@ -50,7 +55,10 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
   const admin = storeAdminClient();
   const { data: info } = await admin.storage.from("store-audio").info(path);
   const size = info ? ((info as { size?: number }).size ?? (info as { metadata?: { size?: number } }).metadata?.size ?? null) : null;
-  if (typeof size !== "number") return NextResponse.json({ error: "The music didn't finish uploading. Upload it again." }, { status: 400 });
+  if (typeof size !== "number") {
+    console.warn("[store-audio] confirm: object missing in storage", { productId: id, path });
+    return NextResponse.json({ error: "The music didn't finish uploading. Upload it again." }, { status: 400 });
+  }
   if (size > MAX_AUDIO_BYTES) {
     await admin.storage.from("store-audio").remove([path]);
     return NextResponse.json({ error: `That file is over ${formatMb(MAX_AUDIO_BYTES)}.` }, { status: 400 });
@@ -58,7 +66,11 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
 
   const { data: before } = await getProductAudio(admin, id);
   const { error } = await setProductAudio(guard.supabase, id, path);
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) {
+    console.error("[store-audio] confirm: saving audio_path failed", { productId: id, path, error: error.message });
+    return NextResponse.json({ error: error.message }, { status: 500 });
+  }
+  console.info("[store-audio] music saved", { productId: id, path, size });
   const old = before?.audio_path;
   if (old && old !== path) await admin.storage.from("store-audio").remove([old]);
   return NextResponse.json({ success: true, audio: path });

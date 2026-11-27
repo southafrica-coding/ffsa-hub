@@ -286,6 +286,35 @@ describe("background music", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ url: null });
   });
+
+  it("audio_path set but the object is missing: url null, flagged unavailable and logged", async () => {
+    const library = await import("@/app/api/store/library/[productId]/audio/route");
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    who = BUYER;
+    db.table("store_devices").push({ id: "dev-1", user_id: BUYER.id, device_hash: hashDeviceId(DEVICE), removed_at: null });
+    const product = db.table("store_products").find((p) => p.id === IDS.bundle)!;
+    product.audio_path = `${IDS.bundle}/aaaaaaaa-0000-4000-8000-00000000dead.mp3`;
+    const res = await library.GET(withDevice("/x"), pctx(IDS.bundle));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ url: null, unavailable: true });
+    expect(consoleError).toHaveBeenCalled();
+    consoleError.mockRestore();
+  });
+
+  it("confirming an upload that never reached Storage is refused and logged; audio_path stays null", async () => {
+    const route = await import("@/app/api/store/admin/products/[id]/audio/route");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const res = await route.POST(post(`/x`, { filename: "Entering_Autumn.mp3", contentType: "audio/mpeg", size: 6_857_857 }), ctx(IDS.bundle));
+    expect(res.status).toBe(200);
+    const s = await res.json();
+    // The browser's PUT never happens (what prod saw on 26 Nov).
+    const done = await route.PUT(put("/x", { path: s.path }), ctx(IDS.bundle));
+    expect(done.status).toBe(400);
+    expect((await done.json()).error).toMatch(/didn't finish uploading/);
+    expect(db.table("store_products").find((p) => p.id === IDS.bundle)?.audio_path ?? null).toBeNull();
+    expect(warn).toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
 
 describe("signed upload → render → buyer PDF, on the small sample", () => {

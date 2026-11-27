@@ -80,7 +80,7 @@ describe("AudioUpload", () => {
     expect(file.size).toBe(MPEG_BYTES);
     expect(file.size).toBeGreaterThan(4.5 * 1024 * 1024);
     respond(200, { bucket: "store-audio", path: `${PRODUCT}/aaaaaaaa-0000-4000-8000-000000000001.mp3`, token: "tok" });
-    respond(200, { success: true });
+    respond(200, { success: true, audio: `${PRODUCT}/aaaaaaaa-0000-4000-8000-000000000001.mp3` });
     await choose(file);
 
     expect(toast.error).not.toHaveBeenCalled();
@@ -114,7 +114,7 @@ describe("AudioUpload", () => {
     render();
     const file = new File([new Uint8Array(MPEG_BYTES)], "Patrick_Davies_-_Entering_Autumn.mp3", { type: "" });
     respond(200, { bucket: "store-audio", path: `${PRODUCT}/bbbbbbbb-0000-4000-8000-000000000002.mp3`, token: "tok" });
-    respond(200, { success: true });
+    respond(200, { success: true, audio: `${PRODUCT}/bbbbbbbb-0000-4000-8000-000000000002.mp3` });
     await choose(file);
     expect(toast.error).not.toHaveBeenCalled();
     const startBody = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);
@@ -166,7 +166,35 @@ describe("AudioUpload", () => {
     respond(200, { bucket: "store-audio", path: `${PRODUCT}/c.mp3`, token: "tok" });
     uploadToSignedUrl.mockResolvedValueOnce({ error: { message: "Bucket not found" } });
     await choose(new File([new Uint8Array(1024)], "song.mp3", { type: "audio/mpeg" }));
-    expect(toast.error).toHaveBeenCalledWith("Bucket not found");
+    expect(toast.error).toHaveBeenCalledWith("The music didn't reach storage (Bucket not found). Nothing was saved. Choose the file again.");
+    expect(toast.success).not.toHaveBeenCalled();
+    // Never confirmed: the product isn't pointed at a file that isn't there.
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // What happened on prod on 26 Nov: the upload was signed (twice) but the
+  // file never reached Storage, so audio_path stayed null. It must say so.
+  it("says so loudly when the browser never gets the file to Storage (fetch rejects)", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    render();
+    respond(200, { bucket: "store-audio", path: `${PRODUCT}/e.mp3`, token: "tok" });
+    uploadToSignedUrl.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await choose(new File([new Uint8Array(1024)], "song.mp3", { type: "audio/mpeg" }));
+    expect(toast.error).toHaveBeenCalledWith("The music didn't reach storage (Failed to fetch). Nothing was saved. Choose the file again.");
+    expect(host.querySelector("[role='alert']")?.textContent).toMatch(/didn't reach storage/);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(consoleError).toHaveBeenCalled();
+    expect(JSON.stringify(consoleError.mock.calls)).not.toContain("tok");
+    consoleError.mockRestore();
+  });
+
+  it("doesn't claim success when the confirm route saved a different path", async () => {
+    render();
+    respond(200, { bucket: "store-audio", path: `${PRODUCT}/f.mp3`, token: "tok" });
+    respond(200, { success: true, audio: null });
+    await choose(new File([new Uint8Array(1024)], "song.mp3", { type: "audio/mpeg" }));
+    expect(toast.error).toHaveBeenCalledWith("The music uploaded but wasn't saved to the product. Upload it again.");
     expect(toast.success).not.toHaveBeenCalled();
   });
 

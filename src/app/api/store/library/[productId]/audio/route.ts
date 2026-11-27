@@ -31,6 +31,11 @@ export async function GET(request: Request, { params }: { params: Promise<{ prod
   const path = product?.audio_path as string | null | undefined;
   if (!path) return NextResponse.json({ url: null }, { headers: NO_STORE });
   const { data: signed, error } = await admin.storage.from("store-audio").createSignedUrl(path, AUDIO_URL_TTL_SECONDS);
-  if (error || !signed) return NextResponse.json({ url: null }, { headers: NO_STORE });
+  if (error || !signed) {
+    // audio_path is set but Storage won't sign it (object gone?): the reader
+    // plays silence, so say so in the logs instead of hiding it. No URL logged.
+    console.error("[store-audio] reader: couldn't sign music", { productId, path, error: error?.message ?? "no url" });
+    return NextResponse.json({ url: null, unavailable: true }, { headers: NO_STORE });
+  }
   return NextResponse.json({ url: signed.signedUrl, expiresIn: AUDIO_URL_TTL_SECONDS }, { headers: NO_STORE });
 }
