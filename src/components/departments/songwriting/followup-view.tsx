@@ -151,7 +151,7 @@ function LeadCard({
         </div>
         <span className={`${pw.pill} ${TONE_CLASS[tone]}`}>{LEAD_STATUS_LABEL[lead.status]}</span>
       </div>
-      {lead.note ? <p className={sw.leadNote}>{lead.note}</p> : null}
+      {/* Notes stay off this list, same as the nation-page leads: the field is free text and may hold a phone number. The lead page still shows the full note. */}
       <div className={sw.meta}>
         <span className={pw.who}>
           <span className={pw.avatar} aria-hidden="true">

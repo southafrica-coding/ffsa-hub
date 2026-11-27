@@ -786,12 +786,13 @@ button.p {
 .entry button {
   min-height: 92px;
   border: 1px solid var(--rule-strong);
-  padding: 10px;
+  padding: 10px 6px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   align-items: flex-start;
   min-width: 0;
+  max-width: 100%;
   text-align: left;
 }
 
@@ -808,13 +809,14 @@ button.p {
 .entryK {
   font-family: var(--font-condensed);
   font-weight: 900;
-  font-size: 15px;
-  letter-spacing: -0.02em;
+  font-size: 14px;
+  letter-spacing: -0.04em;
   text-transform: uppercase;
   line-height: 1;
   white-space: nowrap;
   overflow-wrap: normal;
   hyphens: none;
+  max-width: 100%;
 }
 
 .entryS {

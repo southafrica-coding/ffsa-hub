@@ -26,10 +26,11 @@ type LeadLoad = { state: "loading" } | { state: "ok"; lead: SongwritingLead; eve
 export function LeadView({ slug, leadId, initial: seed }: { slug: string; leadId: string; initial?: SongwritingData }) {
   const { data, denied, patchLead } = useSongwriting(slug, seed);
   const [load, setLoad] = useState<LeadLoad>({ state: "loading" });
-  const [tick, setTick] = useState(0);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
+    setLoad({ state: "loading" });
     songwritingApi(slug)
       .loadLead(leadId, controller.signal)
       .then((result) => {
@@ -40,17 +41,13 @@ export function LeadView({ slug, leadId, initial: seed }: { slug: string; leadId
         else setLoad({ state: "error", code: result.code });
       });
     return () => controller.abort();
-  }, [slug, leadId, tick]);
+  }, [slug, leadId, retry]);
 
   if (denied || load.state === "denied") return <NoAccessNote />;
   if (load.state === "loading") return <p className={pw.hint}>Loading the lead…</p>;
   if (load.state === "missing") return <NotFoundNote title="Lead not found" backHref={songwritingHref(slug, "follow-up")} backLabel="Back to follow-up" />;
   if (load.state === "error") {
-    return (
-      <p className={pw.status} role="alert">
-        {errorCopy(load.code)}
-      </p>
-    );
+    return <LeadLoadError code={load.code} onRetry={() => setRetry((n) => n + 1)} />;
   }
 
   const { lead, events } = load;
@@ -138,6 +135,23 @@ export function LeadView({ slug, leadId, initial: seed }: { slug: string; leadId
           />
         ))
       )}
+    </div>
+  );
+}
+
+
+/** Failed loadLead: fixed copy from the code, plus Retry. Never render server text. */
+export function LeadLoadError({ code, onRetry }: { code: string | null; onRetry: () => void }) {
+  return (
+    <div>
+      <p className={pw.status} role="alert">
+        {errorCopy(code)}
+      </p>
+      <div className={pw.pad}>
+        <button type="button" className={pw.btn} onClick={onRetry}>
+          Retry
+        </button>
+      </div>
     </div>
   );
 }
