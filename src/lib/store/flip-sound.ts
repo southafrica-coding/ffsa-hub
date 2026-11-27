@@ -14,22 +14,22 @@
 //    gesture) and, the first time, starts a silent one-frame source inside
 //    the gesture, which is what iOS wants before it lets the context run.
 //  - play() starts a fresh source on every turn, at once, through its own
-//    gain node: a short slice of the clip with a quick fade-out. A new turn
-//    fades out the previous voice, so a flurry never builds a backlog.
+//    gain node: the short clip with a quick fade-out, at low volume. A new
+//    turn fades out the previous voice, so a flurry never builds a backlog.
 //
 // Where there's no Web Audio at all, an <audio> element plays the same
 // slice. Any failure is silent: the book works without sound.
 
 export const FLIP_URL = "/store/sounds/page-flip.wav";
 
-/** Where the slice starts in page-flip.wav: just before the paper snap (peak at 0.768 s). */
-export const FLIP_OFFSET_S = 0.74;
-/** How much of the clip each turn plays (the wav itself is 1.1 s). */
-export const FLIP_DURATION_S = 0.32;
+/** The clip is the whole short rustle, played from the start. */
+export const FLIP_OFFSET_S = 0;
+/** How much of the clip each turn plays (the wav itself is 0.26 s). */
+export const FLIP_DURATION_S = 0.26;
 /** The fade-out at the end of the slice. */
 export const FLIP_FADE_S = 0.06;
-/** Loudness of the flip. */
-export const FLIP_GAIN = 0.7;
+/** Loudness of the flip (kept low; the old snap played at 0.7). */
+export const FLIP_GAIN = 0.2;
 /** How quickly a voice is faded out when the next turn starts. */
 export const FLIP_CUT_S = 0.015;
 /** Most flips sounding at once (the previous one is cut when a new one starts). */
@@ -216,7 +216,9 @@ export function createFlipSound(options: FlipSoundOptions = {}) {
     if (!f) return;
     try {
       if (fallbackStop) clearTimeout(fallbackStop);
+      f.volume = FLIP_GAIN;
       f.currentTime = FLIP_OFFSET_S;
+      // Restart the same element so a flurry never stacks overlapping plays.
       f.play().catch(() => {});
       fallbackStop = setTimeout(() => f.pause(), FLIP_DURATION_S * 1000);
     } catch {
