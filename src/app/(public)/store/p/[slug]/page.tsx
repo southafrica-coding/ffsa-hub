@@ -49,12 +49,12 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const cover = <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
-    <article className="md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:gap-10 md:px-8 md:pt-8">
-      <div className="border-b border-ink md:border md:border-ink">
+    <article className="md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:items-stretch md:gap-10 md:px-8 md:pt-8">
+      <div className="min-w-0 border-b border-ink md:flex md:flex-col md:border md:border-ink">
         {kindHasFlipbook(product.kind) ? <PreviewFlipbook slug={product.slug} fallback={<div className="p-4 md:p-8">{cover}</div>} /> : <div className="p-4 md:p-8">{cover}</div>}
       </div>
 
-      <div className="px-4 pt-6 md:px-0 md:pt-0">
+      <div className="min-w-0 px-4 pt-6 md:px-0 md:pt-0">
         <Link href="/store" className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[color:var(--text-tertiary)] hover:text-ink">
           ← Store
         </Link>

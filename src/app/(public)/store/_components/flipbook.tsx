@@ -4,10 +4,15 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ChevronLeft, ChevronRight, Volume2, VolumeX } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import {
+  bookBoxAspect,
+  bookFit,
   bookPageAspect,
   buildSpreads,
   curlFrame,
   easeTurn,
+  FLIP_WIDE_MIN_WIDTH,
+  flipLayoutFor,
+  flipMaxBookWidth,
   isLandscape,
   polygonCss,
   slotsOf,
@@ -37,9 +42,15 @@ type Turn = {
 // A magazine-style flipbook.
 //  - Phones (< 640px): one page at a time, full width; a landscape spread is
 //    split into its left then right half (the same image, clipped).
-//  - 640–767px: one page at a time, spreads whole.
-//  - md+ (768px+): an open book. Two facing pages with a spine shadow; the
-//    cover alone on the right; a landscape spread is the whole open book.
+//  - 640–767px, and portrait tablets at 768px+: one page at a time, spreads
+//    whole. A single page fills the tall iPad frame; a two-page spread would
+//    shrink to a short, wide book (the old ~255×180 preview bug).
+//  - md+ landscape (or square): an open book. Two facing pages with a spine
+//    shadow; the cover alone on the right; a landscape spread is the whole
+//    open book.
+// The book is sized to the available width and height, keeping its aspect
+// ratio. `fill` makes it grow into a parent that already has a height (the
+// purchased reader, or the product-page preview column).
 // Every turn (swipe, edge tap, arrows, keys) plays a page curl and a flip
 // sound; with prefers-reduced-motion the page just changes, silently.
 // Pinch or double-tap to zoom, drag to pan while zoomed. Images load
@@ -52,6 +63,7 @@ export function Flipbook({
   footer,
   musicUrl,
   onMusicExpired,
+  fill = false,
 }: {
   pages: FlipPage[];
   /** Pages in the whole publication, when only a preview is shown. */
@@ -64,24 +76,34 @@ export function Flipbook({
   musicUrl?: string | null;
   /** The music link failed (probably expired): fetch a new one. */
   onMusicExpired?: () => void;
+  /**
+   * Grow into a parent that already has a height (purchased reader, or the
+   * product-page preview column on md+). Phone layouts ignore this so 390px
+   * stays visually unchanged.
+   */
+  fill?: boolean;
 }) {
   const [at, setAt] = useState<FlipView>({ i: 0 });
   const [layout, setLayout] = useState<FlipLayout>("medium");
   const [reduced, setReduced] = useState(false);
+  const [viewportW, setViewportW] = useState(0);
   const sound = useReaderSound({ musicUrl, onMusicExpired });
 
   useEffect(() => {
-    const sm = window.matchMedia("(min-width: 640px)");
-    const md = window.matchMedia("(min-width: 768px)");
     const rm = window.matchMedia("(prefers-reduced-motion: reduce)");
     const set = () => {
-      setLayout(md.matches ? "wide" : sm.matches ? "medium" : "narrow");
+      setLayout(flipLayoutFor(window.innerWidth, window.innerHeight));
+      setViewportW(window.innerWidth);
       setReduced(rm.matches);
     };
     set();
-    for (const q of [sm, md, rm]) q.addEventListener("change", set);
+    rm.addEventListener("change", set);
+    window.addEventListener("resize", set);
+    window.visualViewport?.addEventListener("resize", set);
     return () => {
-      for (const q of [sm, md, rm]) q.removeEventListener("change", set);
+      rm.removeEventListener("change", set);
+      window.removeEventListener("resize", set);
+      window.visualViewport?.removeEventListener("resize", set);
     };
   }, []);
 
@@ -290,20 +312,70 @@ export function Flipbook({
     setLive(false);
   };
 
-  if (pages.length === 0) return null;
+  // The book's box: an open book on wide (landscape) screens, otherwise the page (or half) on screen.
+  // Hooks below must run even when there are no pages yet.
+  const view = spread[0];
+  const p0 = pages[view.i];
+  const bookAspect = bookBoxAspect({
+    pageAspect,
+    wide,
+    half: !!view.half,
+    page: p0,
+  });
+  const maxBookWidth = flipMaxBookWidth({
+    layout,
+    viewportWidth: viewportW,
+    landscapeWhole: !!(p0 && isLandscape(p0) && !view.half),
+  });
+  const useFill = fill && viewportW >= FLIP_WIDE_MIN_WIDTH;
+  const [fitted, setFitted] = useState<{ width: number; height: number } | null>(null);
+
+  useLayoutEffect(() => {
+    const stageEl = stage.current;
+    if (!stageEl) return;
+    const measure = () => {
+      const cs = getComputedStyle(stageEl);
+      const padX = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight);
+      const padY = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+      const availW = Math.max(0, stageEl.clientWidth - padX);
+      const innerH = Math.max(0, stageEl.clientHeight - padY);
+      const vw = window.innerWidth;
+      const vv = window.visualViewport?.height ?? window.innerHeight;
+      // Phones (and 640–767): width-only sizing, same as before, so 390 is unchanged.
+      // Tablet+: fit to the stage when `fill` gave it a definite height; otherwise
+      // cap to the dynamic viewport (100dvh), falling back to 100vh via innerHeight.
+      const availH =
+        vw < FLIP_WIDE_MIN_WIDTH
+          ? Number.POSITIVE_INFINITY
+          : useFill && innerH > 40
+            ? innerH
+            : Math.max(innerH, 0.85 * vv);
+      const next = bookFit({
+        availableWidth: availW,
+        availableHeight: availH,
+        aspect: bookAspect,
+        maxWidth: maxBookWidth,
+      });
+      setFitted((prev) =>
+        prev && Math.abs(prev.width - next.width) < 0.5 && Math.abs(prev.height - next.height) < 0.5 ? prev : next
+      );
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(stageEl);
+    window.addEventListener("resize", measure);
+    window.visualViewport?.addEventListener("resize", measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener("resize", measure);
+      window.visualViewport?.removeEventListener("resize", measure);
+    };
+  }, [bookAspect, maxBookWidth, useFill, layout]);
+
+  if (pages.length === 0 || !p0) return null;
   const label = spread
     .map((v) => (v.half ? `${pages[v.i].n} · ${v.half}` : `${pages[v.i].n}`))
     .join("–");
-
-  // The book's box: an open book on wide screens, otherwise the page (or half) on screen.
-  const view = spread[0];
-  const p0 = pages[view.i];
-  const bookAspect = wide ? 2 * pageAspect : (view.half ? p0.w / 2 : p0.w) / p0.h;
-  const bookWidth = wide
-    ? `min(100%, ${Math.round(2 * 640)}px, calc((100vh - 300px) * ${(2 * pageAspect).toFixed(4)}))`
-    : isLandscape(p0) && !view.half
-      ? "min(100%, 1120px)"
-      : "min(100%, 560px)";
 
   const face = (s: FlipSlot | undefined, opts?: { alt?: string; eager?: boolean }) =>
     s ? <Face page={pages[s.i]} half={s.half} alt={opts?.alt ?? ""} eager={opts?.eager} onError={onNeedRefresh} /> : null;
@@ -356,11 +428,15 @@ export function Flipbook({
   }
 
   return (
-    <div className={cn("select-none", className)}>
+    <div
+      className={cn("select-none", fill && "md:flex md:h-full md:min-h-0 md:flex-col", className)}
+      data-flip-layout={layout}
+    >
       <div
         ref={stage}
         className={cn(
-          "relative flex items-center justify-center overflow-hidden bg-bone-2 px-2 py-4 md:px-14 md:py-6",
+          "relative flex items-center justify-center overflow-hidden bg-bone-2 px-2 py-4 md:px-3 md:py-3",
+          fill && "md:min-h-0 md:flex-1",
           zoomed && "cursor-grab active:cursor-grabbing"
         )}
         // Not zoomed: the page still scrolls up and down, and our own
@@ -391,7 +467,16 @@ export function Flipbook({
             transition: live ? "none" : "transform 160ms ease-out",
           }}
         >
-          <div ref={book} data-flip-book className="relative" style={{ width: bookWidth, aspectRatio: `${bookAspect}` }}>
+          <div
+            ref={book}
+            data-flip-book
+            className="relative"
+            style={
+              fitted && fitted.width > 0
+                ? { width: fitted.width, height: fitted.height, aspectRatio: `${bookAspect}` }
+                : { width: `min(100%, ${Math.round(maxBookWidth)}px)`, aspectRatio: `${bookAspect}` }
+            }
+          >
             {body}
           </div>
         </div>

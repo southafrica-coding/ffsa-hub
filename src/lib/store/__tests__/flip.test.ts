@@ -1,5 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { bookPageAspect, buildSpreads, clipHalfPlane, cornerAt, curlFrame, slotsOf } from "../flip";
+import {
+  bookBoxAspect,
+  bookFit,
+  bookPageAspect,
+  buildSpreads,
+  clipHalfPlane,
+  cornerAt,
+  curlFrame,
+  FLIP_MAX_PAGE_WIDTH,
+  FLIP_MAX_SPREAD_WIDTH,
+  FLIP_MAX_TABLET_PAGE_WIDTH,
+  flipLayoutFor,
+  flipMaxBookWidth,
+  slotsOf,
+} from "../flip";
 
 const P = { w: 1080, h: 1527 };
 const L = { w: 1620, h: 1146 };
@@ -64,6 +78,113 @@ describe("flipbook spreads: tablet and desktop (wide) are an open book", () => {
   it("sizes each side of the book from a portrait page, or half a landscape one", () => {
     expect(bookPageAspect([L, P])).toBeCloseTo(P.w / P.h);
     expect(bookPageAspect([L])).toBeCloseTo(L.w / 2 / L.h);
+  });
+});
+
+
+describe("flipLayoutFor: single page on portrait tablets, open book in landscape", () => {
+  it("keeps phones narrow and 640–767 medium, regardless of orientation", () => {
+    expect(flipLayoutFor(390, 844)).toBe("narrow");
+    expect(flipLayoutFor(639, 390)).toBe("narrow");
+    expect(flipLayoutFor(640, 360)).toBe("medium");
+    expect(flipLayoutFor(744, 1133)).toBe("medium"); // iPad mini portrait is still below md
+    expect(flipLayoutFor(767, 1024)).toBe("medium");
+  });
+
+  it("uses a single page (medium) on iPad portrait, including the 12.9\" ", () => {
+    expect(flipLayoutFor(768, 1024)).toBe("medium");
+    expect(flipLayoutFor(820, 1180)).toBe("medium");
+    expect(flipLayoutFor(1024, 1366)).toBe("medium");
+  });
+
+  it("opens the two-page book on landscape tablets and desktops", () => {
+    expect(flipLayoutFor(1024, 768)).toBe("wide");
+    expect(flipLayoutFor(1180, 820)).toBe("wide");
+    expect(flipLayoutFor(1440, 900)).toBe("wide");
+    expect(flipLayoutFor(768, 768)).toBe("wide"); // square: two pages still fit
+  });
+});
+
+describe("bookFit and bookBoxAspect: fill the available box, keep the ratio", () => {
+  const pageAspect = 1080 / 1527; // typical review page
+
+  it("sizes a phone page from width only, with the 560px cap, so 390 is unchanged", () => {
+    const aspect = bookBoxAspect({ pageAspect, wide: false });
+    const fit = bookFit({
+      availableWidth: 390 - 16, // flipbook px-2
+      availableHeight: Number.POSITIVE_INFINITY,
+      aspect,
+      maxWidth: flipMaxBookWidth({ layout: "medium", viewportWidth: 390 }),
+    });
+    expect(flipMaxBookWidth({ layout: "medium", viewportWidth: 390 })).toBe(FLIP_MAX_PAGE_WIDTH);
+    expect(fit.width).toBe(374);
+    expect(fit.height).toBeCloseTo(374 / pageAspect);
+  });
+
+  it("stops the iPad portrait product-page preview shrinking to a ~255×180 book", () => {
+    // 768×1024 product page: md 2-col, preview is 1.25fr of (768 - 64 pad - 40 gap).
+    const col = ((768 - 32 * 2 - 40) * 1.25) / 2.25;
+    const pageAspectLocal = pageAspect;
+
+    // The old bug: wide spread + md:px-14 (56px each side) + (100vh - 300px).
+    const oldPad = 56 * 2;
+    const oldAspect = 2 * pageAspectLocal;
+    const oldW = Math.min(col - oldPad, FLIP_MAX_SPREAD_WIDTH, (1024 - 300) * oldAspect);
+    const oldH = oldW / oldAspect;
+    expect(oldW).toBeCloseTo(256.9, 0);
+    expect(oldH).toBeCloseTo(181.6, 0);
+
+    expect(flipLayoutFor(768, 1024)).toBe("medium");
+    const aspect = bookBoxAspect({ pageAspect: pageAspectLocal, wide: false });
+    const fit = bookFit({
+      availableWidth: col - 24, // reduced md padding (px-3 × 2)
+      availableHeight: 700, // stretched column, roughly the buy-box height
+      aspect,
+      maxWidth: flipMaxBookWidth({ layout: "medium", viewportWidth: 768 }),
+    });
+    expect(fit.width).toBeGreaterThan(300);
+    expect(fit.height).toBeGreaterThan(400);
+    expect(fit.width / fit.height).toBeCloseTo(pageAspectLocal, 6);
+    expect(fit.height).toBeGreaterThan(oldH * 2);
+  });
+
+  it("fits a landscape open book to both width and height", () => {
+    const aspect = bookBoxAspect({ pageAspect, wide: true });
+    const fit = bookFit({
+      availableWidth: 1180 - 48,
+      availableHeight: 820 - 120,
+      aspect,
+      maxWidth: flipMaxBookWidth({ layout: "wide", viewportWidth: 1180 }),
+    });
+    expect(fit.width / fit.height).toBeCloseTo(aspect, 6);
+    expect(fit.width).toBeLessThanOrEqual(1180 - 48);
+    expect(fit.height).toBeLessThanOrEqual(820 - 120);
+    // Height binds on this short landscape frame.
+    expect(fit.height).toBeCloseTo(820 - 120, 4);
+  });
+
+  it("caps tablet single-page width above the phone 560px cap so an iPad page can grow", () => {
+    expect(flipMaxBookWidth({ layout: "medium", viewportWidth: 768 })).toBe(FLIP_MAX_TABLET_PAGE_WIDTH);
+    const aspect = bookBoxAspect({ pageAspect, wide: false });
+    const fit = bookFit({
+      availableWidth: 736,
+      availableHeight: 900,
+      aspect,
+      maxWidth: flipMaxBookWidth({ layout: "medium", viewportWidth: 768 }),
+    });
+    expect(fit.width).toBeGreaterThan(560);
+    expect(fit.width).toBeLessThanOrEqual(736);
+  });
+
+  it("returns a zero box for unusable measurements", () => {
+    expect(bookFit({ availableWidth: 0, availableHeight: 100, aspect: 1, maxWidth: 560 })).toEqual({ width: 0, height: 0 });
+    expect(bookFit({ availableWidth: 100, availableHeight: 0, aspect: 1, maxWidth: 560 })).toEqual({ width: 0, height: 0 });
+  });
+
+  it("uses a whole landscape page's own aspect when not in wide mode", () => {
+    const landscape = { w: 1620, h: 1146 };
+    expect(bookBoxAspect({ pageAspect, wide: false, page: landscape })).toBeCloseTo(1620 / 1146);
+    expect(bookBoxAspect({ pageAspect, wide: false, half: true, page: landscape })).toBeCloseTo(810 / 1146);
   });
 });
 

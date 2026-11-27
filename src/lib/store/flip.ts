@@ -6,7 +6,7 @@
 
 export type FlipPageSize = { w: number; h: number };
 
-/** Screen widths the flipbook lays out for: phones (< 640px), small tablets, and md+ (768px+). */
+/** Screen layouts the flipbook uses: phones, small/portrait tablets, and landscape md+. */
 export type FlipLayout = "narrow" | "medium" | "wide";
 
 /**
@@ -23,11 +23,13 @@ export const isLandscape = (p: FlipPageSize) => p.w > p.h;
  *  - narrow (phones, < 640px): one page per screen, and a landscape page (a
  *    spread saved as one PDF page) becomes two screens: its left half, then
  *    its right half, each full-width.
- *  - medium (640–767px): one page per screen, landscape spreads whole.
- *  - wide (md+, 768px+): an open book. The cover sits alone as the
- *    right-hand page, then facing pairs (2–3, 4–5 …). A landscape page is
- *    the whole open spread, never split. A portrait page that can't pair
- *    (the next is landscape, or it's the last) sits alone on the left.
+ *  - medium (640–767px, and portrait tablets at 768px+): one page per
+ *    screen, landscape spreads whole. Portrait iPads stay here so a single
+ *    page can fill the tall frame instead of a short two-page spread.
+ *  - wide (md+ and landscape or square): an open book. The cover sits alone
+ *    as the right-hand page, then facing pairs (2–3, 4–5 …). A landscape
+ *    page is the whole open spread, never split. A portrait page that can't
+ *    pair (the next is landscape, or it's the last) sits alone on the left.
  */
 export function buildSpreads(pages: FlipPageSize[], layout: FlipLayout): FlipView[][] {
   if (layout === "narrow") {
@@ -73,6 +75,79 @@ export function bookPageAspect(pages: FlipPageSize[]): number {
   if (p) return p.w / p.h;
   const l = pages[0];
   return l ? l.w / 2 / l.h : 1 / Math.SQRT2;
+}
+
+/** Phone layouts stay below this width: one page, landscape spreads split. */
+export const FLIP_NARROW_MAX_WIDTH = 639;
+/** A two-page open book is considered only from this width, and only when the viewport is landscape or square. */
+export const FLIP_WIDE_MIN_WIDTH = 768;
+export const FLIP_MAX_SPREAD_WIDTH = 640 * 2;
+export const FLIP_MAX_PAGE_WIDTH = 560;
+export const FLIP_MAX_LANDSCAPE_PAGE_WIDTH = 1120;
+/** On tablet-sized single-page (iPad portrait) the page may grow past 560px. */
+export const FLIP_MAX_TABLET_PAGE_WIDTH = 1120;
+
+/**
+ * Which spread layout the flipbook should use for this viewport.
+ *
+ * Portrait tablets at 768–1024 CSS pixels used to be "wide" (an open
+ * two-page book) just because they passed the md breakpoint. A two-page
+ * spread is wider than it is tall, so in a portrait frame — and especially
+ * in the product page's two-column preview cell — the book was
+ * width-capped to a tiny ~255×180 rectangle inside a tall empty frame.
+ *
+ * So: phones (< 640) stay narrow; 640–767 stay medium; md+ is an open book
+ * only when the viewport is landscape (or square). Portrait iPad, including
+ * the 12.9" 1024×1366, keeps a single page so the book can fill the height.
+ */
+export function flipLayoutFor(width: number, height: number): FlipLayout {
+  if (width < 640) return "narrow";
+  if (width >= FLIP_WIDE_MIN_WIDTH && width >= height) return "wide";
+  return "medium";
+}
+
+/** Width ÷ height of the on-screen book box for this view. */
+export function bookBoxAspect(opts: {
+  pageAspect: number;
+  wide: boolean;
+  /** A phone split-half of a landscape spread. */
+  half?: boolean;
+  /** When not wide, use this page's own width÷height (a landscape page shown whole). */
+  page?: FlipPageSize;
+}): number {
+  if (opts.wide) return 2 * opts.pageAspect;
+  if (opts.page) return (opts.half ? opts.page.w / 2 : opts.page.w) / opts.page.h;
+  if (opts.half) return opts.pageAspect / 2;
+  return opts.pageAspect;
+}
+
+export function flipMaxBookWidth(opts: {
+  layout: FlipLayout;
+  viewportWidth: number;
+  landscapeWhole?: boolean;
+}): number {
+  if (opts.layout === "wide") return FLIP_MAX_SPREAD_WIDTH;
+  if (opts.landscapeWhole) return FLIP_MAX_LANDSCAPE_PAGE_WIDTH;
+  if (opts.viewportWidth >= FLIP_WIDE_MIN_WIDTH) return FLIP_MAX_TABLET_PAGE_WIDTH;
+  return FLIP_MAX_PAGE_WIDTH;
+}
+
+/**
+ * Largest book that fits in the available box, keeping `aspect`
+ * (width÷height) and not exceeding `maxWidth`.
+ */
+export function bookFit(opts: {
+  availableWidth: number;
+  availableHeight: number;
+  aspect: number;
+  maxWidth: number;
+}): { width: number; height: number } {
+  const { availableWidth, availableHeight, aspect, maxWidth } = opts;
+  if (!(availableWidth > 0 && availableHeight > 0 && aspect > 0 && maxWidth > 0)) {
+    return { width: 0, height: 0 };
+  }
+  const width = Math.min(availableWidth, maxWidth, availableHeight * aspect);
+  return { width, height: width / aspect };
 }
 
 // ────────────────────────────────────────────────────────────

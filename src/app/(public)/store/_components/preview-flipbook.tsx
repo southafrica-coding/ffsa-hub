@@ -25,10 +25,14 @@ export function PreviewFlipbook({ slug, fallback }: { slug: string; fallback: Re
     };
   }, [slug, tick]);
 
-  if (pages === null) return <div className="aspect-[3/4] w-full animate-pulse bg-bone-2 md:aspect-[16/10]" />;
+  if (pages === null) {
+    return <div className="aspect-[3/4] w-full animate-pulse bg-bone-2 md:aspect-auto md:min-h-[28rem] md:flex-1" />;
+  }
   if (pages.length === 0) return <>{fallback}</>;
   return (
     <Flipbook
+      fill
+      className="md:min-h-0 md:flex-1"
       pages={pages}
       total={total}
       onNeedRefresh={() => setTick((t) => t + 1)}
