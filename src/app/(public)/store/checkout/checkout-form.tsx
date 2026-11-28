@@ -7,9 +7,22 @@ import { X } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { formatZar } from "@/lib/store/money";
 import { PROVIDER_MIN_CENTS } from "@/lib/store/coupons";
+import {
+  buildShippingPayload,
+  checkoutShippingError,
+  emptyAddress,
+  fetchShippingFee,
+  firstErrorField,
+  formatShippingFee,
+  validateShipping,
+  type FulfilmentChoice,
+  type ShippingErrors,
+  type ShippingFieldKey,
+} from "@/lib/store/shipping-client";
 import { useCart } from "../_components/cart";
 import { CoverImage } from "../_components/cover-image";
 import { Field, inputClass, Notice, PrimaryButton } from "../_components/ui";
+import { DeliverySection, shipFieldId } from "./delivery-section";
 
 type QuoteItem =
   | { ok: true; title: string; variant: string | null; quantity: number; unitCents: number; totalCents: number; ships: boolean; productId: string; cover: string | null }
@@ -64,11 +77,22 @@ export function CheckoutForm({
   const [applied, setApplied] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  // Delivery: the flat fee (null = shipping is off, so collection only), the pick, and the address.
+  const [feeCents, setFeeCents] = useState<number | null>(null);
+  const [choice, setChoice] = useState<FulfilmentChoice>("pickup");
+  const [address, setAddress] = useState(emptyAddress);
+  const [shipErrors, setShipErrors] = useState<ShippingErrors>({});
 
   const apiLines = useMemo(
     () => lines.map(({ productId, variantId, quantity, purpose, giftEmail, giftMessage }) => ({ productId, variantId: variantId ?? null, quantity, purpose, giftEmail: giftEmail ?? null, giftMessage: giftMessage ?? null })),
     [lines]
   );
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void fetchShippingFee(fetch, ctrl.signal).then(setFeeCents);
+    return () => ctrl.abort();
+  }, []);
 
   useEffect(() => {
     if (!ready) return;
@@ -95,7 +119,10 @@ export function CheckoutForm({
 
   // Only show a discount the latest quote priced for the code that's applied now.
   const discount = applied && quote?.coupon?.code === applied ? (quote.discountCents ?? 0) : 0;
-  const total = Math.max(0, (quote?.subtotalCents ?? 0) + (quote?.deliveryCents ?? 0) - discount);
+  // Shipping only applies to a cart with something physical, and only while the fee is known.
+  const shipping: FulfilmentChoice = quote?.needsShipping && feeCents !== null ? choice : "pickup";
+  const shippingCents = shipping === "ship" ? (feeCents ?? 0) : 0;
+  const total = Math.max(0, (quote?.subtotalCents ?? 0) + (quote?.deliveryCents ?? 0) + shippingCents - discount);
   const free = discount > 0 && total === 0;
   const tooSmall = (m: Method) => (m === "payfast" || m === "stripe") && total > 0 && total < PROVIDER_MIN_CENTS[m];
   const payable = available.filter((m) => !tooSmall(m));
@@ -133,9 +160,26 @@ export function CheckoutForm({
     setCodeInput("");
   }
 
+  function focusShipField(k: ShippingFieldKey) {
+    const el = document.getElementById(shipFieldId(k));
+    el?.focus();
+    el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }
+
+  function clearShipError(k?: ShippingFieldKey) {
+    if (k) setShipErrors((prev) => (prev[k] ? { ...prev, [k]: undefined } : prev));
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const problems = validateShipping({ choice: shipping, address, phone: buyer.phone });
+    const first = firstErrorField(problems);
+    setShipErrors(problems);
+    if (first) {
+      focusShipField(first);
+      return;
+    }
     if (!free && !chosen) {
       setError(available.length ? "This total is too small for a card. Pay by EFT, or add something to your cart." : "Checkout isn't open yet.");
       return;
@@ -148,10 +192,11 @@ export function CheckoutForm({
         body: JSON.stringify({
           lines: apiLines,
           buyer: { name: buyer.name, email: buyer.email, phone: buyer.phone || null },
-          fulfilment: quote?.needsShipping ? "collect" : "none",
           // A free order has no payment method: the server decides it's free.
           paymentMethod: free ? undefined : chosen,
           couponCode: applied,
+          // Pickup keeps the legacy value; a shipped order adds fulfilment, shipping_address and phone.
+          ...buildShippingPayload({ choice: shipping, address, phone: buyer.phone, legacyFulfilment: quote?.needsShipping ? "collect" : "none" }),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -160,6 +205,16 @@ export function CheckoutForm({
           // The code stopped working between the quote and the order.
           setApplied(null);
           setCodeError(body.error ?? null);
+        }
+        if (shipping === "ship" && !body.coupon) {
+          // A shipped order: our own copy by error code, never the server's text.
+          const failure = checkoutShippingError(res.status, body);
+          setError(failure.message);
+          if (failure.field) {
+            setShipErrors({ [failure.field]: failure.message });
+            focusShipField(failure.field);
+          }
+          return;
         }
         setError(body.error ?? "We couldn't start checkout. Try again.");
         return;
@@ -201,13 +256,37 @@ export function CheckoutForm({
             <Field label="Email" hint="Your library and receipts go here.">
               <input required type="email" autoComplete="email" inputMode="email" value={buyer.email} onChange={(e) => setBuyer({ ...buyer, email: e.target.value })} className={inputClass} />
             </Field>
-            <Field label="Phone (optional)">
-              <input type="tel" autoComplete="tel" value={buyer.phone} onChange={(e) => setBuyer({ ...buyer, phone: e.target.value })} className={inputClass} />
-            </Field>
+            {shipping !== "ship" && (
+              <Field label="Phone (optional)">
+                <input type="tel" inputMode="tel" autoComplete="tel" value={buyer.phone} onChange={(e) => setBuyer({ ...buyer, phone: e.target.value })} className={inputClass} />
+              </Field>
+            )}
           </div>
         </section>
 
-        {quote?.needsShipping && (
+        {quote?.needsShipping && feeCents !== null && (
+          <DeliverySection
+            feeCents={feeCents}
+            choice={shipping}
+            onChoice={(c) => {
+              setChoice(c);
+              setShipErrors({});
+            }}
+            address={address}
+            onAddress={(patch, field) => {
+              setAddress((a) => ({ ...a, ...patch }));
+              clearShipError(field);
+            }}
+            phone={buyer.phone}
+            onPhone={(v) => {
+              setBuyer((b) => ({ ...b, phone: v }));
+              clearShipError("phone");
+            }}
+            errors={shipErrors}
+          />
+        )}
+
+        {quote?.needsShipping && feeCents === null && (
           <section>
             <div className="section-bar"><span className="section-bar-title">Collect at base</span><span className="section-bar-meta">FREE</span></div>
             <div className="border-x border-b border-rule p-4">
@@ -357,11 +436,14 @@ export function CheckoutForm({
           })}
         </ul>
         <div className="space-y-1.5 border-x border-b border-ink bg-bone px-3 py-4">
-          {discount > 0 && (
+          {(discount > 0 || shippingCents > 0) && (
             <div className="flex justify-between text-[13px]"><span>Subtotal</span><span className="tabular-nums">{formatZar(quote?.subtotalCents ?? 0)}</span></div>
           )}
           {quote?.needsShipping && (
-            <div className="flex justify-between text-[13px]"><span>Collect at base</span><span>Free</span></div>
+            <div className="flex justify-between text-[13px]">
+              <span>{shipping === "ship" ? "Shipping" : "Collect at base"}</span>
+              <span className="tabular-nums">{shipping === "ship" ? formatShippingFee(shippingCents) : "Free"}</span>
+            </div>
           )}
           {discount > 0 && (
             <div className="flex justify-between gap-3 text-[13px]">
