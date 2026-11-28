@@ -1,23 +1,19 @@
-// Store shipping: the ONE place the browser learns what the server's shipping
-// contract looks like.
+// Store shipping: the ONE place the browser talks to the shipping contract.
 //
-// Jack's call: a flat store-wide fee per order, South Africa only. Collecting
-// at the base stays free. Hub Backend is building the server side on
-// feat/store-shipping and has not sent the contract yet, so every name that
-// crosses the wire is provisional and marked TODO(contract). Swap them here
-// and nothing else (the checkout form, the admin field, the tests) needs to
-// change.
-//
-// Errors are mapped by code (or HTTP status) to our own copy. The server's
+// Contract: docs/store-shipping.md on Hub Backend's feat/store-shipping
+// (local commit 6007c01f). This UI branch does not include the server code.
+// Errors are mapped by `code` (and `field`) to our own copy. The server's
 // error text is never shown.
 
 import { formatZar, parseRandsToCents } from "./money";
 
 // ---------------------------------------------------------------- types ----
 
-/** What the buyer picks on the checkout. */
-export type FulfilmentChoice = "pickup" | "ship";
+/** What the buyer picks. These are also the checkout `fulfilment` values, except digital-only carts send `"none"`. */
+export type FulfilmentChoice = "collect" | "delivery";
+export type FulfilmentWire = "none" | "collect" | "delivery";
 
+/** The nine provinces, used if GET /api/store/shipping hasn't arrived yet. */
 export const SA_PROVINCES = [
   "Eastern Cape",
   "Free State",
@@ -31,79 +27,112 @@ export const SA_PROVINCES = [
 ] as const;
 export type SaProvince = (typeof SA_PROVINCES)[number];
 
-/** The form's state. province is "" until one is picked. */
 export type ShippingAddressDraft = {
   line1: string;
   line2: string;
+  suburb: string;
   city: string;
-  province: SaProvince | "";
+  province: string;
   postal_code: string;
 };
 
-export const emptyAddress = (): ShippingAddressDraft => ({ line1: "", line2: "", city: "", province: "", postal_code: "" });
+export const emptyAddress = (): ShippingAddressDraft => ({
+  line1: "",
+  line2: "",
+  suburb: "",
+  city: "",
+  province: "",
+  postal_code: "",
+});
 
-export type ShippingFieldKey = "line1" | "city" | "province" | "postal_code" | "phone";
+export type ShippingFieldKey = "fulfilment" | "line1" | "line2" | "suburb" | "city" | "province" | "postal_code" | "phone" | "country";
 /** DOM order, so "focus the first error" lands on the top-most one. */
-export const SHIPPING_FIELD_ORDER: readonly ShippingFieldKey[] = ["line1", "city", "province", "postal_code", "phone"];
+export const SHIPPING_FIELD_ORDER: readonly ShippingFieldKey[] = [
+  "fulfilment",
+  "line1",
+  "line2",
+  "suburb",
+  "city",
+  "province",
+  "postal_code",
+  "phone",
+  "country",
+];
 export type ShippingErrors = Partial<Record<ShippingFieldKey, string>>;
 
-// ----------------------------------------------- provisional wire names ----
-// TODO(contract): every constant in this block is a guess. Replace with the
-// names Hub Backend sends.
+// -------------------------------------------------------------- endpoints ----
 
-/** TODO(contract): public read of the flat fee. Response { fee_cents: number | null }, null = shipping is off. */
+/** GET /api/store/shipping → { country, provinces, feeCents, deliveryEnabled } */
 export const SHIPPING_FEE_URL = "/api/store/shipping";
-/** TODO(contract): staff read (GET) and save (PUT { fee_cents }) of the flat fee. Same response shape. */
+/** GET /api/store/admin/shipping → { feeCents } (feeCents may be null); PATCH { feeCents } → { success: true, feeCents } */
 export const ADMIN_SHIPPING_FEE_URL = "/api/store/admin/shipping";
-/** TODO(contract): the checkout payload's fulfilment value for shipping. */
-export const FULFILMENT_SHIP_WIRE = "ship";
-/**
- * TODO(contract): the spec says pickup is fulfilment "pickup". The live
- * checkout API still takes "none" | "collect" | "delivery" (src/lib/store/cart.ts),
- * so until Backend widens the enum a pickup order keeps sending that legacy
- * value untouched and only a shipped order sends the new one.
- */
-export const FULFILMENT_PICKUP_WIRE = "pickup" as const;
-export const USE_LEGACY_PICKUP_VALUE = true;
-/** TODO(contract): the key the server's error code arrives under, in the JSON body. */
-export const ERROR_CODE_KEY = "code";
+
+export const MAX_SHIPPING_FEE_CENTS = 1_000_000; // R10 000, matching the server typo guard
+export const LINE_MAX = 120;
+export const CITY_MAX = 80;
+
+// ----------------------------------------------------------- SA phone ----
+// Mirrors src/lib/store/shipping.ts on feat/store-shipping. Accepts 082…,
+// +27…, 27…, 0027… and +27 (0)…; stores +27XXXXXXXXX. The 9 digits after
+// the country code start 1–8 (landlines 1–5, mobiles 6–8).
+
+/** An SA phone as +27XXXXXXXXX, or null if it isn't one. */
+export function normaliseSaPhone(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const s = raw.trim().replace(/\(0\)/g, ""); // "+27 (0)82 …"
+  if (!/^[+\d\s().-]+$/.test(s)) return null;
+  let digits = s.replace(/\D/g, "");
+  if (digits.startsWith("0027")) digits = digits.slice(2);
+  if (digits.startsWith("27") && digits.length === 11) digits = digits.slice(2);
+  else if (digits.startsWith("0") && digits.length === 10) digits = digits.slice(1);
+  else return null;
+  return /^[1-8]\d{8}$/.test(digits) ? `+27${digits}` : null;
+}
 
 // ----------------------------------------------------------- validation ----
 
 export const POSTAL_CODE_RE = /^\d{4}$/;
 
-/** "082 123-4567" → "0821234567"; "+27 82 123 4567" → "+27821234567". */
-export function normalisePhone(raw: string): string {
-  const t = raw.trim();
-  const plus = t.startsWith("+") ? "+" : "";
-  return plus + t.replace(/\D/g, "");
-}
-
-/** 9 to 15 digits, optional leading +. Lenient: a courier may need to reach a non-SA number. */
-export function isPlausiblePhone(raw: string): boolean {
-  return /^\+?\d{9,15}$/.test(normalisePhone(raw));
-}
-
 export const SHIPPING_COPY = {
   line1: "Enter the street address.",
   city: "Enter your town or city.",
-  province: "Choose your province.",
-  postal_code: "Enter a 4-digit postal code.",
-  phoneMissing: "Enter a phone number the courier can call.",
-  phoneBad: "That phone number doesn't look right. Use digits only, like 082 123 4567.",
+  province: "Choose one of the nine South African provinces.",
+  postal_code: "A South African postal code is 4 digits.",
+  phoneMissing: "Add a phone number so the courier can reach you.",
+  phoneBad: "That doesn't look like a South African phone number. Try 082 123 4567.",
+  address: "Add your full delivery address.",
+  tooLongLine: "Use up to 120 characters.",
+  tooLongCity: "Use up to 80 characters.",
+  country: "We only deliver within South Africa.",
+  unavailable: "Delivery isn't available for everything in your cart. Collect at the base instead.",
+  collectOnly: "Shipping isn't available for these items.",
 } as const;
 
-/** Client-side check. Pickup needs nothing. */
-export function validateShipping(input: { choice: FulfilmentChoice; address: ShippingAddressDraft; phone: string }): ShippingErrors {
-  if (input.choice !== "ship") return {};
+function tooLong(s: string, max: number): boolean {
+  return s.trim().length > max;
+}
+
+/** Client-side check. Collection and digital-only need nothing. */
+export function validateShipping(input: {
+  choice: FulfilmentChoice | "none";
+  address: ShippingAddressDraft;
+  phone: string;
+  provinces?: readonly string[];
+}): ShippingErrors {
+  if (input.choice !== "delivery") return {};
   const { address: a } = input;
+  const allowed = input.provinces?.length ? input.provinces : SA_PROVINCES;
   const errors: ShippingErrors = {};
   if (!a.line1.trim()) errors.line1 = SHIPPING_COPY.line1;
+  else if (tooLong(a.line1, LINE_MAX)) errors.line1 = SHIPPING_COPY.tooLongLine;
+  if (tooLong(a.line2, LINE_MAX)) errors.line2 = SHIPPING_COPY.tooLongLine;
+  if (tooLong(a.suburb, CITY_MAX)) errors.suburb = SHIPPING_COPY.tooLongCity;
   if (!a.city.trim()) errors.city = SHIPPING_COPY.city;
-  if (!SA_PROVINCES.includes(a.province as SaProvince)) errors.province = SHIPPING_COPY.province;
+  else if (tooLong(a.city, CITY_MAX)) errors.city = SHIPPING_COPY.tooLongCity;
+  if (!allowed.includes(a.province)) errors.province = SHIPPING_COPY.province;
   if (!POSTAL_CODE_RE.test(a.postal_code.trim())) errors.postal_code = SHIPPING_COPY.postal_code;
   if (!input.phone.trim()) errors.phone = SHIPPING_COPY.phoneMissing;
-  else if (!isPlausiblePhone(input.phone)) errors.phone = SHIPPING_COPY.phoneBad;
+  else if (!normaliseSaPhone(input.phone)) errors.phone = SHIPPING_COPY.phoneBad;
   return errors;
 }
 
@@ -113,38 +142,83 @@ export function firstErrorField(errors: ShippingErrors): ShippingFieldKey | null
 
 // -------------------------------------------------------------- payload ----
 
-export type CheckoutShippingPayload = {
-  fulfilment: string;
-  shipping_address?: { line1: string; line2: string | null; city: string; province: SaProvince; postal_code: string };
-  phone?: string;
+export type DeliveryAddressPayload = {
+  line1: string;
+  line2?: string;
+  suburb?: string;
+  city: string;
+  province: string;
+  postal_code: string;
 };
 
-/**
- * What to merge into the checkout POST body. Call validateShipping first.
- * `legacyFulfilment` is what the form sent before shipping existed ("collect"
- * when the cart has something physical, otherwise "none").
- */
+export type CheckoutShippingPayload = {
+  fulfilment: FulfilmentWire;
+  delivery_address?: DeliveryAddressPayload;
+};
+
+/** What to merge into the checkout POST. Phone goes on `buyer.phone`, not here. */
 export function buildShippingPayload(input: {
-  choice: FulfilmentChoice;
+  choice: FulfilmentChoice | "none";
   address: ShippingAddressDraft;
-  phone: string;
-  legacyFulfilment: string;
 }): CheckoutShippingPayload {
-  if (input.choice !== "ship") {
-    return { fulfilment: USE_LEGACY_PICKUP_VALUE ? input.legacyFulfilment : FULFILMENT_PICKUP_WIRE };
-  }
+  if (input.choice !== "delivery") return { fulfilment: input.choice };
   const a = input.address;
+  const line2 = a.line2.trim();
+  const suburb = a.suburb.trim();
   return {
-    fulfilment: FULFILMENT_SHIP_WIRE,
-    shipping_address: {
+    fulfilment: "delivery",
+    delivery_address: {
       line1: a.line1.trim(),
-      line2: a.line2.trim() || null,
+      ...(line2 ? { line2 } : {}),
+      ...(suburb ? { suburb } : {}),
       city: a.city.trim(),
-      province: a.province as SaProvince,
+      province: a.province,
       postal_code: a.postal_code.trim(),
     },
-    phone: normalisePhone(input.phone),
   };
+}
+
+/** buyer.phone: normalised +27… when delivering; as typed (or omitted) otherwise. */
+export function buyerPhoneForCheckout(choice: FulfilmentChoice | "none", phone: string): string | null {
+  if (choice === "delivery") return normaliseSaPhone(phone);
+  const t = phone.trim();
+  return t || null;
+}
+
+/** Which fulfilment to send, from the quote's options and the buyer's pick. */
+export function wireFulfilment(options: readonly FulfilmentWire[] | undefined, choice: FulfilmentChoice): FulfilmentWire {
+  const opts = options ?? [];
+  if (opts.includes("delivery") && choice === "delivery") return "delivery";
+  if (opts.includes("collect")) return "collect";
+  return "none";
+}
+
+export type DeliveryUi = "none" | "collect-only" | "choice";
+
+/**
+ * How the Delivery section should look. Public settings with a null fee or
+ * deliveryEnabled: false hide the shipping card (collect-only). A delivery_unavailable
+ * response from quote or checkout also falls back to collect-only.
+ */
+export function deliveryUiFromQuote(
+  quote: { fulfilmentOptions?: readonly string[]; needsShipping?: boolean } | null,
+  settings?: { feeCents: number | null; deliveryEnabled?: boolean } | null,
+  deliveryBlocked = false,
+): DeliveryUi {
+  if (!quote) return "none";
+  const opts = quote.fulfilmentOptions;
+  let ui: DeliveryUi;
+  if (opts) {
+    if (opts.includes("delivery")) ui = "choice";
+    else if (opts.includes("collect")) ui = "collect-only";
+    else ui = "none";
+  } else {
+    // Older quote shape (no fulfilmentOptions): physical carts can still be collected.
+    ui = quote.needsShipping ? "collect-only" : "none";
+  }
+  const shippingOff = !!settings && (settings.feeCents === null || settings.deliveryEnabled === false);
+  if ((shippingOff || deliveryBlocked) && ui === "choice") return "collect-only";
+  return ui;
 }
 
 // ------------------------------------------------------------------ fee ----
@@ -152,24 +226,36 @@ export function buildShippingPayload(input: {
 /** "R 85" for a fee, "Free" for 0. */
 export const formatShippingFee = (cents: number): string => (cents === 0 ? "Free" : formatZar(cents));
 
-const MAX_FEE_CENTS = 500_000; // R5 000: a typo guard, not a business rule
+export type PublicShipping = {
+  country: "ZA";
+  provinces: string[];
+  feeCents: number | null;
+  deliveryEnabled: boolean;
+};
 
-function readFee(body: unknown): number | null | undefined {
-  // TODO(contract): response key.
-  const v = (body as { fee_cents?: unknown } | null)?.fee_cents;
-  if (v === null) return null;
-  return typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : undefined;
+function isNonNegInt(v: unknown): v is number {
+  return typeof v === "number" && Number.isInteger(v) && v >= 0;
 }
 
-/**
- * The flat fee in cents. null means "shipping isn't on" (or couldn't be read):
- * the checkout then offers collection only, which is always safe.
- */
-export async function fetchShippingFee(fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<number | null> {
+export function parsePublicShipping(body: unknown): PublicShipping | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  if (b.feeCents !== null && !isNonNegInt(b.feeCents)) return null;
+  const raw = Array.isArray(b.provinces) ? b.provinces.filter((p): p is string => typeof p === "string" && p.length > 0) : [];
+  return {
+    country: "ZA",
+    provinces: raw.length ? raw : [...SA_PROVINCES],
+    feeCents: b.feeCents === null ? null : b.feeCents,
+    deliveryEnabled: b.deliveryEnabled === true,
+  };
+}
+
+/** Public shipping settings for the checkout (provinces + fee preview). Null if it couldn't be read. */
+export async function fetchPublicShipping(fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<PublicShipping | null> {
   try {
     const res = await fetchImpl(SHIPPING_FEE_URL, { signal, headers: { Accept: "application/json" } });
     if (!res.ok) return null;
-    return readFee(await res.json().catch(() => null)) ?? null;
+    return parsePublicShipping(await res.json().catch(() => null));
   } catch {
     return null;
   }
@@ -179,7 +265,7 @@ export async function fetchShippingFee(fetchImpl: typeof fetch = fetch, signal?:
 export function parseFeeInput(input: string): { ok: true; cents: number } | { ok: false; message: string } {
   const cents = parseRandsToCents(input.trim());
   if (cents === null) return { ok: false, message: "Enter an amount in rand, like 85 or 85.50. Use 0 for free shipping." };
-  if (cents > MAX_FEE_CENTS) return { ok: false, message: "That's more than R 5 000. Check the amount." };
+  if (cents > MAX_SHIPPING_FEE_CENTS) return { ok: false, message: "That's more than R 10 000. Check the amount." };
   return { ok: true, cents };
 }
 
@@ -188,17 +274,28 @@ export const feeToInput = (cents: number): string => (cents % 100 === 0 ? String
 
 // ---------------------------------------------------------------- admin ----
 
-export type FeeResult = { ok: true; feeCents: number | null } | { ok: false; message: string };
+export type AdminShipping = { feeCents: number | null };
+export type FeeResult =
+  | { ok: true; feeCents: number | null }
+  | { ok: false; message: string; unavailable?: boolean };
+
+export const SETTINGS_UNAVAILABLE_COPY = "Shipping settings aren't available yet";
 
 const errorCode = (body: unknown): string | null => {
-  const c = (body as Record<string, unknown> | null)?.[ERROR_CODE_KEY];
+  const c = (body as Record<string, unknown> | null)?.code;
   return typeof c === "string" ? c : null;
 };
 
-/** Admin errors by HTTP status and code only. */
+const errorField = (body: unknown): string | null => {
+  const f = (body as Record<string, unknown> | null)?.field;
+  return typeof f === "string" ? f : null;
+};
+
+/** Admin errors by HTTP status and code only — never the server's text. */
 export function adminShippingErrorMessage(status: number, code: string | null): string {
-  // TODO(contract): codes.
+  if (code === "store_settings_unavailable" || status === 503) return SETTINGS_UNAVAILABLE_COPY;
   if (code === "invalid_fee") return "That amount isn't valid. Enter a rand amount, like 85.";
+  if (code === "db_error" || status === 500) return "We couldn't save that. Try again in a moment.";
   if (status === 401) return "You've been signed out. Sign in again to change this.";
   if (status === 403) return "Your account can view this but not change it.";
   if (status === 429) return "Too many tries. Wait a minute and try again.";
@@ -206,14 +303,32 @@ export function adminShippingErrorMessage(status: number, code: string | null): 
   return "We couldn't save that. Try again in a moment.";
 }
 
+export function isSettingsUnavailable(status: number, body: unknown): boolean {
+  return status === 503 || errorCode(body) === "store_settings_unavailable";
+}
+
+export function parseAdminShipping(body: unknown): AdminShipping | null {
+  if (!body || typeof body !== "object") return null;
+  const b = body as Record<string, unknown>;
+  if (b.feeCents === null) return { feeCents: null };
+  if (!isNonNegInt(b.feeCents)) return null;
+  return { feeCents: b.feeCents };
+}
+
 export async function loadAdminShippingFee(fetchImpl: typeof fetch = fetch): Promise<FeeResult> {
   try {
     const res = await fetchImpl(ADMIN_SHIPPING_FEE_URL, { headers: { Accept: "application/json" } });
     const body = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, message: res.status === 403 || res.status === 401 ? adminShippingErrorMessage(res.status, errorCode(body)) : "We couldn't load the shipping fee. Try again." };
-    const fee = readFee(body);
-    if (fee === undefined) return { ok: false, message: "We couldn't load the shipping fee. Try again." };
-    return { ok: true, feeCents: fee };
+    if (!res.ok) {
+      if (isSettingsUnavailable(res.status, body)) return { ok: false, message: SETTINGS_UNAVAILABLE_COPY, unavailable: true };
+      return {
+        ok: false,
+        message: errorCode(body) === "db_error" || res.status === 500 ? "We couldn't load the shipping fee. Try again." : adminShippingErrorMessage(res.status, errorCode(body)),
+      };
+    }
+    const parsed = parseAdminShipping(body);
+    if (!parsed) return { ok: false, message: "We couldn't load the shipping fee. Try again." };
+    return { ok: true, ...parsed };
   } catch {
     return { ok: false, message: "You look offline. Try again when you're connected." };
   }
@@ -222,15 +337,18 @@ export async function loadAdminShippingFee(fetchImpl: typeof fetch = fetch): Pro
 export async function saveAdminShippingFee(feeCents: number, fetchImpl: typeof fetch = fetch): Promise<FeeResult> {
   try {
     const res = await fetchImpl(ADMIN_SHIPPING_FEE_URL, {
-      method: "PUT", // TODO(contract): verb
+      method: "PATCH",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ fee_cents: feeCents }), // TODO(contract): key
+      body: JSON.stringify({ feeCents }),
     });
     const body = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, message: adminShippingErrorMessage(res.status, errorCode(body)) };
-    // Trust what the server says it stored; fall back to what we sent.
-    const fee = readFee(body);
-    return { ok: true, feeCents: fee === undefined ? feeCents : fee };
+    if (!res.ok) {
+      if (isSettingsUnavailable(res.status, body)) return { ok: false, message: SETTINGS_UNAVAILABLE_COPY, unavailable: true };
+      return { ok: false, message: adminShippingErrorMessage(res.status, errorCode(body)) };
+    }
+    // Trust what the server stored; fall back to what we sent. { success: true, feeCents }
+    const parsed = parseAdminShipping(body);
+    return { ok: true, feeCents: parsed?.feeCents === undefined ? feeCents : parsed.feeCents };
   } catch {
     return { ok: false, message: "You look offline. Try again when you're connected." };
   }
@@ -238,31 +356,66 @@ export async function saveAdminShippingFee(feeCents: number, fetchImpl: typeof f
 
 // ------------------------------------------------------ checkout errors ----
 
-export type CheckoutShippingError = { message: string; field?: ShippingFieldKey };
+export type CheckoutShippingError = { message: string; field?: ShippingFieldKey; code?: string };
+
+/** Map a server `field` path onto a form field. */
+export function mapServerField(field: string | null): ShippingFieldKey | undefined {
+  if (!field) return undefined;
+  if (field === "fulfilment") return "fulfilment";
+  if (field === "buyer.phone" || field === "phone") return "phone";
+  if (field === "feeCents") return undefined;
+  const m = field.match(/^delivery_address(?:\.(.+))?$/);
+  if (m) {
+    const sub = (m[1] ?? "line1") as ShippingFieldKey;
+    return SHIPPING_FIELD_ORDER.includes(sub) || sub === "line1" ? (sub === "country" ? "country" : sub) : "line1";
+  }
+  return undefined;
+}
 
 /**
- * A shipped order the server refused: our copy by code. Unknown or missing
- * codes get the generic line, never the server's text.
+ * A coded checkout refusal: our own copy, never the server's text.
+ * Unknown or missing codes return null so the caller can use the legacy path
+ * (409 {error} from priceCart, or coupon {error, coupon}).
  */
-export function checkoutShippingError(status: number, body: unknown): CheckoutShippingError {
+export function checkoutShippingError(status: number, body: unknown): CheckoutShippingError | null {
   const code = errorCode(body);
-  // TODO(contract): codes.
+  const field = mapServerField(errorField(body));
   switch (code) {
-    case "shipping_unavailable":
-      return { message: "Shipping isn't available right now. Collect at the base instead, or try again later." };
-    case "shipping_fee_changed":
-      return { message: "The shipping fee has changed. Check the total and place your order again." };
-    case "address_invalid":
-      return { message: "Check your delivery address.", field: "line1" };
-    case "province_invalid":
+    case "delivery_unavailable":
+      return { message: SHIPPING_COPY.unavailable, field: field ?? "fulfilment", code: "delivery_unavailable" };
+    case "address_required": {
+      const raw = errorField(body);
+      const f = field ?? "line1";
+      const message = !raw || raw === "delivery_address" ? SHIPPING_COPY.address : messageForAddressRequired(f);
+      return { message, field: f };
+    }
+    case "invalid_address":
+      return { message: field === "line2" || field === "line1" ? SHIPPING_COPY.tooLongLine : field === "suburb" || field === "city" ? SHIPPING_COPY.tooLongCity : SHIPPING_COPY.address, field: field ?? "line1" };
+    case "invalid_country":
+      return { message: SHIPPING_COPY.country, field: "country" };
+    case "invalid_province":
       return { message: SHIPPING_COPY.province, field: "province" };
-    case "postal_code_invalid":
+    case "invalid_postal_code":
       return { message: SHIPPING_COPY.postal_code, field: "postal_code" };
     case "phone_required":
       return { message: SHIPPING_COPY.phoneMissing, field: "phone" };
-    case "phone_invalid":
+    case "invalid_phone":
       return { message: SHIPPING_COPY.phoneBad, field: "phone" };
+    case "db_error":
+      return { message: "We couldn't start checkout. Try again in a moment." };
   }
   if (status === 429) return { message: "Too many tries. Wait a few minutes and try again." };
-  return { message: "We couldn't start checkout. Check your details and try again." };
+  if (status >= 500) return { message: "We couldn't start checkout. Try again in a moment." };
+  if (code) return { message: "We couldn't start checkout. Check your details and try again.", field };
+  return null;
+}
+
+/** Clean up a slightly sloppy helper above: address_required messages by field. */
+export function messageForAddressRequired(field?: ShippingFieldKey): string {
+  if (field === "line1") return SHIPPING_COPY.line1;
+  if (field === "city") return SHIPPING_COPY.city;
+  if (field === "province") return SHIPPING_COPY.province;
+  if (field === "postal_code") return SHIPPING_COPY.postal_code;
+  if (field === "phone") return SHIPPING_COPY.phoneMissing;
+  return SHIPPING_COPY.address;
 }

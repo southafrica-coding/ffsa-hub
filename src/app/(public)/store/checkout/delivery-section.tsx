@@ -16,7 +16,7 @@ import {
 import { inputClass } from "../_components/ui";
 
 /** The id the form focuses when a field has an error. */
-export const shipFieldId = (k: ShippingFieldKey | "line2") => `ship-${k}`;
+export const shipFieldId = (k: ShippingFieldKey) => `ship-${k}`;
 
 function ShipField({
   name,
@@ -26,7 +26,7 @@ function ShipField({
   required,
   children,
 }: {
-  name: ShippingFieldKey | "line2";
+  name: ShippingFieldKey;
   label: string;
   error?: string;
   hint?: string;
@@ -99,6 +99,7 @@ export function DeliverySection({
   phone,
   onPhone,
   errors,
+  provinces = SA_PROVINCES,
 }: {
   feeCents: number;
   choice: FulfilmentChoice;
@@ -108,10 +109,11 @@ export function DeliverySection({
   phone: string;
   onPhone: (v: string) => void;
   errors: ShippingErrors;
+  provinces?: readonly string[];
 }) {
-  const ship = choice === "ship";
-  const props = (k: ShippingFieldKey | "line2") => {
-    const err = k === "line2" ? undefined : errors[k];
+  const ship = choice === "delivery";
+  const props = (k: ShippingFieldKey) => {
+    const err = errors[k];
     return {
       id: shipFieldId(k),
       "aria-invalid": err ? true : undefined,
@@ -126,48 +128,61 @@ export function DeliverySection({
         <span className="section-bar-meta">{ship ? formatShippingFee(feeCents).toUpperCase() : "FREE"}</span>
       </div>
       <div className="space-y-4 border-x border-b border-rule p-4">
-        <fieldset className="min-w-0">
+        <fieldset id={shipFieldId("fulfilment")} className="min-w-0">
           <legend className="sr-only">How would you like to get your order?</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             <ChoiceCard
-              value="pickup"
+              value="collect"
               checked={!ship}
-              onSelect={() => onChoice("pickup")}
+              onSelect={() => onChoice("collect")}
               title="Collect at base"
               price="Free"
               hint="Collect from reception in Potchefstroom. We'll email you when it's ready."
             />
             <ChoiceCard
-              value="ship"
+              value="delivery"
               checked={ship}
-              onSelect={() => onChoice("ship")}
+              onSelect={() => onChoice("delivery")}
               title="Ship in South Africa"
               price={formatShippingFee(feeCents)}
               hint="One flat fee per order, anywhere in South Africa."
             />
           </div>
+          {errors.fulfilment && (
+            <p id="ship-fulfilment-error" role="alert" className="mt-2 text-[13px] text-destructive">
+              {errors.fulfilment}
+            </p>
+          )}
         </fieldset>
 
         {ship && (
           <div className="grid gap-4 border-l-[3px] border-yellow pl-3 sm:grid-cols-2" data-testid="shipping-fields">
             <p className="text-[13px] text-[color:var(--text-secondary)] sm:col-span-2">Where should we send it? South Africa only.</p>
+            {errors.country && (
+              <p role="alert" className="text-[13px] text-destructive sm:col-span-2">
+                {errors.country}
+              </p>
+            )}
             <div className="sm:col-span-2">
               <ShipField name="line1" label="Street address" required error={errors.line1}>
                 <input {...props("line1")} aria-required="true" autoComplete="address-line1" value={address.line1} maxLength={120} onChange={(e) => onAddress({ line1: e.target.value }, "line1")} className={inputClass} />
               </ShipField>
             </div>
             <div className="sm:col-span-2">
-              <ShipField name="line2" label="Apartment, complex or suburb">
-                <input {...props("line2")} autoComplete="address-line2" value={address.line2} maxLength={120} onChange={(e) => onAddress({ line2: e.target.value })} className={inputClass} />
+              <ShipField name="line2" label="Apartment or complex" error={errors.line2}>
+                <input {...props("line2")} autoComplete="address-line2" value={address.line2} maxLength={120} onChange={(e) => onAddress({ line2: e.target.value }, "line2")} className={inputClass} />
               </ShipField>
             </div>
+            <ShipField name="suburb" label="Suburb" error={errors.suburb}>
+              <input {...props("suburb")} autoComplete="address-level3" value={address.suburb} maxLength={80} onChange={(e) => onAddress({ suburb: e.target.value }, "suburb")} className={inputClass} />
+            </ShipField>
             <ShipField name="city" label="Town or city" required error={errors.city}>
               <input {...props("city")} aria-required="true" autoComplete="address-level2" value={address.city} maxLength={80} onChange={(e) => onAddress({ city: e.target.value }, "city")} className={inputClass} />
             </ShipField>
             <ShipField name="province" label="Province" required error={errors.province}>
-              <select {...props("province")} aria-required="true" autoComplete="address-level1" value={address.province} onChange={(e) => onAddress({ province: e.target.value as ShippingAddressDraft["province"] }, "province")} className={inputClass}>
+              <select {...props("province")} aria-required="true" autoComplete="address-level1" value={address.province} onChange={(e) => onAddress({ province: e.target.value }, "province")} className={inputClass}>
                 <option value="">Choose a province</option>
-                {SA_PROVINCES.map((p) => (
+                {provinces.map((p) => (
                   <option key={p} value={p}>
                     {p}
                   </option>
@@ -177,9 +192,11 @@ export function DeliverySection({
             <ShipField name="postal_code" label="Postal code" required error={errors.postal_code}>
               <input {...props("postal_code")} aria-required="true" autoComplete="postal-code" inputMode="numeric" pattern="[0-9]*" maxLength={4} value={address.postal_code} onChange={(e) => onAddress({ postal_code: e.target.value.replace(/\D/g, "") }, "postal_code")} className={inputClass} />
             </ShipField>
-            <ShipField name="phone" label="Phone" required error={errors.phone} hint="The courier calls this if they can't find you.">
-              <input {...props("phone")} aria-required="true" type="tel" inputMode="tel" autoComplete="tel" value={phone} maxLength={30} onChange={(e) => onPhone(e.target.value)} className={inputClass} />
-            </ShipField>
+            <div className="sm:col-span-2">
+              <ShipField name="phone" label="Phone" required error={errors.phone} hint="A South African number the courier can call.">
+                <input {...props("phone")} aria-required="true" type="tel" inputMode="tel" autoComplete="tel" value={phone} maxLength={30} onChange={(e) => onPhone(e.target.value)} className={inputClass} />
+              </ShipField>
+            </div>
           </div>
         )}
       </div>

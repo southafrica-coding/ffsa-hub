@@ -32,6 +32,7 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
     subscription_months: String(product?.subscription_months ?? 12),
     is_preorder: product?.is_preorder ?? false,
     preorder_ships_on: product?.preorder_ships_on ?? "",
+    allow_delivery: product?.allow_delivery ?? false,
     allow_gift: product?.allow_gift ?? true,
     allow_code_packs: product?.allow_code_packs ?? false,
     sort_order: String(product?.sort_order ?? 100),
@@ -56,6 +57,7 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
       price_cents: price,
       subscription_months: f.kind === "subscription" ? Number(f.subscription_months) || 12 : null,
       allow_collect: ships,
+      allow_delivery: ships && f.allow_delivery,
       is_preorder: f.is_preorder,
       preorder_ships_on: f.is_preorder && f.preorder_ships_on ? f.preorder_ships_on : null,
       allow_gift: f.allow_gift,
@@ -133,7 +135,8 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
 
         {ships && (
           <div className="space-y-3 border-l-2 border-ink pl-4">
-            <p className="text-[13px] text-[color:var(--text-secondary)]">Collected from reception at the base. We don&apos;t deliver right now. The buyer gets an email when you mark the order ready for collection.</p>
+            <p className="text-[13px] text-[color:var(--text-secondary)]">Collected from reception at the base, free. Turn on Allow shipping to let buyers pay the store-wide fee and have it sent within South Africa.</p>
+            <label className="flex min-h-11 items-center gap-2 text-[14px]"><Checkbox id="allow-shipping" checked={f.allow_delivery} onCheckedChange={(v) => set("allow_delivery", !!v)} /> Allow shipping</label>
             <label className="flex items-center gap-2 text-[14px]"><Checkbox checked={f.is_preorder} onCheckedChange={(v) => set("is_preorder", !!v)} /> Preorder (not in stock yet)</label>
             {f.is_preorder && (
               <div className="w-48">
