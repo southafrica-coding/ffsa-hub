@@ -3,15 +3,17 @@ import { randomUUID } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWritesDisabled } from "@/lib/preview-writes";
 import { MISSIO_SLUG } from "@/lib/missio/access";
-import { SERVE_TEAMS, serveTeamLabel } from "@/lib/missio/serve-teams";
+import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
 import { JOIN_HONEYPOT_NAME, JOIN_MIN_FILL_MS, JOIN_TOKEN_TTL_MS } from "./constants";
-import { isMissingServeJoinTable, OPENING_SOON_BOARD_MESSAGE, OPENING_SOON_FORM_MESSAGE } from "./errors";
+import { isMissingServeJoinTable, isMissingServedBeforeColumn, OPENING_SOON_BOARD_MESSAGE, OPENING_SOON_FORM_MESSAGE } from "./errors";
 import { PCO_MATCH_ENABLED, SERVE_PCO_INVITE_ENABLED } from "./flags";
 import { houseChurchLabel, CAMPUS_LABEL, displayName, splitName } from "./labels";
 import { inviteDecision, matchAllPeople, type PcoSearchPort } from "./match-pco";
 import { confirmationPco } from "./pco-copy";
+import { parseServedBefore, servedBeforeForStore, teamLabelWithServedBefore } from "./served-before";
+
 import { livePcoSearchPort } from "./pco-client";
 import {
   AVAILABILITY_LABELS,
@@ -337,9 +339,10 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
       pco_person_id: match.person?.id ?? null,
       pco_person_name: match.person?.name ?? null,
       invite_decision: inviteDecision({ match, inviteEnabled }),
+      served_before: servedBeforeForStore(person.teamIds, person.servedBefore),
     };
   });
-  const { error: peopleError } = await db.from("missio_serve_people").insert(peopleRows);
+  const peopleError = await insertServePeople(db, peopleRows);
   if (peopleError) {
     log("people insert failed");
     await db.from("missio_serve_submissions").delete().eq("id", submissionId);
@@ -353,7 +356,7 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     roleLabel: ROLE_LABELS[person.role],
     kind: person.kind,
     ageBand: person.ageBand,
-    teams: person.teamIds.map((id) => serveTeamLabel(id)),
+    teams: person.teamIds.map((id) => teamLabelWithServedBefore(id, person.servedBefore)),
     pco: confirmationPco(matches[index]),
   }));
 
@@ -429,13 +432,22 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
   const submissions = (data ?? []) as SubmissionRow[];
   if (submissions.length === 0) return { ok: true, body: [] };
   const ids = submissions.map((row) => row.id);
-  const people = await db
+  let people = await db
     .from("missio_serve_people")
     .select(
-      "id, submission_id, sort_order, role, kind, age_band, first_name, last_name, phone, email, team_ids, team_other, pco_status, pco_person_id, pco_person_name, invite_decision"
+      "id, submission_id, sort_order, role, kind, age_band, first_name, last_name, phone, email, team_ids, team_other, pco_status, pco_person_id, pco_person_name, invite_decision, served_before"
     )
     .in("submission_id", ids)
     .order("sort_order");
+  if (people.error && isMissingServedBeforeColumn(people.error)) {
+    people = await db
+      .from("missio_serve_people")
+      .select(
+        "id, submission_id, sort_order, role, kind, age_band, first_name, last_name, phone, email, team_ids, team_other, pco_status, pco_person_id, pco_person_name, invite_decision"
+      )
+      .in("submission_id", ids)
+      .order("sort_order");
+  }
   if (people.error) {
     log("signup people list failed");
     if (isMissingServeJoinTable(people.error)) return openingSoon("board");
@@ -513,6 +525,7 @@ type PersonRow = {
   pco_person_id: string | null;
   pco_person_name: string | null;
   invite_decision: SignupView["people"][number]["inviteDecision"];
+  served_before?: unknown;
 };
 
 function toSignupView(
@@ -543,13 +556,26 @@ function toSignupView(
       name: displayName(person.first_name, person.last_name),
       phone: person.phone,
       email: person.email,
-      teams: person.team_ids.map((id) => serveTeamLabel(id)),
+      teams: person.team_ids.map((id) => teamLabelWithServedBefore(id, parseServedBefore(person.served_before))),
       pcoStatus: person.pco_status,
       pcoPersonId: person.pco_person_id,
       pcoPersonName: person.pco_person_name,
       inviteDecision: person.invite_decision,
     })),
   };
+}
+
+async function insertServePeople(db: Client, rows: Array<Record<string, unknown>>): Promise<{ code?: string; message?: string } | null> {
+  const { error } = await db.from("missio_serve_people").insert(rows);
+  if (!error) return null;
+  if (!isMissingServedBeforeColumn(error)) return error;
+  const stripped = rows.map((row) => {
+    const rest = { ...row };
+    delete rest.served_before;
+    return rest;
+  });
+  const retry = await db.from("missio_serve_people").insert(stripped);
+  return retry.error;
 }
 
 export async function lookupTokenByRaw(db: Client, raw: string, now: Date = new Date()): Promise<Ok<JoinTokenRow> | Fail> {

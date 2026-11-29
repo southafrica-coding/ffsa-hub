@@ -14,3 +14,13 @@ export function isMissingServeJoinTable(error: { code?: string; message?: string
   }
   return /missio_serve_/.test(message) && /does not exist|schema cache|could not find the table/i.test(message);
 }
+
+/** PostgREST / Postgres when migration 427 has not been applied yet. */
+export function isMissingServedBeforeColumn(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const message = error.message ?? "";
+  if (!/served_before/i.test(message)) return false;
+  if (code === "42703" || code === "PGRST204") return true;
+  return /schema cache|does not exist/i.test(message);
+}

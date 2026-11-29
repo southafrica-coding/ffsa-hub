@@ -77,4 +77,20 @@ describe("joinSubmitSchema", () => {
       true
     );
   });
+
+  it("accepts optional per-team served-before answers and rejects answers for unselected teams", () => {
+    expect(joinSubmitSchema.parse({ ...valid, people: [{ ...submitter }] }).people[0]?.servedBefore).toBeUndefined();
+    const withAnswers = joinSubmitSchema.parse({
+      ...valid,
+      people: [{ ...submitter, servedBefore: { welcoming: true, hospitality: false } }],
+    });
+    expect(withAnswers.people[0]?.servedBefore).toEqual({ welcoming: true, hospitality: false });
+    expect(
+      joinSubmitSchema.safeParse({
+        ...valid,
+        people: [{ ...submitter, servedBefore: { "tech-team": true } }],
+      }).success
+    ).toBe(false);
+  });
+
 });

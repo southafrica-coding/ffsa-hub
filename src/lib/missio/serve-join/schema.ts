@@ -55,6 +55,7 @@ export const personSchema = z
     phone: optionalPhone,
     email: optionalEmail,
     teamIds,
+    servedBefore: z.record(z.string().trim().min(1).max(64), z.boolean()).optional(),
   })
   .superRefine((person, ctx) => {
     if (person.kind === "child" && !person.ageBand) {
@@ -68,6 +69,16 @@ export const personSchema = z
     }
     if (person.role === "submitter" && !whatsAppE164(person.phone ?? "")) {
       ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
+    }
+    const served = person.servedBefore ?? {};
+    for (const teamId of Object.keys(served)) {
+      if (!person.teamIds.includes(teamId) || !isKnownServeTeamId(teamId)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Served-before answers must match a selected team",
+          path: ["servedBefore", teamId],
+        });
+      }
     }
   });
 

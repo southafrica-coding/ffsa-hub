@@ -30,7 +30,9 @@
 .page .lede,
 .page .meta,
 .page .role,
-.page .pco {
+.page .pco,
+.page .servedQ,
+.page .servedTeam {
   font-family: var(--font-missio-body), Archivo, system-ui, sans-serif !important;
   font-size: 15px !important;
   font-weight: 400 !important;
@@ -39,7 +41,8 @@
   color: var(--ink-2, #5b574d) !important;
 }
 
-.page .legend {
+.page .legend,
+.page .servedTeam {
   font-weight: 600 !important;
   color: var(--ink, #1c1b17) !important;
 }
@@ -215,6 +218,47 @@
   font-size: 14px;
   font-weight: 600;
   color: var(--ink, #1c1b17);
+}
+
+.servedList {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+  min-width: 0;
+}
+
+.servedItem {
+  padding: 12px 14px;
+  border: 1px solid var(--rule, #ddd7c8);
+  border-radius: 12px;
+  background: var(--panel, #fbf9f4);
+  min-width: 0;
+}
+
+.servedTeam {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink, #1c1b17);
+}
+
+.servedQ {
+  margin: 2px 0 8px;
+  font-size: 14px;
+  color: var(--ink-2, #5b574d);
+}
+
+.servedChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+.servedChoices .choice {
+  margin-top: 0;
+  flex: 1 1 calc(50% - 8px);
 }
 
 .person {

@@ -68,3 +68,31 @@ describe("426 Missio serve join", () => {
     expect(down).toMatch(/CHECK \(flow IN \('menu', 'serve', 'rest'\)\)/);
   });
 });
+
+const migration427 = readFileSync(path.join(root, "supabase/migrations/427_missio_serve_served_before.sql"), "utf8");
+const rollback427 = readFileSync(path.join(root, "supabase/rollbacks/427_missio_serve_served_before.sql"), "utf8");
+const code427 = stripSqlComments(migration427);
+const down427 = stripSqlComments(rollback427);
+
+describe("427 Missio serve served before", () => {
+  it("is migration 427 and has a rollback", () => {
+    expect(path.basename(path.join(root, "supabase/migrations/427_missio_serve_served_before.sql"))).toBe(
+      "427_missio_serve_served_before.sql"
+    );
+    expect(rollback427).toMatch(/Rollback for 427_missio_serve_served_before/);
+  });
+
+  it("is additive: adds a nullable jsonb column, does not seed rows or drop tables", () => {
+    expect(code427).toMatch(/ALTER TABLE public\.missio_serve_people/);
+    expect(code427).toMatch(/ADD COLUMN IF NOT EXISTS served_before jsonb/);
+    expect(code427).toMatch(/served_before IS NULL OR jsonb_typeof\(served_before\) = 'object'/);
+    expect(code427).not.toMatch(/\bINSERT\s+INTO\b/i);
+    expect(code427).not.toMatch(/DROP TABLE/i);
+  });
+
+  it("rollback only drops the new column and its check", () => {
+    expect(down427).toMatch(/DROP COLUMN IF EXISTS served_before/);
+    expect(down427).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_people_served_before_shape/);
+    expect(down427).not.toMatch(/DROP TABLE/i);
+  });
+});

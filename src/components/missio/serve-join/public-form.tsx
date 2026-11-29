@@ -12,6 +12,7 @@ import {
   SERVE_JOIN_WHATSAPP_OPT_IN_TEXT,
 } from "@/lib/missio/serve-join/consent";
 import { JOIN_HONEYPOT_NAME } from "@/lib/missio/serve-join/constants";
+import { cleanServedBefore, type ServedBeforeMap } from "@/lib/missio/serve-join/served-before";
 import {
   AGE_BANDS,
   AGE_BAND_LABELS,
@@ -50,6 +51,7 @@ function emptyPerson(role: JoinPersonInput["role"], kind: JoinPersonInput["kind"
     phone: undefined,
     email: undefined,
     teamIds: [],
+    servedBefore: {},
   };
 }
 
@@ -116,6 +118,7 @@ export function PublicJoinForm({
       phone: view.prefill.phone ?? "",
       email: view.prefill.email,
       teamIds: [],
+      servedBefore: {},
     },
   ]);
   const [timeIds, setTimeIds] = useState<Array<(typeof TIME_OPTIONS)[number]>>([]);
@@ -138,6 +141,26 @@ export function PublicJoinForm({
 
   function updatePerson(index: number, patch: Partial<JoinPersonInput>) {
     setPeople((current) => current.map((person, i) => (i === index ? { ...person, ...patch } : person)));
+  }
+
+  function setTeams(index: number, teamIds: string[]) {
+    setPeople((current) =>
+      current.map((person, i) =>
+        i === index ? { ...person, teamIds, servedBefore: cleanServedBefore(teamIds, person.servedBefore) } : person
+      )
+    );
+  }
+
+  function setServedBefore(index: number, teamId: string, value: boolean) {
+    setPeople((current) =>
+      current.map((person, i) => {
+        if (i !== index) return person;
+        const servedBefore: ServedBeforeMap = { ...(person.servedBefore ?? {}) };
+        if (servedBefore[teamId] === value) delete servedBefore[teamId];
+        else servedBefore[teamId] = value;
+        return { ...person, servedBefore };
+      })
+    );
   }
 
   async function onSubmit(event: FormEvent) {
@@ -247,7 +270,9 @@ export function PublicJoinForm({
             <TeamChips
               labelledBy="you-heading"
               selected={people[0]?.teamIds ?? []}
-              onChange={(teamIds) => updatePerson(0, { teamIds })}
+              servedBefore={people[0]?.servedBefore}
+              onChange={(teamIds) => setTeams(0, teamIds)}
+              onServedBefore={(teamId, value) => setServedBefore(0, teamId, value)}
               teams={teams}
             />
           </section>
@@ -386,8 +411,11 @@ export function PublicJoinForm({
                   </p>
                   <TeamChips
                     labelledBy="family-heading"
+                    idPrefix={`family-${index}`}
                     selected={person.teamIds}
-                    onChange={(teamIds) => updatePerson(index, { teamIds })}
+                    servedBefore={person.servedBefore}
+                    onChange={(teamIds) => setTeams(index, teamIds)}
+                    onServedBefore={(teamId, value) => setServedBefore(index, teamId, value)}
                     teams={teams}
                   />
                 </div>
@@ -509,28 +537,71 @@ export function PublicJoinForm({
 
 function TeamChips({
   labelledBy,
+  idPrefix,
   selected,
+  servedBefore,
   onChange,
+  onServedBefore,
   teams,
 }: {
   labelledBy: string;
+  idPrefix?: string;
   selected: string[];
+  servedBefore?: ServedBeforeMap;
   onChange: (teamIds: string[]) => void;
+  onServedBefore: (teamId: string, value: boolean) => void;
   teams: ServeJoinFormView["teams"];
 }) {
+  const picked = teams.filter((team) => selected.includes(team.id));
   return (
-    <div className={styles.chips} role="group" aria-labelledby={labelledBy}>
-      {teams.map((team) => (
-        <button
-          key={team.id}
-          type="button"
-          className={styles.chip}
-          aria-pressed={selected.includes(team.id)}
-          onClick={() => onChange(toggle(selected, team.id))}
-        >
-          {team.label}
-        </button>
-      ))}
-    </div>
+    <>
+      <div className={styles.chips} role="group" aria-labelledby={labelledBy}>
+        {teams.map((team) => (
+          <button
+            key={team.id}
+            type="button"
+            className={styles.chip}
+            aria-pressed={selected.includes(team.id)}
+            onClick={() => onChange(toggle(selected, team.id))}
+          >
+            {team.label}
+          </button>
+        ))}
+      </div>
+      {picked.length > 0 ? (
+        <div className={styles.servedList}>
+          {picked.map((team) => {
+            const answer = servedBefore?.[team.id];
+            const questionId = `${idPrefix ?? labelledBy}-${team.id}-served`;
+            return (
+              <div key={team.id} className={styles.servedItem}>
+                <p className={styles.servedTeam}>{team.label}</p>
+                <p className={styles.servedQ} id={questionId}>
+                  Have you served on this team before?
+                </p>
+                <div className={styles.servedChoices} role="group" aria-labelledby={questionId}>
+                  <button
+                    type="button"
+                    className={styles.choice}
+                    aria-pressed={answer === true}
+                    onClick={() => onServedBefore(team.id, true)}
+                  >
+                    Yes
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.choice}
+                    aria-pressed={answer === false}
+                    onClick={() => onServedBefore(team.id, false)}
+                  >
+                    No
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : null}
+    </>
   );
 }
