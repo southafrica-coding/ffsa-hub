@@ -50,7 +50,7 @@ function fail(status: number, code: string, error: string): Fail {
 }
 
 function openingSoon(kind: "form" | "board" = "form"): Fail {
-  return fail(200, "opening_soon", kind === "board" ? OPENING_SOON_BOARD_MESSAGE : OPENING_SOON_FORM_MESSAGE);
+  return fail(503, "opening_soon", kind === "board" ? OPENING_SOON_BOARD_MESSAGE : OPENING_SOON_FORM_MESSAGE);
 }
 
 function storedPhone(value: string | null | undefined): string | null {
@@ -368,12 +368,14 @@ function emptyPcoPort(): PcoSearchPort {
 }
 
 /**
- * Local-only mock. Never calls Planning Center. On when PCO_MATCH_MOCK=1,
- * which must stay off in production. Emails whose local part starts with
- * "found" (or the well-known test name "thandi") return a single hit;
- * every other search is empty.
+ * Local-only mock. Never calls Planning Center. On when PCO_MATCH_MOCK=1
+ * in a non-production environment. NODE_ENV=production or VERCEL_ENV=production
+ * always wins, so fake matches cannot be saved in prod even if the env var is set.
+ * Emails whose local part starts with "found" (or the well-known test name
+ * "thandi") return a single hit; every other search is empty.
  */
 export function pcoMatchMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production") return false;
   const flag = env.PCO_MATCH_MOCK?.trim().toLowerCase();
   return flag === "1" || flag === "true";
 }
