@@ -2,18 +2,52 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px 16px 32px;
-  max-width: 720px;
+  min-width: 0;
+  overflow-x: clip;
 }
 
-.back {
-  display: inline-flex;
-  align-items: center;
-  min-height: 44px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--link, #2f5d50);
-  text-decoration: none;
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.headText {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+/* On a phone the Missio top bar already says House churches. */
+@media (max-width: 767px) {
+  .headText .title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+
+.title {
+  margin: 0;
+  font-size: 32px;
+  line-height: 38px;
+}
+
+.lede {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--ink-2, #5b574d);
+  max-width: 640px;
+}
+
+.save {
+  flex: none;
 }
 
 .empty {
@@ -39,57 +73,4 @@
   font-size: 22px;
   font-weight: 560;
   line-height: 28px;
-}
-
-.editor {
-  min-width: 0;
-  overflow-x: clip;
-}
-
-.note {
-  margin: 0;
-  padding: 12px 20px;
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--ink-2, #5b574d);
-  background: var(--panel, #fbf9f4);
-  border-bottom: 1px solid var(--rule, #ddd7c8);
-}
-
-.note a {
-  color: var(--link, #2f5d50);
-  font-weight: 600;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.publicLink {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--rule, #ddd7c8);
-}
-
-@media (min-width: 768px) {
-  .page {
-    padding: 32px;
-  }
-
-  .note {
-    padding: 14px 32px;
-  }
-
-  .publicLink {
-    padding: 14px 32px;
-  }
-}
-
-/* The shell sets Missio buttons in the body face, sentence case; the
-   builder's link-buttons (Hub mono caps) follow suit here so a row of
-   Responses / Save doesn't mix two styles. */
-.editor :global(a.font-mono),
-.editor :global(button.font-mono) {
-  font-family: var(--body) !important;
-  font-size: 14px;
-  font-weight: 600;
-  letter-spacing: 0;
-  text-transform: none;
 }

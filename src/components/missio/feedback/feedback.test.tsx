@@ -8,6 +8,8 @@ import { FeedbackBars, FeedbackHistory } from "./history";
 import { MissioViewerProvider } from "../viewer";
 import type { MissioMe } from "../types-shim";
 
+const nav = { pathname: "/missio/house-churches/feedback" };
+vi.mock("next/navigation", () => ({ usePathname: () => nav.pathname }));
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
     <a href={href} {...rest}>
@@ -121,24 +123,18 @@ describe("weekly feedback", () => {
     return host.querySelector("[data-testid=feedback-detail]") as HTMLElement;
   }
 
-  it("Weekly feedback has one Copy public link and Send on WhatsApp, and no per-house link", async () => {
-    const host = mount(<FeedbackHistory client={historyClient()} />);
+  it("lives under House churches tabs, with Fill in this week and no per-house link", async () => {
+    const host = mount(
+      <MissioViewerProvider me={({ currentOrg: "missio", orgs: [], rolesByOrg: { missio: ["pastor"] } }) as unknown as MissioMe}>
+        <FeedbackHistory client={historyClient()} />
+      </MissioViewerProvider>
+    );
     await settle();
-    const block = host.querySelector("[data-testid=public-feedback-link]") as HTMLElement;
-    expect(block).not.toBeNull();
-    expect(host.querySelectorAll("[data-testid=public-feedback-copy]")).toHaveLength(1);
-    const copy = block.querySelector("[data-testid=public-feedback-copy]") as HTMLButtonElement;
-    expect(copy.textContent).toBe("Copy public link");
-    expect(block.querySelector("[data-testid=public-feedback-url]")?.textContent).toMatch(/\/f\/missio-weekly-feedback$/);
-    const wa = block.querySelector("[data-testid=public-feedback-whatsapp]") as HTMLAnchorElement;
-    expect(wa.textContent).toBe("Send on WhatsApp");
-    const text = decodeURIComponent(wa.getAttribute("href") ?? "");
-    expect(text).toContain("https://wa.me/?text=");
-    expect(text).toContain("/f/missio-weekly-feedback");
-    expect(text).toContain("Pick your house church");
-    expect(text).not.toContain("/serve/missio/feedback/");
+    expect(host.querySelector("[data-testid=house-module-tab-feedback]")?.getAttribute("aria-current")).toBe("page");
+    expect(host.querySelector("[data-testid=house-module-tab-form]")?.getAttribute("href")).toBe("/missio/house-churches/form");
+    expect(host.querySelector("[data-testid=public-feedback-link]")).toBeNull();
+    expect(host.querySelector("a[href='/missio/house-churches']")?.textContent).not.toBe("← House churches");
 
-    // The picked house: Fill in this week stays (signed in, knows the house); no token link, no rotate.
     const detail = detailOf(host);
     const fill = detail.querySelector("[data-testid=feedback-fill]") as HTMLAnchorElement;
     expect(fill.textContent).toBe("Fill in this week");
@@ -148,23 +144,6 @@ describe("weekly feedback", () => {
     expect(host.querySelector("[data-testid=feedback-whatsapp]")).toBeNull();
     expect(host.textContent).not.toContain("Copy the leader");
     expect(host.textContent).not.toContain("Make a new link");
-  });
-
-  it("Copy public link copies the absolute /f/missio-weekly-feedback URL", async () => {
-    const written: string[] = [];
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: { writeText: async (t: string) => void written.push(t) },
-    });
-    const host = mount(<FeedbackHistory client={historyClient()} />);
-    await settle();
-    await act(async () => {
-      (host.querySelector("[data-testid=public-feedback-copy]") as HTMLButtonElement).click();
-      await Promise.resolve();
-      await Promise.resolve();
-    });
-    expect(written).toEqual([`${window.location.origin}/f/missio-weekly-feedback`]);
-    expect(host.querySelector("[role=status]")?.textContent).toContain("Link copied");
   });
 
   it("is the same for pastors, coaches and leaders: nobody gets a per-house link here", async () => {
@@ -177,9 +156,11 @@ describe("weekly feedback", () => {
         </MissioViewerProvider>
       );
       await settle();
-      expect(host.querySelector("[data-testid=public-feedback-copy]")).not.toBeNull();
       expect(host.querySelector("[data-testid=feedback-copy]")).toBeNull();
       expect(host.querySelector("[data-testid=feedback-rotate]")).toBeNull();
+      const formTab = host.querySelector("[data-testid=house-module-tab-form]");
+      if (roles[0] === "pastor") expect(formTab).not.toBeNull();
+      else expect(formTab).toBeNull();
     }
   });
 });
