@@ -25,8 +25,18 @@ export type PcoMatchResult = {
   status: PcoMatchStatus;
   person: PcoPersonHit | null;
   /** Why a live lookup did not run. */
-  reason?: "flag_off" | "no_contact" | "child_no_contact";
+  reason?: "flag_off" | "no_contact" | "child_no_contact" | "unavailable";
 };
+
+/** The People API was unreachable or refused the request (for example a 403). */
+export class PcoUnavailableError extends Error {
+  readonly status?: number;
+  constructor(status?: number) {
+    super("pco_unavailable");
+    this.name = "PcoUnavailableError";
+    this.status = status;
+  }
+}
 
 function normEmail(email: string): string {
   return email.trim().toLowerCase();
@@ -76,16 +86,23 @@ export async function matchPerson(
     };
   }
 
-  if (email) {
-    const emailHits = pickExactEmail(uniqueHits(await port.searchByEmail(email)), email);
-    if (emailHits.length === 1) return { status: "matched", person: emailHits[0] };
-    if (emailHits.length > 1) return { status: "ambiguous", person: null };
-  }
+  try {
+    if (email) {
+      const emailHits = pickExactEmail(uniqueHits(await port.searchByEmail(email)), email);
+      if (emailHits.length === 1) return { status: "matched", person: emailHits[0] };
+      if (emailHits.length > 1) return { status: "ambiguous", person: null };
+    }
 
-  if (phone) {
-    const phoneHits = pickExactPhone(uniqueHits(await port.searchByPhoneE164(phone)), phone);
-    if (phoneHits.length === 1) return { status: "matched", person: phoneHits[0] };
-    if (phoneHits.length > 1) return { status: "ambiguous", person: null };
+    if (phone) {
+      const phoneHits = pickExactPhone(uniqueHits(await port.searchByPhoneE164(phone)), phone);
+      if (phoneHits.length === 1) return { status: "matched", person: phoneHits[0] };
+      if (phoneHits.length > 1) return { status: "ambiguous", person: null };
+    }
+  } catch (caught) {
+    if (caught instanceof PcoUnavailableError) {
+      return { status: "skipped", person: null, reason: "unavailable" };
+    }
+    throw caught;
   }
 
   return { status: "not_found", person: null };

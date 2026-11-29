@@ -3,7 +3,14 @@ import { randomUUID } from "node:crypto";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWritesDisabled } from "@/lib/preview-writes";
 import { MISSIO_SLUG } from "@/lib/missio/access";
-import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import { loadServeFormConfig } from "@/lib/missio/serve-form-config-server";
+import {
+  defaultServeFormConfig,
+  knownServeTeamIds,
+  serveFormTeamLabel,
+  visibleServeTeams,
+  type ServeFormConfig,
+} from "@/lib/missio/serve-form-config";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
 import { JOIN_HONEYPOT_NAME, JOIN_MIN_FILL_MS, JOIN_TOKEN_TTL_MS } from "./constants";
@@ -20,7 +27,7 @@ import {
   EXPERIENCE_LABELS,
   ROLE_LABELS,
   TIME_LABELS,
-  joinSubmitSchema,
+  joinSubmitSchemaFor,
   type JoinSubmitInput,
 } from "./schema";
 import {
@@ -90,13 +97,36 @@ export async function listHouses(db: Client, orgId: string): Promise<ServeHouseO
   );
 }
 
-export async function loadFormOptions(db: Client): Promise<Ok<{ teams: typeof SERVE_TEAMS; houses: ServeHouseOption[] }> | Fail> {
+export async function loadFormOptions(
+  db: Client
+): Promise<
+  Ok<{
+    title: string;
+    intro: string;
+    questions: ServeFormConfig["questions"];
+    teams: ReturnType<typeof visibleServeTeams>;
+    houses: ServeHouseOption[];
+    config: ServeFormConfig;
+  }> | Fail
+> {
   const orgId = await missioOrgId(db);
   if (!orgId) return fail(503, "unavailable", "Missio didn't load this form.");
   const { error } = await db.from("missio_serve_submissions").select("id").limit(1);
   if (isMissingServeJoinTable(error)) return openingSoon("form");
+  const loaded = await loadServeFormConfig(db, orgId);
+  const config = loaded.ok ? loaded.body.config : defaultServeFormConfig();
   const houses = await listHouses(db, orgId);
-  return { ok: true, body: { teams: SERVE_TEAMS, houses } };
+  return {
+    ok: true,
+    body: {
+      title: config.title,
+      intro: config.intro,
+      questions: config.questions,
+      teams: visibleServeTeams(config),
+      houses,
+      config,
+    },
+  };
 }
 
 export async function issueJoinLink(
@@ -159,7 +189,18 @@ export async function loadJoinForm(
   const options = await loadFormOptions(db);
   if (!options.ok) return options;
   if (!raw) {
-    return { ok: true, body: { teams: options.body.teams, houses: options.body.houses, prefill: {}, tokenPresent: false } };
+    return {
+      ok: true,
+      body: {
+        title: options.body.title,
+        intro: options.body.intro,
+        questions: options.body.questions,
+        teams: options.body.teams,
+        houses: options.body.houses,
+        prefill: {},
+        tokenPresent: false,
+      },
+    };
   }
   const token = await lookupToken(db, raw, now);
   if (!token.ok) return token;
@@ -167,6 +208,9 @@ export async function loadJoinForm(
   return {
     ok: true,
     body: {
+      title: options.body.title,
+      intro: options.body.intro,
+      questions: options.body.questions,
       teams: options.body.teams,
       houses: options.body.houses,
       prefill: {
@@ -230,7 +274,15 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
   if (honeypotFilled(args.body)) {
     return { ok: true, body: { id: "ignored", people: [] } };
   }
-  const parsed = joinSubmitSchema.safeParse(args.body);
+
+  const orgId = await missioOrgId(db);
+  if (!orgId) return fail(503, "unavailable", "Missio couldn't save this just now.");
+  const loaded = await loadServeFormConfig(db, orgId);
+  const config = loaded.ok ? loaded.body.config : defaultServeFormConfig();
+  const parsed = joinSubmitSchemaFor({
+    knownTeamIds: knownServeTeamIds(config),
+    questions: config.questions,
+  }).safeParse(args.body);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     return fail(400, "invalid_input", issue?.message ?? "Check the fields and try again.");
@@ -238,9 +290,6 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
   if (fillTooFast(parsed.data.startedAt, now)) {
     return fail(400, "too_fast", "Take a moment to fill the form, then send it again.");
   }
-
-  const orgId = await missioOrgId(db);
-  if (!orgId) return fail(503, "unavailable", "Missio couldn't save this just now.");
   const houses = await listHouses(db, orgId);
 
   let token: JoinTokenRow | null = null;
@@ -299,10 +348,10 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     submitter_last: submitter.lastName ?? null,
     submitter_phone: storedPhone(submitter.phone) ?? submitter.phone,
     submitter_email: submitter.email,
-    time_ids: input.timeIds,
-    availability: input.availability,
-    experience: input.experience,
-    in_house_church: input.inHouseChurch,
+    time_ids: input.timeIds ?? [],
+    availability: input.availability ?? null,
+    experience: input.experience ?? null,
+    in_house_church: input.inHouseChurch ?? null,
     house_id: house.body.houseId ?? null,
     campus: house.body.campus ?? null,
     note: input.note ?? null,
@@ -356,7 +405,9 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     roleLabel: ROLE_LABELS[person.role],
     kind: person.kind,
     ageBand: person.ageBand,
-    teams: person.teamIds.map((id) => teamLabelWithServedBefore(id, person.servedBefore)),
+    teams: person.teamIds.map((id) =>
+      teamLabelWithServedBefore(id, person.servedBefore, serveFormTeamLabel(config, id))
+    ),
     pco: confirmationPco(matches[index]),
   }));
 
@@ -404,13 +455,16 @@ function resolveHouseAndCampus(
   houses: ServeHouseOption[],
   input: JoinSubmitInput
 ): Ok<{ houseId?: string; campus?: "potch" | "jhb" }> | Fail {
+  if (input.inHouseChurch == null) {
+    return { ok: true, body: {} };
+  }
   if (input.inHouseChurch) {
     const house = houses.find((row) => row.id === input.houseId);
     if (!house) return fail(400, "invalid_input", "Choose a house church.");
     return { ok: true, body: { houseId: house.id, campus: house.campus } };
   }
   if (input.campus !== "potch" && input.campus !== "jhb") {
-    return fail(400, "invalid_input", "Choose a campus.");
+    return { ok: true, body: {} };
   }
   return { ok: true, body: { campus: input.campus } };
 }
@@ -455,6 +509,8 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
   }
   const houses = await listHouses(db, orgId);
   const houseById = new Map(houses.map((house) => [house.id, house]));
+  const loaded = await loadServeFormConfig(db, orgId);
+  const config = loaded.ok ? loaded.body.config : defaultServeFormConfig();
   const peopleBySubmission = new Map<string, PersonRow[]>();
   for (const row of (people.data ?? []) as PersonRow[]) {
     const list = peopleBySubmission.get(row.submission_id) ?? [];
@@ -463,7 +519,7 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
   }
   return {
     ok: true,
-    body: submissions.map((row) => toSignupView(row, peopleBySubmission.get(row.id) ?? [], houseById)),
+    body: submissions.map((row) => toSignupView(row, peopleBySubmission.get(row.id) ?? [], houseById, config)),
   };
 }
 
@@ -500,8 +556,8 @@ type SubmissionRow = {
   submitter_phone: string;
   submitter_email: string;
   time_ids: string[];
-  availability: keyof typeof AVAILABILITY_LABELS;
-  experience: keyof typeof EXPERIENCE_LABELS;
+  availability: keyof typeof AVAILABILITY_LABELS | null;
+  experience: keyof typeof EXPERIENCE_LABELS | null;
   house_id: string | null;
   campus: "potch" | "jhb" | null;
   note: string | null;
@@ -531,7 +587,8 @@ type PersonRow = {
 function toSignupView(
   row: SubmissionRow,
   people: PersonRow[],
-  houseById: Map<string, ServeHouseOption>
+  houseById: Map<string, ServeHouseOption>,
+  config: ServeFormConfig
 ): SignupView {
   const house = row.house_id ? houseById.get(row.house_id) : undefined;
   return {
@@ -542,9 +599,9 @@ function toSignupView(
     submitterName: displayName(row.submitter_first, row.submitter_last),
     submitterPhone: row.submitter_phone,
     submitterEmail: row.submitter_email,
-    timeLabels: row.time_ids.map((id) => TIME_LABELS[id as keyof typeof TIME_LABELS] ?? id),
-    availabilityLabel: AVAILABILITY_LABELS[row.availability],
-    experienceLabel: EXPERIENCE_LABELS[row.experience],
+    timeLabels: (row.time_ids ?? []).map((id) => TIME_LABELS[id as keyof typeof TIME_LABELS] ?? id),
+    availabilityLabel: row.availability ? AVAILABILITY_LABELS[row.availability] : null,
+    experienceLabel: row.experience ? EXPERIENCE_LABELS[row.experience] : null,
     houseLabel: house?.label ?? null,
     campusLabel: row.campus ? CAMPUS_LABEL[row.campus] : house ? CAMPUS_LABEL[house.campus] : null,
     note: row.note,
@@ -556,7 +613,10 @@ function toSignupView(
       name: displayName(person.first_name, person.last_name),
       phone: person.phone,
       email: person.email,
-      teams: person.team_ids.map((id) => teamLabelWithServedBefore(id, parseServedBefore(person.served_before))),
+      teamIds: person.team_ids,
+      teams: person.team_ids.map((id) =>
+        teamLabelWithServedBefore(id, parseServedBefore(person.served_before), serveFormTeamLabel(config, id))
+      ),
       pcoStatus: person.pco_status,
       pcoPersonId: person.pco_person_id,
       pcoPersonName: person.pco_person_name,

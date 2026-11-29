@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import content from "@/components/missio/content.module.css";
-import { shareQrFilename, shareQrPngDataUrl } from "@/components/share/share-qr-png";
-import { SERVE_JOIN_PUBLIC_URL } from "@/lib/missio/serve-join/constants";
+import { useEffect, useMemo, useState } from "react";
+import { PcoStatusBadge } from "@/components/missio/serve-join/pco-status-badge";
+import page from "@/components/missio/volunteers/volunteers-page.module.css";
+import { pcoBadgeState } from "@/lib/missio/serve-join/pco-status";
 import { ROLE_LABELS, AGE_BAND_LABELS } from "@/lib/missio/serve-join/schema";
+import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 import type { SignupStatus, SignupView } from "@/lib/missio/serve-join/types";
 import styles from "./signups-board.module.css";
 
@@ -15,13 +16,14 @@ const STATUS_LABEL: Record<SignupStatus, string> = {
   invited: "Invited",
   closed: "Closed",
 };
-
-const PCO_LABEL: Record<SignupView["people"][number]["pcoStatus"], string> = {
-  matched: "Planning Center account found",
-  not_found: "No Planning Center account found",
-  ambiguous: "Needs a pastor to review the Planning Center match",
-  skipped: "Planning Center lookup is off",
+const STATUS_TONE: Record<SignupStatus, string> = {
+  new: "new",
+  reviewed: "reviewed",
+  invited: "invited",
+  closed: "closed",
 };
+
+export type SignupsInviteView = { copyUrl: string | null; resendEnabled: boolean };
 
 function formatWhen(iso: string): string {
   return new Intl.DateTimeFormat("en-ZA", {
@@ -31,19 +33,32 @@ function formatWhen(iso: string): string {
   }).format(new Date(iso));
 }
 
+function parseBoard(body: unknown): { signups: SignupView[]; pcoInvite: SignupsInviteView } {
+  const empty: SignupsInviteView = { copyUrl: null, resendEnabled: false };
+  if (Array.isArray(body)) return { signups: body as SignupView[], pcoInvite: empty };
+  if (!body || typeof body !== "object") return { signups: [], pcoInvite: empty };
+  const record = body as { signups?: unknown; pcoInvite?: { copyUrl?: unknown; resendEnabled?: unknown } };
+  const signups = Array.isArray(record.signups) ? (record.signups as SignupView[]) : [];
+  const copyUrl = typeof record.pcoInvite?.copyUrl === "string" ? record.pcoInvite.copyUrl : null;
+  return { signups, pcoInvite: { copyUrl, resendEnabled: Boolean(record.pcoInvite?.resendEnabled) } };
+}
+
 export function ServeSignupsBoard({
   initial = null,
+  initialInvite = null,
   live = initial == null,
 }: {
   initial?: SignupView[] | null;
+  initialInvite?: SignupsInviteView | null;
   live?: boolean;
 }) {
   const [rows, setRows] = useState<SignupView[]>(initial ?? []);
+  const [invite, setInvite] = useState<SignupsInviteView>(initialInvite ?? { copyUrl: null, resendEnabled: false });
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<"loading" | "ready" | "error" | "opening">(initial ? "ready" : "loading");
-  const [copied, setCopied] = useState(false);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
-  const [downloadingQr, setDownloadingQr] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<SignupStatus | null>(null);
+  const [teamFilter, setTeamFilter] = useState<string | null>(null);
+  const [needsInviteOnly, setNeedsInviteOnly] = useState(false);
 
   useEffect(() => {
     if (!live) return;
@@ -55,7 +70,7 @@ export function ServeSignupsBoard({
           return { openingSoon: true as const, message: String(body.error || "Sign-ups are opening soon. Please check back shortly.") };
         }
         if (!response.ok) throw new Error(body?.error || "Sign-ups didn't load.");
-        return { openingSoon: false as const, list: Array.isArray(body) ? (body as SignupView[]) : [] };
+        return { openingSoon: false as const, board: parseBoard(body) };
       })
       .then((result) => {
         if (cancelled) return;
@@ -64,7 +79,8 @@ export function ServeSignupsBoard({
           setPhase("opening");
           return;
         }
-        setRows(result.list);
+        setRows(result.board.signups);
+        setInvite(result.board.pcoInvite);
         setPhase("ready");
       })
       .catch((caught: unknown) => {
@@ -76,46 +92,6 @@ export function ServeSignupsBoard({
       cancelled = true;
     };
   }, [live]);
-
-  async function copyFormLink() {
-    setActionNotice(null);
-    try {
-      await navigator.clipboard.writeText(SERVE_JOIN_PUBLIC_URL);
-    } catch {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = SERVE_JOIN_PUBLIC_URL;
-        ta.setAttribute("readonly", "");
-        ta.style.position = "fixed";
-        ta.style.left = "-9999px";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      } catch {
-        setActionNotice("Copy didn’t work here. Select the link and copy it by hand.");
-        return;
-      }
-    }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 2000);
-  }
-
-  async function downloadFormQr() {
-    setActionNotice(null);
-    setDownloadingQr(true);
-    try {
-      const dataUrl = await shareQrPngDataUrl(SERVE_JOIN_PUBLIC_URL);
-      const a = document.createElement("a");
-      a.href = dataUrl;
-      a.download = shareQrFilename("missio-serve-form");
-      a.click();
-    } catch {
-      setActionNotice("Couldn't build the QR image.");
-    } finally {
-      setDownloadingQr(false);
-    }
-  }
 
   async function setStatus(id: string, status: SignupStatus) {
     const previous = rows;
@@ -132,103 +108,179 @@ export function ServeSignupsBoard({
     }
   }
 
+  const statusCounts = useMemo(() => {
+    const counts = { new: 0, reviewed: 0, invited: 0, closed: 0 } as Record<SignupStatus, number>;
+    for (const row of rows) counts[row.status] += 1;
+    return counts;
+  }, [rows]);
+
+  const needsInviteCount = useMemo(
+    () => rows.reduce((sum, row) => sum + row.people.filter((person) => pcoBadgeState(person) === "needs_invite").length, 0),
+    [rows]
+  );
+
+  const teamCounts = useMemo(() => {
+    const counts = new Map<string, { id: string; label: string; count: number }>();
+    for (const team of SERVE_TEAMS) counts.set(team.id, { id: team.id, label: team.label, count: 0 });
+    for (const row of rows) {
+      for (const person of row.people) {
+        const ids = person.teamIds?.length ? person.teamIds : [];
+        for (const id of ids) {
+          const current = counts.get(id) ?? { id, label: id, count: 0 };
+          current.count += 1;
+          counts.set(id, current);
+        }
+      }
+    }
+    return [...counts.values()].filter((team) => team.count > 0);
+  }, [rows]);
+
+  const visible = useMemo(() => {
+    return rows.filter((row) => {
+      if (statusFilter && row.status !== statusFilter) return false;
+      if (needsInviteOnly && !row.people.some((person) => pcoBadgeState(person) === "needs_invite")) return false;
+      if (teamFilter && !row.people.some((person) => (person.teamIds ?? []).includes(teamFilter))) return false;
+      return true;
+    });
+  }, [rows, statusFilter, needsInviteOnly, teamFilter]);
+
+  const showChips = phase === "ready" && rows.length > 0;
+
   return (
-    <section className={`${content.page} ${styles.root}`} data-testid="serve-signups-board" aria-labelledby="signups-heading">
-      <div className={styles.head}>
-        <div>
-          <h1 id="signups-heading" className={styles.title}>
-            Sign-ups
-          </h1>
-          <p className={styles.sub}>People who asked to serve, and whether we found them in Planning Center.</p>
+    <section className={styles.root} data-testid="serve-signups-board" aria-labelledby="signups-heading">
+      {showChips ? (
+        <div className={page.chips} role="toolbar" aria-label="Filter sign-ups">
+          {STATUSES.map((status) =>
+            statusCounts[status] > 0 ? (
+              <button
+                key={status}
+                type="button"
+                className={page.chip}
+                data-tone={STATUS_TONE[status]}
+                aria-pressed={statusFilter === status}
+                onClick={() => setStatusFilter((current) => (current === status ? null : status))}
+              >
+                <b>{statusCounts[status]}</b> {STATUS_LABEL[status]}
+              </button>
+            ) : null
+          )}
+          {needsInviteCount > 0 ? (
+            <button
+              type="button"
+              className={page.chip}
+              data-tone="needs"
+              aria-pressed={needsInviteOnly}
+              onClick={() => setNeedsInviteOnly((current) => !current)}
+              data-testid="filter-needs-invite"
+            >
+              <b>{needsInviteCount}</b> Needs invite
+            </button>
+          ) : null}
+          {teamCounts.map((team) => (
+            <button
+              key={team.id}
+              type="button"
+              className={page.chip}
+              aria-pressed={teamFilter === team.id}
+              onClick={() => setTeamFilter((current) => (current === team.id ? null : team.id))}
+            >
+              <b>{team.count}</b> {team.label}
+            </button>
+          ))}
         </div>
-        <div className={styles.actions}>
-          <button type="button" className={styles.action} onClick={() => void copyFormLink()} data-testid="copy-serve-form-link">
-            {copied ? "Copied" : "Copy serve form link"}
-          </button>
-          <button
-            type="button"
-            className={styles.action}
-            onClick={() => void downloadFormQr()}
-            disabled={downloadingQr}
-            data-testid="download-serve-form-qr"
-          >
-            {downloadingQr ? "Preparing QR…" : "Download QR"}
-          </button>
-        </div>
-      </div>
-      {actionNotice ? (
-        <p className={styles.error} role="status">
-          {actionNotice}
-        </p>
       ) : null}
-      <p className={styles.formUrl} data-testid="serve-form-url">
-        {SERVE_JOIN_PUBLIC_URL}
-      </p>
-      {phase === "loading" ? <p className={styles.meta}>Loading sign-ups…</p> : null}
-      {phase === "opening" ? <p className={styles.empty}>{error ?? "Sign-ups are opening soon. Please check back shortly."}</p> : null}
-      {phase === "error" && error ? <p className={styles.error}>{error}</p> : null}
-      {phase === "ready" && rows.length === 0 ? <p className={styles.empty}>No sign-ups yet.</p> : null}
-      <ul className={styles.list}>
-        {rows.map((row) => (
-          <li key={row.id} className={styles.card}>
-            <div className={styles.cardHead}>
-              <p className={styles.name}>{row.submitterName}</p>
-              <p className={styles.meta}>
-                {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
-              </p>
+
+      <div className={page.sectionHead}>
+        <h2 id="signups-heading">Sign-ups</h2>
+        {phase === "ready" && rows.length > 0 ? (
+          <p className={page.meta}>
+            {rows.length === 1 ? "1 sign-up" : `${rows.length} sign-ups`}
+          </p>
+        ) : null}
+      </div>
+
+      {phase === "loading" ? <p className={page.meta}>Loading sign-ups…</p> : null}
+      {phase === "opening" ? <p className={page.notice}>{error ?? "Sign-ups are opening soon. Please check back shortly."}</p> : null}
+      {phase === "error" && error ? <p className={page.error}>{error}</p> : null}
+      {phase === "ready" && rows.length === 0 ? (
+        <div className={page.empty} data-testid="signups-empty">
+          <div className={page.emptyIcon} aria-hidden="true">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+              <circle cx="9" cy="8" r="3" />
+              <path d="M3.5 18c.6-2.6 2.6-4 5.5-4s4.9 1.4 5.5 4" />
+              <circle cx="17" cy="9" r="2.5" />
+              <path d="M16 14.2c2.4.3 4 1.6 4.5 3.8" />
+            </svg>
+          </div>
+          <h3>No one has signed up yet</h3>
+          <p>Share the form to get started.</p>
+        </div>
+      ) : null}
+      {phase === "ready" && rows.length > 0 && visible.length === 0 ? (
+        <p className={page.notice}>No sign-ups match these filters.</p>
+      ) : null}
+
+      <ul className={page.list}>
+        {visible.map((row) => (
+          <li key={row.id} className={page.card}>
+            <div className={page.cardHead}>
+              <div>
+                <p className={page.name}>{row.submitterName}</p>
+                <p className={page.meta}>
+                  {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
+                </p>
+              </div>
+              <select
+                className={page.status}
+                aria-label={`Status for ${row.submitterName}`}
+                value={row.status}
+                onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
+              >
+                {STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    {STATUS_LABEL[status]}
+                  </option>
+                ))}
+              </select>
             </div>
-            <div className={styles.facts}>
-              <div className={styles.fact}>
-                <span className={styles.k}>Status</span>
-                <select
-                  className={styles.status}
-                  aria-label={`Status for ${row.submitterName}`}
-                  value={row.status}
-                  onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
-                >
-                  {STATUSES.map((status) => (
-                    <option key={status} value={status}>
-                      {STATUS_LABEL[status]}
-                    </option>
-                  ))}
-                </select>
+            <div className={page.facts}>
+              <div className={page.fact}>
+                <span className={page.k}>WhatsApp</span>
+                <span className={page.v}>{row.submitterPhone}</span>
               </div>
-              <div className={styles.fact}>
-                <span className={styles.k}>WhatsApp</span>
-                <span className={styles.v}>{row.submitterPhone}</span>
+              <div className={page.fact}>
+                <span className={page.k}>Email</span>
+                <span className={page.v}>{row.submitterEmail}</span>
               </div>
-              <div className={styles.fact}>
-                <span className={styles.k}>Email</span>
-                <span className={styles.v}>{row.submitterEmail}</span>
-              </div>
-              <div className={styles.fact}>
-                <span className={styles.k}>When</span>
-                <span className={styles.v}>{[row.availabilityLabel, ...row.timeLabels].join(" · ")}</span>
-              </div>
-              <div className={styles.fact}>
-                <span className={styles.k}>House</span>
-                <span className={styles.v}>{row.houseLabel ?? row.campusLabel ?? "Not in a house church"}</span>
-              </div>
+              {row.availabilityLabel || row.timeLabels.length ? (
+                <div className={page.fact}>
+                  <span className={page.k}>When</span>
+                  <span className={page.v}>{[row.availabilityLabel, ...row.timeLabels].filter(Boolean).join(" · ")}</span>
+                </div>
+              ) : null}
+              {row.houseLabel || row.campusLabel ? (
+                <div className={page.fact}>
+                  <span className={page.k}>House</span>
+                  <span className={page.v}>{row.houseLabel ?? row.campusLabel}</span>
+                </div>
+              ) : null}
               {row.note ? (
-                <div className={styles.fact}>
-                  <span className={styles.k}>Note</span>
-                  <span className={styles.v}>{row.note}</span>
+                <div className={page.fact}>
+                  <span className={page.k}>Note</span>
+                  <span className={page.v}>{row.note}</span>
                 </div>
               ) : null}
             </div>
-            <ul className={styles.people}>
+            <ul className={page.people}>
               {row.people.map((person) => (
-                <li key={person.id} className={styles.person}>
-                  <p className={styles.name}>{person.name}</p>
-                  <p className={styles.role}>
+                <li key={person.id} className={page.person}>
+                  <p className={page.name}>{person.name}</p>
+                  <p className={page.role}>
                     {ROLE_LABELS[person.role]}
                     {person.ageBand ? ` · ${AGE_BAND_LABELS[person.ageBand]}` : ` · ${person.kind === "child" ? "Child" : "Adult"}`}
                     {person.teams.length ? ` · ${person.teams.join(", ")}` : ""}
                   </p>
-                  <p className={styles.pco}>
-                    {PCO_LABEL[person.pcoStatus]}
-                    {person.pcoPersonName ? ` · ${person.pcoPersonName}` : ""}
-                  </p>
+                  <PcoStatusBadge person={person} copyUrl={invite.copyUrl} resendEnabled={invite.resendEnabled} />
                 </li>
               ))}
             </ul>

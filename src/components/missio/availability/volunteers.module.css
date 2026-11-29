@@ -350,7 +350,8 @@
   min-width: 0;
 }
 
-.root h1.title {
+.root h1.title,
+.root h2.title {
   font-family: var(--font-missio-display), Fraunces, Georgia, serif;
   font-weight: 560;
   font-size: 32px;
@@ -682,6 +683,16 @@
     overflow: hidden;
     clip: rect(0 0 0 0);
     white-space: nowrap;
+  }
+
+  .root[data-variant="season"] .head {
+    position: static;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip: auto;
+    white-space: normal;
+    margin: 28px 0 0;
   }
 
   .dateBar {

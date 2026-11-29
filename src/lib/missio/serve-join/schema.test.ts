@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { joinSubmitSchema } from "./schema";
+import { joinSubmitSchema, joinSubmitSchemaFor } from "./schema";
 
 const submitter = {
   role: "submitter" as const,
@@ -93,4 +93,52 @@ describe("joinSubmitSchema", () => {
     ).toBe(false);
   });
 
+});
+
+
+describe("joinSubmitSchemaFor question toggles", () => {
+  const off = {
+    family: false,
+    houseChurch: false,
+    availability: false,
+    servedBefore: false,
+  };
+
+  it("allows a submitter-only payload when optional questions are off", () => {
+    const parsed = joinSubmitSchemaFor({ questions: off }).safeParse({
+      startedAt: Date.now() - 5_000,
+      people: [submitter],
+      whatsappOptIn: true,
+      dataConsent: true,
+    });
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.timeIds).toEqual([]);
+      expect(parsed.data.availability).toBeUndefined();
+      expect(parsed.data.inHouseChurch).toBeUndefined();
+    }
+  });
+
+  it("rejects family members when the family question is off", () => {
+    const parsed = joinSubmitSchemaFor({ questions: off }).safeParse({
+      startedAt: Date.now() - 5_000,
+      people: [submitter, { ...submitter, role: "spouse", firstName: "Sipho" }],
+      whatsappOptIn: true,
+      dataConsent: true,
+    });
+    expect(parsed.success).toBe(false);
+  });
+
+  it("accepts a custom team id from the form config", () => {
+    const parsed = joinSubmitSchemaFor({
+      knownTeamIds: new Set(["welcome-desk"]),
+      questions: off,
+    }).safeParse({
+      startedAt: Date.now() - 5_000,
+      people: [{ ...submitter, teamIds: ["welcome-desk"] }],
+      whatsappOptIn: true,
+      dataConsent: true,
+    });
+    expect(parsed.success).toBe(true);
+  });
 });

@@ -1,7 +1,7 @@
 import "server-only";
 import { PCO_FETCH_TIMEOUT_MS } from "./constants";
 import { PCO_MATCH_ENABLED } from "./flags";
-import type { PcoPersonHit, PcoSearchPort } from "./match-pco";
+import { PcoUnavailableError, type PcoPersonHit, type PcoSearchPort } from "./match-pco";
 
 const PCO_PEOPLE = "https://api.planningcenteronline.com/people/v2/people";
 
@@ -51,11 +51,11 @@ async function search(auth: string, where: string, value: string): Promise<PcoPe
     });
   } catch (error) {
     console.error("[missio-serve-join] PCO search failed", error instanceof Error ? error.message : "network");
-    return [];
+    throw new PcoUnavailableError();
   }
   if (!response.ok) {
     console.error(`[missio-serve-join] PCO search failed (${response.status})`);
-    return [];
+    throw new PcoUnavailableError(response.status);
   }
   const body = (await response.json()) as PcoListResponse;
   const emailsById = new Map<string, string[]>();

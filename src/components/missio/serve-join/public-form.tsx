@@ -28,6 +28,7 @@ import {
 } from "@/lib/missio/serve-join/schema";
 import type { ConfirmationView, ServeJoinFormView } from "@/lib/missio/serve-join/types";
 import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
+import { DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_QUESTIONS, DEFAULT_SERVE_FORM_TITLE } from "@/lib/missio/serve-form-config";
 import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 import styles from "./public-form.module.css";
 
@@ -138,6 +139,9 @@ export function PublicJoinForm({
   const [confirmation, setConfirmation] = useState<ConfirmationView | null>(null);
 
   const teams = view.teams.length > 0 ? view.teams : SERVE_TEAMS;
+  const title = view.title?.trim() || DEFAULT_SERVE_FORM_TITLE;
+  const intro = view.intro?.trim() || DEFAULT_SERVE_FORM_INTRO;
+  const questions = view.questions ?? DEFAULT_SERVE_FORM_QUESTIONS;
 
   function updatePerson(index: number, patch: Partial<JoinPersonInput>) {
     setPeople((current) => current.map((person, i) => (i === index ? { ...person, ...patch } : person)));
@@ -174,13 +178,13 @@ export function PublicJoinForm({
         body: JSON.stringify({
           [JOIN_HONEYPOT_NAME]: honeypot,
           startedAt,
-          people,
-          timeIds,
-          availability: availability || undefined,
-          experience: experience || undefined,
-          inHouseChurch: Boolean(inHouseChurch),
-          houseId: inHouseChurch ? houseId || undefined : undefined,
-          campus: inHouseChurch ? undefined : campus || undefined,
+          people: questions.family ? people : people.slice(0, 1),
+          timeIds: questions.availability ? timeIds : [],
+          availability: questions.availability ? availability || undefined : undefined,
+          experience: questions.servedBefore ? experience || undefined : undefined,
+          inHouseChurch: questions.houseChurch ? Boolean(inHouseChurch) : undefined,
+          houseId: questions.houseChurch && inHouseChurch ? houseId || undefined : undefined,
+          campus: questions.houseChurch && inHouseChurch === false ? campus || undefined : undefined,
           note,
           photoConsent,
           whatsappOptIn: whatsappOptIn || undefined,
@@ -211,10 +215,8 @@ export function PublicJoinForm({
       <form onSubmit={onSubmit}>
         <div className={styles.column}>
           <MissioPublicMark />
-          <h1 className={styles.title}>I’d like to serve</h1>
-          <p className={styles.lede}>
-            Tell us about you, and your family if they want to serve too. We’ll check Planning Center when that is switched on, and a team leader will follow up.
-          </p>
+          <h1 className={styles.title}>{title}</h1>
+          <p className={styles.lede}>{intro}</p>
 
           <section className={styles.section} id="teams" aria-labelledby="you-heading">
             <h2 id="you-heading">You</h2>
@@ -271,12 +273,14 @@ export function PublicJoinForm({
               labelledBy="you-heading"
               selected={people[0]?.teamIds ?? []}
               servedBefore={people[0]?.servedBefore}
+              askServedBefore={questions.servedBefore}
               onChange={(teamIds) => setTeams(0, teamIds)}
               onServedBefore={(teamId, value) => setServedBefore(0, teamId, value)}
               teams={teams}
             />
           </section>
 
+          {questions.availability ? (
           <section className={styles.section} id="teams-when" aria-labelledby="when-heading">
             <h2 id="when-heading">When are you free?</h2>
             <p className={styles.legend}>
@@ -313,30 +317,37 @@ export function PublicJoinForm({
             </div>
           </section>
 
+          ) : null}
+
           <section className={styles.section} aria-labelledby="background-heading">
             <h2 id="background-heading">A little background</h2>
-            <p className={styles.hint}>
-              Have you served on a church team before? <span className={styles.req}>*</span>
-            </p>
-            <div className={styles.choices}>
-              {EXPERIENCE_OPTIONS.map((id) => (
-                <button
-                  key={id}
-                  type="button"
-                  className={styles.choice}
-                  aria-pressed={experience === id}
-                  onClick={() => setExperience(id)}
-                >
-                  {EXPERIENCE_LABELS[id]}
-                </button>
-              ))}
-            </div>
+            {questions.servedBefore ? (
+              <>
+                <p className={styles.hint}>
+                  Have you served on a church team before? <span className={styles.req}>*</span>
+                </p>
+                <div className={styles.choices}>
+                  {EXPERIENCE_OPTIONS.map((id) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={styles.choice}
+                      aria-pressed={experience === id}
+                      onClick={() => setExperience(id)}
+                    >
+                      {EXPERIENCE_LABELS[id]}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : null}
             <label className={styles.field}>
               Anything else we should know?
               <textarea name="note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} />
             </label>
           </section>
 
+          {questions.family ? (
           <section className={styles.section} id="family" aria-labelledby="family-heading">
             <h2 id="family-heading">Your family</h2>
             <p className={styles.hint}>Add anyone else who might serve, including children. Adults can pick their own teams.</p>
@@ -412,6 +423,7 @@ export function PublicJoinForm({
                   <TeamChips
                     labelledBy="family-heading"
                     idPrefix={`family-${index}`}
+                    askServedBefore={questions.servedBefore}
                     selected={person.teamIds}
                     servedBefore={person.servedBefore}
                     onChange={(teamIds) => setTeams(index, teamIds)}
@@ -430,6 +442,9 @@ export function PublicJoinForm({
             </button>
           </section>
 
+          ) : null}
+
+          {questions.houseChurch ? (
           <section className={styles.section} id="house" aria-labelledby="house-heading">
             <h2 id="house-heading">House church</h2>
             <p className={styles.hint}>
@@ -475,6 +490,8 @@ export function PublicJoinForm({
               </label>
             ) : null}
           </section>
+
+          ) : null}
 
           <section className={styles.section} aria-labelledby="consent-heading">
             <h2 id="consent-heading">Before you send</h2>
@@ -540,6 +557,7 @@ function TeamChips({
   idPrefix,
   selected,
   servedBefore,
+  askServedBefore = true,
   onChange,
   onServedBefore,
   teams,
@@ -548,6 +566,7 @@ function TeamChips({
   idPrefix?: string;
   selected: string[];
   servedBefore?: ServedBeforeMap;
+  askServedBefore?: boolean;
   onChange: (teamIds: string[]) => void;
   onServedBefore: (teamId: string, value: boolean) => void;
   teams: ServeJoinFormView["teams"];
@@ -562,13 +581,14 @@ function TeamChips({
             type="button"
             className={styles.chip}
             aria-pressed={selected.includes(team.id)}
+            title={team.description ?? undefined}
             onClick={() => onChange(toggle(selected, team.id))}
           >
             {team.label}
           </button>
         ))}
       </div>
-      {picked.length > 0 ? (
+      {askServedBefore && picked.length > 0 ? (
         <div className={styles.servedList}>
           {picked.map((team) => {
             const answer = servedBefore?.[team.id];

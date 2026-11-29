@@ -98,10 +98,12 @@ export function VolunteersBoard({
   client = volunteersClient,
   initial = null,
   live = initial == null,
+  variant = "page",
 }: {
   client?: VolunteersClient;
   initial?: VolunteersSnapshot | null;
   live?: boolean;
+  variant?: "page" | "season";
 }) {
   const [snapshot, setSnapshot] = useState<VolunteersSnapshot | null>(initial);
   const [phase, setPhase] = useState<"loading" | "ready" | "error">(initial ? "ready" : "loading");
@@ -247,10 +249,14 @@ export function VolunteersBoard({
   }
 
   return (
-    <div className={`${content.page} ${styles.root}`} data-testid="volunteers-board">
+    <div className={`${variant === "page" ? content.page : ""} ${styles.root}`} data-testid="volunteers-board" data-variant={variant}>
       <div className={styles.head}>
         <div className={styles.headText}>
-          <h1 className={styles.title}>Volunteers</h1>
+          {variant === "season" ? (
+            <h2 className={styles.title}>This season</h2>
+          ) : (
+            <h1 className={styles.title}>Volunteers</h1>
+          )}
           {selected ? (
             <p className={styles.sub}>
               {dates.length === 1 ? "1 service" : `${dates.length} services`} · {peopleOnTeams === 1 ? "1 volunteer" : `${peopleOnTeams} volunteers`} ·{" "}

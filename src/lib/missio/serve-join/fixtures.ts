@@ -1,3 +1,4 @@
+import { defaultServeFormConfig, DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_TITLE } from "@/lib/missio/serve-form-config";
 import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 import { houseChurchLabel } from "./labels";
 import type { ConfirmationView, ServeJoinFormView, SignupView } from "./types";
@@ -10,6 +11,9 @@ const HOUSES = [
 
 export function fixtureFormView(prefill = true): ServeJoinFormView {
   return {
+    title: DEFAULT_SERVE_FORM_TITLE,
+    intro: DEFAULT_SERVE_FORM_INTRO,
+    questions: defaultServeFormConfig().questions,
     teams: SERVE_TEAMS,
     houses: HOUSES.map((house) => ({ ...house, label: houseChurchLabel(house) })),
     prefill: prefill
@@ -83,6 +87,7 @@ export function fixtureSignups(): SignupView[] {
           name: "Thandi Ndlovu",
           phone: "082 360 7001",
           email: "thandi@example.com",
+          teamIds: ["welcoming", "hospitality"],
           teams: ["Welcoming (served before)", "Hospitality"],
           pcoStatus: "matched",
           pcoPersonId: "123",
@@ -97,6 +102,7 @@ export function fixtureSignups(): SignupView[] {
           name: "Sipho Ndlovu",
           phone: "082 360 7002",
           email: "sipho@example.com",
+          teamIds: ["setup-and-set-down"],
           teams: ["Setup and set down (not before)"],
           pcoStatus: "not_found",
           pcoPersonId: null,
@@ -111,6 +117,7 @@ export function fixtureSignups(): SignupView[] {
           name: "Lerato Ndlovu",
           phone: null,
           email: null,
+          teamIds: ["kids-church"],
           teams: ["Kids Church"],
           pcoStatus: "not_found",
           pcoPersonId: null,
@@ -142,6 +149,7 @@ export function fixtureSignups(): SignupView[] {
           name: "Sam Dlamini",
           phone: "071 555 0100",
           email: "sam@example.com",
+          teamIds: ["tech-team"],
           teams: ["Tech team"],
           pcoStatus: "skipped",
           pcoPersonId: null,
@@ -150,5 +158,57 @@ export function fixtureSignups(): SignupView[] {
         },
       ],
     },
+    {
+      id: "preview-signup-3",
+      createdAt: "2026-11-26T07:12:00.000Z",
+      status: "closed",
+      source: "open",
+      submitterName: "Amina Jacobs",
+      submitterPhone: "083 441 2209",
+      submitterEmail: "amina@example.com",
+      timeLabels: ["Sunday service"],
+      availabilityLabel: "Most Sundays",
+      experienceLabel: "Yes",
+      houseLabel: "House 2 (Missio Potch)",
+      campusLabel: "Missio Potch",
+      note: null,
+      people: [
+        {
+          id: "p5",
+          role: "submitter",
+          kind: "adult",
+          ageBand: null,
+          name: "Amina Jacobs",
+          phone: "083 441 2209",
+          email: "amina@example.com",
+          teamIds: ["welcoming", "hospitality"],
+          teams: ["Welcoming (served before)", "Hospitality"],
+          pcoStatus: "matched",
+          pcoPersonId: "456",
+          pcoPersonName: "Amina Jacobs",
+          inviteDecision: "not_applicable",
+        },
+      ],
+    },
   ];
+}
+
+export function fixtureFormSettings() {
+  const config = defaultServeFormConfig();
+  const descriptions: Record<string, string> = {
+    intercession: "Pray during the gathering",
+    "kids-church": "Serve with the children",
+    welcoming: "Meet people at the door",
+    hospitality: "Coffee, tea, and a table after",
+    "setup-and-set-down": "Chairs, stage, and pack-down",
+    "tech-team": "Sound and visuals",
+  };
+  return {
+    config: {
+      ...config,
+      teams: config.teams.map((team) => ({ ...team, description: descriptions[team.id] ?? "" })),
+    },
+    persisted: false,
+    unapplied: false,
+  };
 }

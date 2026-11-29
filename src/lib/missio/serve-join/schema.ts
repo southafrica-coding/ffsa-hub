@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { isKnownServeTeamId } from "@/lib/missio/serve-teams";
+import { DEFAULT_SERVE_FORM_QUESTIONS, type ServeFormQuestions } from "@/lib/missio/serve-form-config";
+import { SERVE_TEAMS, isKnownServeTeamId } from "@/lib/missio/serve-teams";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import { JOIN_HONEYPOT_NAME } from "./constants";
 
@@ -33,111 +34,147 @@ const optionalEmail = z
   .transform((value) => (value ? value : undefined))
   .refine((value) => !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value), "Enter a valid email");
 
-const teamIds = z
-  .array(z.string().trim().min(1).max(64))
-  .min(1, "Pick at least one team")
-  .max(12)
-  .refine((ids) => ids.every(isKnownServeTeamId), "Unknown team");
+function teamIdsSchema(knownTeamIds: ReadonlySet<string>) {
+  const allowed = (id: string) => knownTeamIds.has(id) || isKnownServeTeamId(id);
+  return z
+    .array(z.string().trim().min(1).max(64))
+    .min(1, "Pick at least one team")
+    .max(12)
+    .refine((ids) => ids.every(allowed), "Unknown team");
+}
 
-export const personSchema = z
-  .object({
-    role: z.enum(PERSON_ROLES),
-    kind: z.enum(PERSON_KINDS),
-    ageBand: z.enum(AGE_BANDS).optional(),
-    firstName: name,
-    lastName: z
-      .string()
-      .trim()
-      .max(80)
-      .optional()
-      .or(z.literal(""))
-      .transform((value) => (value ? value : undefined)),
-    phone: optionalPhone,
-    email: optionalEmail,
-    teamIds,
-    servedBefore: z.record(z.string().trim().min(1).max(64), z.boolean()).optional(),
-  })
-  .superRefine((person, ctx) => {
-    if (person.kind === "child" && !person.ageBand) {
-      ctx.addIssue({ code: "custom", message: "Choose an age band", path: ["ageBand"] });
-    }
-    if (person.kind === "adult" && person.ageBand) {
-      ctx.addIssue({ code: "custom", message: "Age band is only for children", path: ["ageBand"] });
-    }
-    if (person.phone && !whatsAppE164(person.phone)) {
-      ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
-    }
-    if (person.role === "submitter" && !whatsAppE164(person.phone ?? "")) {
-      ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
-    }
-    const served = person.servedBefore ?? {};
-    for (const teamId of Object.keys(served)) {
-      if (!person.teamIds.includes(teamId) || !isKnownServeTeamId(teamId)) {
+export function personSchemaFor(knownTeamIds: ReadonlySet<string>, servedBeforeOn = true) {
+  return z
+    .object({
+      role: z.enum(PERSON_ROLES),
+      kind: z.enum(PERSON_KINDS),
+      ageBand: z.enum(AGE_BANDS).optional(),
+      firstName: name,
+      lastName: z
+        .string()
+        .trim()
+        .max(80)
+        .optional()
+        .or(z.literal(""))
+        .transform((value) => (value ? value : undefined)),
+      phone: optionalPhone,
+      email: optionalEmail,
+      teamIds: teamIdsSchema(knownTeamIds),
+      servedBefore: z.record(z.string().trim().min(1).max(64), z.boolean()).optional(),
+    })
+    .superRefine((person, ctx) => {
+      if (person.kind === "child" && !person.ageBand) {
+        ctx.addIssue({ code: "custom", message: "Choose an age band", path: ["ageBand"] });
+      }
+      if (person.kind === "adult" && person.ageBand) {
+        ctx.addIssue({ code: "custom", message: "Age band is only for children", path: ["ageBand"] });
+      }
+      if (person.phone && !whatsAppE164(person.phone)) {
+        ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
+      }
+      if (person.role === "submitter" && !whatsAppE164(person.phone ?? "")) {
+        ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
+      }
+      if (!servedBeforeOn) return;
+      const served = person.servedBefore ?? {};
+      const allowed = (id: string) => knownTeamIds.has(id) || isKnownServeTeamId(id);
+      for (const teamId of Object.keys(served)) {
+        if (!person.teamIds.includes(teamId) || !allowed(teamId)) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Served-before answers must match a selected team",
+            path: ["servedBefore", teamId],
+          });
+        }
+      }
+    });
+}
+
+const defaultTeamIds = new Set(SERVE_TEAMS.map((team) => team.id));
+export const personSchema = personSchemaFor(defaultTeamIds, true);
+
+export function joinSubmitSchemaFor(options?: {
+  knownTeamIds?: ReadonlySet<string>;
+  questions?: ServeFormQuestions;
+}) {
+  const questions = options?.questions ?? DEFAULT_SERVE_FORM_QUESTIONS;
+  const knownTeamIds = options?.knownTeamIds ?? defaultTeamIds;
+  const person = personSchemaFor(knownTeamIds, questions.servedBefore);
+  const timeIds = questions.availability
+    ? z.array(z.enum(TIME_OPTIONS)).min(1, "Pick a time you can serve").max(TIME_OPTIONS.length)
+    : z.array(z.enum(TIME_OPTIONS)).max(TIME_OPTIONS.length).optional().default([]);
+  const availability = questions.availability
+    ? z.enum(AVAILABILITY_OPTIONS)
+    : z.enum(AVAILABILITY_OPTIONS).optional();
+  const experience = questions.servedBefore
+    ? z.enum(EXPERIENCE_OPTIONS)
+    : z.enum(EXPERIENCE_OPTIONS).optional();
+  const peopleMax = questions.family ? 8 : 1;
+
+  return z
+    .object({
+      [JOIN_HONEYPOT_NAME]: z.string().optional(),
+      startedAt: z.number().int().positive().optional(),
+      people: z.array(person).min(1, "Add at least one person").max(peopleMax),
+      timeIds,
+      availability,
+      experience,
+      inHouseChurch: questions.houseChurch ? z.boolean() : z.boolean().optional(),
+      houseId: z.string().uuid().optional(),
+      campus: z.enum(["potch", "jhb"]).optional(),
+      note: z
+        .string()
+        .trim()
+        .max(1000)
+        .optional()
+        .or(z.literal(""))
+        .transform((value) => (value ? value : undefined)),
+      photoConsent: z.boolean().optional().default(false),
+      whatsappOptIn: z.literal(true, { error: "WhatsApp opt-in is required" }),
+      dataConsent: z.literal(true, { error: "Please agree so we can keep these details to arrange serving." }),
+      guardianConsent: z.boolean().optional().default(false),
+    })
+    .superRefine((body, ctx) => {
+      const submitters = body.people.filter((row) => row.role === "submitter");
+      if (submitters.length !== 1) {
+        ctx.addIssue({ code: "custom", message: "One person must be the person filling this in", path: ["people"] });
+      }
+      const submitter = submitters[0];
+      if (submitter && (!submitter.phone || !submitter.email)) {
         ctx.addIssue({
           code: "custom",
-          message: "Served-before answers must match a selected team",
-          path: ["servedBefore", teamId],
+          message: "Your phone and email are required",
+          path: ["people", 0],
         });
       }
-    }
-  });
+      if (!questions.family && body.people.some((row) => row.role !== "submitter")) {
+        ctx.addIssue({ code: "custom", message: "Family members aren’t being collected on this form", path: ["people"] });
+      }
+      if (questions.houseChurch) {
+        if (body.inHouseChurch && !body.houseId) {
+          ctx.addIssue({ code: "custom", message: "Choose a house church", path: ["houseId"] });
+        }
+        if (!body.inHouseChurch && body.houseId) {
+          ctx.addIssue({ code: "custom", message: "Clear the house church if you are not in one", path: ["houseId"] });
+        }
+        if (!body.inHouseChurch && body.campus !== "potch" && body.campus !== "jhb") {
+          ctx.addIssue({ code: "custom", message: "Choose a campus", path: ["campus"] });
+        }
+      }
+      if (body.people.some((row) => row.kind === "child") && !body.guardianConsent) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Please confirm you are the parent or guardian",
+          path: ["guardianConsent"],
+        });
+      }
+    });
+}
 
-export const joinSubmitSchema = z
-  .object({
-    [JOIN_HONEYPOT_NAME]: z.string().optional(),
-    startedAt: z.number().int().positive().optional(),
-    people: z.array(personSchema).min(1, "Add at least one person").max(8),
-    timeIds: z.array(z.enum(TIME_OPTIONS)).min(1, "Pick a time you can serve").max(TIME_OPTIONS.length),
-    availability: z.enum(AVAILABILITY_OPTIONS),
-    experience: z.enum(EXPERIENCE_OPTIONS),
-    inHouseChurch: z.boolean(),
-    houseId: z.string().uuid().optional(),
-    campus: z.enum(["potch", "jhb"]).optional(),
-    note: z
-      .string()
-      .trim()
-      .max(1000)
-      .optional()
-      .or(z.literal(""))
-      .transform((value) => (value ? value : undefined)),
-    photoConsent: z.boolean().optional().default(false),
-    whatsappOptIn: z.literal(true, { error: "WhatsApp opt-in is required" }),
-    dataConsent: z.literal(true, { error: "Please agree so we can keep these details to arrange serving." }),
-    guardianConsent: z.boolean().optional().default(false),
-  })
-  .superRefine((body, ctx) => {
-    const submitters = body.people.filter((person) => person.role === "submitter");
-    if (submitters.length !== 1) {
-      ctx.addIssue({ code: "custom", message: "One person must be the person filling this in", path: ["people"] });
-    }
-    const submitter = submitters[0];
-    if (submitter && (!submitter.phone || !submitter.email)) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Your phone and email are required",
-        path: ["people", 0],
-      });
-    }
-    if (body.inHouseChurch && !body.houseId) {
-      ctx.addIssue({ code: "custom", message: "Choose a house church", path: ["houseId"] });
-    }
-    if (!body.inHouseChurch && body.houseId) {
-      ctx.addIssue({ code: "custom", message: "Clear the house church if you are not in one", path: ["houseId"] });
-    }
-    if (!body.inHouseChurch && body.campus !== "potch" && body.campus !== "jhb") {
-      ctx.addIssue({ code: "custom", message: "Choose a campus", path: ["campus"] });
-    }
-    if (body.people.some((person) => person.kind === "child") && !body.guardianConsent) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Please confirm you are the parent or guardian",
-        path: ["guardianConsent"],
-      });
-    }
-  });
+export const joinSubmitSchema = joinSubmitSchemaFor();
 
-export type JoinSubmitInput = z.infer<typeof joinSubmitSchema>;
-export type JoinPersonInput = z.infer<typeof personSchema>;
+export type JoinSubmitInput = z.infer<ReturnType<typeof joinSubmitSchemaFor>>;
+export type JoinPersonInput = z.infer<ReturnType<typeof personSchemaFor>>;
 
 export const TIME_LABELS: Record<(typeof TIME_OPTIONS)[number], string> = {
   sunday_service: "Sunday service",

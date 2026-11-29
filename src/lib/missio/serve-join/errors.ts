@@ -24,3 +24,14 @@ export function isMissingServedBeforeColumn(error: { code?: string; message?: st
   if (code === "42703" || code === "PGRST204") return true;
   return /schema cache|does not exist/i.test(message);
 }
+
+/** PostgREST / Postgres when migration 428 has not been applied yet. */
+export function isMissingServeFormConfigTable(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const message = error.message ?? "";
+  if (code === "42P01" || code === "PGRST205") {
+    return /missio_serve_form_config/i.test(message) || !message;
+  }
+  return /missio_serve_form_config/i.test(message) && /does not exist|schema cache|could not find the table/i.test(message);
+}

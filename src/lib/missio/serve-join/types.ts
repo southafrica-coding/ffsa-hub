@@ -1,4 +1,5 @@
 import type { OrgCampus } from "@/lib/missio/db-types";
+import type { ServeFormQuestions } from "@/lib/missio/serve-form-config";
 import type { ServeTeamOption } from "@/lib/missio/serve-teams";
 import type {
   AGE_BANDS,
@@ -24,6 +25,9 @@ export type ServeJoinPrefill = {
 };
 
 export type ServeJoinFormView = {
+  title: string;
+  intro: string;
+  questions: ServeFormQuestions;
   teams: readonly ServeTeamOption[];
   houses: ServeHouseOption[];
   prefill: ServeJoinPrefill;
@@ -60,6 +64,7 @@ export type SignupPersonView = {
   name: string;
   phone: string | null;
   email: string | null;
+  teamIds: string[];
   teams: string[];
   pcoStatus: PcoMatchStatus;
   pcoPersonId: string | null;
@@ -76,8 +81,8 @@ export type SignupView = {
   submitterPhone: string;
   submitterEmail: string;
   timeLabels: string[];
-  availabilityLabel: string;
-  experienceLabel: string;
+  availabilityLabel: string | null;
+  experienceLabel: string | null;
   houseLabel: string | null;
   campusLabel: string | null;
   note: string | null;

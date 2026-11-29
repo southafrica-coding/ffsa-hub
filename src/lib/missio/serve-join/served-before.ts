@@ -28,8 +28,11 @@ export function parseServedBefore(value: unknown): ServedBeforeMap | null {
 }
 
 /** Leader-board / confirmation label. Only annotates an answered yes or no. */
-export function teamLabelWithServedBefore(teamId: string, served?: ServedBeforeMap | null): string {
-  const label = serveTeamLabel(teamId);
+export function teamLabelWithServedBefore(
+  teamId: string,
+  served?: ServedBeforeMap | null,
+  label: string = serveTeamLabel(teamId)
+): string {
   if (served?.[teamId] === true) return `${label} (served before)`;
   if (served?.[teamId] === false) return `${label} (not before)`;
   return label;

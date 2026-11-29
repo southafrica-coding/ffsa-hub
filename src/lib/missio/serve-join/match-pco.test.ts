@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { PCO_SEARCH_CALL_CAP } from "./constants";
-import { inviteDecision, matchAllPeople, matchPerson, type PcoPersonHit, type PcoSearchPort } from "./match-pco";
+import { inviteDecision, matchAllPeople, matchPerson, PcoUnavailableError, type PcoPersonHit, type PcoSearchPort } from "./match-pco";
 
 const thandi: PcoPersonHit = {
   id: "pco-1",
@@ -100,4 +100,22 @@ describe("matchPerson", () => {
     expect(search.searchByPhoneE164).not.toHaveBeenCalled();
   });
 
+  it("does not treat a Planning Center 403 or outage as not found", async () => {
+    const port: PcoSearchPort = {
+      searchByEmail: async () => {
+        throw new PcoUnavailableError(403);
+      },
+      searchByPhoneE164: async () => {
+        throw new PcoUnavailableError(403);
+      },
+    };
+    const result = await matchPerson(
+      { email: "thandi@example.com", phone: null, kind: "adult" },
+      port,
+      true
+    );
+    expect(result.status).toBe("skipped");
+    expect(result.reason).toBe("unavailable");
+    expect(result.person).toBe(null);
+  });
 });
