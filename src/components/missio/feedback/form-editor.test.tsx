@@ -104,6 +104,9 @@ describe("Missio feedback form editor", () => {
     expect(host.textContent).toContain("Live. Anyone with the link can fill it in");
 
     const save = [...host.querySelectorAll("button")].find((b) => b.textContent === "Save") as HTMLButtonElement;
+    const share = host.querySelector("[data-testid=public-feedback-link]") as HTMLElement;
+    expect(share).toBeTruthy();
+    expect(save.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     await act(async () => {
       save.click();
       await Promise.resolve();

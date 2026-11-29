@@ -64,12 +64,14 @@ export function MissioFeedbackFormEditor({ pastor, form }: { pastor: boolean; fo
           <h1 className={`${ui.serif} ${styles.title}`}>House churches</h1>
           <p className={styles.lede}>The questions leaders answer each week, and the link you send them.</p>
         </div>
-        <button type="button" className={`${ui.btn} ${ui.p} ${styles.save}`} onClick={() => void builderRef.current?.save()}>
-          Save
-        </button>
       </header>
       <HouseModuleTabs />
       <PublicFeedbackLink />
+      <div className={styles.saveRow}>
+        <button type="button" className={`${ui.btn} ${ui.p} ${styles.save}`} onClick={() => void builderRef.current?.save()}>
+          Save
+        </button>
+      </div>
       <FormBuilder
         ref={builderRef}
         form={meta}

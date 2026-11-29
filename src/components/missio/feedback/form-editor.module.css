@@ -32,6 +32,30 @@
   }
 }
 
+@media (min-width: 768px) {
+  .page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 16px;
+    row-gap: 16px;
+    align-items: start;
+  }
+
+  .head {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .saveRow {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .page > :not(.head):not(.saveRow) {
+    grid-column: 1 / -1;
+  }
+}
+
 .title {
   margin: 0;
   font-size: 32px;
@@ -48,6 +72,14 @@
 
 .save {
   flex: none;
+}
+
+/* On a phone, Save sits just above the editor (after the share card), not
+   up in the page header. Desktop keeps it on the title row. */
+.saveRow {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
 }
 
 .empty {
