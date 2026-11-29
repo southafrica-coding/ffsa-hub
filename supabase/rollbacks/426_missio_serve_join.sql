@@ -1,8 +1,8 @@
 -- ============================================================
--- Rollback for 415_missio_serve_join.sql
+-- Rollback for 426_missio_serve_join.sql
 -- ============================================================
 -- DRAFT. Not applied to any hosted database by the change that
--- adds this file. Drops only the objects migration 415 created.
+-- adds this file. Drops only the objects migration 426 created.
 -- Converts any onramp sessions back to a closed menu session
 -- before restoring the original flow check. Does not touch
 -- organisations, contacts, house_churches, WhatsApp threads,

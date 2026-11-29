@@ -3,7 +3,7 @@
  * separate change before any of these become true in production.
  *
  * SERVE_JOIN_ONRAMP_ENABLED — WhatsApp “I’m new” / “I want to serve” issues a
- * personal form link after asking for a name. Needs migration 415 applied.
+ * personal form link after asking for a name. Needs migration 426 applied.
  * PCO_MATCH_ENABLED — live Planning Center People API lookup on submit.
  * SERVE_PCO_INVITE_ENABLED — outbound WhatsApp PCO signup invite. Needs a
  * Meta-approved Utility template, opt-in, and Church Center URL from Jack.

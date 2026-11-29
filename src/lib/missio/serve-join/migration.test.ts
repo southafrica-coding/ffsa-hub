@@ -3,8 +3,8 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const root = path.resolve(__dirname, "../../../..");
-const migration = readFileSync(path.join(root, "supabase/migrations/415_missio_serve_join.sql"), "utf8");
-const rollback = readFileSync(path.join(root, "supabase/rollbacks/415_missio_serve_join.sql"), "utf8");
+const migration = readFileSync(path.join(root, "supabase/migrations/426_missio_serve_join.sql"), "utf8");
+const rollback = readFileSync(path.join(root, "supabase/rollbacks/426_missio_serve_join.sql"), "utf8");
 
 function stripSqlComments(sql: string) {
   return sql.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--.*$/gm, "");
@@ -13,10 +13,10 @@ function stripSqlComments(sql: string) {
 const code = stripSqlComments(migration);
 const down = stripSqlComments(rollback);
 
-describe("415 Missio serve join", () => {
-  it("is migration 415 and has a rollback", () => {
-    expect(path.basename(path.join(root, "supabase/migrations/415_missio_serve_join.sql"))).toBe("415_missio_serve_join.sql");
-    expect(rollback).toMatch(/Rollback for 415_missio_serve_join/);
+describe("426 Missio serve join", () => {
+  it("is migration 426 and has a rollback", () => {
+    expect(path.basename(path.join(root, "supabase/migrations/426_missio_serve_join.sql"))).toBe("426_missio_serve_join.sql");
+    expect(rollback).toMatch(/Rollback for 426_missio_serve_join/);
   });
 
   it("does not seed tokens, submissions, people, or teams", () => {
