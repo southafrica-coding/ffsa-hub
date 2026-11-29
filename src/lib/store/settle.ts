@@ -12,6 +12,10 @@ import { generateCode } from "./codes";
 import { entitlementShape } from "./entitlements";
 import type { FulfilmentStatus, StoreOrder, StoreOrderItem, StoreProduct } from "./types";
 
+// Re-exported so server callers keep importing from settle; client code imports
+// ./fulfilment-label directly (settle pulls in node:crypto via ./codes).
+export { fulfilmentLabel } from "./fulfilment-label";
+
 export type SettlementPlan = {
   entitlements: Array<{
     product_id: string;
@@ -134,13 +138,3 @@ export function nextFulfilmentSteps(method: "delivery" | "collect", from: Fulfil
   return NEXT[from].filter((to) => canMoveFulfilment(method, from, to));
 }
 
-export function fulfilmentLabel(s: FulfilmentStatus): string {
-  return {
-    preorder: "Preorder, waiting for stock",
-    to_pack: "To pack",
-    ready_to_collect: "Ready to collect",
-    shipped: "Shipped",
-    collected: "Collected",
-    delivered: "Delivered",
-  }[s];
-}

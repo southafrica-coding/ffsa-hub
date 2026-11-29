@@ -3,7 +3,7 @@ import { StatusPill } from "@/components/ffsa";
 import type { AdminOrderListItem } from "@/lib/store/admin-orders-client";
 import { fulfilmentOf } from "@/lib/store/admin-orders-client";
 import { formatZar } from "@/lib/store/money";
-import { fulfilmentLabel } from "@/lib/store/settle";
+import { fulfilmentLabel } from "@/lib/store/fulfilment-label";
 
 function orderDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short" });
