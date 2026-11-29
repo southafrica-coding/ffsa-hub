@@ -374,7 +374,7 @@ function emptyPcoPort(): PcoSearchPort {
  * Emails whose local part starts with "found" (or the well-known test name
  * "thandi") return a single hit; every other search is empty.
  */
-export function pcoMatchMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+export function pcoMatchMockEnabled(env: Record<string, string | undefined> = process.env): boolean {
   if (env.NODE_ENV === "production" || env.VERCEL_ENV === "production") return false;
   const flag = env.PCO_MATCH_MOCK?.trim().toLowerCase();
   return flag === "1" || flag === "true";
