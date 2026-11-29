@@ -1,0 +1,130 @@
+.root {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  font-family: var(--font-missio-body), Archivo, system-ui, sans-serif;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--ink, #1c1b17);
+  margin-bottom: 32px;
+}
+
+.root button,
+.root select,
+.root label,
+.root p,
+.root span {
+  font-family: var(--font-missio-body), Archivo, system-ui, sans-serif !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+
+.title {
+  font-family: var(--font-missio-display), Fraunces, Georgia, serif;
+  font-weight: 560;
+  font-size: 30px;
+  line-height: 1.2;
+  letter-spacing: -0.4px;
+  text-transform: none;
+  margin: 0;
+}
+
+.sub,
+.meta,
+.empty,
+.error {
+  margin: 6px 0 0;
+  color: var(--ink-2, #5b574d);
+  overflow-wrap: anywhere;
+}
+
+.error { color: var(--bad, #a3261b); }
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.card {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--rule, #ddd7c8);
+  border-radius: 12px;
+  background: var(--panel, #fbf9f4);
+  min-width: 0;
+}
+
+.cardHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.name {
+  margin: 0;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px 16px;
+  margin-top: 10px;
+  min-width: 0;
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: 7.5rem minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+}
+
+.k {
+  color: var(--ink-3, #6e685b);
+  font-size: 13px;
+}
+
+.v { overflow-wrap: anywhere; }
+
+.people {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+  min-width: 0;
+}
+
+.person {
+  padding: 8px 0;
+  border-top: 1px solid var(--rule, #ddd7c8);
+  min-width: 0;
+}
+
+.role, .pco {
+  margin: 0;
+  font-size: 14px;
+  color: var(--ink-2, #5b574d);
+  overflow-wrap: anywhere;
+}
+
+.status {
+  min-height: 44px;
+  max-width: 100%;
+  border: 1px solid var(--rule, #ddd7c8);
+  border-radius: 8px;
+  background: #fff;
+  font: inherit;
+}
+
+@media (min-width: 720px) {
+  .facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+}

@@ -22,7 +22,8 @@ import type { SendConfig } from "../config";
 import { sendWhatsApp, type FetchLike } from "../graph";
 import { inServiceWindow, previewOf } from "../rules";
 import type { ThreadRow, WhatsAppStore } from "../store";
-import { FALLBACK_TEAMS } from "./copy";
+import { SERVE_JOIN_ONRAMP_ENABLED } from "@/lib/missio/serve-join/flags";
+import { JOIN_URL_PLACEHOLDER, ONRAMP_LINK_FAILED, FALLBACK_TEAMS } from "./copy";
 import { decide, SESSION_IDLE_MS, welcome, type FlowDecision } from "./flow";
 import type { Limiter } from "./limiter";
 import { interactiveProblem, readableBody } from "./messages";
@@ -36,6 +37,9 @@ export type BotDeps = {
   notify: Omit<NotifyDeps, "config" | "findThread">;
   fetcher?: FetchLike;
   now?: () => Date;
+  /** Default off. When true, “I’m new” / “I want to serve” issue a form link. */
+  onrampEnabled?: boolean;
+  issueJoinLink?: (input: { orgId: string; threadId: string; e164: string; name: string }) => Promise<string | null>;
 };
 
 export type BotOutcome =
@@ -118,14 +122,31 @@ export async function processBotJob(deps: BotDeps, job: BotJob): Promise<BotResu
     const teams = await teamsFor(store, job.orgId);
     const name = await nameFor(store, thread);
     const lifted = job.optChange === "opt_in" && job.wasOptedOut;
-    const decision: FlowDecision = lifted
+    const onrampEnabled = deps.onrampEnabled ?? SERVE_JOIN_ONRAMP_ENABLED;
+    let decision: FlowDecision = lifted
       ? welcome()
       : decide({
           session: session ? { flow: session.flow, step: session.step, data: session.data ?? {}, failures: session.failures } : null,
           inbound: { kind: job.kind, text: job.text, replyId: job.replyId },
           teams,
           name,
+          onrampEnabled,
         });
+
+    if (decision.issueJoinLink) {
+      let url: string | null = null;
+      try {
+        url = (await deps.issueJoinLink?.({
+          orgId: job.orgId,
+          threadId: job.threadId,
+          e164: thread.phone_e164,
+          name: decision.issueJoinLink.name,
+        })) ?? null;
+      } catch {
+        console.error("[missio-whatsapp-bot] serve-join link failed");
+      }
+      decision = { ...decision, replies: applyJoinUrl(decision.replies, url) };
+    }
 
     // ── Writes, before anything is sent ──
     let nextSession = decision.session;
@@ -249,4 +270,12 @@ async function sendOne(
   await store.acceptOutbound(pending.id, sent.wamid);
   await store.finishReply(queued.id, { status: "sent", messageId: pending.id });
   return true;
+}
+
+function applyJoinUrl(replies: BotMessage[], url: string | null): BotMessage[] {
+  return replies.map((reply) => {
+    if (reply.kind !== "text" || !reply.body.includes(JOIN_URL_PLACEHOLDER)) return reply;
+    if (!url) return { kind: "text", body: ONRAMP_LINK_FAILED };
+    return { kind: "text", body: reply.body.replaceAll(JOIN_URL_PLACEHOLDER, url) };
+  });
 }

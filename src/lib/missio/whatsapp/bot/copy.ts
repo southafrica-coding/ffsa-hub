@@ -96,6 +96,24 @@ export function serveThanks(name: string | null, teams: readonly string[]): stri
 
 export const SERVE_CLOSE = "Thank you. If you need anything else, type menu.";
 
+// ── Serve-join on-ramp (only when SERVE_JOIN_ONRAMP_ENABLED is on) ──
+
+export const ONRAMP_ASK_NAME_SERVE = "We’d love to have you serve with us. What’s your name?";
+export const ONRAMP_ASK_NAME_NEW = "Welcome. What’s your name?";
+export const JOIN_URL_PLACEHOLDER = "{{JOIN_URL}}";
+
+export function onrampLink(name: string, url: string = JOIN_URL_PLACEHOLDER): string {
+  const first = name.trim().split(/\s+/)[0] ?? name;
+  return (
+    `Thank you${first ? `, ${first}` : ""}. Here’s your personal link to tell us how you can serve — you, and your family if they want to too.\n\n` +
+    `${url}\n\n` +
+    "The form also asks about Planning Center, so we can attach your answers if you already have a profile."
+  );
+}
+
+export const ONRAMP_LINK_FAILED = "Thank you. A pastor will follow up with a link to the serve form shortly.";
+export const ONRAMP_NAME_RETRY = "Please type your name — first name and surname if you can.";
+
 // ── Pastor-facing status line (the open thread) ───────────
 
 export const STATUS_LINE: Record<string, string> = {
@@ -106,6 +124,8 @@ export const STATUS_LINE: Record<string, string> = {
   "serve:availability": "Bot is asking how often they could help",
   "serve:experience": "Bot is asking if they’ve served before",
   "serve:note": "Bot is waiting for an optional note",
+  "onramp:name": "Bot is asking for their name",
+  "onramp:sent": "Bot has sent a serve form link",
 };
 
 /** The slim line above an open thread: who has the chat, and what the bot is waiting for. */

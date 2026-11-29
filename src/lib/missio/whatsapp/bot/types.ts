@@ -31,7 +31,7 @@ export type BotMessage =
   | { kind: "buttons"; body: string; buttons: Array<{ id: string; title: string }> }
   | { kind: "list"; body: string; button: string; rows: Array<{ id: string; title: string; description?: string }> };
 
-export type SessionFlow = "menu" | "serve" | "rest";
+export type SessionFlow = "menu" | "serve" | "rest" | "onramp";
 export type SessionCloseReason = "done" | "cancelled" | "handed_off" | "expired" | "opted_out" | "paused";
 
 export type ServeTeam = { id: string | null; name: string };
@@ -44,6 +44,9 @@ export type SessionData = {
   experience?: Experience;
   /** The serving interest written at the thank-you, so a note lands on it. */
   interestId?: string;
+  /** Serve-join on-ramp: "I’m new" or "I want to serve". */
+  onrampKind?: "new" | "serve";
+  onrampName?: string;
 };
 
 export type SessionRow = {

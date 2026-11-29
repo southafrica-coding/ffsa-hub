@@ -1,0 +1,494 @@
+"use client";
+
+import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
+import { missioSkinVars } from "@/components/missio/access";
+import { missioBody, missioDisplay } from "@/components/missio/fonts";
+import { MissioPublicMark } from "@/components/missio/public-mark";
+import { JOIN_HONEYPOT_NAME } from "@/lib/missio/serve-join/constants";
+import {
+  AGE_BANDS,
+  AGE_BAND_LABELS,
+  AVAILABILITY_LABELS,
+  AVAILABILITY_OPTIONS,
+  EXPERIENCE_LABELS,
+  EXPERIENCE_OPTIONS,
+  PERSON_ROLES,
+  ROLE_LABELS,
+  TIME_LABELS,
+  TIME_OPTIONS,
+  type JoinPersonInput,
+} from "@/lib/missio/serve-join/schema";
+import type { ConfirmationView, ServeJoinFormView } from "@/lib/missio/serve-join/types";
+import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
+import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import styles from "./public-form.module.css";
+
+const skin = missioSkinVars() as CSSProperties;
+
+const STATUS_COPY = {
+  invalid: { title: "This link doesn't work", body: "Ask your pastor to send it again." },
+  expired: { title: "This link has expired", body: "Ask your pastor for a new one." },
+  used: { title: "This link was already used", body: "If you need to change something, message Missio on WhatsApp." },
+  limited: { title: "Too many tries", body: "Wait a minute, then open the form again." },
+  unavailable: { title: "Missio didn't load this form", body: "Try again in a moment." },
+} as const;
+
+function emptyPerson(role: JoinPersonInput["role"], kind: JoinPersonInput["kind"]): JoinPersonInput {
+  return {
+    role,
+    kind,
+    firstName: "",
+    lastName: undefined,
+    phone: undefined,
+    email: undefined,
+    teamIds: [],
+  };
+}
+
+function toggle<T>(list: T[], value: T): T[] {
+  return list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+}
+
+export function JoinStatus({ state }: { state: keyof typeof STATUS_COPY }) {
+  const copy = STATUS_COPY[state];
+  return (
+    <div className={`${styles.page} ${missioBody.variable} ${missioDisplay.variable} ${missioBody.className}`} style={skin}>
+      <div className={styles.column}>
+        <MissioPublicMark />
+        <h1 className={styles.title}>{copy.title}</h1>
+        <p className={styles.lede}>{copy.body}</p>
+      </div>
+    </div>
+  );
+}
+
+export function JoinConfirmation({ view }: { view: ConfirmationView }) {
+  return (
+    <div className={`${styles.page} ${missioBody.variable} ${missioDisplay.variable} ${missioBody.className}`} style={skin}>
+      <div className={styles.column}>
+        <MissioPublicMark />
+        <h1 className={styles.sentTitle}>Thank you</h1>
+        <p className={styles.lede}>We’ve got this. A team leader will follow up. Here’s how Planning Center looks for each person right now.</p>
+        <div className={styles.people}>
+          {view.people.map((person) => (
+            <article key={`${person.name}-${person.roleLabel}`} className={styles.card}>
+              <p className={styles.cardName}>{person.name}</p>
+              <p className={styles.role}>
+                {person.roleLabel}
+                {person.ageBand ? ` · ${AGE_BAND_LABELS[person.ageBand]}` : ""}
+                {person.teams.length ? ` · ${person.teams.join(", ")}` : ""}
+              </p>
+              <p className={styles.pco} data-status={person.pco.status}>
+                {person.pco.message}
+              </p>
+            </article>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PublicJoinForm({
+  view,
+  token,
+  endpoint,
+}: {
+  view: ServeJoinFormView;
+  token: string | null;
+  endpoint: string;
+}) {
+  const startedAt = useMemo(() => Date.now(), []);
+  const [people, setPeople] = useState<JoinPersonInput[]>(() => [
+    {
+      role: "submitter",
+      kind: "adult",
+      firstName: view.prefill.firstName ?? "",
+      lastName: view.prefill.lastName,
+      phone: view.prefill.phone ?? "",
+      email: view.prefill.email,
+      teamIds: [],
+    },
+  ]);
+  const [timeIds, setTimeIds] = useState<Array<(typeof TIME_OPTIONS)[number]>>([]);
+  const [availability, setAvailability] = useState<(typeof AVAILABILITY_OPTIONS)[number] | "">("");
+  const [experience, setExperience] = useState<(typeof EXPERIENCE_OPTIONS)[number] | "">("");
+  const [inHouseChurch, setInHouseChurch] = useState<boolean | null>(null);
+  const [houseId, setHouseId] = useState("");
+  const [campus, setCampus] = useState<"potch" | "jhb" | "">("");
+  const [note, setNote] = useState("");
+  const [photoConsent, setPhotoConsent] = useState(false);
+  const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [honeypot, setHoneypot] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [confirmation, setConfirmation] = useState<ConfirmationView | null>(null);
+
+  const teams = view.teams.length > 0 ? view.teams : SERVE_TEAMS;
+
+  function updatePerson(index: number, patch: Partial<JoinPersonInput>) {
+    setPeople((current) => current.map((person, i) => (i === index ? { ...person, ...patch } : person)));
+  }
+
+  async function onSubmit(event: FormEvent) {
+    event.preventDefault();
+    setError(null);
+    setBusy(true);
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          [JOIN_HONEYPOT_NAME]: honeypot,
+          startedAt,
+          people,
+          timeIds,
+          availability: availability || undefined,
+          experience: experience || undefined,
+          inHouseChurch: Boolean(inHouseChurch),
+          houseId: inHouseChurch ? houseId || undefined : undefined,
+          campus: inHouseChurch ? undefined : campus || undefined,
+          note,
+          photoConsent: photoConsent || undefined,
+          whatsappOptIn: whatsappOptIn || undefined,
+        }),
+      });
+      const body = (await response.json().catch(() => null)) as
+        | ConfirmationView
+        | { error?: string; code?: string }
+        | null;
+      if (!response.ok || !body || !("people" in body)) {
+        setError((body && "error" in body && body.error) || "Check the fields and try again.");
+        return;
+      }
+      setConfirmation(body);
+    } catch {
+      setError("Missio couldn't save this just now.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (confirmation) return <JoinConfirmation view={confirmation} />;
+
+  return (
+    <div className={`${styles.page} ${missioBody.variable} ${missioDisplay.variable} ${missioBody.className}`} style={skin}>
+      <form onSubmit={onSubmit}>
+        <div className={styles.column}>
+          <MissioPublicMark />
+          <h1 className={styles.title}>I’d like to serve</h1>
+          <p className={styles.lede}>
+            Tell us about you, and your family if they want to serve too. We’ll check Planning Center when that is switched on, and a team leader will follow up.
+          </p>
+
+          <section className={styles.section} id="teams" aria-labelledby="you-heading">
+            <h2 id="you-heading">You</h2>
+            <div className={styles.row}>
+              <label className={styles.field}>
+                First name <span className={styles.req}>*</span>
+                <input
+                  name="firstName"
+                  autoComplete="given-name"
+                  required
+                  value={people[0]?.firstName ?? ""}
+                  onChange={(event) => updatePerson(0, { firstName: event.target.value })}
+                />
+              </label>
+              <label className={styles.field}>
+                Surname <span className={styles.req}>*</span>
+                <input
+                  name="lastName"
+                  autoComplete="family-name"
+                  required
+                  value={people[0]?.lastName ?? ""}
+                  onChange={(event) => updatePerson(0, { lastName: event.target.value })}
+                />
+              </label>
+            </div>
+            <label className={styles.field}>
+              WhatsApp number <span className={styles.req}>*</span>
+              <input
+                name="phone"
+                type="tel"
+                autoComplete="tel"
+                required
+                readOnly={Boolean(view.prefill.phoneLocked)}
+                value={people[0]?.phone ?? ""}
+                onChange={(event) => updatePerson(0, { phone: event.target.value })}
+              />
+            </label>
+            <label className={styles.field}>
+              Email <span className={styles.req}>*</span>
+              <input
+                name="email"
+                type="email"
+                autoComplete="email"
+                required
+                value={people[0]?.email ?? ""}
+                onChange={(event) => updatePerson(0, { email: event.target.value })}
+              />
+            </label>
+            <p className={styles.legend}>
+              Where could you serve? <span className={styles.req}>*</span>
+            </p>
+            <p className={styles.hint}>Pick every team that interests you.</p>
+            <TeamChips
+              labelledBy="you-heading"
+              selected={people[0]?.teamIds ?? []}
+              onChange={(teamIds) => updatePerson(0, { teamIds })}
+              teams={teams}
+            />
+          </section>
+
+          <section className={styles.section} id="teams-when" aria-labelledby="when-heading">
+            <h2 id="when-heading">When are you free?</h2>
+            <p className={styles.legend}>
+              How often <span className={styles.req}>*</span>
+            </p>
+            <div className={styles.choices}>
+              {AVAILABILITY_OPTIONS.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={styles.choice}
+                  aria-pressed={availability === id}
+                  onClick={() => setAvailability(id)}
+                >
+                  {AVAILABILITY_LABELS[id]}
+                </button>
+              ))}
+            </div>
+            <p className={styles.legend}>
+              When you could help <span className={styles.req}>*</span>
+            </p>
+            <div className={styles.chips}>
+              {TIME_OPTIONS.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={styles.chip}
+                  aria-pressed={timeIds.includes(id)}
+                  onClick={() => setTimeIds((current) => toggle(current, id))}
+                >
+                  {TIME_LABELS[id]}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className={styles.section} aria-labelledby="background-heading">
+            <h2 id="background-heading">A little background</h2>
+            <p className={styles.hint}>
+              Have you served on a church team before? <span className={styles.req}>*</span>
+            </p>
+            <div className={styles.choices}>
+              {EXPERIENCE_OPTIONS.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  className={styles.choice}
+                  aria-pressed={experience === id}
+                  onClick={() => setExperience(id)}
+                >
+                  {EXPERIENCE_LABELS[id]}
+                </button>
+              ))}
+            </div>
+            <label className={styles.field}>
+              Anything else we should know?
+              <textarea name="note" value={note} onChange={(event) => setNote(event.target.value)} maxLength={1000} />
+            </label>
+          </section>
+
+          <section className={styles.section} id="family" aria-labelledby="family-heading">
+            <h2 id="family-heading">Your family</h2>
+            <p className={styles.hint}>Add anyone else who might serve, including children. Adults can pick their own teams.</p>
+            {people.slice(1).map((person, offset) => {
+              const index = offset + 1;
+              return (
+                <div key={index} className={styles.person}>
+                  <div className={styles.personHead}>
+                    <p className={styles.legend} style={{ margin: 0 }}>
+                      {ROLE_LABELS[person.role]}
+                    </p>
+                    <button type="button" className={styles.remove} onClick={() => setPeople((current) => current.filter((_, i) => i !== index))}>
+                      Remove
+                    </button>
+                  </div>
+                  <label className={styles.field}>
+                    Who are they?
+                    <select
+                      value={person.role}
+                      onChange={(event) => {
+                        const role = event.target.value as JoinPersonInput["role"];
+                        const kind = role === "child" ? "child" : "adult";
+                        updatePerson(index, { role, kind, ageBand: kind === "child" ? person.ageBand : undefined });
+                      }}
+                    >
+                      {PERSON_ROLES.filter((role) => role !== "submitter").map((role) => (
+                        <option key={role} value={role}>
+                          {ROLE_LABELS[role]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className={styles.row}>
+                    <label className={styles.field}>
+                      First name <span className={styles.req}>*</span>
+                      <input value={person.firstName} onChange={(event) => updatePerson(index, { firstName: event.target.value })} required />
+                    </label>
+                    <label className={styles.field}>
+                      Surname
+                      <input value={person.lastName ?? ""} onChange={(event) => updatePerson(index, { lastName: event.target.value })} />
+                    </label>
+                  </div>
+                  {person.kind === "child" ? (
+                    <label className={styles.field}>
+                      Age band <span className={styles.req}>*</span>
+                      <select
+                        value={person.ageBand ?? ""}
+                        onChange={(event) => updatePerson(index, { ageBand: event.target.value as JoinPersonInput["ageBand"] })}
+                      >
+                        <option value="">Choose</option>
+                        {AGE_BANDS.map((band) => (
+                          <option key={band} value={band}>
+                            {AGE_BAND_LABELS[band]}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  ) : (
+                    <>
+                      <label className={styles.field}>
+                        WhatsApp number
+                        <input type="tel" value={person.phone ?? ""} onChange={(event) => updatePerson(index, { phone: event.target.value })} />
+                      </label>
+                      <label className={styles.field}>
+                        Email
+                        <input type="email" value={person.email ?? ""} onChange={(event) => updatePerson(index, { email: event.target.value })} />
+                      </label>
+                    </>
+                  )}
+                  <p className={styles.legend}>
+                    Teams <span className={styles.req}>*</span>
+                  </p>
+                  <TeamChips
+                    labelledBy="family-heading"
+                    selected={person.teamIds}
+                    onChange={(teamIds) => updatePerson(index, { teamIds })}
+                    teams={teams}
+                  />
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className={styles.ghost}
+              onClick={() => setPeople((current) => [...current, emptyPerson("spouse", "adult")])}
+            >
+              Add a family member
+            </button>
+          </section>
+
+          <section className={styles.section} id="house" aria-labelledby="house-heading">
+            <h2 id="house-heading">House church</h2>
+            <p className={styles.hint}>
+              Are you in a Missio house church? <span className={styles.req}>*</span>
+            </p>
+            <div className={styles.choices}>
+              <button type="button" className={styles.choice} aria-pressed={inHouseChurch === true} onClick={() => setInHouseChurch(true)}>
+                Yes
+              </button>
+              <button
+                type="button"
+                className={styles.choice}
+                aria-pressed={inHouseChurch === false}
+                onClick={() => {
+                  setInHouseChurch(false);
+                  setHouseId("");
+                }}
+              >
+                Not yet
+              </button>
+            </div>
+            {inHouseChurch ? (
+              <label className={styles.field}>
+                Which house? <span className={styles.req}>*</span>
+                <select value={houseId} onChange={(event) => setHouseId(event.target.value)} required>
+                  <option value="">Choose a house</option>
+                  {view.houses.map((house) => (
+                    <option key={house.id} value={house.id}>
+                      {house.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {inHouseChurch === false ? (
+              <label className={styles.field}>
+                Which campus? <span className={styles.req}>*</span>
+                <select value={campus} onChange={(event) => setCampus(event.target.value as "potch" | "jhb" | "")} required>
+                  <option value="">Choose</option>
+                  <option value="potch">{CAMPUS_LABEL.potch}</option>
+                  <option value="jhb">{CAMPUS_LABEL.jhb}</option>
+                </select>
+              </label>
+            ) : null}
+          </section>
+
+          <section className={styles.section} aria-labelledby="consent-heading">
+            <h2 id="consent-heading">Before you send</h2>
+            <label className={styles.consent}>
+              <input type="checkbox" checked={photoConsent} onChange={(event) => setPhotoConsent(event.target.checked)} />
+              <span>I understand photos may be taken at gatherings, and I can ask not to be included.</span>
+            </label>
+            <label className={styles.consent}>
+              <input type="checkbox" checked={whatsappOptIn} onChange={(event) => setWhatsappOptIn(event.target.checked)} />
+              <span>Missio may WhatsApp me about serving. I can reply STOP at any time.</span>
+            </label>
+          </section>
+
+          <label className={styles.honey} aria-hidden="true">
+            Company website
+            <input tabIndex={-1} autoComplete="off" name={JOIN_HONEYPOT_NAME} value={honeypot} onChange={(event) => setHoneypot(event.target.value)} />
+          </label>
+          {token ? <input type="hidden" name="token" value={token} /> : null}
+          {error ? <p className={styles.error}>{error}</p> : null}
+        </div>
+        <div className={styles.bar}>
+          <button type="submit" className={styles.send} disabled={busy}>
+            {busy ? "Sending…" : "Send"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function TeamChips({
+  labelledBy,
+  selected,
+  onChange,
+  teams,
+}: {
+  labelledBy: string;
+  selected: string[];
+  onChange: (teamIds: string[]) => void;
+  teams: ServeJoinFormView["teams"];
+}) {
+  return (
+    <div className={styles.chips} role="group" aria-labelledby={labelledBy}>
+      {teams.map((team) => (
+        <button
+          key={team.id}
+          type="button"
+          className={styles.chip}
+          aria-pressed={selected.includes(team.id)}
+          onClick={() => onChange(toggle(selected, team.id))}
+        >
+          {team.label}
+        </button>
+      ))}
+    </div>
+  );
+}

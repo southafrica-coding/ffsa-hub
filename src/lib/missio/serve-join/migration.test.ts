@@ -1,0 +1,61 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+
+const root = path.resolve(__dirname, "../../../..");
+const migration = readFileSync(path.join(root, "supabase/migrations/415_missio_serve_join.sql"), "utf8");
+const rollback = readFileSync(path.join(root, "supabase/rollbacks/415_missio_serve_join.sql"), "utf8");
+
+function stripSqlComments(sql: string) {
+  return sql.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--.*$/gm, "");
+}
+
+const code = stripSqlComments(migration);
+const down = stripSqlComments(rollback);
+
+describe("415 Missio serve join", () => {
+  it("is migration 415 and has a rollback", () => {
+    expect(path.basename(path.join(root, "supabase/migrations/415_missio_serve_join.sql"))).toBe("415_missio_serve_join.sql");
+    expect(rollback).toMatch(/Rollback for 415_missio_serve_join/);
+  });
+
+  it("does not seed tokens, submissions, people, or teams", () => {
+    expect(code).not.toMatch(/\bINSERT\s+INTO\b/i);
+  });
+
+  it("keeps the new tables service-role only: RLS on, no policies, revoke anon and authenticated", () => {
+    for (const table of ["missio_serve_join_tokens", "missio_serve_submissions", "missio_serve_people"]) {
+      expect(code).toMatch(new RegExp(`ALTER TABLE public\\.${table} ENABLE ROW LEVEL SECURITY`));
+      expect(code).toMatch(new RegExp(`ALTER TABLE public\\.${table} FORCE ROW LEVEL SECURITY`));
+      expect(code).toMatch(new RegExp(`REVOKE ALL ON TABLE public\\.${table} FROM PUBLIC, anon, authenticated`));
+    }
+    expect(code).not.toMatch(/CREATE POLICY/i);
+    expect(code).not.toMatch(/is_admin\s*\(/);
+    expect(code).not.toMatch(/\bhas_role\s*\(/);
+  });
+
+  it("stores only a SHA-256 token hash, never a raw token column", () => {
+    expect(code).toMatch(/token_hash\s+text NOT NULL CHECK \(token_hash ~ '\^\[0-9a-f\]\{64\}\$'\)/);
+    expect(code).not.toMatch(/\btoken\s+text\b/);
+  });
+
+  it("adds onramp to the WhatsApp session flow check", () => {
+    expect(code).toMatch(/CHECK \(flow IN \('menu', 'serve', 'rest', 'onramp'\)\)/);
+  });
+
+  it("sets an empty search_path on every security definer function", () => {
+    const functions = code.split(/CREATE OR REPLACE FUNCTION/).slice(1);
+    expect(functions.length).toBeGreaterThanOrEqual(2);
+    for (const fn of functions) {
+      expect(fn).toMatch(/SECURITY DEFINER/);
+      expect(fn).toMatch(/SET search_path = ''/);
+    }
+  });
+
+  it("rollback drops the new tables and restores the original flow check", () => {
+    expect(down).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_people/);
+    expect(down).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_submissions/);
+    expect(down).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_join_tokens/);
+    expect(down).toMatch(/CHECK \(flow IN \('menu', 'serve', 'rest'\)\)/);
+  });
+});
