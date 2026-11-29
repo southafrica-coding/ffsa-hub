@@ -148,6 +148,15 @@ export function ServeSignupsBoard({
 
   return (
     <section className={styles.root} data-testid="serve-signups-board" aria-labelledby="signups-heading">
+      <div className={page.sectionHead}>
+        <h2 id="signups-heading">Sign-ups</h2>
+        {phase === "ready" && rows.length > 0 ? (
+          <p className={page.meta}>
+            {rows.length === 1 ? "1 sign-up" : `${rows.length} sign-ups`}
+          </p>
+        ) : null}
+      </div>
+
       {showChips ? (
         <div className={page.chips} role="toolbar" aria-label="Filter sign-ups">
           {STATUSES.map((status) =>
@@ -190,15 +199,6 @@ export function ServeSignupsBoard({
         </div>
       ) : null}
 
-      <div className={page.sectionHead}>
-        <h2 id="signups-heading">Sign-ups</h2>
-        {phase === "ready" && rows.length > 0 ? (
-          <p className={page.meta}>
-            {rows.length === 1 ? "1 sign-up" : `${rows.length} sign-ups`}
-          </p>
-        ) : null}
-      </div>
-
       {phase === "loading" ? <p className={page.meta}>Loading sign-ups…</p> : null}
       {phase === "opening" ? <p className={page.notice}>{error ?? "Sign-ups are opening soon. Please check back shortly."}</p> : null}
       {phase === "error" && error ? <p className={page.error}>{error}</p> : null}
@@ -230,18 +230,21 @@ export function ServeSignupsBoard({
                   {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
                 </p>
               </div>
-              <select
-                className={page.status}
-                aria-label={`Status for ${row.submitterName}`}
-                value={row.status}
-                onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
-              >
-                {STATUSES.map((status) => (
-                  <option key={status} value={status}>
-                    {STATUS_LABEL[status]}
-                  </option>
-                ))}
-              </select>
+              <label className={page.statusField}>
+                <span className={page.k}>Status</span>
+                <select
+                  className={page.status}
+                  aria-label={`Status for ${row.submitterName}`}
+                  value={row.status}
+                  onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
+                >
+                  {STATUSES.map((status) => (
+                    <option key={status} value={status}>
+                      {STATUS_LABEL[status]}
+                    </option>
+                  ))}
+                </select>
+              </label>
             </div>
             <div className={page.facts}>
               <div className={page.fact}>

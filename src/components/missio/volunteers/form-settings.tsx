@@ -263,13 +263,13 @@ export function FormSettingsPage({
           <p className={styles.previewNote}>
             This preview follows the fields on the left. Nothing is saved until you press Save. The public form link shows what’s already saved.
           </p>
-          <div className={styles.phone} aria-label="Live preview">
+          <div className={styles.phone} role="region" aria-label="Live preview">
             <span className={styles.mark}>Missio</span>
             <h3>{config.title.trim() || "I’d like to serve"}</h3>
             <p>{config.intro.trim() || "Tell us how you can serve at Missio."}</p>
             <div className={styles.previewChips}>
-              {previewTeams.map((team, index) => (
-                <span key={team.id} className={styles.previewChip} data-on={index === 2 ? "true" : "false"} title={team.description}>
+              {previewTeams.map((team) => (
+                <span key={team.id} className={styles.previewChip} title={team.description}>
                   {team.label}
                 </span>
               ))}

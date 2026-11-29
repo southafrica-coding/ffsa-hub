@@ -3,7 +3,9 @@ import { previewWritesDisabled } from "@/lib/preview-writes";
 import { isMissingServeFormConfigTable } from "@/lib/missio/serve-join/errors";
 import {
   defaultServeFormConfig,
+  missingRequiredTeamIds,
   parseServeFormConfig,
+  requiredServeFormTeamIds,
   validateServeFormConfig,
   type ServeFormConfig,
 } from "@/lib/missio/serve-form-config";
@@ -63,6 +65,15 @@ export async function saveServeFormConfig(
     return fail(400, "invalid_input", validated.issues[0]?.message ?? "Check the fields and try again.");
   }
   const { config } = validated;
+  const existing = await loadServeFormConfig(db, args.orgId);
+  if (!existing.ok) return existing;
+  const missing = missingRequiredTeamIds(
+    config.teams,
+    requiredServeFormTeamIds(existing.body.config, existing.body.persisted)
+  );
+  if (missing.length) {
+    return fail(400, "invalid_input", "Keep every existing team and hide it instead of removing it.");
+  }
   const { error } = await db.from("missio_serve_form_config").upsert(
     {
       org_id: args.orgId,

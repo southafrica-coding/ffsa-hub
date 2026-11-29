@@ -107,6 +107,12 @@ CREATE TRIGGER missio_serve_form_config_stamp
   BEFORE INSERT OR UPDATE ON public.missio_serve_form_config
   FOR EACH ROW EXECUTE FUNCTION public.missio_serve_form_config_stamp();
 
+-- Reuse 426's org check: this table is Missio-only.
+DROP TRIGGER IF EXISTS missio_serve_form_config_org_is_missio ON public.missio_serve_form_config;
+CREATE TRIGGER missio_serve_form_config_org_is_missio
+  BEFORE INSERT OR UPDATE OF org_id ON public.missio_serve_form_config
+  FOR EACH ROW EXECUTE FUNCTION public.missio_serve_join_org_is_missio();
+
 -- ────────────────────────────────────────────────────────────
 -- 2. Optional questions may be omitted on a new sign-up
 -- ────────────────────────────────────────────────────────────
@@ -120,6 +126,9 @@ ALTER TABLE public.missio_serve_submissions
   DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_check;
 
 ALTER TABLE public.missio_serve_submissions
+  DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_len;
+
+ALTER TABLE public.missio_serve_submissions
   ADD CONSTRAINT missio_serve_submissions_time_ids_len
   CHECK (pg_catalog.cardinality(time_ids) BETWEEN 0 AND 8);
 
@@ -127,11 +136,17 @@ ALTER TABLE public.missio_serve_submissions
   DROP CONSTRAINT IF EXISTS missio_serve_submissions_availability_check;
 
 ALTER TABLE public.missio_serve_submissions
+  DROP CONSTRAINT IF EXISTS missio_serve_submissions_availability_ok;
+
+ALTER TABLE public.missio_serve_submissions
   ADD CONSTRAINT missio_serve_submissions_availability_ok
   CHECK (availability IS NULL OR availability IN ('most_sundays', 'monthly', 'midweek', 'not_sure'));
 
 ALTER TABLE public.missio_serve_submissions
   DROP CONSTRAINT IF EXISTS missio_serve_submissions_experience_check;
+
+ALTER TABLE public.missio_serve_submissions
+  DROP CONSTRAINT IF EXISTS missio_serve_submissions_experience_ok;
 
 ALTER TABLE public.missio_serve_submissions
   ADD CONSTRAINT missio_serve_submissions_experience_ok
@@ -162,17 +177,29 @@ DROP POLICY IF EXISTS "Missio pastors read serve form config" ON public.missio_s
 CREATE POLICY "Missio pastors read serve form config"
   ON public.missio_serve_form_config FOR SELECT
   TO authenticated
-  USING (public.has_org_role_id(org_id, ARRAY['pastor']));
+  USING (
+    public.has_org_role_id(org_id, ARRAY['pastor'])
+    AND org_id = (SELECT o.id FROM public.organisations o WHERE o.slug = 'missio')
+  );
 
 DROP POLICY IF EXISTS "Missio pastors add serve form config" ON public.missio_serve_form_config;
 CREATE POLICY "Missio pastors add serve form config"
   ON public.missio_serve_form_config FOR INSERT
   TO authenticated
-  WITH CHECK (public.has_org_role_id(org_id, ARRAY['pastor']));
+  WITH CHECK (
+    public.has_org_role_id(org_id, ARRAY['pastor'])
+    AND org_id = (SELECT o.id FROM public.organisations o WHERE o.slug = 'missio')
+  );
 
 DROP POLICY IF EXISTS "Missio pastors change serve form config" ON public.missio_serve_form_config;
 CREATE POLICY "Missio pastors change serve form config"
   ON public.missio_serve_form_config FOR UPDATE
   TO authenticated
-  USING (public.has_org_role_id(org_id, ARRAY['pastor']))
-  WITH CHECK (public.has_org_role_id(org_id, ARRAY['pastor']));
+  USING (
+    public.has_org_role_id(org_id, ARRAY['pastor'])
+    AND org_id = (SELECT o.id FROM public.organisations o WHERE o.slug = 'missio')
+  )
+  WITH CHECK (
+    public.has_org_role_id(org_id, ARRAY['pastor'])
+    AND org_id = (SELECT o.id FROM public.organisations o WHERE o.slug = 'missio')
+  );

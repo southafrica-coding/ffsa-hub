@@ -269,3 +269,19 @@ export function validateServeFormConfig(raw: unknown): { ok: true; config: Serve
     },
   };
 }
+
+/**
+ * Team ids that a save must keep. Hide a team to take it off the public form;
+ * omitting it would drop the id and break served_before keys and past sign-ups.
+ * A first save must keep the serve-teams.ts defaults. Later saves must keep
+ * every id already stored on the org's config row.
+ */
+export function requiredServeFormTeamIds(existing: ServeFormConfig | null | undefined, persisted = false): Set<string> {
+  const source = persisted && existing ? existing : defaultServeFormConfig();
+  return new Set(source.teams.map((team) => team.id));
+}
+
+export function missingRequiredTeamIds(teams: { id: string }[], required: Iterable<string>): string[] {
+  const have = new Set(teams.map((team) => team.id));
+  return [...required].filter((id) => !have.has(id));
+}

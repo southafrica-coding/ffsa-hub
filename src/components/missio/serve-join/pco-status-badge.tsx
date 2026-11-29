@@ -57,7 +57,12 @@ export function PcoStatusBadge({
       </span>
       {state === "needs_invite" && !compact ? (
         <span className={styles.actions}>
-          <button type="button" className={styles.linkBtn} onClick={() => void copyInvite()}>
+          <button
+            type="button"
+            className={styles.linkBtn}
+            aria-label={person.name ? `Copy invite link for ${person.name}` : "Copy invite link"}
+            onClick={() => void copyInvite()}
+          >
             Copy invite link
           </button>
           {resendEnabled ? (

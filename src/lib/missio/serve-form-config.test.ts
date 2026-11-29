@@ -4,7 +4,9 @@ import {
   defaultServeFormConfig,
   isServeTeamId,
   knownServeTeamIds,
+  missingRequiredTeamIds,
   parseServeFormConfig,
+  requiredServeFormTeamIds,
   suggestTeamId,
   validateServeFormConfig,
   visibleServeTeams,
@@ -67,5 +69,27 @@ describe("serve form config", () => {
   it("parses empty or unknown input as the default config", () => {
     expect(parseServeFormConfig(null).teams.map((team) => team.id)).toEqual(SERVE_TEAMS.map((team) => team.id));
     expect(parseServeFormConfig({ teams: [] }).title).toBe(defaultServeFormConfig().title);
+  });
+});
+
+describe("required serve form team ids", () => {
+  it("requires the default teams on a first save, and every stored id later", () => {
+    const defaults = defaultServeFormConfig();
+    expect([...requiredServeFormTeamIds(null, false)].sort()).toEqual(defaults.teams.map((team) => team.id).sort());
+    const stored = {
+      ...defaults,
+      teams: [
+        ...defaults.teams,
+        { id: "welcome-desk", label: "Welcome desk", description: "", sort: defaults.teams.length, hidden: false },
+      ],
+    };
+    const required = requiredServeFormTeamIds(stored, true);
+    expect(required.has("welcoming")).toBe(true);
+    expect(required.has("welcome-desk")).toBe(true);
+    const hiddenOnly = stored.teams.map((team) => ({ ...team, hidden: team.id === "welcoming" }));
+    expect(missingRequiredTeamIds(hiddenOnly, required)).toEqual([]);
+    expect(missingRequiredTeamIds(stored.teams.filter((team) => team.id !== "welcoming"), required)).toEqual([
+      "welcoming",
+    ]);
   });
 });

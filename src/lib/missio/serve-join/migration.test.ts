@@ -114,14 +114,23 @@ describe("428 Missio serve form config", () => {
     expect(code428).not.toMatch(/\bINSERT\s+INTO\b/i);
   });
 
-  it("enables RLS with org-scoped pastor write and no anon access", () => {
+  it("enables RLS with Missio-org pastor write and no anon access", () => {
     expect(code428).toMatch(/ALTER TABLE public\.missio_serve_form_config ENABLE ROW LEVEL SECURITY/);
     expect(code428).toMatch(/ALTER TABLE public\.missio_serve_form_config FORCE ROW LEVEL SECURITY/);
     expect(code428).toMatch(/REVOKE ALL ON TABLE public\.missio_serve_form_config FROM PUBLIC, anon, authenticated/);
     expect(code428).toMatch(/GRANT SELECT, INSERT, UPDATE ON TABLE public\.missio_serve_form_config TO authenticated/);
     expect(code428).toMatch(/has_org_role_id\(org_id, ARRAY\['pastor'\]\)/);
+    expect(code428).toMatch(/o\.slug = 'missio'/);
+    expect(code428).toMatch(/missio_serve_form_config_org_is_missio/);
+    expect(code428).toMatch(/EXECUTE FUNCTION public\.missio_serve_join_org_is_missio\(\)/);
     expect(code428).not.toMatch(/is_admin\s*\(/);
     expect(code428).not.toMatch(/TO anon\b/);
+  });
+
+  it("is re-runnable: drops new submission checks before adding them", () => {
+    expect(code428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_len/);
+    expect(code428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_availability_ok/);
+    expect(code428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_experience_ok/);
   });
 
   it("keeps team ids as stable slugs and allows pastors to hide a team", () => {
@@ -142,5 +151,12 @@ describe("428 Missio serve form config", () => {
     expect(down428).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_form_config/);
     expect(down428).not.toMatch(/DROP TABLE IF EXISTS public\.missio_serve_submissions/);
     expect(down428).not.toMatch(/DROP TABLE IF EXISTS public\.missio_serve_people/);
+  });
+
+  it("rollback is re-runnable: drops original submission checks before restoring them", () => {
+    expect(down428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_check/);
+    expect(down428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_availability_check/);
+    expect(down428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_experience_check/);
+    expect(down428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_house_shape/);
   });
 });

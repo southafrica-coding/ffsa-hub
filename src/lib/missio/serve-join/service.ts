@@ -6,7 +6,6 @@ import { MISSIO_SLUG } from "@/lib/missio/access";
 import { loadServeFormConfig } from "@/lib/missio/serve-form-config-server";
 import {
   defaultServeFormConfig,
-  knownServeTeamIds,
   serveFormTeamLabel,
   visibleServeTeams,
   type ServeFormConfig,
@@ -280,7 +279,7 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
   const loaded = await loadServeFormConfig(db, orgId);
   const config = loaded.ok ? loaded.body.config : defaultServeFormConfig();
   const parsed = joinSubmitSchemaFor({
-    knownTeamIds: knownServeTeamIds(config),
+    knownTeamIds: new Set(visibleServeTeams(config).map((team) => team.id)),
     questions: config.questions,
   }).safeParse(args.body);
   if (!parsed.success) {

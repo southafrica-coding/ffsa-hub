@@ -34,8 +34,8 @@ const optionalEmail = z
   .transform((value) => (value ? value : undefined))
   .refine((value) => !value || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value), "Enter a valid email");
 
-function teamIdsSchema(knownTeamIds: ReadonlySet<string>) {
-  const allowed = (id: string) => knownTeamIds.has(id) || isKnownServeTeamId(id);
+function teamIdsSchema(knownTeamIds: ReadonlySet<string>, allowDefaultFallback: boolean) {
+  const allowed = (id: string) => knownTeamIds.has(id) || (allowDefaultFallback && isKnownServeTeamId(id));
   return z
     .array(z.string().trim().min(1).max(64))
     .min(1, "Pick at least one team")
@@ -43,7 +43,11 @@ function teamIdsSchema(knownTeamIds: ReadonlySet<string>) {
     .refine((ids) => ids.every(allowed), "Unknown team");
 }
 
-export function personSchemaFor(knownTeamIds: ReadonlySet<string>, servedBeforeOn = true) {
+export function personSchemaFor(
+  knownTeamIds: ReadonlySet<string>,
+  servedBeforeOn = true,
+  allowDefaultFallback = true
+) {
   return z
     .object({
       role: z.enum(PERSON_ROLES),
@@ -59,7 +63,7 @@ export function personSchemaFor(knownTeamIds: ReadonlySet<string>, servedBeforeO
         .transform((value) => (value ? value : undefined)),
       phone: optionalPhone,
       email: optionalEmail,
-      teamIds: teamIdsSchema(knownTeamIds),
+      teamIds: teamIdsSchema(knownTeamIds, allowDefaultFallback),
       servedBefore: z.record(z.string().trim().min(1).max(64), z.boolean()).optional(),
     })
     .superRefine((person, ctx) => {
@@ -77,7 +81,7 @@ export function personSchemaFor(knownTeamIds: ReadonlySet<string>, servedBeforeO
       }
       if (!servedBeforeOn) return;
       const served = person.servedBefore ?? {};
-      const allowed = (id: string) => knownTeamIds.has(id) || isKnownServeTeamId(id);
+      const allowed = (id: string) => knownTeamIds.has(id) || (allowDefaultFallback && isKnownServeTeamId(id));
       for (const teamId of Object.keys(served)) {
         if (!person.teamIds.includes(teamId) || !allowed(teamId)) {
           ctx.addIssue({
@@ -98,8 +102,9 @@ export function joinSubmitSchemaFor(options?: {
   questions?: ServeFormQuestions;
 }) {
   const questions = options?.questions ?? DEFAULT_SERVE_FORM_QUESTIONS;
+  const allowDefaultFallback = options?.knownTeamIds == null;
   const knownTeamIds = options?.knownTeamIds ?? defaultTeamIds;
-  const person = personSchemaFor(knownTeamIds, questions.servedBefore);
+  const person = personSchemaFor(knownTeamIds, questions.servedBefore, allowDefaultFallback);
   const timeIds = questions.availability
     ? z.array(z.enum(TIME_OPTIONS)).min(1, "Pick a time you can serve").max(TIME_OPTIONS.length)
     : z.array(z.enum(TIME_OPTIONS)).max(TIME_OPTIONS.length).optional().default([]);

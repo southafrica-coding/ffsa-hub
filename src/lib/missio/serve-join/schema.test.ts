@@ -141,4 +141,17 @@ describe("joinSubmitSchemaFor question toggles", () => {
     });
     expect(parsed.success).toBe(true);
   });
+
+  it("rejects a hidden team id when a config set is supplied, even if it is a default serve-teams id", () => {
+    const parsed = joinSubmitSchemaFor({
+      knownTeamIds: new Set(["welcoming"]),
+      questions: off,
+    }).safeParse({
+      startedAt: Date.now() - 5_000,
+      people: [{ ...submitter, teamIds: ["tech-team"] }],
+      whatsappOptIn: true,
+      dataConsent: true,
+    });
+    expect(parsed.success).toBe(false);
+  });
 });
