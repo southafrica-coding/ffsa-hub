@@ -179,12 +179,10 @@ export function ServeSignupsBoard({
             </div>
             <div className={styles.facts}>
               <div className={styles.fact}>
-                <span className={styles.k} id={`${row.id}-status-label`}>
-                  Status
-                </span>
+                <span className={styles.k}>Status</span>
                 <select
                   className={styles.status}
-                  aria-labelledby={`${row.id}-status-label`}
+                  aria-label={`Status for ${row.submitterName}`}
                   value={row.status}
                   onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
                 >
