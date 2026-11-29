@@ -277,7 +277,7 @@ function HouseTray({
           <h2>{houseTitle(house)}</h2>
           <p className={styles.trayLine}>{line}</p>
           <a href={missioPublicFeedbackPath(house.id)} className={styles.trayFeedback} data-testid="house-weekly-feedback">
-            Weekly feedback<span className={styles.srOnly}> for {houseTitle(house)}</span>
+            This week’s form<span className={styles.srOnly}> for {houseTitle(house)}</span>
           </a>
         </div>
         <Link href={`/missio/house-churches/${encodeURIComponent(house.id)}`} className={styles.open}>

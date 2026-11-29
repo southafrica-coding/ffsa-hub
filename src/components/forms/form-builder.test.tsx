@@ -4,7 +4,7 @@ import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FormSchema } from "@/lib/forms/schema";
 import { cleanup, render, setValue } from "@/components/missio/house-churches/test-render";
-import { FormBuilder, type FormBuilderMeta } from "./form-builder";
+import { FormBuilder, type FormBuilderMeta, type FormBuilderProps } from "./form-builder";
 
 // The builder only stores routes[] on the schema (PATCH /api/forms/[id]).
 // fetch is a stub: nothing reaches a database, Slack or the route runner.
@@ -76,7 +76,7 @@ describe("form builder: Route to", () => {
     refresh.mockReset();
   });
 
-  function mount(props: Partial<Parameters<typeof FormBuilder>[0]> = {}) {
+  function mount(props: Partial<FormBuilderProps> = {}) {
     const view = render(
       <FormBuilder form={meta} initialSchema={schema()} responsesHref="/forms/form-1/responses" {...props} />
     );
@@ -230,5 +230,49 @@ describe("form builder: Route to", () => {
     const body = JSON.parse(String((fetchMock.mock.calls[0] as unknown as [string, RequestInit])[1].body));
     expect(body).toMatchObject({ name: "Weekly house feedback", label_id: "label-1", records_attendance: true, is_active: false });
     expect(body).not.toHaveProperty("access_mode");
+  });
+});
+
+describe("form builder: Missio skin", () => {
+  const roots: Array<ReturnType<typeof render>["root"]> = [];
+  const hosts: HTMLElement[] = [];
+  afterEach(() => cleanup(roots, hosts));
+
+  it("does not use Hub masthead or section bars, and leaves the default skin on other forms", () => {
+    const missio = render(
+      <FormBuilder
+        form={{ ...meta, name: "Missio weekly feedback", slug: "missio-weekly-feedback", kind: "missio_weekly_feedback", is_active: true }}
+        initialSchema={schema()}
+        responsesHref="/missio/house-churches/feedback"
+        questionsOnly
+        skin="missio"
+      />
+    );
+    roots.push(missio.root);
+    hosts.push(missio.host);
+    const view = missio.host.querySelector("[data-testid=form-view]") as HTMLElement;
+    expect(view.getAttribute("data-form-skin")).toBe("missio");
+    expect(view.querySelector(".masthead-context")).toBeNull();
+    expect(view.querySelector(".masthead-title")).toBeNull();
+    expect(view.querySelector(".section-bar")).toBeNull();
+    expect(view.querySelector("a[href='/missio/house-churches/feedback']")).toBeNull();
+    expect(view.textContent).toContain("Live. Anyone with the link can fill it in");
+    expect(view.querySelector("[aria-label='Form name']")?.getAttribute("value") ?? (view.querySelector("[aria-label='Form name']") as HTMLInputElement).value).toBe(
+      "Missio weekly feedback"
+    );
+
+    const hub = render(<FormBuilder form={meta} initialSchema={schema()} responsesHref="/forms/form-1/responses" />);
+    roots.push(hub.root);
+    hosts.push(hub.host);
+    const hubView = hub.host.querySelector("[data-testid=form-view]") as HTMLElement;
+    expect(hubView.getAttribute("data-form-skin")).toBe("hub");
+    expect(hubView.querySelector(".masthead-context")?.textContent).toBe("Hub form");
+    expect(hubView.querySelector(".section-bar")).toBeTruthy();
+    expect(view.textContent).toContain("Email");
+    expect(view.textContent).toContain("Email · required");
+    expect(view.textContent).toContain("How are you doing as a leader?");
+    expect(view.textContent).toContain("Text · required");
+    expect(view.textContent).not.toContain("Write to a column");
+    expect(view.textContent).not.toContain("Counter (− and +)");
   });
 });

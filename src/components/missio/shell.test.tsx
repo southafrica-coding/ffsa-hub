@@ -148,12 +148,11 @@ describe("Missio access state", () => {
     expect(host.querySelector("[data-testid=missio-nav-sundays]")?.nextElementSibling).toBe(calendar);
     expect(host.querySelector("[data-testid=missio-tab-calendar]")).toBeNull();
     expect(host.querySelectorAll("[data-testid=missio-tab-bar] a")).toHaveLength(5);
-    // Feedback form (#702): pastors, menu only, after WhatsApp, not the history page.
-    const formLink = host.querySelector("[data-testid=missio-nav-feedback-form]") as HTMLAnchorElement;
-    expect(formLink.getAttribute("href")).toBe("/missio/feedback/form");
-    expect(formLink.textContent).toBe("Feedback form");
-    expect(whatsapp.nextElementSibling).toBe(formLink);
-    expect(host.querySelector("[data-testid=missio-tab-feedback-form]")).toBeNull();
+    // Feedback form now lives as a tab of House churches, not a sidebar item.
+    expect(host.querySelector("[data-testid=missio-nav-feedback-form]")).toBeNull();
+    expect(host.querySelector("a[href='/missio/feedback/form']")).toBeNull();
+    expect(host.querySelector("a[href='/missio/house-churches/form']")).toBeNull();
+    expect(whatsapp.nextElementSibling?.textContent).toContain("Later");
     expect((host.querySelector("[data-testid=missio-nav-sundays]") as HTMLAnchorElement).getAttribute("href")).toBe("/missio/sundays");
   });
 
@@ -351,8 +350,8 @@ describe("Missio access state", () => {
     expect(host.querySelector("[data-testid=missio-nav-volunteers]")?.getAttribute("aria-current")).toBe("page");
   });
 
-  it("marks Feedback form in the menu and no tab on the form editor, with the five pastor tabs unchanged", async () => {
-    nav.pathname = "/missio/feedback/form";
+  it("marks House churches current on the feedback form tab, with the five pastor tabs unchanged", async () => {
+    nav.pathname = "/missio/house-churches/form";
     const { host, root } = render(
       <MissioFrame client={client(async () => pastor)} loadFfsaRoles={noRoles}>
         <p>Questions live here</p>
@@ -363,10 +362,13 @@ describe("Missio access state", () => {
     await settle();
     const tabs = [...host.querySelectorAll("[data-testid=missio-tab-bar] a")];
     expect(tabs.map((tab) => tab.textContent)).toEqual(["Home", "People", "Houses", "Sundays", "Follow-up"]);
-    expect(tabs.filter((tab) => tab.getAttribute("aria-current") === "page")).toEqual([]);
-    expect(host.querySelector("[data-testid=missio-nav-feedback-form]")?.getAttribute("aria-current")).toBe("page");
-    expect(host.querySelector("[data-testid=missio-nav-house-churches]")?.getAttribute("aria-current")).toBeNull();
-    expect(host.textContent).toContain("Missio Church / Feedback form");
+    expect(tabs.filter((tab) => tab.getAttribute("aria-current") === "page").map((tab) => tab.getAttribute("data-testid"))).toEqual([
+      "missio-tab-house-churches",
+    ]);
+    expect(host.querySelector("[data-testid=missio-nav-feedback-form]")).toBeNull();
+    expect(host.querySelector("[data-testid=missio-nav-house-churches]")?.getAttribute("aria-current")).toBe("page");
+    expect(host.textContent).toContain("Missio Church / House churches");
+    expect(host.textContent).not.toContain("Missio Church / Feedback form");
   });
 
   it("marks Sundays in the tab bar and the menu on the Sundays page", async () => {
@@ -443,11 +445,13 @@ describe("Missio access state", () => {
     expect(drawerLink?.textContent?.toLowerCase()).not.toContain("soon");
     const drawerSoon = [...dialog.querySelectorAll("span")].filter((el) => el.textContent === "Soon");
     expect(drawerSoon).toHaveLength(3);
-    // The phone menu carries Finance, WhatsApp, Calendar and Feedback form for pastors; the tab bar keeps its five.
+    // The phone menu carries Finance, WhatsApp and Calendar for pastors; the tab bar keeps its five.
+    // Feedback form is a House churches tab, not a menu item.
     expect(dialog.querySelector("a[href='/missio/finance']")?.textContent).toContain("Finance");
     expect(dialog.querySelector("a[href='/missio/whatsapp']")?.textContent).toContain("WhatsApp");
     expect(dialog.querySelector("a[href='/missio/calendar']")?.textContent).toContain("Calendar");
-    expect(dialog.querySelector("a[href='/missio/feedback/form']")?.textContent).toBe("Feedback form");
+    expect(dialog.querySelector("a[href='/missio/feedback/form']")).toBeNull();
+    expect(dialog.querySelector("a[href='/missio/house-churches/form']")).toBeNull();
     expect(drawerSoon[0]?.parentElement?.textContent).toContain("Teams");
     expect(openMenu.getAttribute("aria-expanded")).toBe("true");
     expect(document.body.getAttribute("data-scroll-locked")).toBe("1");
