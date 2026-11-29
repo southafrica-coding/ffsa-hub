@@ -172,17 +172,19 @@ export function ServeSignupsBoard({
         {rows.map((row) => (
           <li key={row.id} className={styles.card}>
             <div className={styles.cardHead}>
-              <div>
-                <p className={styles.name}>{row.submitterName}</p>
-                <p className={styles.meta}>
-                  {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
-                </p>
-              </div>
-              <label className={styles.meta}>
-                Status
+              <p className={styles.name}>{row.submitterName}</p>
+              <p className={styles.meta}>
+                {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
+              </p>
+            </div>
+            <div className={styles.facts}>
+              <div className={styles.fact}>
+                <span className={styles.k} id={`${row.id}-status-label`}>
+                  Status
+                </span>
                 <select
                   className={styles.status}
-                  aria-label={`Status for ${row.submitterName}`}
+                  aria-labelledby={`${row.id}-status-label`}
                   value={row.status}
                   onChange={(event) => void setStatus(row.id, event.target.value as SignupStatus)}
                 >
@@ -192,9 +194,7 @@ export function ServeSignupsBoard({
                     </option>
                   ))}
                 </select>
-              </label>
-            </div>
-            <div className={styles.facts}>
+              </div>
               <div className={styles.fact}>
                 <span className={styles.k}>WhatsApp</span>
                 <span className={styles.v}>{row.submitterPhone}</span>

@@ -104,10 +104,8 @@
 
 .cardHead {
   display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
+  flex-direction: column;
+  gap: 2px;
   min-width: 0;
 }
 
@@ -119,25 +117,37 @@
 
 .facts {
   display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 4px 16px;
-  margin-top: 10px;
+  grid-template-columns: 5rem minmax(0, 1fr);
+  column-gap: 12px;
+  row-gap: 8px;
+  margin-top: 12px;
   min-width: 0;
 }
 
 .fact {
   display: grid;
-  grid-template-columns: 7.5rem minmax(0, 1fr);
-  gap: 8px;
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
+  align-items: baseline;
   min-width: 0;
+}
+
+.fact:has(.status) {
+  align-items: center;
 }
 
 .k {
   color: var(--ink-3, #6e685b);
   font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
 }
 
-.v { overflow-wrap: anywhere; }
+.v {
+  font-size: 15px;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
 
 .people {
   margin: 12px 0 0;
@@ -159,15 +169,29 @@
   overflow-wrap: anywhere;
 }
 
-.status {
-  min-height: 44px;
+.root .status {
+  box-sizing: border-box;
+  width: max-content;
   max-width: 100%;
-  border: 1px solid var(--rule, #ddd7c8);
-  border-radius: 8px;
-  background: #fff;
-  font: inherit;
+  min-width: 7.5rem;
+  height: 44px;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 2rem 0 10px !important;
+  border: 1px solid var(--rule, #ddd7c8) !important;
+  border-radius: 6px !important;
+  background: #fff !important;
+  color: var(--ink, #1c1b17) !important;
+  font-family: var(--font-missio-body), Archivo, system-ui, sans-serif !important;
+  font-size: 15px !important;
+  font-weight: 400 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  line-height: 1.3;
+  cursor: pointer;
 }
 
-@media (min-width: 720px) {
-  .facts { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.root .status:focus {
+  border-color: var(--ink, #1c1b17) !important;
+  outline: 2px solid transparent;
 }
