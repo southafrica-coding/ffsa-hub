@@ -14,7 +14,7 @@ export const metadata: Metadata = {
 export default async function ServeJoinPage() {
   try {
     const result = await loadJoinForm(adminClient(), null);
-    if (!result.ok) return <JoinStatus state="unavailable" />;
+    if (!result.ok) return <JoinStatus state={result.code === "opening_soon" ? "opening" : "unavailable"} />;
     return <PublicJoinForm view={result.body} token={null} endpoint="/api/serve/missio/join" />;
   } catch (error) {
     console.error("[serve/missio/join]", error instanceof Error ? error.message : "lookup failed");

@@ -32,6 +32,7 @@ export default async function ServeJoinTokenPage({ params }: { params: Promise<{
       if (result.code === "expired") return <JoinStatus state="expired" />;
       if (result.code === "used") return <JoinStatus state="used" />;
       if (result.code === "invalid_token") return <JoinStatus state="invalid" />;
+      if (result.code === "opening_soon") return <JoinStatus state="opening" />;
       return <JoinStatus state="unavailable" />;
     }
     return <PublicJoinForm view={result.body} token={token} endpoint={`/api/serve/missio/join/${token}`} />;

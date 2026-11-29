@@ -1,4 +1,5 @@
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
+import { PCO_SEARCH_CALL_CAP } from "./constants";
 import { PCO_MATCH_ENABLED } from "./flags";
 import type { JoinPersonInput } from "./schema";
 
@@ -90,14 +91,31 @@ export async function matchPerson(
   return { status: "not_found", person: null };
 }
 
+function withSearchCap(port: PcoSearchPort, cap: number = PCO_SEARCH_CALL_CAP): PcoSearchPort {
+  let remaining = cap;
+  return {
+    async searchByEmail(email: string) {
+      if (remaining <= 0) return [];
+      remaining -= 1;
+      return port.searchByEmail(email);
+    },
+    async searchByPhoneE164(e164: string) {
+      if (remaining <= 0) return [];
+      remaining -= 1;
+      return port.searchByPhoneE164(e164);
+    },
+  };
+}
+
 export async function matchAllPeople(
   people: JoinPersonInput[],
   port: PcoSearchPort,
   enabled: boolean = PCO_MATCH_ENABLED
 ): Promise<PcoMatchResult[]> {
+  const capped = withSearchCap(port);
   const results: PcoMatchResult[] = [];
   for (const person of people) {
-    results.push(await matchPerson(person, port, enabled));
+    results.push(await matchPerson(person, capped, enabled));
   }
   return results;
 }

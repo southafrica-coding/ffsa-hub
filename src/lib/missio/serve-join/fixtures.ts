@@ -30,7 +30,7 @@ export function fixtureConfirmation(): ConfirmationView {
         teams: ["Welcoming", "Hospitality"],
         pco: {
           status: "matched",
-          message: "Planning Center account found — we’ll attach this to their profile.",
+          message: "A pastor will follow up about Planning Center for each person.",
         },
       },
       {
@@ -40,7 +40,7 @@ export function fixtureConfirmation(): ConfirmationView {
         teams: ["Setup and set down"],
         pco: {
           status: "not_found",
-          message: "No Planning Center account found yet. When invites are switched on, we’ll WhatsApp a sign-up link.",
+          message: "A pastor will follow up about Planning Center for each person.",
         },
       },
       {
@@ -51,7 +51,7 @@ export function fixtureConfirmation(): ConfirmationView {
         teams: ["Kids Church"],
         pco: {
           status: "not_found",
-          message: "No Planning Center account found. We’ll send the sign-up link to you.",
+          message: "A pastor will follow up about Planning Center for each person.",
         },
       },
     ],

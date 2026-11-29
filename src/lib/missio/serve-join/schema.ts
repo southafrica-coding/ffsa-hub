@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { isKnownServeTeamId } from "@/lib/missio/serve-teams";
+import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import { JOIN_HONEYPOT_NAME } from "./constants";
 
 export const PERSON_ROLES = ["submitter", "spouse", "child", "parent", "sibling", "other"] as const;
@@ -15,10 +16,10 @@ const name = z
   .min(1, "Name is required")
   .max(80);
 
-const optionalText = z
+const optionalPhone = z
   .string()
   .trim()
-  .max(200)
+  .max(32)
   .optional()
   .or(z.literal(""))
   .transform((value) => (value ? value : undefined));
@@ -51,7 +52,7 @@ export const personSchema = z
       .optional()
       .or(z.literal(""))
       .transform((value) => (value ? value : undefined)),
-    phone: optionalText,
+    phone: optionalPhone,
     email: optionalEmail,
     teamIds,
   })
@@ -61,6 +62,12 @@ export const personSchema = z
     }
     if (person.kind === "adult" && person.ageBand) {
       ctx.addIssue({ code: "custom", message: "Age band is only for children", path: ["ageBand"] });
+    }
+    if (person.phone && !whatsAppE164(person.phone)) {
+      ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
+    }
+    if (person.role === "submitter" && !whatsAppE164(person.phone ?? "")) {
+      ctx.addIssue({ code: "custom", message: "Enter a valid WhatsApp number", path: ["phone"] });
     }
   });
 
@@ -82,8 +89,10 @@ export const joinSubmitSchema = z
       .optional()
       .or(z.literal(""))
       .transform((value) => (value ? value : undefined)),
-    photoConsent: z.literal(true, { error: "Photo consent is required" }),
+    photoConsent: z.boolean().optional().default(false),
     whatsappOptIn: z.literal(true, { error: "WhatsApp opt-in is required" }),
+    dataConsent: z.literal(true, { error: "Please agree so we can keep these details to arrange serving." }),
+    guardianConsent: z.boolean().optional().default(false),
   })
   .superRefine((body, ctx) => {
     const submitters = body.people.filter((person) => person.role === "submitter");
@@ -106,6 +115,13 @@ export const joinSubmitSchema = z
     }
     if (!body.inHouseChurch && body.campus !== "potch" && body.campus !== "jhb") {
       ctx.addIssue({ code: "custom", message: "Choose a campus", path: ["campus"] });
+    }
+    if (body.people.some((person) => person.kind === "child") && !body.guardianConsent) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Please confirm you are the parent or guardian",
+        path: ["guardianConsent"],
+      });
     }
   });
 

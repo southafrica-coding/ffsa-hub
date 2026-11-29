@@ -4,6 +4,13 @@ import { useMemo, useState, type CSSProperties, type FormEvent } from "react";
 import { missioSkinVars } from "@/components/missio/access";
 import { missioBody, missioDisplay } from "@/components/missio/fonts";
 import { MissioPublicMark } from "@/components/missio/public-mark";
+import {
+  SERVE_JOIN_DATA_CONSENT_TEXT,
+  SERVE_JOIN_GUARDIAN_CONSENT_TEXT,
+  SERVE_JOIN_PHOTO_CONSENT_TEXT,
+  SERVE_JOIN_PRIVACY_HREF,
+  SERVE_JOIN_WHATSAPP_OPT_IN_TEXT,
+} from "@/lib/missio/serve-join/consent";
 import { JOIN_HONEYPOT_NAME } from "@/lib/missio/serve-join/constants";
 import {
   AGE_BANDS,
@@ -31,6 +38,7 @@ const STATUS_COPY = {
   used: { title: "This link was already used", body: "If you need to change something, message Missio on WhatsApp." },
   limited: { title: "Too many tries", body: "Wait a minute, then open the form again." },
   unavailable: { title: "Missio didn't load this form", body: "Try again in a moment." },
+  opening: { title: "Opening soon", body: "This form is opening soon. Please check back shortly." },
 } as const;
 
 function emptyPerson(role: JoinPersonInput["role"], kind: JoinPersonInput["kind"]): JoinPersonInput {
@@ -68,7 +76,7 @@ export function JoinConfirmation({ view }: { view: ConfirmationView }) {
       <div className={styles.column}>
         <MissioPublicMark />
         <h1 className={styles.sentTitle}>Thank you</h1>
-        <p className={styles.lede}>We’ve got this. A team leader will follow up. Here’s how Planning Center looks for each person right now.</p>
+        <p className={styles.lede}>We’ve got this. A team leader will follow up about serving and Planning Center.</p>
         <div className={styles.people}>
           {view.people.map((person) => (
             <article key={`${person.name}-${person.roleLabel}`} className={styles.card}>
@@ -78,7 +86,7 @@ export function JoinConfirmation({ view }: { view: ConfirmationView }) {
                 {person.ageBand ? ` · ${AGE_BAND_LABELS[person.ageBand]}` : ""}
                 {person.teams.length ? ` · ${person.teams.join(", ")}` : ""}
               </p>
-              <p className={styles.pco} data-status={person.pco.status}>
+              <p className={styles.pco}>
                 {person.pco.message}
               </p>
             </article>
@@ -119,6 +127,8 @@ export function PublicJoinForm({
   const [note, setNote] = useState("");
   const [photoConsent, setPhotoConsent] = useState(false);
   const [whatsappOptIn, setWhatsappOptIn] = useState(false);
+  const [dataConsent, setDataConsent] = useState(false);
+  const [guardianConsent, setGuardianConsent] = useState(false);
   const [honeypot, setHoneypot] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -149,8 +159,10 @@ export function PublicJoinForm({
           houseId: inHouseChurch ? houseId || undefined : undefined,
           campus: inHouseChurch ? undefined : campus || undefined,
           note,
-          photoConsent: photoConsent || undefined,
+          photoConsent,
           whatsappOptIn: whatsappOptIn || undefined,
+          dataConsent: dataConsent || undefined,
+          guardianConsent: guardianConsent || undefined,
         }),
       });
       const body = (await response.json().catch(() => null)) as
@@ -209,7 +221,7 @@ export function PublicJoinForm({
               WhatsApp number <span className={styles.req}>*</span>
               <input
                 name="phone"
-                type="tel"
+                type="tel" maxLength={32}
                 autoComplete="tel"
                 required
                 readOnly={Boolean(view.prefill.phoneLocked)}
@@ -361,7 +373,7 @@ export function PublicJoinForm({
                     <>
                       <label className={styles.field}>
                         WhatsApp number
-                        <input type="tel" value={person.phone ?? ""} onChange={(event) => updatePerson(index, { phone: event.target.value })} />
+                        <input type="tel" maxLength={32} value={person.phone ?? ""} onChange={(event) => updatePerson(index, { phone: event.target.value })} />
                       </label>
                       <label className={styles.field}>
                         Email
@@ -439,13 +451,43 @@ export function PublicJoinForm({
           <section className={styles.section} aria-labelledby="consent-heading">
             <h2 id="consent-heading">Before you send</h2>
             <label className={styles.consent}>
-              <input type="checkbox" checked={photoConsent} onChange={(event) => setPhotoConsent(event.target.checked)} />
-              <span>I understand photos may be taken at gatherings, and I can ask not to be included.</span>
+              <input
+                type="checkbox"
+                checked={dataConsent}
+                required
+                onChange={(event) => setDataConsent(event.target.checked)}
+              />
+              <span>
+                {SERVE_JOIN_DATA_CONSENT_TEXT}{" "}
+                <a href={SERVE_JOIN_PRIVACY_HREF} target="_blank" rel="noreferrer">
+                  Privacy notice
+                </a>
+              </span>
             </label>
             <label className={styles.consent}>
-              <input type="checkbox" checked={whatsappOptIn} onChange={(event) => setWhatsappOptIn(event.target.checked)} />
-              <span>Missio may WhatsApp me about serving. I can reply STOP at any time.</span>
+              <input
+                type="checkbox"
+                checked={whatsappOptIn}
+                required
+                onChange={(event) => setWhatsappOptIn(event.target.checked)}
+              />
+              <span>{SERVE_JOIN_WHATSAPP_OPT_IN_TEXT}</span>
             </label>
+            <label className={styles.consent}>
+              <input type="checkbox" checked={photoConsent} onChange={(event) => setPhotoConsent(event.target.checked)} />
+              <span>{SERVE_JOIN_PHOTO_CONSENT_TEXT}</span>
+            </label>
+            {people.some((person) => person.kind === "child") ? (
+              <label className={styles.consent}>
+                <input
+                  type="checkbox"
+                  checked={guardianConsent}
+                  required
+                  onChange={(event) => setGuardianConsent(event.target.checked)}
+                />
+                <span>{SERVE_JOIN_GUARDIAN_CONSENT_TEXT}</span>
+              </label>
+            ) : null}
           </section>
 
           <label className={styles.honey} aria-hidden="true">

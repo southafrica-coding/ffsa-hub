@@ -159,6 +159,7 @@ function onrampStep(session: NonNullable<FlowSession>, input: FlowInput): FlowDe
     const name = parseOnrampName(input.inbound.kind === "text" ? input.inbound.text : null, input.inbound.replyId);
     if (!name) {
       const failures = session.failures + 1;
+      if (failures >= MISSES_BEFORE_HUMAN_FIRST) return handoff("human");
       return { replies: [{ kind: "text", body: ONRAMP_NAME_RETRY }], session: { ...session, failures } };
     }
     return {

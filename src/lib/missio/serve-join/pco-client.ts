@@ -1,4 +1,5 @@
 import "server-only";
+import { PCO_FETCH_TIMEOUT_MS } from "./constants";
 import { PCO_MATCH_ENABLED } from "./flags";
 import type { PcoPersonHit, PcoSearchPort } from "./match-pco";
 
@@ -41,10 +42,17 @@ async function search(auth: string, where: string, value: string): Promise<PcoPe
   const url = new URL(PCO_PEOPLE);
   url.searchParams.set(`where[${where}]`, value);
   url.searchParams.set("include", "emails,phone_numbers");
-  const response = await fetch(url, {
-    headers: { Authorization: auth, Accept: "application/vnd.api+json" },
-    cache: "no-store",
-  });
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      headers: { Authorization: auth, Accept: "application/vnd.api+json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(PCO_FETCH_TIMEOUT_MS),
+    });
+  } catch (error) {
+    console.error("[missio-serve-join] PCO search failed", error instanceof Error ? error.message : "network");
+    return [];
+  }
   if (!response.ok) {
     console.error(`[missio-serve-join] PCO search failed (${response.status})`);
     return [];

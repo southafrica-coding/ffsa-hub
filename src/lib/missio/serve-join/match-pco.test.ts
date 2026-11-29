@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { PCO_SEARCH_CALL_CAP } from "./constants";
 import { inviteDecision, matchAllPeople, matchPerson, type PcoPersonHit, type PcoSearchPort } from "./match-pco";
 
 const thandi: PcoPersonHit = {
@@ -82,4 +83,21 @@ describe("matchPerson", () => {
     expect(results.map((row) => row.status)).toEqual(["matched", "not_found"]);
     expect(results[1]?.reason).toBe("child_no_contact");
   });
+
+  it("caps the number of Planning Center searches per submit", async () => {
+    const search = port({});
+    const people = Array.from({ length: PCO_SEARCH_CALL_CAP + 2 }, (_, i) => ({
+      role: "other" as const,
+      kind: "adult" as const,
+      firstName: `Person${i}`,
+      lastName: undefined,
+      phone: undefined,
+      email: `p${i}@example.com`,
+      teamIds: ["welcoming"] as string[],
+    }));
+    await matchAllPeople(people, search, true);
+    expect(search.searchByEmail).toHaveBeenCalledTimes(PCO_SEARCH_CALL_CAP);
+    expect(search.searchByPhoneE164).not.toHaveBeenCalled();
+  });
+
 });

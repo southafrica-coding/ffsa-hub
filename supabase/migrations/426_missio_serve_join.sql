@@ -107,8 +107,12 @@ CREATE TABLE IF NOT EXISTS public.missio_serve_submissions (
   house_id           uuid REFERENCES public.house_churches (id) ON DELETE SET NULL,
   campus             text CHECK (campus IS NULL OR campus IN ('potch', 'jhb')),
   note               text CHECK (note IS NULL OR length(note) BETWEEN 1 AND 1000),
-  photo_consent      boolean NOT NULL,
+  photo_consent      boolean NOT NULL DEFAULT false,
   whatsapp_opt_in    boolean NOT NULL,
+  data_consent       boolean NOT NULL,
+  guardian_consent   boolean NOT NULL DEFAULT false,
+  consent_version    text NOT NULL,
+  consent_at         timestamptz NOT NULL DEFAULT now(),
   created_at         timestamptz NOT NULL DEFAULT now(),
   updated_at         timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT missio_serve_submissions_house_shape CHECK (
@@ -116,7 +120,7 @@ CREATE TABLE IF NOT EXISTS public.missio_serve_submissions (
     OR (in_house_church = false AND house_id IS NULL)
   ),
   CONSTRAINT missio_serve_submissions_consent_shape CHECK (
-    photo_consent = true AND whatsapp_opt_in = true
+    data_consent = true AND whatsapp_opt_in = true
   )
 );
 

@@ -346,7 +346,11 @@
   overflow-wrap: anywhere;
 }
 
-.pco[data-status="matched"] { color: var(--ok, #3f6e45); }
-.pco[data-status="not_found"] { color: var(--terra-ink, #8e3d1f); }
-.pco[data-status="ambiguous"],
-.pco[data-status="skipped"] { color: var(--gold-ink, #7a5a17); }
+
+.consent a,
+.lede a,
+.notice a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 0.12em;
+}

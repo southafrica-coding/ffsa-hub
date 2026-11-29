@@ -5,7 +5,9 @@ import { previewWritesDisabled } from "@/lib/preview-writes";
 import { MISSIO_SLUG } from "@/lib/missio/access";
 import { SERVE_TEAMS, serveTeamLabel } from "@/lib/missio/serve-teams";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
+import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
 import { JOIN_HONEYPOT_NAME, JOIN_MIN_FILL_MS, JOIN_TOKEN_TTL_MS } from "./constants";
+import { isMissingServeJoinTable, OPENING_SOON_BOARD_MESSAGE, OPENING_SOON_FORM_MESSAGE } from "./errors";
 import { PCO_MATCH_ENABLED, SERVE_PCO_INVITE_ENABLED } from "./flags";
 import { houseChurchLabel, CAMPUS_LABEL, displayName, splitName } from "./labels";
 import { inviteDecision, matchAllPeople, type PcoSearchPort } from "./match-pco";
@@ -47,6 +49,15 @@ function fail(status: number, code: string, error: string): Fail {
   return { ok: false, status, code, error };
 }
 
+function openingSoon(kind: "form" | "board" = "form"): Fail {
+  return fail(200, "opening_soon", kind === "board" ? OPENING_SOON_BOARD_MESSAGE : OPENING_SOON_FORM_MESSAGE);
+}
+
+function storedPhone(value: string | null | undefined): string | null {
+  if (!value) return null;
+  return whatsAppE164(value) ?? value;
+}
+
 function log(message: string) {
   console.error(`[missio-serve-join] ${message}`);
 }
@@ -80,6 +91,8 @@ export async function listHouses(db: Client, orgId: string): Promise<ServeHouseO
 export async function loadFormOptions(db: Client): Promise<Ok<{ teams: typeof SERVE_TEAMS; houses: ServeHouseOption[] }> | Fail> {
   const orgId = await missioOrgId(db);
   if (!orgId) return fail(503, "unavailable", "Missio didn't load this form.");
+  const { error } = await db.from("missio_serve_submissions").select("id").limit(1);
+  if (isMissingServeJoinTable(error)) return openingSoon("form");
   const houses = await listHouses(db, orgId);
   return { ok: true, body: { teams: SERVE_TEAMS, houses } };
 }
@@ -175,6 +188,7 @@ async function lookupToken(db: Client, raw: string, now: Date): Promise<Ok<JoinT
     .maybeSingle();
   if (error) {
     log("token lookup failed");
+    if (isMissingServeJoinTable(error)) return openingSoon("form");
     return fail(503, "unavailable", "Missio didn't load this form.");
   }
   const row = data as JoinTokenRow | null;
@@ -247,13 +261,32 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     submitter.phone = token.phone_e164;
   }
 
-  const matchEnabled = args.matchEnabled ?? PCO_MATCH_ENABLED;
-  const port = args.pco ?? (matchEnabled ? livePcoSearchPort() : null);
+  const mockMatch = args.pco ? false : pcoMatchMockEnabled();
+  const matchEnabled = args.matchEnabled ?? (mockMatch || PCO_MATCH_ENABLED);
+  const port = args.pco ?? (mockMatch ? mockPcoPort() : matchEnabled ? livePcoSearchPort() : null);
   const matches = await matchAllPeople(input.people, port ?? emptyPcoPort(), matchEnabled && Boolean(port));
   const inviteEnabled = args.inviteEnabled ?? SERVE_PCO_INVITE_ENABLED;
 
+  if (token) {
+    const claimedAt = now.toISOString();
+    const { data: claimed, error: claimError } = await db
+      .from("missio_serve_join_tokens")
+      .update({ used_at: claimedAt })
+      .eq("id", token.id)
+      .is("used_at", null)
+      .select("id")
+      .maybeSingle();
+    if (claimError) {
+      log("token claim failed");
+      if (isMissingServeJoinTable(claimError)) return openingSoon("form");
+      return fail(503, "unavailable", "Missio couldn't save this just now.");
+    }
+    if (!claimed) return fail(409, "used", "This link was already used.");
+  }
+
   const submissionId = randomUUID();
   const source = token?.thread_id ? "whatsapp" : token ? "token" : "open";
+  const hasChild = input.people.some((person) => person.kind === "child");
   const { error: submitError } = await db.from("missio_serve_submissions").insert({
     id: submissionId,
     org_id: orgId,
@@ -262,7 +295,7 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     status: "new",
     submitter_first: submitter.firstName,
     submitter_last: submitter.lastName ?? null,
-    submitter_phone: submitter.phone,
+    submitter_phone: storedPhone(submitter.phone) ?? submitter.phone,
     submitter_email: submitter.email,
     time_ids: input.timeIds,
     availability: input.availability,
@@ -271,11 +304,17 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     house_id: house.body.houseId ?? null,
     campus: house.body.campus ?? null,
     note: input.note ?? null,
-    photo_consent: true,
-    whatsapp_opt_in: true,
+    photo_consent: input.photoConsent,
+    whatsapp_opt_in: input.whatsappOptIn,
+    data_consent: input.dataConsent,
+    guardian_consent: hasChild ? input.guardianConsent : false,
+    consent_version: SERVE_JOIN_CONSENT_VERSION,
+    consent_at: now.toISOString(),
   });
   if (submitError) {
     log("submission insert failed");
+    if (token) await releaseTokenClaim(db, token.id);
+    if (isMissingServeJoinTable(submitError)) return openingSoon("form");
     return fail(503, "unavailable", "Missio couldn't save this just now.");
   }
 
@@ -290,7 +329,7 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
       age_band: person.ageBand ?? null,
       first_name: person.firstName,
       last_name: person.lastName ?? null,
-      phone: person.phone ?? null,
+      phone: storedPhone(person.phone ?? null),
       email: person.email ?? null,
       team_ids: person.teamIds,
       team_other: null,
@@ -303,16 +342,10 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
   const { error: peopleError } = await db.from("missio_serve_people").insert(peopleRows);
   if (peopleError) {
     log("people insert failed");
+    await db.from("missio_serve_submissions").delete().eq("id", submissionId);
+    if (token) await releaseTokenClaim(db, token.id);
+    if (isMissingServeJoinTable(peopleError)) return openingSoon("form");
     return fail(503, "unavailable", "Missio couldn't save this just now.");
-  }
-
-  if (token) {
-    const { error: usedError } = await db
-      .from("missio_serve_join_tokens")
-      .update({ used_at: now.toISOString() })
-      .eq("id", token.id)
-      .is("used_at", null);
-    if (usedError) log("token used_at stamp failed");
   }
 
   const people: ConfirmationPerson[] = input.people.map((person, index) => ({
@@ -331,6 +364,34 @@ function emptyPcoPort(): PcoSearchPort {
   return {
     searchByEmail: async () => [],
     searchByPhoneE164: async () => [],
+  };
+}
+
+/**
+ * Local-only mock. Never calls Planning Center. On when PCO_MATCH_MOCK=1,
+ * which must stay off in production. Emails whose local part starts with
+ * "found" (or the well-known test name "thandi") return a single hit;
+ * every other search is empty.
+ */
+export function pcoMatchMockEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  const flag = env.PCO_MATCH_MOCK?.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
+function mockEmailMatches(email: string): boolean {
+  const local = email.trim().toLowerCase().split("@")[0] ?? "";
+  return local === "thandi" || local.startsWith("thandi.") || local.startsWith("found");
+}
+
+function mockPcoPort(): PcoSearchPort {
+  return {
+    async searchByEmail(email: string) {
+      if (!mockEmailMatches(email)) return [];
+      return [{ id: "pco-mock-1", name: "Thandi Molefe", emails: [email], phonesE164: [] }];
+    },
+    async searchByPhoneE164() {
+      return [];
+    },
   };
 }
 
@@ -360,6 +421,7 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
     .limit(100);
   if (error) {
     log("signups list failed");
+    if (isMissingServeJoinTable(error)) return openingSoon("board");
     return fail(503, "unavailable", "Sign-ups didn't load.");
   }
   const submissions = (data ?? []) as SubmissionRow[];
@@ -374,6 +436,7 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
     .order("sort_order");
   if (people.error) {
     log("signup people list failed");
+    if (isMissingServeJoinTable(people.error)) return openingSoon("board");
     return fail(503, "unavailable", "Sign-ups didn't load.");
   }
   const houses = await listHouses(db, orgId);
@@ -487,8 +550,15 @@ function toSignupView(
   };
 }
 
-// look up by scanning all tokens is poor at scale; replace with hash lookup
 export async function lookupTokenByRaw(db: Client, raw: string, now: Date = new Date()): Promise<Ok<JoinTokenRow> | Fail> {
   return lookupToken(db, raw, now);
+}
+
+async function releaseTokenClaim(db: Client, tokenId: string): Promise<void> {
+  const { error } = await db
+    .from("missio_serve_join_tokens")
+    .update({ used_at: null })
+    .eq("id", tokenId);
+  if (error) log("token claim release failed");
 }
 

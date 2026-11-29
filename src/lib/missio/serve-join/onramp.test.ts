@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { JOIN_URL_PLACEHOLDER, ONRAMP_ASK_NAME_NEW, ONRAMP_ASK_NAME_SERVE } from "@/lib/missio/whatsapp/bot/copy";
+import { HANDOFF_HUMAN, JOIN_URL_PLACEHOLDER, ONRAMP_ASK_NAME_NEW, ONRAMP_ASK_NAME_SERVE, ONRAMP_NAME_RETRY } from "@/lib/missio/whatsapp/bot/copy";
 import { decide } from "@/lib/missio/whatsapp/bot/flow";
 
 const teams = [{ id: "welcoming", name: "Welcoming" }];
@@ -47,5 +47,26 @@ describe("serve-join WhatsApp on-ramp", () => {
 
     const house = decide({ session: null, inbound: tap("house"), teams, name: null, onrampEnabled: true });
     expect(house.session && "close" in house.session && house.session.close).toBe("handed_off");
+  });
+
+  it("hands off to a person after two failed name attempts", () => {
+    const start = decide({ session: null, inbound: tap("serve"), teams, name: null, onrampEnabled: true });
+    const first = decide({
+      session: start.session && "flow" in start.session ? start.session : null,
+      inbound: text("https://example.com"),
+      teams,
+      name: null,
+      onrampEnabled: true,
+    });
+    expect(first.replies[0]).toMatchObject({ kind: "text", body: ONRAMP_NAME_RETRY });
+    const second = decide({
+      session: first.session && "flow" in first.session ? first.session : null,
+      inbound: text("123"),
+      teams,
+      name: null,
+      onrampEnabled: true,
+    });
+    expect(second.replies[0]).toMatchObject({ kind: "text", body: HANDOFF_HUMAN });
+    expect(second.session && "close" in second.session && second.session.close).toBe("handed_off");
   });
 });

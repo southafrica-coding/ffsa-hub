@@ -52,6 +52,15 @@ describe("426 Missio serve join", () => {
     }
   });
 
+  it("records versioned consent and does not force photo consent", () => {
+    expect(code).toMatch(/data_consent\s+boolean NOT NULL/);
+    expect(code).toMatch(/guardian_consent\s+boolean NOT NULL DEFAULT false/);
+    expect(code).toMatch(/consent_version\s+text NOT NULL/);
+    expect(code).toMatch(/consent_at\s+timestamptz NOT NULL DEFAULT now\(\)/);
+    expect(code).toMatch(/data_consent = true AND whatsapp_opt_in = true/);
+    expect(code).not.toMatch(/photo_consent = true/);
+  });
+
   it("rollback drops the new tables and restores the original flow check", () => {
     expect(down).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_people/);
     expect(down).toMatch(/DROP TABLE IF EXISTS public\.missio_serve_submissions/);
