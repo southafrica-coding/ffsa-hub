@@ -87,13 +87,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "That email is already in use." }, { status: 409 });
   }
 
-  const siteUrl =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    "http://localhost:3000";
-  const token = signEmailChangeToken(user.id, newEmail);
-  const confirmUrl = `${siteUrl}/account/confirm-email?token=${encodeURIComponent(token)}`;
-
   const { data: profile } = await admin
     .from("users")
     .select("first_name")
@@ -101,9 +94,43 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   const firstName = profile?.first_name || undefined;
+  const oldEmail = (user.email ?? "").toLowerCase() || null;
+
+  // Record the request first and sign the token with that row's created_at
+  // so a slow confirm send, or clock skew, cannot make the user's own
+  // fresh link look older than the audit event and be refused.
+  const { data: recorded, error: auditErr } = await admin
+    .from("audit_logs")
+    .insert({
+      user_id: user.id,
+      action: "email_change_requested",
+      resource_type: "users",
+      resource_id: user.id,
+      changes: { from: oldEmail, to: newEmail },
+    })
+    .select("created_at")
+    .single();
+  if (auditErr) {
+    return NextResponse.json(
+      { error: "Couldn't record the email change. Please try again." },
+      { status: 500 }
+    );
+  }
+  const recordedMs = recorded?.created_at ? Date.parse(recorded.created_at) : NaN;
+  const issuedAt = Number.isFinite(recordedMs)
+    ? Math.floor(recordedMs / 1000)
+    : Math.floor(Date.now() / 1000);
+
+  const siteUrl =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    "http://localhost:3000";
+  const token = signEmailChangeToken(user.id, newEmail, issuedAt);
+  const confirmUrl = `${siteUrl}/account/confirm-email?token=${encodeURIComponent(token)}`;
+
   const from = fromAddress();
   try {
-    await getResend().emails.send({
+    const { error: sendErr } = await getResend().emails.send({
       from,
       to: newEmail,
       subject: "Confirm your new FFSA Hub email",
@@ -113,6 +140,9 @@ export async function POST(request: Request) {
         newEmail,
       }),
     });
+    if (sendErr) {
+      throw sendErr;
+    }
   } catch {
     return NextResponse.json(
       { error: "Couldn't send the confirmation email. Please try again." },
@@ -120,7 +150,6 @@ export async function POST(request: Request) {
     );
   }
 
-  const oldEmail = (user.email ?? "").toLowerCase() || null;
   if (oldEmail && oldEmail !== newEmail) {
     try {
       await getResend().emails.send({
@@ -137,20 +166,6 @@ export async function POST(request: Request) {
       // The confirmation mail already went to the new address. Don't fail
       // the request if the notice to the old one can't go out.
     }
-  }
-
-  const { error: auditErr } = await admin.from("audit_logs").insert({
-    user_id: user.id,
-    action: "email_change_requested",
-    resource_type: "users",
-    resource_id: user.id,
-    changes: { from: oldEmail, to: newEmail },
-  });
-  if (auditErr) {
-    return NextResponse.json(
-      { error: "Couldn't record the email change. Please try again." },
-      { status: 500 }
-    );
   }
 
   return NextResponse.json({ ok: true, email: newEmail });

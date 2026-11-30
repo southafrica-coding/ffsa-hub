@@ -153,4 +153,25 @@ describe("EditableProfileSection email change", () => {
     });
     expect(view.host.textContent).not.toMatch(/Check new@example.com to confirm/);
   });
+
+  it("clears the pending state when cancel returns 404", async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo, init?: RequestInit) => {
+      if (String(input) === "/api/account/change-email" && init?.method === "DELETE") {
+        return new Response(
+          JSON.stringify({ error: "No email change is waiting to be confirmed." }),
+          { status: 404 }
+        );
+      }
+      throw new Error(`unexpected fetch ${input}`);
+    });
+
+    const view = mount("new@example.com");
+    roots.push(view.root);
+    hosts.push(view.host);
+    await click(Array.from(view.host.querySelectorAll("button")).find((b) => b.textContent === "Cancel change")!);
+    await settle();
+    expect(view.host.textContent).not.toMatch(/Check new@example.com to confirm/);
+    expect(view.host.textContent).not.toMatch(/waiting to be confirmed/i);
+    expect(refresh).toHaveBeenCalled();
+  });
 });

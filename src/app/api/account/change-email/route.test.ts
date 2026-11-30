@@ -9,13 +9,16 @@ const state = vi.hoisted(() => ({
   hasPassword: true,
   taken: false,
   sendOk: true,
+  sendReturnsError: false,
   limited: false,
   auditError: null as { message: string } | null,
+  auditCreatedAt: "2026-11-30T10:00:05.200Z",
   pending: null as string | null,
   signedOut: 0,
   sends: [] as Array<{ to: string; subject: string; html: string }>,
   audits: [] as Audit[],
   token: "tok",
+  tokenIat: undefined as number | undefined,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -48,12 +51,23 @@ vi.mock("@/lib/supabase/admin", () => ({
           }
           return { data: { first_name: "Ada" }, error: null };
         },
-        insert: async (row: Audit) => {
-          if (table === "audit_logs") {
-            if (state.auditError) return { data: null, error: state.auditError };
-            state.audits.push(row);
-          }
-          return { data: row, error: null };
+        insert: (row: Audit) => {
+          const run = async () => {
+            if (table === "audit_logs") {
+              if (state.auditError) return { data: null, error: state.auditError };
+              state.audits.push(row);
+              return { data: { created_at: state.auditCreatedAt }, error: null };
+            }
+            return { data: row, error: null };
+          };
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
+          const chain: any = {
+            select: () => chain,
+            single: () => run(),
+            then: (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
+              run().then(resolve, reject),
+          };
+          return chain;
         },
       };
       return b;
@@ -74,8 +88,9 @@ vi.mock("@supabase/ssr", () => ({
 }));
 
 vi.mock("@/lib/tokens/email-change", () => ({
-  signEmailChangeToken: (userId: string, email: string) => {
+  signEmailChangeToken: (userId: string, email: string, issuedAt?: number) => {
     state.token = `${userId}:${email}`;
+    state.tokenIat = issuedAt;
     return state.token;
   },
 }));
@@ -92,8 +107,9 @@ vi.mock("@/lib/email/resend", () => ({
     emails: {
       send: async (msg: { to: string; subject: string; html: string }) => {
         if (!state.sendOk) throw new Error("resend down");
+        if (state.sendReturnsError) return { data: null, error: { message: "resend error" } };
         state.sends.push(msg);
-        return { id: "s1" };
+        return { data: { id: "s1" }, error: null };
       },
     },
   }),
@@ -142,12 +158,15 @@ beforeEach(() => {
   state.hasPassword = true;
   state.taken = false;
   state.sendOk = true;
+  state.sendReturnsError = false;
   state.limited = false;
   state.auditError = null;
+  state.auditCreatedAt = "2026-11-30T10:00:05.200Z";
   state.pending = null;
   state.signedOut = 0;
   state.sends = [];
   state.audits = [];
+  state.tokenIat = undefined;
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "anon";
   process.env.NEXT_PUBLIC_SITE_URL = "https://www.ffsahub.com";
@@ -205,14 +224,23 @@ describe("POST /api/account/change-email", () => {
     state.sendOk = false;
     const res = await post({ newEmail: "new@example.com", currentPassword: "pw" });
     expect(res.status).toBe(500);
-    expect(state.audits).toHaveLength(0);
+    expect(state.audits).toHaveLength(1);
+    expect(state.sends).toHaveLength(0);
   });
 
-  it("500 when the audit insert fails after the mail goes out", async () => {
+  it("500 when Resend returns an error for the confirmation email", async () => {
+    state.sendReturnsError = true;
+    const res = await post({ newEmail: "new@example.com", currentPassword: "pw" });
+    expect(res.status).toBe(500);
+    expect((await res.json()).error).toMatch(/confirmation email/i);
+    expect(state.sends).toHaveLength(0);
+  });
+
+  it("500 when the audit insert fails, before any mail is sent", async () => {
     state.auditError = { message: "audit down" };
     const res = await post({ newEmail: "new@example.com", currentPassword: "pw" });
     expect(res.status).toBe(500);
-    expect(state.sends.length).toBeGreaterThan(0);
+    expect(state.sends).toHaveLength(0);
     expect(state.audits).toHaveLength(0);
   });
 
@@ -232,6 +260,7 @@ describe("POST /api/account/change-email", () => {
         changes: { from: "old@example.com", to: "new@example.com" },
       }),
     ]);
+    expect(state.tokenIat).toBe(Math.floor(Date.parse("2026-11-30T10:00:05.200Z") / 1000));
   });
 });
 

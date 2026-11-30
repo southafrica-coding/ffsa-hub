@@ -2,7 +2,7 @@ import crypto from "crypto";
 
 // ============================================================
 // Signed email-change tokens — HMAC-SHA256.
-// Payload: { p: "email-change", u: userId, e: newEmail, exp: epochSeconds }
+// Payload: { p: "email-change", u: userId, e: newEmail, exp, iat: epochSeconds }
 // Emailed to the NEW address; verified by /api/account/confirm-email.
 // 1-hour expiry. The `p` (purpose) field namespaces these tokens so an
 // unsubscribe token can never be replayed as an email-change token.
@@ -30,14 +30,22 @@ function b64urlDecode(s: string): Buffer {
 
 const ONE_HOUR = 60 * 60;
 
-export function signEmailChangeToken(userId: string, newEmail: string): string {
+export function signEmailChangeToken(
+  userId: string,
+  newEmail: string,
+  issuedAt?: number
+): string {
   const now = Math.floor(Date.now() / 1000);
+  const iat =
+    typeof issuedAt === "number" && Number.isFinite(issuedAt)
+      ? Math.floor(issuedAt)
+      : now;
   const payload: Payload = {
     p: "email-change",
     u: userId,
     e: newEmail.toLowerCase(),
-    iat: now,
-    exp: now + ONE_HOUR,
+    iat,
+    exp: iat + ONE_HOUR,
   };
   const body = b64url(Buffer.from(JSON.stringify(payload)));
   const sig = b64url(

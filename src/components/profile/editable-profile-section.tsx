@@ -234,14 +234,15 @@ export function EditableProfileSection({
     setLoading(true);
     try {
       const res = await fetch("/api/account/change-email", { method: "DELETE" });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        setError(data.error || "Couldn't cancel the email change.");
+      if (res.ok || res.status === 404) {
+        // 404: already confirmed or cancelled elsewhere — just clear the pending UI.
+        setPendingEmail(null);
+        setResendOpen(false);
+        router.refresh();
         return;
       }
-      setPendingEmail(null);
-      setResendOpen(false);
-      router.refresh();
+      const data = await res.json().catch(() => ({}));
+      setError(data.error || "Couldn't cancel the email change.");
     } catch {
       setError("Network error. Please try again.");
     } finally {
