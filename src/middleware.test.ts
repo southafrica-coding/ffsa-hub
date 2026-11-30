@@ -339,6 +339,14 @@ describe("middleware: bearer tokens (phone app)", () => {
     expect(current.queries).toHaveLength(0);
   });
 
+  it("cron keeps the pg_cron drip token header untouched too", async () => {
+    const res = await middleware(req("/api/cron/send-scheduled", { authorization: `Drip 1.${"a".repeat(64)}` }));
+    expect(res.status).toBe(200);
+    expect(location(res)).toBeNull();
+    expect(bearer.getUserCalls).toHaveLength(0);
+    expect(current.getUserCalls).toHaveLength(0);
+  });
+
   it("Missio connect is public, and the neighbouring paths stay signed-in", async () => {
     const card = await middleware(req("/connect/missio"));
     expect(location(card)).toBeNull();
