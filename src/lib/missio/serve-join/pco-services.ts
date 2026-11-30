@@ -237,18 +237,16 @@ export type PcoServicesRaw = {
 /**
  * Must match migration 460's SQL normaliser:
  * lower(btrim(regexp_replace(regexp_replace(name, '\s*\([^)]*\)\s*$', ''), '\s+', ' ', 'g'))).
- * JS and Postgres disagree on two characters, so they are fixed first:
- * U+FEFF is whitespace to JS but not to Postgres (dropped), and U+0085 is
- * whitespace to Postgres but not to JS (made a space).
+ * Postgres (ICU) \s is JS \s without U+FEFF and with U+0085, so FEFF stays an
+ * ordinary character here too. Same order as the SQL: strip the trailing
+ * paren, collapse whitespace, then trim spaces.
  */
+const PG_SPACE = "(?:[^\\S\\uFEFF]|\\u0085)";
+const TRAILING_PAREN = new RegExp(`${PG_SPACE}*\\([^)]*\\)${PG_SPACE}*$`);
+const SPACE_RUN = new RegExp(`${PG_SPACE}+`, "g");
+
 export function normalizePcoTeamName(value: string): string {
-  return value
-    .replace(/\uFEFF/g, "")
-    .replace(/\u0085/g, " ")
-    .replace(/\s*\([^)]*\)\s*$/, "")
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
+  return value.replace(TRAILING_PAREN, "").replace(SPACE_RUN, " ").replace(/^ +| +$/g, "").toLowerCase();
 }
 
 /** Public serve-form keys, by Hub serve-team slug. */

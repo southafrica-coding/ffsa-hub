@@ -87,9 +87,16 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("normalizePcoTeamName", () => {
-  it("matches the 460 SQL normaliser on U+FEFF and U+0085", () => {
-    expect(normalizePcoTeamName("\uFEFFUshers")).toBe("ushers");
-    expect(normalizePcoTeamName("Kids\uFEFFChurch")).toBe("kidschurch");
+  it("matches the 460 SQL normaliser on U+FEFF (kept) and U+0085 (whitespace)", () => {
+    expect(normalizePcoTeamName("\uFEFFUshers")).toBe("\uFEFFushers");
+    expect(normalizePcoTeamName("Kids\uFEFFChurch")).toBe("kids\uFEFFchurch");
+    expect(normalizePcoTeamName("Ushers\uFEFF")).toBe("ushers\uFEFF");
+    expect(normalizePcoTeamName("Ushers\uFEFF(Team 2)")).toBe("ushers\uFEFF");
+    expect(normalizePcoTeamName("Ushers (Team 2)\uFEFF")).toBe("ushers (team 2)\uFEFF");
+    expect(normalizePcoTeamName("Ushers\uFEFF (Team 2)")).toBe("ushers\uFEFF");
+    expect(normalizePcoTeamName("\uFEFF")).toBe("\uFEFF");
+    expect(normalizePcoTeamName("\tUshers (Team 1)\t")).toBe("ushers");
+    expect(normalizePcoTeamName("(Team 1)")).toBe("");
     expect(normalizePcoTeamName("Kids\u0085Church")).toBe("kids church");
     expect(normalizePcoTeamName("Ushers\u0085(Team 2)")).toBe("ushers");
     expect(normalizePcoTeamName("\u0085 Welcome\u00a0Team\t")).toBe("welcome team");

@@ -207,8 +207,27 @@ describe("buildTeamRoster", () => {
   it("picks the primary unblocked email and phone", () => {
     expect(byName("Volunteer 1").email).toBe("v1@example.org");
     expect(byName("Volunteer 1").phone).toBe("+27000000001");
+    expect(byName("Volunteer 1").phoneE164).toBe("+27000000001");
     expect(byName("Volunteer 99").email).toBeNull();
+    expect(byName("Volunteer 99").phoneE164).toBeNull();
     expect(byName("Volunteer 2").email).toBeNull();
+  });
+
+  it("keeps an unparseable number for display only, with no E.164", () => {
+    const people = {
+      ...PEOPLE,
+      included: PEOPLE.included.map((row) =>
+        row.id === "ph1" ? { type: "PhoneNumber", id: "ph1", attributes: { number: "ext 12 (office)", primary: true } } : row
+      ),
+    };
+    const out = buildTeamRoster(raw({ people }), WORSHIP_TEAM, null, FETCHED);
+    expect(out.status).toBe("ok");
+    const v1 = out.members.find((m) => m.name === "Volunteer 1")!;
+    expect(v1.phone).toBe("ext 12 (office)");
+    expect(v1.phoneE164).toBeNull();
+    for (const m of out.members) {
+      if (m.phoneE164 !== null) expect(m.phoneE164).toMatch(/^\+[1-9]\d{7,14}$/);
+    }
   });
 
   it("keeps future blockouts earliest first, with repeats flagged", () => {

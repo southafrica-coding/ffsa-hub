@@ -65,7 +65,10 @@ export type PcoRosterMember = {
   positions: string[];
   selectedPlan: { status: PcoRosterStatus; positions: string[]; declineReason: string | null };
   email: string | null;
+  /** Display only: E.164 when it could be worked out, otherwise PCO's number as entered. Never link it. */
   phone: string | null;
+  /** The same phone as E.164 (^\+[1-9]\d{7,14}$), or null. Only this may be used for tel:/WhatsApp links. */
+  phoneE164: string | null;
   /** Last confirmed past schedule on this team (ISO), or null. */
   lastServedAt: string | null;
   /** Future blockouts, earliest first; null when they couldn't be read. */
@@ -154,10 +157,26 @@ export function toE164(value: string | null): string | null {
   return null;
 }
 
-function pickContact(rows: Resource[], value: (row: Resource) => string | null): string | null {
+function pickRow(rows: Resource[], value: (row: Resource) => string | null): Resource | null {
   const usable = rows.filter((row) => row.attributes?.blocked !== true && value(row));
-  const primary = usable.find((row) => row.attributes?.primary === true);
-  return value(primary ?? usable[0] ?? ({} as Resource));
+  return usable.find((row) => row.attributes?.primary === true) ?? usable[0] ?? null;
+}
+
+function pickContact(rows: Resource[], value: (row: Resource) => string | null): string | null {
+  const row = pickRow(rows, value);
+  return row ? value(row) : null;
+}
+
+function phoneE164Of(row: Resource): string | null {
+  return (
+    toE164(str(row.attributes?.e164)) ??
+    toE164(str(row.attributes?.international)) ??
+    toE164(str(row.attributes?.number))
+  );
+}
+
+function phoneDisplay(row: Resource): string | null {
+  return phoneE164Of(row) ?? str(row.attributes?.number);
 }
 
 /** Resolve a PCO team id or a Hub team id to a team on the service type. */
@@ -208,6 +227,7 @@ export function buildTeamRoster(
           selectedPlan: { status: "not_scheduled", positions: [], declineReason: null },
           email: null,
           phone: null,
+          phoneE164: null,
           lastServedAt: null,
           blockouts: null,
           upcoming: [],
@@ -287,14 +307,9 @@ export function buildTeamRoster(
     const person = people.get(personId);
     if (person && m.name === "Unknown") m.name = personName(person) ?? m.name;
     m.email = pickContact(relRows(person, "emails", "Email"), (row) => str(row.attributes?.address));
-    m.phone = pickContact(
-      relRows(person, "phone_numbers", "PhoneNumber"),
-      (row) =>
-        toE164(str(row.attributes?.e164)) ??
-        toE164(str(row.attributes?.international)) ??
-        toE164(str(row.attributes?.number)) ??
-        str(row.attributes?.number)
-    );
+    const phoneRow = pickRow(relRows(person, "phone_numbers", "PhoneNumber"), phoneDisplay);
+    m.phone = phoneRow ? phoneDisplay(phoneRow) : null;
+    m.phoneE164 = phoneRow ? phoneE164Of(phoneRow) : null;
 
     const blockouts = raw.blockouts[personId];
     if (blockouts === null || blockouts === undefined) {

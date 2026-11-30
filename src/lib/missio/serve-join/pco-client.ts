@@ -51,6 +51,15 @@ export function livePcoSearchPort(): PcoSearchPort | null {
 }
 
 async function search(auth: string, where: string, value: string): Promise<PcoPersonHit[]> {
+  // Same per-process PCO budget as the Services and roster reads. Lazy import
+  // because pco-services imports pcoBasicAuth from this file.
+  const { sharedLimiter } = await import("./pco-services");
+  try {
+    await sharedLimiter.take();
+  } catch {
+    console.error("[missio-serve-join] PCO search skipped (rate limit)");
+    throw new PcoUnavailableError(429);
+  }
   const url = new URL(PCO_PEOPLE);
   url.searchParams.set(`where[${where}]`, value);
   url.searchParams.set("include", "emails,phone_numbers");
