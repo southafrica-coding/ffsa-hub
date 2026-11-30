@@ -19,19 +19,31 @@ type PcoListResponse = {
 };
 
 /**
+ * HTTP Basic header for the Planning Center Personal Access Token, or null when
+ * PCO_APP_ID / PCO_SECRET are not both set. Shared by People and Services.
+ * Never log the return value.
+ */
+export function pcoBasicAuth(
+  env: Readonly<Record<string, string | undefined>> = process.env
+): string | null {
+  const appId = env.PCO_APP_ID?.trim();
+  const secret = env.PCO_SECRET?.trim();
+  if (!appId || !secret) return null;
+  return `Basic ${Buffer.from(`${appId}:${secret}`, "utf8").toString("base64")}`;
+}
+
+/**
  * Live Planning Center People search. Only constructed when PCO_MATCH_ENABLED
  * is on and PCO_APP_ID / PCO_SECRET are set. Default flags keep this unused.
  * Never log credential values.
  */
 export function livePcoSearchPort(): PcoSearchPort | null {
   if (!PCO_MATCH_ENABLED) return null;
-  const appId = process.env.PCO_APP_ID?.trim();
-  const secret = process.env.PCO_SECRET?.trim();
-  if (!appId || !secret) {
+  const auth = pcoBasicAuth();
+  if (!auth) {
     console.error("[missio-serve-join] PCO_MATCH_ENABLED is on but PCO_APP_ID or PCO_SECRET is missing");
     return null;
   }
-  const auth = `Basic ${Buffer.from(`${appId}:${secret}`, "utf8").toString("base64")}`;
   return {
     searchByEmail: (email) => search(auth, "search_name_or_email", email),
     searchByPhoneE164: (e164) => search(auth, "search_phone_number_e164", e164),

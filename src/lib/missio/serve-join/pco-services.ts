@@ -1,0 +1,468 @@
+import "server-only";
+import { pcoBasicAuth } from "./pco-client";
+import { PCO_SUNDAYS_ENABLED } from "./flags";
+
+/**
+ * Read-only Planning Center Services loader for the next Missio Sunday plan.
+ *
+ * Returns the next future plan for one service type, its teams, positions, and
+ * needed/filled counts. GET only: this module never writes to Planning Center.
+ * It never returns person names, ids or notes, only counts per position.
+ *
+ * Fails safe: with PCO_SUNDAYS_ENABLED off, PCO_APP_ID / PCO_SECRET missing, or
+ * Planning Center down or rate-limited, it returns a non-"ok" status with no
+ * plan and no teams, so callers keep their existing empty state.
+ */
+
+const PCO_SERVICES = "https://api.planningcenteronline.com/services/v2";
+
+/** Missio Sunday Service in Planning Center Services. */
+export const MISSIO_SUNDAY_SERVICE_TYPE_ID = "1846441";
+
+export const PCO_SERVICES_FETCH_TIMEOUT_MS = 8_000;
+/** Successful plan reads are reused for this long. */
+export const PCO_SUNDAY_CACHE_TTL_MS = 5 * 60 * 1000;
+/** A failed read is remembered this long so a busy page can't hammer PCO. */
+export const PCO_SUNDAY_FAILURE_TTL_MS = 60 * 1000;
+/** PCO allows 100 requests per 20 seconds per token; keep headroom. */
+export const PCO_RATE_WINDOW_MS = 20_000;
+export const PCO_RATE_MAX = 80;
+/** Longest we'll wait on a 429 Retry-After or a full local window. */
+export const PCO_MAX_WAIT_MS = 5_000;
+const PCO_MAX_PAGES = 5;
+
+export type PcoSundayTeamConfig = {
+  /** Hub serve-team slug (serve-teams.ts), or null for a PCO-only team. */
+  hubTeamId: string | null;
+  /** Matched case- and space-insensitively; a trailing "(...)" on the PCO name is ignored. */
+  pcoTeamName: string;
+  /** Optional pinned PCO team id; wins over the name when set. */
+  pcoTeamId: string | null;
+  /** Whether the team may be shown on public surfaces. */
+  isPublic: boolean;
+};
+
+export type PcoSundaysConfig = {
+  serviceTypeId: string;
+  teams: readonly PcoSundayTeamConfig[];
+};
+
+/**
+ * Code default until Hub Data's config table lands. Hub form teams map to PCO
+ * team names; Worship Team and Service Leaders are PCO-only and not public.
+ */
+export const DEFAULT_PCO_SUNDAYS_CONFIG: PcoSundaysConfig = {
+  serviceTypeId: MISSIO_SUNDAY_SERVICE_TYPE_ID,
+  teams: [
+    { hubTeamId: "tech-team", pcoTeamName: "Audio/Visual", pcoTeamId: null, isPublic: true },
+    { hubTeamId: "setup-and-set-down", pcoTeamName: "Setup/Teardown Team", pcoTeamId: null, isPublic: true },
+    { hubTeamId: "welcoming", pcoTeamName: "Ushers", pcoTeamId: null, isPublic: true },
+    // PCO calls this team "Kids Ministry" (live read, 30 Nov 2026).
+    { hubTeamId: "kids-church", pcoTeamName: "Kids Ministry", pcoTeamId: null, isPublic: true },
+    { hubTeamId: "intercession", pcoTeamName: "Intercession", pcoTeamId: null, isPublic: true },
+    { hubTeamId: "hospitality", pcoTeamName: "Hospitality", pcoTeamId: null, isPublic: true },
+    { hubTeamId: null, pcoTeamName: "Worship Team", pcoTeamId: null, isPublic: false },
+    { hubTeamId: null, pcoTeamName: "Service Leaders", pcoTeamId: null, isPublic: false },
+  ],
+};
+
+export type PcoSundayPositionCounts = {
+  name: string;
+  /** Scheduled and accepted (PCO status C). */
+  confirmed: number;
+  /** Scheduled, not yet answered (PCO status U). */
+  pending: number;
+  /** Scheduled and declined (PCO status D). Not counted as filled. */
+  declined: number;
+  /** Open slots PCO still lists as needed for this plan. */
+  stillNeeded: number;
+};
+
+export type PcoSundayTeam = {
+  pcoTeamId: string;
+  name: string;
+  hubTeamId: string | null;
+  isPublic: boolean;
+  positions: PcoSundayPositionCounts[];
+  confirmed: number;
+  pending: number;
+  declined: number;
+  stillNeeded: number;
+  /** confirmed + pending + stillNeeded: the slots this plan wants filled. */
+  slots: number;
+};
+
+export type PcoSundayPlan = {
+  id: string;
+  title: string | null;
+  seriesTitle: string | null;
+  /** PCO's human date label, e.g. "December 6, 2026". */
+  dates: string | null;
+  /** ISO timestamp of the first service time. */
+  sortDate: string | null;
+};
+
+export type PcoSundayStatus =
+  | "ok"
+  | "disabled"
+  | "not_configured"
+  | "no_upcoming_plan"
+  | "unavailable";
+
+export type PcoSundayResult = {
+  status: PcoSundayStatus;
+  serviceTypeId: string;
+  plan: PcoSundayPlan | null;
+  teams: PcoSundayTeam[];
+  /** Hub form teams in the config with no matching PCO team (e.g. not created in PCO yet). */
+  unmatchedHubTeamIds: string[];
+  /** ISO time the data was read from PCO; null when nothing was read. */
+  fetchedAt: string | null;
+};
+
+export class PcoServicesUnavailableError extends Error {
+  constructor(public readonly status?: number) {
+    super(status ? `Planning Center Services unavailable (${status})` : "Planning Center Services unavailable");
+    this.name = "PcoServicesUnavailableError";
+  }
+}
+
+// --- JSON:API shapes (only the fields we read) -----------------------------
+
+type Ref = { type?: string; id?: string } | null | undefined;
+type Resource = {
+  type?: string;
+  id?: string;
+  attributes?: Record<string, unknown>;
+  relationships?: Record<string, { data?: Ref | Ref[] } | undefined>;
+};
+type ListBody = { data?: Resource[]; included?: Resource[]; links?: { next?: string | null } };
+
+export type PcoServicesRaw = {
+  plans: ListBody;
+  teams: ListBody;
+  teamMembers: ListBody;
+  neededPositions: ListBody;
+};
+
+// --- pure mapping ------------------------------------------------------------
+
+export function normalizePcoTeamName(value: string): string {
+  return value
+    .replace(/\s*\([^)]*\)\s*$/, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
+function str(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function relId(resource: Resource, key: string): string | null {
+  const data = resource.relationships?.[key]?.data;
+  if (!data || Array.isArray(data)) return null;
+  return data.id ? String(data.id) : null;
+}
+
+function relIds(resource: Resource, key: string): string[] {
+  const data = resource.relationships?.[key]?.data;
+  if (!Array.isArray(data)) return [];
+  return data.map((ref) => (ref?.id ? String(ref.id) : "")).filter(Boolean);
+}
+
+function emptyResult(status: PcoSundayStatus, serviceTypeId: string, fetchedAt: string | null = null): PcoSundayResult {
+  return { status, serviceTypeId, plan: null, teams: [], unmatchedHubTeamIds: [], fetchedAt };
+}
+
+/** Turn raw PCO responses into the Hub's plan summary. No network, no names. */
+export function buildSundayPlan(
+  raw: PcoServicesRaw,
+  config: PcoSundaysConfig,
+  fetchedAt: string
+): PcoSundayResult {
+  const planRow = (raw.plans.data ?? []).find((row) => row.id);
+  if (!planRow) return emptyResult("no_upcoming_plan", config.serviceTypeId, fetchedAt);
+
+  const attrs = planRow.attributes ?? {};
+  const plan: PcoSundayPlan = {
+    id: String(planRow.id),
+    title: str(attrs.title),
+    seriesTitle: str(attrs.series_title),
+    dates: str(attrs.dates),
+    sortDate: str(attrs.sort_date),
+  };
+
+  const positionNames = new Map<string, string>();
+  for (const row of raw.teams.included ?? []) {
+    if (row.type === "TeamPosition" && row.id) {
+      const name = str(row.attributes?.name);
+      if (name) positionNames.set(String(row.id), name);
+    }
+  }
+
+  type Work = { team: PcoSundayTeam; byPosition: Map<string, PcoSundayPositionCounts>; order: number };
+  const work = new Map<string, Work>();
+  const configOrder = new Map<PcoSundayTeamConfig, number>();
+  config.teams.forEach((entry, index) => configOrder.set(entry, index));
+
+  const configFor = (teamId: string, name: string): PcoSundayTeamConfig | null => {
+    const pinned = config.teams.find((entry) => entry.pcoTeamId && entry.pcoTeamId === teamId);
+    if (pinned) return pinned;
+    const key = normalizePcoTeamName(name);
+    return config.teams.find((entry) => !entry.pcoTeamId && normalizePcoTeamName(entry.pcoTeamName) === key) ?? null;
+  };
+
+  const position = (entry: Work, name: string): PcoSundayPositionCounts => {
+    const key = name.toLowerCase();
+    let counts = entry.byPosition.get(key);
+    if (!counts) {
+      counts = { name, confirmed: 0, pending: 0, declined: 0, stillNeeded: 0 };
+      entry.byPosition.set(key, counts);
+    }
+    return counts;
+  };
+
+  for (const row of raw.teams.data ?? []) {
+    if (!row.id || row.attributes?.archived_at || row.attributes?.deleted_at) continue;
+    const name = str(row.attributes?.name) ?? "Team";
+    const matched = configFor(String(row.id), name);
+    const entry: Work = {
+      team: {
+        pcoTeamId: String(row.id),
+        name,
+        hubTeamId: matched?.hubTeamId ?? null,
+        // Unconfigured PCO teams stay private until someone maps them.
+        isPublic: matched?.isPublic ?? false,
+        positions: [],
+        confirmed: 0,
+        pending: 0,
+        declined: 0,
+        stillNeeded: 0,
+        slots: 0,
+      },
+      byPosition: new Map(),
+      order: matched ? configOrder.get(matched)! : Number.MAX_SAFE_INTEGER,
+    };
+    for (const positionId of relIds(row, "team_positions")) {
+      const positionName = positionNames.get(positionId);
+      if (positionName) position(entry, positionName);
+    }
+    work.set(entry.team.pcoTeamId, entry);
+  }
+
+  for (const row of raw.teamMembers.data ?? []) {
+    const entry = work.get(relId(row, "team") ?? "");
+    if (!entry) continue;
+    const counts = position(entry, str(row.attributes?.team_position_name) ?? "Unassigned");
+    const status = String(row.attributes?.status ?? "").toUpperCase();
+    if (status === "C") counts.confirmed += 1;
+    else if (status === "D") counts.declined += 1;
+    else counts.pending += 1;
+  }
+
+  for (const row of raw.neededPositions.data ?? []) {
+    const entry = work.get(relId(row, "team") ?? "");
+    if (!entry) continue;
+    const quantity = Number(row.attributes?.quantity ?? 0);
+    if (!Number.isFinite(quantity) || quantity <= 0) continue;
+    position(entry, str(row.attributes?.team_position_name) ?? "Unassigned").stillNeeded += Math.floor(quantity);
+  }
+
+  const teams = [...work.values()]
+    .sort((a, b) => a.order - b.order || a.team.name.localeCompare(b.team.name))
+    .map(({ team, byPosition }) => {
+      team.positions = [...byPosition.values()];
+      for (const counts of team.positions) {
+        team.confirmed += counts.confirmed;
+        team.pending += counts.pending;
+        team.declined += counts.declined;
+        team.stillNeeded += counts.stillNeeded;
+      }
+      team.slots = team.confirmed + team.pending + team.stillNeeded;
+      return team;
+    });
+
+  const matchedHub = new Set(teams.map((team) => team.hubTeamId).filter(Boolean));
+  const unmatchedHubTeamIds = config.teams
+    .map((entry) => entry.hubTeamId)
+    .filter((id): id is string => Boolean(id) && !matchedHub.has(id));
+
+  return { status: "ok", serviceTypeId: config.serviceTypeId, plan, teams, unmatchedHubTeamIds, fetchedAt };
+}
+
+// --- rate limit + fetch ------------------------------------------------------
+
+type Clock = { now: () => number; sleep: (ms: number) => Promise<void> };
+
+const realClock: Clock = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+};
+
+/** Sliding-window limiter, per process, under PCO's 100 requests / 20 s. */
+export class PcoRateLimiter {
+  private stamps: number[] = [];
+  constructor(
+    private readonly clock: Clock = realClock,
+    private readonly max = PCO_RATE_MAX,
+    private readonly windowMs = PCO_RATE_WINDOW_MS
+  ) {}
+
+  async take(): Promise<void> {
+    const now = this.clock.now();
+    this.stamps = this.stamps.filter((t) => now - t < this.windowMs);
+    if (this.stamps.length >= this.max) {
+      const wait = this.windowMs - (now - this.stamps[0]);
+      if (wait > PCO_MAX_WAIT_MS) throw new PcoServicesUnavailableError(429);
+      await this.clock.sleep(wait);
+      return this.take();
+    }
+    this.stamps.push(now);
+  }
+}
+
+export type PcoServicesDeps = {
+  fetchImpl?: typeof fetch;
+  clock?: Clock;
+  limiter?: PcoRateLimiter;
+};
+
+function retryAfterMs(response: Response): number | null {
+  const header = response.headers.get("retry-after");
+  if (!header) return null;
+  const seconds = Number(header);
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+}
+
+async function pcoGet(url: string, auth: string, deps: Required<PcoServicesDeps>): Promise<ListBody> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await deps.limiter.take();
+    let response: Response;
+    try {
+      response = await deps.fetchImpl(url, {
+        method: "GET",
+        headers: { Authorization: auth, Accept: "application/vnd.api+json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(PCO_SERVICES_FETCH_TIMEOUT_MS),
+      });
+    } catch (error) {
+      console.error("[missio-pco-services] request failed", error instanceof Error ? error.name : "network");
+      throw new PcoServicesUnavailableError();
+    }
+    if (response.status === 429 && attempt === 0) {
+      const wait = retryAfterMs(response) ?? PCO_RATE_WINDOW_MS;
+      if (wait <= PCO_MAX_WAIT_MS) {
+        await deps.clock.sleep(wait);
+        continue;
+      }
+    }
+    if (!response.ok) {
+      console.error(`[missio-pco-services] request failed (${response.status})`);
+      throw new PcoServicesUnavailableError(response.status);
+    }
+    return (await response.json()) as ListBody;
+  }
+  throw new PcoServicesUnavailableError(429);
+}
+
+/** GET a list, following links.next up to a few pages. Only PCO URLs are followed. */
+async function pcoGetAll(url: string, auth: string, deps: Required<PcoServicesDeps>): Promise<ListBody> {
+  const data: Resource[] = [];
+  const included: Resource[] = [];
+  let next: string | null = url;
+  for (let page = 0; next && page < PCO_MAX_PAGES; page += 1) {
+    if (!next.startsWith(`${PCO_SERVICES}/`)) break;
+    const body = await pcoGet(next, auth, deps);
+    data.push(...(body.data ?? []));
+    included.push(...(body.included ?? []));
+    next = body.links?.next ?? null;
+  }
+  return { data, included };
+}
+
+/** The four GETs behind one plan summary (one more per extra page). */
+export async function fetchSundayRaw(
+  serviceTypeId: string,
+  auth: string,
+  deps: PcoServicesDeps = {}
+): Promise<PcoServicesRaw> {
+  const full: Required<PcoServicesDeps> = {
+    fetchImpl: deps.fetchImpl ?? fetch,
+    clock: deps.clock ?? realClock,
+    limiter: deps.limiter ?? sharedLimiter,
+  };
+  const st = `${PCO_SERVICES}/service_types/${encodeURIComponent(serviceTypeId)}`;
+  const plans = await pcoGet(`${st}/plans?filter=future&order=sort_date&per_page=1`, auth, full);
+  const planId = plans.data?.find((row) => row.id)?.id;
+  if (!planId) return { plans, teams: {}, teamMembers: {}, neededPositions: {} };
+  const plan = `${st}/plans/${encodeURIComponent(String(planId))}`;
+  const [teams, teamMembers, neededPositions] = await Promise.all([
+    pcoGetAll(`${st}/teams?include=team_positions&per_page=100`, auth, full),
+    pcoGetAll(`${plan}/team_members?per_page=100`, auth, full),
+    pcoGetAll(`${plan}/needed_positions?per_page=100`, auth, full),
+  ]);
+  return { plans, teams, teamMembers, neededPositions };
+}
+
+// --- cached loader -------------------------------------------------------------
+
+const sharedLimiter = new PcoRateLimiter();
+const cache = new Map<string, { expires: number; result: PcoSundayResult }>();
+const inflight = new Map<string, Promise<PcoSundayResult>>();
+
+/** Test hook. */
+export function resetPcoSundayCache(): void {
+  cache.clear();
+  inflight.clear();
+}
+
+export type LoadSundayOptions = PcoServicesDeps & {
+  config?: PcoSundaysConfig;
+  /** Defaults to PCO_SUNDAYS_ENABLED. Tests only. */
+  enabled?: boolean;
+  env?: Readonly<Record<string, string | undefined>>;
+};
+
+/**
+ * Next Missio Sunday plan with team/position counts. Never throws: every
+ * failure becomes a non-"ok" status with an empty plan.
+ */
+export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Promise<PcoSundayResult> {
+  const config = options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG;
+  const enabled = options.enabled ?? PCO_SUNDAYS_ENABLED;
+  if (!enabled) return emptyResult("disabled", config.serviceTypeId);
+
+  const auth = pcoBasicAuth(options.env ?? process.env);
+  if (!auth) {
+    console.error("[missio-pco-services] PCO_SUNDAYS_ENABLED is on but PCO_APP_ID or PCO_SECRET is missing");
+    return emptyResult("not_configured", config.serviceTypeId);
+  }
+
+  const clock = options.clock ?? realClock;
+  const key = `${config.serviceTypeId}:${JSON.stringify(config.teams)}`;
+  const hit = cache.get(key);
+  if (hit && hit.expires > clock.now()) return hit.result;
+  const pending = inflight.get(key);
+  if (pending) return pending;
+
+  const run = (async () => {
+    try {
+      const raw = await fetchSundayRaw(config.serviceTypeId, auth, { ...options, clock });
+      const result = buildSundayPlan(raw, config, new Date(clock.now()).toISOString());
+      cache.set(key, { expires: clock.now() + PCO_SUNDAY_CACHE_TTL_MS, result });
+      return result;
+    } catch (error) {
+      if (!(error instanceof PcoServicesUnavailableError)) {
+        console.error("[missio-pco-services] unexpected error", error instanceof Error ? error.name : "unknown");
+      }
+      const result = emptyResult("unavailable", config.serviceTypeId);
+      cache.set(key, { expires: clock.now() + PCO_SUNDAY_FAILURE_TTL_MS, result });
+      return result;
+    } finally {
+      inflight.delete(key);
+    }
+  })();
+  inflight.set(key, run);
+  return run;
+}
