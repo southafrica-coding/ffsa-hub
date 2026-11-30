@@ -8,7 +8,10 @@
 -- Additive and idempotent. Lets a finished WhatsApp serve
 -- conversation write into the same Volunteers tables as the
 -- public form (missio_serve_submissions / missio_serve_people):
---   • source='whatsapp' may omit email, time slots and house
+--   • source='whatsapp' may omit email
+--   • time_ids stay 0–8 for every source, as in 428 (the web
+--     form sends an empty list when availability is hidden)
+--   • house_shape stays 428's (NULL, true+id, or false)
 --   • thread_id and session_id link back to the chat
 --   • session_id is unique so a session is written once
 --   • contact_id is set only when the person already matches
@@ -44,7 +47,7 @@ BEGIN
       AND t.relname = 'missio_serve_submissions'
       AND c.contype = 'c'
       AND c.conname <> 'missio_serve_submissions_consent_shape'
-      AND pg_get_constraintdef(c.oid) ~ 'submitter_email|time_ids|in_house_church|house_id'
+      AND pg_get_constraintdef(c.oid) ~ 'submitter_email|in_house_church|house_id'
   LOOP
     EXECUTE format('ALTER TABLE public.missio_serve_submissions DROP CONSTRAINT IF EXISTS %I', r.conname);
   END LOOP;
@@ -72,19 +75,16 @@ ALTER TABLE public.missio_serve_submissions
     OR (submitter_email IS NOT NULL AND length(submitter_email) BETWEEN 3 AND 200)
   );
 
+-- Leave 428's missio_serve_submissions_time_ids_len (0–8 for every
+-- source). Drop only a leftover time_ids_shape from an earlier 429 draft.
 ALTER TABLE public.missio_serve_submissions
   DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_shape;
-ALTER TABLE public.missio_serve_submissions
-  ADD CONSTRAINT missio_serve_submissions_time_ids_shape CHECK (
-    (source = 'whatsapp' AND pg_catalog.cardinality(time_ids) BETWEEN 0 AND 8)
-    OR (source <> 'whatsapp' AND pg_catalog.cardinality(time_ids) BETWEEN 1 AND 8)
-  );
 
 ALTER TABLE public.missio_serve_submissions
   DROP CONSTRAINT IF EXISTS missio_serve_submissions_house_shape;
 ALTER TABLE public.missio_serve_submissions
   ADD CONSTRAINT missio_serve_submissions_house_shape CHECK (
-    (source = 'whatsapp' AND in_house_church IS NULL AND house_id IS NULL)
+    (in_house_church IS NULL AND house_id IS NULL)
     OR (in_house_church = true AND house_id IS NOT NULL)
     OR (in_house_church = false AND house_id IS NULL)
   );

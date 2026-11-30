@@ -40,7 +40,7 @@ import {
   WELCOME,
 } from "./copy";
 import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
-import { SERVE_JOIN_DATA_CONSENT_TEXT, SERVE_JOIN_PHOTO_CONSENT_TEXT, SERVE_JOIN_WHATSAPP_OPT_IN_TEXT } from "@/lib/missio/serve-join/consent";
+import { SERVE_JOIN_PHOTO_CONSENT_TEXT, SERVE_JOIN_PRIVACY_URL, SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT, SERVE_JOIN_WHATSAPP_OPT_IN_TEXT } from "@/lib/missio/serve-join/consent";
 import { TIME_LABELS, TIME_OPTIONS } from "@/lib/missio/serve-join/schema";
 import type { BotMessage, ServeTeam, Team } from "./types";
 
@@ -249,7 +249,7 @@ export function timeAddedMessage(label: string): BotMessage {
 export function consentMessage(): BotMessage {
   return {
     kind: "buttons",
-    body: `${SERVE_CONSENT_INTRO}\n\n${SERVE_JOIN_DATA_CONSENT_TEXT}\n\n${SERVE_JOIN_WHATSAPP_OPT_IN_TEXT}`,
+    body: `${SERVE_CONSENT_INTRO}\n\n${SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT}\n\nRead how we use this: ${SERVE_JOIN_PRIVACY_URL}\n\n${SERVE_JOIN_WHATSAPP_OPT_IN_TEXT}`,
     buttons: [
       { id: ID.consentYes, title: AGREE },
       { id: ID.consentNo, title: NO },

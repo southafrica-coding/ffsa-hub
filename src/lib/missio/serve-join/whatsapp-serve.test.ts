@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
-import { submitWhatsAppServe } from "./whatsapp-serve";
+import { SERVE_JOIN_CONSENT_VERSION, SERVE_JOIN_DATA_CONSENT_TEXT, SERVE_JOIN_PRIVACY_HREF, SERVE_JOIN_PRIVACY_URL, SERVE_JOIN_WHATSAPP_CONSENT_VERSION, SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT } from "./consent";
+import { loadWhatsAppServeProfile, submitWhatsAppServe } from "./whatsapp-serve";
+import { consentMessage, interactiveProblem } from "@/lib/missio/whatsapp/bot/messages";
 
 vi.mock("@/lib/preview-writes", () => ({ previewWritesDisabled: () => false }));
 vi.mock("@/lib/missio/serve-form-config-server", () => ({
@@ -11,13 +12,50 @@ vi.mock("@/lib/missio/serve-form-config-server", () => ({
 
 type Row = Record<string, unknown>;
 
-function mockDb(opts?: { unapplied?: boolean; existingId?: string; contact?: Row | null; uniqueContacts?: string[] }) {
+type MockOpts = {
+  unapplied?: boolean;
+  existingId?: string;
+  contact?: Row | null;
+  uniqueContacts?: string[];
+  campus?: string | null;
+  memberships?: Array<{ house_church_id: string; org_id: string }>;
+};
+
+type Filters = Record<string, unknown>;
+
+function query(run: (filters: Filters) => Promise<{ data: unknown; error: unknown }>) {
+  const filters: Filters = {};
+  const self = {
+    select: () => self,
+    eq: (key: string, value: unknown) => {
+      filters[key] = value;
+      return self;
+    },
+    is: (key: string, value: unknown) => {
+      filters[`is:${key}`] = value;
+      return self;
+    },
+    in: (key: string, value: unknown) => {
+      filters[`in:${key}`] = value;
+      return self;
+    },
+    limit: () => self,
+    maybeSingle: () => run(filters),
+    then(onFulfilled: (value: { data: unknown; error: unknown }) => unknown, onRejected?: (reason: unknown) => unknown) {
+      return run(filters).then(onFulfilled, onRejected);
+    },
+  };
+  return self;
+}
+
+function mockDb(opts?: MockOpts) {
   const submissions: Row[] = opts?.existingId
     ? [{ id: opts.existingId, session_id: "session-1", note: null }]
     : [];
   const people: Row[] = [];
   const unapplied = Boolean(opts?.unapplied);
   const uniqueContacts = opts?.uniqueContacts;
+  const memberships = opts?.memberships ?? [];
 
   const db = {
     submissions,
@@ -70,37 +108,40 @@ function mockDb(opts?: { unapplied?: boolean; existingId?: string; contact?: Row
         };
       }
       if (table === "contact_phones") {
-        return {
-          select: () => ({
-            eq: () => ({
-              limit: async () => ({
-                data: (uniqueContacts ?? []).map((id) => ({ contact_id: id })),
-                error: null,
-              }),
-            }),
-          }),
-        };
+        return query(async () => ({
+          data: (uniqueContacts ?? []).map((id) => ({ contact_id: id })),
+          error: null,
+        }));
       }
       if (table === "org_people") {
-        return {
-          select: () => ({
-            eq: () => ({
-              in: async () => ({
-                data: (uniqueContacts ?? []).map((id) => ({ contact_id: id })),
-                error: null,
-              }),
-            }),
-          }),
-        };
+        return query(async (filters) => {
+          if (filters.contact_id) {
+            return { data: opts?.campus ? { campus: opts.campus } : null, error: null };
+          }
+          return {
+            data: (uniqueContacts ?? []).map((id) => ({ contact_id: id })),
+            error: null,
+          };
+        });
       }
       if (table === "contacts") {
-        return {
-          select: () => ({
-            eq: () => ({
-              maybeSingle: async () => ({ data: opts?.contact ?? null, error: null }),
-            }),
-          }),
-        };
+        return query(async () => ({ data: opts?.contact ?? null, error: null }));
+      }
+      if (table === "house_church_members") {
+        return query(async () => ({
+          data: memberships.map((row) => ({ house_church_id: row.house_church_id })),
+          error: null,
+        }));
+      }
+      if (table === "house_churches") {
+        return query(async (filters) => {
+          const orgId = filters.org_id;
+          const ids = new Set((filters["in:id"] as string[] | undefined) ?? []);
+          const data = memberships
+            .filter((row) => row.org_id === orgId && ids.has(row.house_church_id))
+            .map((row) => ({ id: row.house_church_id }));
+          return { data, error: null };
+        });
       }
       return {};
     },
@@ -152,9 +193,10 @@ describe("submitWhatsAppServe", () => {
       whatsapp_opt_in: true,
       data_consent: true,
       photo_consent: false,
-      consent_version: SERVE_JOIN_CONSENT_VERSION,
+      consent_version: SERVE_JOIN_WHATSAPP_CONSENT_VERSION,
       contact_id: null,
     });
+    expect(row.consent_version).not.toBe(SERVE_JOIN_CONSENT_VERSION);
     expect(db.people[0]).toMatchObject({
       team_ids: ["tech-team"],
       team_other: "Worship / band",
@@ -162,15 +204,19 @@ describe("submitWhatsAppServe", () => {
     });
   });
 
-  it("is idempotent per session and patches a later note", async () => {
+  it("writes one Volunteers row per session across first submit, a later note, and a retry", async () => {
     const db = mockDb();
     const first = await submitWhatsAppServe(db, base);
-    const second = await submitWhatsAppServe(db, { ...base, note: "Free on Saturday" });
-    expect(first.ok && second.ok).toBe(true);
-    if (!first.ok || !second.ok) return;
-    expect(second.body.created).toBe(false);
-    expect(second.body.id).toBe(first.body.id);
+    const note = await submitWhatsAppServe(db, { ...base, note: "Free on Saturday" });
+    const retry = await submitWhatsAppServe(db, { ...base, note: "Free on Saturday" });
+    expect(first.ok && note.ok && retry.ok).toBe(true);
+    if (!first.ok || !note.ok || !retry.ok) return;
+    expect(note.body.created).toBe(false);
+    expect(retry.body.created).toBe(false);
+    expect(note.body.id).toBe(first.body.id);
+    expect(retry.body.id).toBe(first.body.id);
     expect(db.submissions).toHaveLength(1);
+    expect(db.people).toHaveLength(1);
     expect(db.submissions[0].note).toBe("Free on Saturday");
   });
 
@@ -199,15 +245,16 @@ describe("submitWhatsAppServe", () => {
     expect(db.submissions).toHaveLength(0);
   });
 
-  it("retries a complete row without WhatsApp-only columns when 429 is missing", async () => {
+  it("does not insert a fallback row when 429 is missing, even on a complete sign-up, a later note, or a retry", async () => {
     const db = mockDb({ unapplied: true });
-    const result = await submitWhatsAppServe(db, base);
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(db.submissions).toHaveLength(1);
-    expect(db.submissions[0].submitter_email).toBe("sam@example.com");
-    expect(db.submissions[0]).not.toHaveProperty("session_id");
-    expect(db.submissions[0]).not.toHaveProperty("thread_id");
+    const first = await submitWhatsAppServe(db, base);
+    const note = await submitWhatsAppServe(db, { ...base, note: "Free on Saturday" });
+    const retry = await submitWhatsAppServe(db, base);
+    expect(first).toMatchObject({ ok: false, code: "unapplied" });
+    expect(note).toMatchObject({ ok: false, code: "unapplied" });
+    expect(retry).toMatchObject({ ok: false, code: "unapplied" });
+    expect(db.submissions).toHaveLength(0);
+    expect(db.people).toHaveLength(0);
   });
 
   it("splits a single full name into first and last", async () => {
@@ -223,6 +270,61 @@ describe("submitWhatsAppServe", () => {
     const result = await submitWhatsAppServe(db, { ...base, email: null, emailSkipped: true });
     expect(result.ok).toBe(true);
     expect(db.submissions[0].submitter_email).toBeNull();
-    expect(db.submissions[0].consent_version).toBe(SERVE_JOIN_CONSENT_VERSION);
+    expect(db.submissions[0].consent_version).toBe(SERVE_JOIN_WHATSAPP_CONSENT_VERSION);
+  });
+
+  it("does not write unless WhatsApp opt-in is explicitly true", async () => {
+    for (const whatsappOptIn of [undefined, false] as const) {
+      const db = mockDb();
+      const result = await submitWhatsAppServe(db, { ...base, whatsappOptIn });
+      expect(result).toMatchObject({ ok: false, status: 400, code: "invalid_input" });
+      expect(db.submissions).toHaveLength(0);
+      expect(db.people).toHaveLength(0);
+    }
+  });
+});
+
+describe("loadWhatsAppServeProfile", () => {
+  const contact = { id: "contact-1", first_name: "Sam", last_name: "Example", email: "sam@example.com", preferred_name: "Sam" };
+
+  it("prefills a house church only when it belongs to the same org", async () => {
+    const db = mockDb({
+      contact,
+      uniqueContacts: ["contact-1"],
+      campus: "potch",
+      memberships: [{ house_church_id: "house-missio", org_id: "org-missio" }],
+    });
+    const profile = await loadWhatsAppServeProfile(db, { orgId: "org-missio", e164: "+27820000001", contactId: "contact-1" });
+    expect(profile).toMatchObject({ inHouseChurch: true, houseId: "house-missio", campus: "potch" });
+  });
+
+  it("does not prefill another org's house church", async () => {
+    const db = mockDb({
+      contact,
+      uniqueContacts: ["contact-1"],
+      campus: "potch",
+      memberships: [{ house_church_id: "house-other", org_id: "org-other" }],
+    });
+    const profile = await loadWhatsAppServeProfile(db, { orgId: "org-missio", e164: "+27820000001", contactId: "contact-1" });
+    expect(profile.houseId).toBeNull();
+    expect(profile.inHouseChurch).not.toBe(true);
+  });
+});
+
+describe("WhatsApp serve consent wording", () => {
+  it("stores the WhatsApp consent version and uses in-chat wording with the privacy link, without a children's clause", () => {
+    expect(SERVE_JOIN_WHATSAPP_CONSENT_VERSION).not.toBe(SERVE_JOIN_CONSENT_VERSION);
+    expect(SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT).toBe("I agree Missio may keep these details to arrange serving.");
+    expect(SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT).not.toMatch(/children/i);
+    expect(SERVE_JOIN_DATA_CONSENT_TEXT).toMatch(/children/i);
+    expect(SERVE_JOIN_PRIVACY_URL).toBe("https://www.ffsahub.com/serve/missio/privacy");
+    expect(SERVE_JOIN_PRIVACY_URL).toContain(SERVE_JOIN_PRIVACY_HREF);
+
+    const message = consentMessage();
+    expect(message.body).toContain(SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT);
+    expect(message.body).toContain(SERVE_JOIN_PRIVACY_URL);
+    expect(message.body).toContain(SERVE_JOIN_PRIVACY_HREF);
+    expect(message.body).not.toMatch(/children/i);
+    expect(interactiveProblem(message)).toBeNull();
   });
 });

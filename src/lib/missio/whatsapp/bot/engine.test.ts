@@ -324,7 +324,10 @@ describe("serving", () => {
     let r = await h.say("Not yet");
     expect(bodyOf(r.replies[0])).toBe("When could you serve? Pick one or more, then tap Done.");
     await h.say({ id: "time:sunday_service", title: "Sunday service" });
-    await h.say({ id: "time:done", title: "Done", kind: "button" });
+    r = await h.say({ id: "time:done", title: "Done", kind: "button" });
+    expect(bodyOf(r.replies[0])).toContain("https://www.ffsahub.com/serve/missio/privacy");
+    expect(bodyOf(r.replies[0])).toContain("/serve/missio/privacy");
+    expect(bodyOf(r.replies[0])).not.toMatch(/children/i);
     r = await h.say({ id: "consent:yes", title: "I agree", kind: "button" });
     expect(bodyOf(r.replies[0])).toContain("Photos may be taken");
     r = await h.say({ id: "photo:no", title: "No", kind: "button" });

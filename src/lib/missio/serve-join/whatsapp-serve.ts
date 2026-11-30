@@ -4,7 +4,7 @@ import { loadServeFormConfig } from "@/lib/missio/serve-form-config-server";
 import { defaultServeFormConfig, type ServeFormConfig } from "@/lib/missio/serve-form-config";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import type { Availability, Experience } from "@/lib/missio/whatsapp/bot/copy";
-import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
+import { SERVE_JOIN_WHATSAPP_CONSENT_VERSION } from "./consent";
 import { TIME_OPTIONS } from "./schema";
 import { isMissingServeJoinTable, isMissingServedBeforeColumn, isMissingWhatsAppServeColumns } from "./errors";
 import { PCO_MATCH_ENABLED, SERVE_PCO_INVITE_ENABLED } from "./flags";
@@ -135,10 +135,9 @@ async function existingBySession(db: Client, sessionId: string): Promise<{ id: s
     .eq("session_id", sessionId)
     .maybeSingle();
   if (error) {
-    // 429 not applied: there can’t be an existing session row. Continue so a
-    // complete sign-up can still be written without the new columns.
-    if (isMissingWhatsAppServeColumns(error)) return null;
-    if (isMissingServeJoinTable(error)) return "unapplied";
+    // 429 not applied: do not insert a fallback row without session_id
+    // (a later note or retry would create duplicates). Soft-fail instead.
+    if (isMissingWhatsAppServeColumns(error) || isMissingServeJoinTable(error)) return "unapplied";
     log("whatsapp serve session lookup failed");
     return null;
   }
@@ -156,7 +155,8 @@ async function patchNote(db: Client, id: string, note: string): Promise<void> {
 /**
  * Write a completed WhatsApp serve flow into the Volunteers tables.
  * Idempotent on session_id. Does not create a contact. Soft-fails when
- * migration 429 is not applied so the chat can still finish.
+ * migration 429 is not applied so the chat can still finish (interest
+ * and the leader notice are still saved; nothing is written to Volunteers).
  */
 export async function submitWhatsAppServe(db: Client, input: WhatsAppServeInput): Promise<Ok<WhatsAppServeResult> | Fail> {
   if (previewWritesDisabled()) {
@@ -181,6 +181,10 @@ export async function submitWhatsAppServe(db: Client, input: WhatsAppServeInput)
     return { ok: true, body: { id: existing.id, created: false } };
   }
 
+  if (input.dataConsent !== true || input.whatsappOptIn !== true) {
+    return fail(400, "invalid_input", "Please agree so we can keep these details to arrange serving.");
+  }
+
   const loaded = await loadServeFormConfig(db, input.orgId);
   const config: ServeFormConfig = loaded.ok ? loaded.body.config : defaultServeFormConfig();
   const mapped = mapWhatsAppServeTeams(input.teams, config);
@@ -199,18 +203,8 @@ export async function submitWhatsAppServe(db: Client, input: WhatsAppServeInput)
   const inHouseChurch = input.inHouseChurch ?? null;
   const houseId = inHouseChurch ? input.houseId ?? null : null;
   const campus = input.campus ?? null;
-  const dataConsent = Boolean(input.dataConsent);
-  const whatsappOptIn = input.whatsappOptIn !== false;
-  const complete =
-    Boolean(email) &&
-    dataConsent &&
-    whatsappOptIn &&
-    (timeIds.length > 0 || !config.questions.availability) &&
-    (
-      !config.questions.houseChurch ||
-      (inHouseChurch === true && Boolean(houseId)) ||
-      (inHouseChurch === false && (campus === "potch" || campus === "jhb"))
-    );
+  const dataConsent = input.dataConsent === true;
+  const whatsappOptIn = input.whatsappOptIn === true;
 
   const now = input.now ?? new Date();
   const matchEnabled = input.matchEnabled ?? PCO_MATCH_ENABLED;
@@ -250,22 +244,13 @@ export async function submitWhatsAppServe(db: Client, input: WhatsAppServeInput)
     whatsapp_opt_in: whatsappOptIn,
     data_consent: dataConsent,
     guardian_consent: false,
-    consent_version: SERVE_JOIN_CONSENT_VERSION,
+    consent_version: SERVE_JOIN_WHATSAPP_CONSENT_VERSION,
     consent_at: now.toISOString(),
     thread_id: input.threadId,
     session_id: input.sessionId,
     contact_id: contact?.id ?? null,
   };
   let { error: submitError } = await db.from("missio_serve_submissions").insert(submissionRow);
-  if (submitError && isMissingWhatsAppServeColumns(submitError) && complete) {
-    // Same columns as the web form can be stored before 429; drop WhatsApp-only fields and retry.
-    const fallback = { ...submissionRow };
-    delete fallback.thread_id;
-    delete fallback.session_id;
-    delete fallback.contact_id;
-    const retry = await db.from("missio_serve_submissions").insert(fallback);
-    submitError = retry.error;
-  }
   if (submitError) {
     if (isMissingWhatsAppServeColumns(submitError) || isMissingServeJoinTable(submitError)) {
       return fail(503, "unapplied", "Volunteers cannot store a WhatsApp sign-up until migration 429 is applied.");
@@ -364,14 +349,27 @@ export async function loadWhatsAppServeProfile(
     .select("house_church_id")
     .eq("contact_id", contact.id)
     .is("ended_at", null)
-    .limit(5);
+    .limit(8);
   if (!members.error) {
     const ids = [...new Set(((members.data ?? []) as Array<{ house_church_id: string }>).map((row) => row.house_church_id))];
-    if (ids.length === 1) {
-      inHouseChurch = true;
-      houseId = ids[0];
-    } else if (ids.length === 0) {
+    if (ids.length === 0) {
       inHouseChurch = campus ? false : null;
+    } else {
+      const houses = await db
+        .from("house_churches")
+        .select("id")
+        .eq("org_id", input.orgId)
+        .in("id", ids);
+      if (!houses.error) {
+        const inOrg = [...new Set(((houses.data ?? []) as Array<{ id: string }>).map((row) => row.id))];
+        if (inOrg.length === 1) {
+          inHouseChurch = true;
+          houseId = inOrg[0];
+        } else if (inOrg.length === 0) {
+          // Memberships exist, but none in this org. Do not prefill another org's house.
+          inHouseChurch = campus ? false : null;
+        }
+      }
     }
   }
 

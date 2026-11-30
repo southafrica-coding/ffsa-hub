@@ -183,12 +183,20 @@ describe("429 Missio WhatsApp serve to Volunteers", () => {
     expect(code429).not.toMatch(/missio_serve_form_config/);
   });
 
-  it("lets a WhatsApp row omit email, time slots and house church", () => {
+  it("lets a WhatsApp row omit email, and keeps 428 house_shape for every source", () => {
     expect(code429).toMatch(/ALTER COLUMN submitter_email DROP NOT NULL/);
     expect(code429).toMatch(/ALTER COLUMN in_house_church DROP NOT NULL/);
     expect(code429).toMatch(/submitter_email IS NULL AND source = 'whatsapp'/);
-    expect(code429).toMatch(/source = 'whatsapp' AND pg_catalog\.cardinality\(time_ids\) BETWEEN 0 AND 8/);
-    expect(code429).toMatch(/source = 'whatsapp' AND in_house_church IS NULL AND house_id IS NULL/);
+    expect(code429).toMatch(/\(in_house_church IS NULL AND house_id IS NULL\)/);
+    expect(code429).not.toMatch(/source = 'whatsapp' AND in_house_church IS NULL AND house_id IS NULL/);
+  });
+
+  it("keeps 428 time_ids 0–8 for every source and does not drop that check in the DO block", () => {
+    expect(code429).toMatch(/~ 'submitter_email\|in_house_church\|house_id'/);
+    expect(code429).not.toMatch(/time_ids\|in_house_church/);
+    expect(code429).not.toMatch(/source <> 'whatsapp' AND pg_catalog\.cardinality\(time_ids\) BETWEEN 1 AND 8/);
+    expect(code429).not.toMatch(/ADD CONSTRAINT missio_serve_submissions_time_ids_shape/);
+    expect(code429).not.toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_len/);
   });
 
   it("allows team_other to stand alone when no form team mapped", () => {
@@ -210,5 +218,14 @@ describe("429 Missio WhatsApp serve to Volunteers", () => {
     expect(down429).toMatch(/ALTER COLUMN submitter_email SET NOT NULL/);
     expect(down429).not.toMatch(/DROP TABLE/i);
     expect(down429).not.toMatch(/\bINSERT\s+INTO\b/i);
+  });
+
+  it("rollback restores only what 429 changed, never 428's constraints", () => {
+    expect(down429).not.toMatch(/ALTER COLUMN in_house_church SET NOT NULL/);
+    expect(down429).toMatch(/missio_serve_submissions_time_ids_len/);
+    expect(down429).toMatch(/pg_catalog\.cardinality\(time_ids\) BETWEEN 0 AND 8/);
+    expect(down429).not.toMatch(/cardinality\(time_ids\) BETWEEN 1 AND 8/);
+    expect(down429).toMatch(/in_house_church IS NULL AND house_id IS NULL/);
+    expect(down429).toMatch(/pg_catalog\.cardinality\(team_ids\) BETWEEN 1 AND 12/);
   });
 });
