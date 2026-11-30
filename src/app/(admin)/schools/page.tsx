@@ -9,6 +9,12 @@ import {
 import { adminNotesByResponse } from "@/lib/schools/admin-notes";
 import { getPrograms } from "@/services/schools";
 import { getVisaAccess } from "@/lib/visas/access";
+import {
+  needsWrapUp,
+  schoolEndDate,
+  todayInJohannesburg,
+  wrapUpNeedsYouCopy,
+} from "@/lib/schools/wrap-up";
 import { Masthead, NeedsYou, NeedsYouAction, Chip } from "@/components/ffsa";
 import { ProgramsTable, type ProgramStats } from "./programs-table";
 import { ApplicantPipeline, type NextIntake, type PipelineRow } from "./applicant-pipeline";
@@ -145,7 +151,11 @@ export default async function SchoolsPage({
   );
 
   const students = new Map<string, number>();
+  const arrived = new Map<string, number>();
   for (const row of (enrolResult?.data ?? []) as { program_id: string; status: string }[]) {
+    if (row.status === "arrived") {
+      arrived.set(row.program_id, (arrived.get(row.program_id) ?? 0) + 1);
+    }
     if (!ENROLLED_STATUSES.includes(row.status)) continue;
     students.set(row.program_id, (students.get(row.program_id) ?? 0) + 1);
   }
@@ -155,12 +165,31 @@ export default async function SchoolsPage({
     staff.set(row.program_id, (staff.get(row.program_id) ?? 0) + 1);
   }
 
+  const today = todayInJohannesburg();
+  const wrapUps: Array<{ id: string; name: string; text: string; href: string }> = [];
   const stats: Record<string, ProgramStats> = {};
-  for (const id of ids) {
-    stats[id] = {
-      students: students.get(id) ?? 0,
-      staff: staff.get(id) ?? 0,
-      term: termProgress(courses.filter((c) => c.program_id === id)),
+  for (const program of rows as Array<{ id: string; name: string; wrapped_up_at?: string | null }>) {
+    const endDate = schoolEndDate(courses.filter((c) => c.program_id === program.id));
+    const arrivedCount = arrived.get(program.id) ?? 0;
+    const due = needsWrapUp({
+      endDate,
+      wrappedUpAt: program.wrapped_up_at ?? null,
+      arrivedCount,
+      today,
+    });
+    if (due && endDate) {
+      wrapUps.push({
+        id: program.id,
+        name: program.name,
+        text: wrapUpNeedsYouCopy({ endDate, arrivedCount }),
+        href: `/schools/${program.id}?wrapup=1`,
+      });
+    }
+    stats[program.id] = {
+      students: students.get(program.id) ?? 0,
+      staff: staff.get(program.id) ?? 0,
+      term: termProgress(courses.filter((c) => c.program_id === program.id)),
+      wrapUpHref: due ? `/schools/${program.id}?wrapup=1` : null,
     };
   }
 
@@ -207,14 +236,32 @@ export default async function SchoolsPage({
         actions={canCreateProgram(access.schools) ? <CreateProgramForm /> : undefined}
       />
 
-      {/* The page's ONE yellow band. Never add a second. */}
-      {awaiting > 0 && (
+      {/* The page's ONE yellow band. Never add a second. Wrap-up and
+          waiting applications share it when both are due. */}
+      {(wrapUps.length > 0 || awaiting > 0) && (
         <NeedsYou
-          action={reviewHref && <NeedsYouAction href={reviewHref}>Review</NeedsYouAction>}
+          action={
+            wrapUps.length === 1 ? (
+              <NeedsYouAction href={wrapUps[0].href}>Wrap up this school</NeedsYouAction>
+            ) : reviewHref ? (
+              <NeedsYouAction href={reviewHref}>Review</NeedsYouAction>
+            ) : undefined
+          }
         >
-          {awaiting === 1
-            ? "1 application is waiting on a decision"
-            : `${awaiting} applications are waiting on a decision`}
+          {[
+            wrapUps.length === 1
+              ? wrapUps[0].text
+              : wrapUps.length > 1
+                ? `${wrapUps.length} schools ended and still need outcomes recorded.`
+                : null,
+            awaiting > 0
+              ? awaiting === 1
+                ? "1 application is waiting on a decision"
+                : `${awaiting} applications are waiting on a decision`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" ")}
         </NeedsYou>
       )}
 

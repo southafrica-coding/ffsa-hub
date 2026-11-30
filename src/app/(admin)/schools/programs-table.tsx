@@ -22,6 +22,7 @@ export type ProgramStats = {
   students: number;
   staff: number;
   term: { pct: number; phase: string | null; week: number | null } | null;
+  wrapUpHref?: string | null;
 };
 
 export function ProgramsTable({
@@ -110,6 +111,14 @@ export function ProgramsTable({
               </div>
 
               <div className="flex items-center gap-2">
+                {stat?.wrapUpHref && (
+                  <Link
+                    href={stat.wrapUpHref}
+                    className="border border-ink bg-yellow px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-ink hover:text-yellow"
+                  >
+                    Wrap up
+                  </Link>
+                )}
                 <Link
                   href={`/schools/${program.id}`}
                   className="border border-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-ink hover:text-white"

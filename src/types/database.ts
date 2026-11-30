@@ -4156,6 +4156,8 @@ export type Database = {
           name: string
           status: string
           updated_at: string
+          wrapped_up_at: string | null
+          wrapped_up_by: string | null
         }
         Insert: {
           acceptance_email_body?: string | null
@@ -4171,6 +4173,8 @@ export type Database = {
           name: string
           status?: string
           updated_at?: string
+          wrapped_up_at?: string | null
+          wrapped_up_by?: string | null
         }
         Update: {
           acceptance_email_body?: string | null
@@ -4186,6 +4190,8 @@ export type Database = {
           name?: string
           status?: string
           updated_at?: string
+          wrapped_up_at?: string | null
+          wrapped_up_by?: string | null
         }
         Relationships: [
           {

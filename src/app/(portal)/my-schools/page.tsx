@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getEnrollmentsByUser, getResponsesByUser } from "@/services/schools";
 import { getOpenVisaCaseForUser } from "@/services/visas";
 import { VISA_STATUS_LABEL, type VisaStatus } from "@/lib/visas/status";
+import { enrollmentStatusDisplay } from "@/lib/schools/wrap-up";
 import Link from "next/link";
 import {
   Masthead,
@@ -42,9 +43,10 @@ const ENROLLMENT_TONE: Record<string, Tone> = {
   arrived: "good",
   active: "good",
   waiting_for_arrival: "warn",
-  graduated: "quiet",
-  completed: "quiet",
+  graduated: "good",
+  completed: "good",
   decided_to_leave: "quiet",
+  did_not_graduate: "quiet",
   on_hold: "warn",
   dismissed: "bad",
   withdrawn: "bad",
@@ -282,7 +284,7 @@ export default async function MySchoolsPage() {
                       </div>
                     </div>
                     <StatusPill tone={ENROLLMENT_TONE[enrollment.status] ?? "quiet"}>
-                      {enrollment.status.replace(/_/g, " ")}
+                      {enrollmentStatusDisplay(enrollment.status)}
                     </StatusPill>
                   </Link>
                 </li>

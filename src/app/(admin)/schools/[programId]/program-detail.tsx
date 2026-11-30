@@ -37,6 +37,13 @@ import { TrackTab } from "./track-tab";
 import type { PipelinePerson, TrackSummary } from "@/lib/schools/track-pipeline";
 import { RosterTab, AddStudentButton, type RosterFee, type RosterFilter, type RosterTrack } from "./roster-tab";
 import { OverviewTab, type OverviewRow } from "./overview-tab";
+import { WrapUpScreen, type WrapUpStudent } from "./wrap-up-screen";
+import {
+  formatEndedOn,
+  needsWrapUp,
+  schoolEndDate,
+  wrapUpNeedsYouCopy,
+} from "@/lib/schools/wrap-up";
 import {
   arrivalsFor,
   coursesOnTrack,
@@ -199,6 +206,9 @@ type Program = {
   acceptance_email_body: string | null;
   /** Override for when accepted applicants get their HUB setup link (migration 230). */
   setup_invite_date?: string | null;
+  /** Set when wrap-up is confirmed (migration 430). */
+  wrapped_up_at?: string | null;
+  wrapped_up_by?: string | null;
   courses: Course[];
 };
 
@@ -481,6 +491,8 @@ export function ProgramDetail({
   canEditClassroom = false,
   canManageTemplates = false,
   canGradeAssignments = false,
+  canWrapUp = false,
+  initialWrapUp = false,
 }: {
   program: Program;
   initialTab?: string;
@@ -535,6 +547,10 @@ export function ProgramDetail({
    *  schools.* grant) get Classroom → Assignments to grade, without the
    *  content editor. Everyone else sees no Classroom tab. */
   canGradeAssignments?: boolean;
+  /** Schools manager / program leader — same gate as dismiss. */
+  canWrapUp?: boolean;
+  /** Open the wrap-up screen (from ?wrapup=1). */
+  initialWrapUp?: boolean;
 }) {
   const router = useRouter();
   const [editingProgram, setEditingProgram] = useState(false);
@@ -630,6 +646,7 @@ export function ProgramDetail({
     return wanted;
   });
   const [rosterFilter, setRosterFilter] = useState<RosterFilter>("all");
+  const [wrappingUp, setWrappingUp] = useState(!!initialWrapUp);
   const rosterStaffOptions = staffOptions
     .map((s) => ({ id: s.id, name: displayName(s) }))
     .sort((a, b) =>
@@ -679,6 +696,47 @@ export function ProgramDetail({
     .filter(Boolean)
     .join(" · ");
 
+
+  const wrapEndDate = schoolEndDate(billingCourses);
+  const arrivedForWrap = enrollments.filter((e) => e.status === "arrived" && !e.removed_at);
+  const schoolNeedsWrap = needsWrapUp({
+    endDate: wrapEndDate,
+    wrappedUpAt: program.wrapped_up_at ?? null,
+    arrivedCount: arrivedForWrap.length,
+    today,
+  });
+  const wrapUpStudents: WrapUpStudent[] = arrivedForWrap.map((e) => ({
+    enrollmentId: e.id,
+    name: e.users.preferred_name?.trim() || displayName(e.users),
+  }));
+  const wrapNote = (() => {
+    if (!program.wrapped_up_at) return null;
+    const counts = { graduated: 0, left: 0, didnt: 0 };
+    for (const e of enrollments.filter((row) => !row.removed_at)) {
+      if (e.status === "graduated") counts.graduated += 1;
+      else if (e.status === "decided_to_leave") counts.left += 1;
+      else if (e.status === "did_not_graduate") counts.didnt += 1;
+    }
+    const when = formatEndedOn(program.wrapped_up_at.slice(0, 10));
+    const parts = [`${counts.graduated} graduated`];
+    if (counts.left) parts.push(`${counts.left} left early`);
+    if (counts.didnt) parts.push(`${counts.didnt} didn’t graduate`);
+    return `Wrapped up ${when} · ${parts.join(", ")}.`;
+  })();
+
+  if (wrappingUp && canWrapUp && schoolNeedsWrap && wrapEndDate) {
+    return (
+      <WrapUpScreen
+        programId={program.id}
+        programName={program.name}
+        programCode={program.code}
+        endDate={wrapEndDate}
+        students={wrapUpStudents}
+        onCancel={() => setWrappingUp(false)}
+      />
+    );
+  }
+
   return (
     <div className="ffsa-screen">
       <Masthead
@@ -704,6 +762,12 @@ export function ProgramDetail({
           {factsLine}
         </span>
       </div>
+
+      {wrapNote && (
+        <div className="border-b border-rule bg-bone px-5 py-3 text-[13px] text-[color:var(--text-secondary)] md:px-8">
+          {wrapNote}
+        </div>
+      )}
 
       {/* A state, not a task — so it stays bone. The yellow band is reserved
           for something actually waiting on you. */}
@@ -794,6 +858,15 @@ export function ProgramDetail({
               setRosterFilter(f);
               setTab("students");
             }}
+            wrapUp={
+              schoolNeedsWrap && wrapEndDate
+                ? {
+                    text: wrapUpNeedsYouCopy({ endDate: wrapEndDate, arrivedCount: arrivedForWrap.length }),
+                    canWrapUp,
+                    onWrapUp: () => setWrappingUp(true),
+                  }
+                : undefined
+            }
           />
         </TabsContent>
 

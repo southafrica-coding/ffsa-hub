@@ -5,6 +5,11 @@
 // single tagged feed that the profile UI groups and renders.
 
 import { getUserHistory } from "./records-library";
+import {
+  enrollmentStatusDisplay,
+  isWrapUpStatus,
+  WRAP_UP_STATUS_LABELS,
+} from "@/lib/schools/wrap-up";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -216,13 +221,21 @@ export async function getProfileAttachments(
     });
   }
   for (const r of (enrollsRes.data ?? []) as AppEnrollment[]) {
+    const label = r.status ? enrollmentStatusDisplay(r.status) : null;
     out.enrollments.push({
       source: "app",
       id: `app:${r.id}`,
       title: r.programs?.name ?? "Enrollment",
-      subtitle: r.status ?? null,
-      date: r.enrolled_at,
-      dateLabel: r.completed_at ? "Completed" : "Enrolled",
+      subtitle: label,
+      date: r.completed_at ?? r.enrolled_at,
+      dateLabel:
+        r.status && isWrapUpStatus(r.status) && r.completed_at
+          ? WRAP_UP_STATUS_LABELS[r.status]
+          : r.status === "completed" && r.completed_at
+            ? "Graduated"
+            : r.completed_at
+              ? "Completed"
+              : "Enrolled",
     });
   }
 

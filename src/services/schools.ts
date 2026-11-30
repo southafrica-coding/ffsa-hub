@@ -259,10 +259,66 @@ export async function updateEnrollmentStatus(
   completedAt?: string | null
 ) {
   const data: Record<string, unknown> = { status };
-  if (status === "graduated" || status === "completed") {
+  if (
+    status === "graduated" ||
+    status === "completed" ||
+    status === "decided_to_leave" ||
+    status === "did_not_graduate"
+  ) {
     data.completed_at = completedAt ?? new Date().toISOString();
   }
   return supabase.from("enrollments").update(data).eq("id", id).select().single();
+}
+
+export type WrapUpSchoolResult =
+  | { ok: true; updated: number; completedAt: string }
+  | { ok: false; status: 400 | 409 | 500; error: string };
+
+/**
+ * Record outcomes for every student who arrived, and stamp the school as
+ * wrapped up, in one transaction (migration 430 wrap_up_school RPC).
+ * Call with the service-role client after the manage-program gate has passed.
+ */
+export async function wrapUpSchool(
+  supabase: Client,
+  input: {
+    programId: string;
+    outcomes: Array<{ id: string; status: string }>;
+    completedAt: string;
+    wrappedUpBy: string;
+  }
+): Promise<WrapUpSchoolResult> {
+  const { data, error } = await supabase.rpc("wrap_up_school", {
+    p_program_id: input.programId,
+    p_outcomes: input.outcomes,
+    p_completed_at: input.completedAt,
+    p_wrapped_up_by: input.wrappedUpBy,
+  });
+  if (error) {
+    const msg = String(error.message ?? "");
+    if (msg.includes("already_wrapped_up")) {
+      return { ok: false, status: 409, error: "This school has already been wrapped up." };
+    }
+    if (msg.includes("school_has_not_ended")) {
+      return { ok: false, status: 400, error: "This school has not ended yet." };
+    }
+    if (
+      msg.includes("invalid_outcomes") ||
+      msg.includes("invalid_status") ||
+      msg.includes("outcomes_must_cover_arrived") ||
+      msg.includes("invalid_enrollment") ||
+      msg.includes("program_not_found")
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Outcomes must include every student who arrived, and only those students.",
+      };
+    }
+    return { ok: false, status: 500, error: msg || "Failed to wrap up this school." };
+  }
+  const updated = typeof data?.updated === "number" ? data.updated : input.outcomes.length;
+  return { ok: true, updated, completedAt: input.completedAt };
 }
 
 /**

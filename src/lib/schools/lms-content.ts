@@ -359,7 +359,7 @@ export function deriveLmsAccess(input: {
 }
 
 /** Statuses that keep a student in the classroom. Matches lms_is_enrolled(). */
-export const LMS_EXCLUDED_ENROLLMENT_STATUSES = ["dismissed", "decided_to_leave"] as const;
+export const LMS_EXCLUDED_ENROLLMENT_STATUSES = ["dismissed", "decided_to_leave", "did_not_graduate"] as const;
 
 export function isClassroomEnrollment(e: { status: string; removed_at: string | null }): boolean {
   return (

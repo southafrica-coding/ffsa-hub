@@ -149,10 +149,10 @@ export default async function ProgramDetailPage({
   searchParams,
 }: {
   params: Promise<{ programId: string }>;
-  searchParams: Promise<{ tab?: string }>;
+  searchParams: Promise<{ tab?: string; wrapup?: string }>;
 }) {
   const { programId } = await params;
-  const { tab } = await searchParams;
+  const { tab, wrapup } = await searchParams;
   const supabase = await createClient();
   // Service-role client for reading applicant/user *identities* only (name +
   // email). The RLS-scoped `supabase` client above can't read other users'
@@ -507,6 +507,8 @@ export default async function ProgramDetailPage({
         canEditClassroom={viewer.canManage}
         canManageTemplates={canManageTemplates}
         canGradeAssignments={viewer.canManage || viewer.isStaff}
+        canWrapUp={viewer.canManage}
+        initialWrapUp={wrapup === "1" || wrapup === "true"}
       />
     </>
   );

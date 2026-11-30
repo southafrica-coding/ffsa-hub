@@ -237,6 +237,7 @@ describe("access", () => {
     expect(isClassroomEnrollment({ status: "arrived", removed_at: at })).toBe(false);
     expect(isClassroomEnrollment({ status: "dismissed", removed_at: null })).toBe(false);
     expect(isClassroomEnrollment({ status: "decided_to_leave", removed_at: null })).toBe(false);
+    expect(isClassroomEnrollment({ status: "did_not_graduate", removed_at: null })).toBe(false);
   });
 });
 

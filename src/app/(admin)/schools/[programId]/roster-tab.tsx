@@ -148,6 +148,7 @@ const STATUS_ORDER: StudentStatus["key"][] = [
   "finished",
   "graduated",
   "left",
+  "didnt_graduate",
   "dismissed",
 ];
 
@@ -160,6 +161,7 @@ const STATUS_CHIP: Record<StudentStatus["key"], string> = {
   finished: "Finished",
   graduated: "Graduated",
   left: "Left early",
+  didnt_graduate: "Didn’t graduate",
   dismissed: "Dismissed",
 };
 
