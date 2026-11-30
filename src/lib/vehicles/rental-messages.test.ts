@@ -1,9 +1,11 @@
 // The standard booking messages (Gideon, 24 Nov 2026): the agreed wording, for any vehicle.
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { pickupDriverMessage, pickupPointMessage, returnBeforeMessage, returnDayMessage, toSlackText, toEmailHtml, type RentalContext } from "./rental-messages";
 import { dueBackFrom, lastDayFrom, driverEmail, dueBackHint } from "./return-day";
 import { planRentalSends, rentalRecipients, rentalMessagesOn, type RentalBooking, type RentalUser } from "./rental-schedule";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const ctx = (over: Partial<RentalContext> = {}): RentalContext => ({
   firstName: "Sam",

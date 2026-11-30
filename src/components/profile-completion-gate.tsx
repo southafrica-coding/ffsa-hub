@@ -22,6 +22,8 @@ import { selfServiceDepartmentOptions } from "@/lib/users/self-department";
 import { getHouseholdMembers, getHousehold } from "@/services/household";
 import { getHouseholdLinkState } from "@/services/household-link";
 import { getConsentGate } from "@/services/consent";
+import { AGREEMENTS_UNAVAILABLE_MESSAGE } from "@/lib/consent/unavailable";
+import { ReloadPageButton } from "./profile/reload-page-button";
 import { userIsStaff } from "@/lib/users/is-staff";
 import { familyGatePlan } from "@/lib/users/marital-status";
 
@@ -45,11 +47,7 @@ function BlockingOverlay({
   );
 }
 
-// Shown when a required policy is published but this account can't read it
-// (consent gate fails closed). Plain server markup, no actions.
-export const AGREEMENTS_UNAVAILABLE_MESSAGE =
-  "We couldn't load the policies you need to accept, so the Hub is paused for your account. Refresh the page to try again. If this keeps happening, ask a Hub admin to check that your account is active.";
-
+// Consent gate fails closed: a published policy this account can't read.
 function AgreementsUnavailablePanel() {
   return (
     <div role="alert" className="mx-auto max-w-md rounded-lg border bg-background p-6 text-center shadow-sm">
@@ -57,6 +55,9 @@ function AgreementsUnavailablePanel() {
       <p className="mt-2 text-sm text-muted-foreground">
         {AGREEMENTS_UNAVAILABLE_MESSAGE}
       </p>
+      <div className="mt-4 flex justify-center">
+        <ReloadPageButton />
+      </div>
     </div>
   );
 }

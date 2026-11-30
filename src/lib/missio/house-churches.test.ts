@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { houseInScope, resolveHouseScope, restrictHouseQuery, toPersonRef } from "@/lib/missio/house-churches";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 describe("resolveHouseScope", () => {
   it("gives pastors every house and does not grant a house church leader", () => {

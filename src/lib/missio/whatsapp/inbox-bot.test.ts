@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadInbox, loadThread } from "./inbox";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 // A fake pastor client: answers by table, and fails any select that asks
 // for 397 columns while "397 isn't applied". No database.

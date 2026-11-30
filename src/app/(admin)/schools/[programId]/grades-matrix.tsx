@@ -15,7 +15,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Initials, SectionBar } from "@/components/ffsa";
-import { gradeToPoints } from "@/services/schools";
+import { gradeToPoints } from "@/lib/schools/grade-points";
 import { cn } from "@/lib/utils/cn";
 
 export const LETTER_GRADES = [

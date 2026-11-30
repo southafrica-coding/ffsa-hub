@@ -1,6 +1,6 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFakeSupabase } from "@/lib/testing/fake-supabase";
 import {
   getReferenceRequestSummaries,
@@ -14,6 +14,8 @@ import {
   REFERENCE_REQUEST_WITH_SLOT,
   REFERENCE_REQUEST_WITH_SLOT_LABEL,
 } from "@/lib/references/reference-request-columns";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const SRC = path.resolve(__dirname, "../..");
 const ROOT = path.resolve(SRC, "..");

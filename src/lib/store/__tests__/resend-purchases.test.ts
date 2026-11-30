@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { InMemoryRateLimiter } from "@/lib/rate-limit";
 import { NEUTRAL_RESEND_MESSAGE, NEUTRAL_SIGNIN_MESSAGE, resendPurchases, sendSignInLink, type ResendDeps } from "../resend-purchases";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const PAID = {
   "has@example.org": [

@@ -246,11 +246,19 @@ export async function checkRequiredConsents(
       }
     )
   );
+  const unreadable = checks.filter((c): c is ConsentKind => typeof c === "string");
+  if (unreadable.length > 0) {
+    // Ids and kind names only: enough to find the account, nothing personal.
+    console.warn("[consent] required agreement unreadable; gate closed", {
+      userId,
+      kinds: unreadable,
+    });
+  }
   return {
     status: checks.filter(
       (c): c is RequiredConsentStatus => c !== null && typeof c !== "string"
     ),
-    unreadable: checks.filter((c): c is ConsentKind => typeof c === "string"),
+    unreadable,
   };
 }
 

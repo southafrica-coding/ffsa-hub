@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FakeState } from "./testing";
 import type { HubState } from "./testing-hub";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const h = vi.hoisted(() => ({ state: {} as FakeState, hub: {} as HubState, posts: [] as unknown[] }));
 

@@ -1,3 +1,4 @@
+import { gradeToPoints } from "@/lib/schools/grade-points";
 import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
 import {
   REFERENCE_REQUEST_COLUMN_LIST,
@@ -13,6 +14,9 @@ import {
   copyApplicationAssigneeToEnrollment,
   type StaffAssignment,
 } from "@/lib/schools/staff-assignment-sync";
+
+// Re-exported for server callers; client code imports lib/schools/grade-points.
+export { gradeToPoints };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -629,18 +633,6 @@ export async function bulkUpsertGrades(supabase: Client, grades: Array<{
 // ────────────────────────────────────────────────────────────
 // GPA CALCULATION (client-side helper)
 // ────────────────────────────────────────────────────────────
-
-const GRADE_POINTS: Record<string, number> = {
-  "A": 4.0, "A-": 3.7,
-  "B+": 3.3, "B": 3.0, "B-": 2.7,
-  "C+": 2.3, "C": 2.0, "C-": 1.7,
-  "D+": 1.3, "D": 1.0, "D-": 0.7,
-  "F": 0.0,
-};
-
-export function gradeToPoints(grade: string): number | null {
-  return GRADE_POINTS[grade] ?? null;
-}
 
 export function calculateGPA(
   grades: Array<{ letter_grade: string | null; credit_hours: number }>

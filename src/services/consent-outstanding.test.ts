@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { getConsentGate, getOutstandingConsents } from "@/services/consent";
 import { createFakeSupabase, filterValue, measure, type FakeQuery } from "@/lib/testing/fake-supabase";
 
@@ -125,6 +125,23 @@ describe("getConsentGate (fails closed)", () => {
     expect(built).toBe(0);
     expect(out.unreadable).toEqual([]);
     expect(out.outstanding.map((o) => o.kind)).toEqual(["child_protection", "nda"]);
+  });
+
+  it("logs the user id and unreadable kinds, nothing else", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = client({ agreements: { privacy: "p2" }, accepted: [] });
+    await getConsentGate(session.client, "u1", true, { admin: admin(ALL) });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0][1]).toEqual({ userId: "u1", kinds: ["child_protection", "nda"] });
+    warn.mockRestore();
+  });
+
+  it("does not log when every agreement is readable", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const session = client({ agreements: ALL, accepted: [] });
+    await getConsentGate(session.client, "u1", true, { admin: admin(ALL) });
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
   });
 
   it("matches getOutstandingConsents when nothing is unreadable", async () => {
