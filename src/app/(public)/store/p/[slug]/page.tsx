@@ -49,12 +49,12 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const cover = <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
-    <article className="md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:gap-10 md:px-8 md:pt-8">
+    <article className="md:px-8 md:pt-8 xl:grid xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] xl:items-start xl:gap-10">
       <div className="border-b border-ink md:border md:border-ink">
         {kindHasFlipbook(product.kind) ? <PreviewFlipbook slug={product.slug} fallback={<div className="p-4 md:p-8">{cover}</div>} /> : <div className="p-4 md:p-8">{cover}</div>}
       </div>
 
-      <div className="px-4 pt-6 md:px-0 md:pt-0">
+      <div className="px-4 pt-6 md:px-0 xl:pt-0">
         <Link href="/store" className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[color:var(--text-tertiary)] hover:text-ink">
           ← Store
         </Link>
@@ -62,7 +62,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           <span className="chip">{kindLabel(product.kind)}</span>
           {product.is_preorder && <span className="chip" data-active="true">Preorder</span>}
         </div>
-        <h1 className="masthead-title mt-3">{product.title}</h1>
+        <h1 className="masthead-title mt-3 text-balance">{product.title.replace(/(\S+)\s+(\d{4})$/, "$1\u00A0$2")}</h1>
         {product.subtitle && <p className="mt-3 text-[17px] leading-snug text-[color:var(--text-secondary)]">{product.subtitle}</p>}
 
         <div className="mt-6">

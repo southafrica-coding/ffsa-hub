@@ -360,7 +360,7 @@ export function Flipbook({
       <div
         ref={stage}
         className={cn(
-          "relative flex items-center justify-center overflow-hidden bg-bone-2 px-2 py-4 md:px-14 md:py-6",
+          "relative flex items-center justify-center overflow-hidden bg-bone-2 px-2 py-4 md:px-8 md:py-6",
           zoomed && "cursor-grab active:cursor-grabbing"
         )}
         // Not zoomed: the page still scrolls up and down, and our own
