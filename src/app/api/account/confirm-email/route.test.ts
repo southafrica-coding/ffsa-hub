@@ -1,0 +1,63 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const state = vi.hoisted(() => ({
+  applied: { ok: true as const, email: "new@example.com", contactSync: "updated_primary" as const },
+  calls: [] as Array<{ userId: string; newEmail: string }>,
+}));
+
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => ({ tag: "admin" }),
+}));
+
+vi.mock("@/lib/users/apply-email-change", () => ({
+  applyConfirmedEmailChange: async (
+    _admin: unknown,
+    args: { userId: string; newEmail: string }
+  ) => {
+    state.calls.push(args);
+    return state.applied;
+  },
+}));
+
+import { signEmailChangeToken } from "@/lib/tokens/email-change";
+import { POST } from "./route";
+
+function post(body: unknown) {
+  return POST(
+    new Request("https://hub.test/api/account/confirm-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    })
+  );
+}
+
+beforeEach(() => {
+  state.applied = { ok: true, email: "new@example.com", contactSync: "updated_primary" };
+  state.calls = [];
+  process.env.UNSUBSCRIBE_TOKEN_SECRET = "test-email-change-secret";
+});
+
+describe("POST /api/account/confirm-email", () => {
+  it("400 on a missing or malformed token", async () => {
+    expect((await post({})).status).toBe(400);
+    expect((await post({ token: "nope" })).status).toBe(400);
+    expect(state.calls).toHaveLength(0);
+  });
+
+  it("applies a valid token and returns the new address", async () => {
+    const token = signEmailChangeToken("u1", "new@example.com");
+    const res = await post({ token });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, email: "new@example.com" });
+    expect(state.calls).toEqual([{ userId: "u1", newEmail: "new@example.com" }]);
+  });
+
+  it("forwards a helper failure (cancelled or taken)", async () => {
+    state.applied = { ok: false, status: 409, error: "That email is now in use by another account." } as never;
+    const token = signEmailChangeToken("u1", "busy@example.com");
+    const res = await post({ token });
+    expect(res.status).toBe(409);
+    expect((await res.json()).error).toMatch(/in use by another account/i);
+  });
+});

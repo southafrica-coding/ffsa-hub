@@ -181,7 +181,7 @@ function ModulePanel({
       {area === "personal" && (
         <Link href="/account/security" onClick={onNavClick}
               className="flex items-center gap-2.5 border-t border-ink px-[18px] py-3 text-[13px] font-semibold text-[color:var(--text-strong)] hover:bg-bone-3">
-          <KeyRound className="h-[15px] w-[15px]" /> Change password
+          <KeyRound className="h-[15px] w-[15px]" /> Password & email
         </Link>
       )}
 

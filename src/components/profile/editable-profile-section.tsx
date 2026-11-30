@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -29,8 +31,11 @@ export function EditableProfileSection({
   section,
   values: initial,
   // Extra rows shown above the fields in both view and edit modes, but never
-  // editable (e.g. the auth-managed email address).
+  // editable.
   readOnlyRows,
+  // Login email: edited here, but saved through /api/account/change-email
+  // (confirmation link) rather than /api/profile/update.
+  emailChange,
   // Extra content shown below the fields in view mode only (e.g. the
   // health-insurance policy history under the Insurance card).
   footer,
@@ -38,18 +43,27 @@ export function EditableProfileSection({
   section: ProfileSectionDef;
   values: Record<string, string>;
   readOnlyRows?: { label: string; value: string; hint?: string }[];
+  emailChange?: { currentEmail: string; pendingEmail?: string | null };
   footer?: React.ReactNode;
 }) {
   const router = useRouter();
   const [editing, setEditing] = useState(false);
   const [values, setValues] = useState<Record<string, string>>(initial);
   const [draft, setDraft] = useState<Record<string, string>>(initial);
+  const [draftEmail, setDraftEmail] = useState(emailChange?.currentEmail ?? "");
+  const [emailPassword, setEmailPassword] = useState("");
+  const [pendingEmail, setPendingEmail] = useState(emailChange?.pendingEmail ?? null);
+  const [resendOpen, setResendOpen] = useState(false);
   const [otherActive, setOtherActive] = useState<Record<string, boolean>>(() =>
     seedOtherActive(section.fields, initial)
   );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    setPendingEmail(emailChange?.pendingEmail ?? null);
+  }, [emailChange?.pendingEmail]);
 
   // Health insurance is self-attested coverage data, so we make the staff
   // member explicitly confirm accuracy before it's saved.
@@ -99,6 +113,8 @@ export function EditableProfileSection({
 
   function startEdit() {
     setDraft(values);
+    setDraftEmail(emailChange?.currentEmail ?? "");
+    setEmailPassword("");
     setOtherActive(seedOtherActive(section.fields, values));
     setError(null);
     setEditing(true);
@@ -130,6 +146,19 @@ export function EditableProfileSection({
       }
     }
 
+    if (emailChange) {
+      const next = draftEmail.trim().toLowerCase();
+      const current = (emailChange.currentEmail ?? "").trim().toLowerCase();
+      if (!next || !next.includes("@") || next.includes(" ")) {
+        setError("Enter a valid email address.");
+        return;
+      }
+      if (next !== current && !emailPassword) {
+        setError("Enter your current password to change your email.");
+        return;
+      }
+    }
+
     // Insurance is self-attested — confirm accuracy before persisting.
     if (requiresConfirm) {
       setConfirmOpen(true);
@@ -140,7 +169,7 @@ export function EditableProfileSection({
 
   async function persist() {
     setError(null);
-    // Only this section's fields go up.
+    // Only this section's fields go up. Email is not a profile-update field.
     const payload: Record<string, unknown> = {};
     for (const f of section.fields) payload[f.field] = draft[f.field] ?? "";
     // The flag must travel with the section's insurance fields — a date
@@ -149,6 +178,10 @@ export function EditableProfileSection({
       payload[NO_EXPIRY] = draftNoExpiry;
       if (draftNoExpiry) payload["health_insurance_expiry_date"] = null;
     }
+
+    const nextEmail = draftEmail.trim().toLowerCase();
+    const currentEmail = (emailChange?.currentEmail ?? "").trim().toLowerCase();
+    const emailIsChanging = !!emailChange && nextEmail !== currentEmail;
 
     setLoading(true);
     try {
@@ -167,9 +200,26 @@ export function EditableProfileSection({
         [NO_EXPIRY]: draftNoExpiry ? "true" : "",
         ...(draftNoExpiry ? { health_insurance_expiry_date: "" } : {}),
       });
+
+      if (emailIsChanging) {
+        const emailRes = await fetch("/api/account/change-email", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ newEmail: nextEmail, currentPassword: emailPassword }),
+        });
+        const emailData = await emailRes.json().catch(() => ({}));
+        if (!emailRes.ok) {
+          setError(emailData.error || "Couldn't start the email change.");
+          return;
+        }
+        setPendingEmail(nextEmail);
+        setEmailPassword("");
+        setResendOpen(false);
+      }
+
       setEditing(false);
       // Pull fresh server state so derived surfaces (header name, insurance
-      // banner, completion badge) update too.
+      // banner, completion badge) and a pending email request update too.
       router.refresh();
     } catch {
       setError("Network error. Please try again.");
@@ -178,6 +228,59 @@ export function EditableProfileSection({
       setConfirmOpen(false);
     }
   }
+
+  async function cancelPending() {
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/account/change-email", { method: "DELETE" });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.error || "Couldn't cancel the email change.");
+        return;
+      }
+      setPendingEmail(null);
+      setResendOpen(false);
+      router.refresh();
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function resendLink(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pendingEmail) return;
+    if (!emailPassword) {
+      setError("Enter your current password to resend the link.");
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await fetch("/api/account/change-email", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newEmail: pendingEmail, currentPassword: emailPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setError(data.error || "Couldn't resend the confirmation link.");
+        return;
+      }
+      setEmailPassword("");
+      setResendOpen(false);
+    } catch {
+      setError("Network error. Please try again.");
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const emailChanging =
+    !!emailChange &&
+    draftEmail.trim().toLowerCase() !== (emailChange.currentEmail ?? "").trim().toLowerCase();
 
   return (
     <div className="rounded-xl border p-4 space-y-3">
@@ -204,6 +307,40 @@ export function EditableProfileSection({
           {readOnlyRows?.map((r) => (
             <ReadOnlyRow key={r.label} {...r} />
           ))}
+          {emailChange && (
+            <div className="space-y-2">
+              <Label htmlFor={`profile-${section.id}-email`}>Email</Label>
+              <Input
+                id={`profile-${section.id}-email`}
+                type="email"
+                autoComplete="email"
+                value={draftEmail}
+                onChange={(e) => setDraftEmail(e.target.value)}
+                required
+                className="w-full"
+              />
+              {emailChanging && (
+                <div className="space-y-2">
+                  <p className="text-[11px] text-muted-foreground break-words">
+                    We&apos;ll email a confirmation link to the new address. You keep
+                    signing in with {emailChange.currentEmail} until you click it.
+                  </p>
+                  <Label htmlFor={`profile-${section.id}-email-password`}>
+                    Current password
+                  </Label>
+                  <Input
+                    id={`profile-${section.id}-email-password`}
+                    type="password"
+                    autoComplete="current-password"
+                    value={emailPassword}
+                    onChange={(e) => setEmailPassword(e.target.value)}
+                    required
+                    className="w-full"
+                  />
+                </div>
+              )}
+            </div>
+          )}
           {section.fields.map((f) => (
             <FieldControl
               key={f.field}
@@ -248,6 +385,68 @@ export function EditableProfileSection({
           {readOnlyRows?.map((r) => (
             <ViewRow key={r.label} label={r.label} value={r.value} hint={r.hint} />
           ))}
+          {emailChange && (
+            <div className="space-y-2">
+              <ViewRow label="Email" value={emailChange.currentEmail || "—"} />
+              {pendingEmail && (
+                <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm space-y-2">
+                  <p className="break-words text-[color:var(--text-secondary)]">
+                    Check{" "}
+                    <span className="font-medium text-[color:var(--text-strong)]">
+                      {pendingEmail}
+                    </span>{" "}
+                    to confirm. Until then, sign in with{" "}
+                    <span className="font-medium text-[color:var(--text-strong)]">
+                      {emailChange.currentEmail}
+                    </span>
+                    .
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => {
+                        setError(null);
+                        setResendOpen((o) => !o);
+                      }}
+                    >
+                      Resend link
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={loading}
+                      onClick={() => void cancelPending()}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                  {resendOpen && (
+                    <form onSubmit={resendLink} className="space-y-2">
+                      <Label htmlFor={`profile-${section.id}-resend-password`}>
+                        Current password
+                      </Label>
+                      <Input
+                        id={`profile-${section.id}-resend-password`}
+                        type="password"
+                        autoComplete="current-password"
+                        value={emailPassword}
+                        onChange={(e) => setEmailPassword(e.target.value)}
+                        required
+                        className="w-full"
+                      />
+                      <Button type="submit" size="sm" disabled={loading}>
+                        {loading ? "Sending..." : "Send again"}
+                      </Button>
+                    </form>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {section.fields.map((f) => (
             <ViewRow
               key={f.field}
@@ -264,6 +463,9 @@ export function EditableProfileSection({
               }
             />
           ))}
+          {error && !editing && (
+            <p className="text-sm text-destructive">{error}</p>
+          )}
           {footer && <div className="pt-1">{footer}</div>}
         </div>
       )}

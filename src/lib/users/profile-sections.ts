@@ -71,8 +71,8 @@ export const PROFILE_SECTIONS: ProfileSectionDef[] = [
   {
     id: "contact",
     title: "Contact",
-    // Email is auth-managed (changed via account settings), rendered as a
-    // read-only row by the page — only phone is editable here.
+    // Email is edited on this card but saved through the confirm-email
+    // flow, not /api/profile/update, so it is not listed here.
     fields: [pick("phone")],
   },
   {
