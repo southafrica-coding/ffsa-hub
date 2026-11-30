@@ -13,7 +13,7 @@ import { settleStoreOrder, listEntitlementsFor, listCodesForItems } from "@/serv
 import { appUrl } from "./flags";
 import { emailPdfPath } from "./signing";
 import { planSettlement } from "./settle";
-import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type StoreEmailSender } from "./emails";
+import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
 import type { StoreCode, StoreEntitlement, StoreOrderItem } from "./types";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -54,10 +54,12 @@ export async function settleAndNotify(
 
   try {
     const { data: ents } = await listEntitlementsFor(admin, { userId: order.buyer_user_id, email: order.buyer_email });
+    const entitlements = (ents ?? []) as StoreEntitlement[];
     const confirmation = orderConfirmationEmail(order, items, {
       library: `${base}/store/library`,
       orders: `${base}/store/orders`,
-      pdfs: pdfLinksForOrder(items, (ents ?? []) as StoreEntitlement[], order.buyer_email, base),
+      pdfs: pdfLinksForOrder(items, entitlements, order.buyer_email, base),
+      reads: readLinksForOrder(items, entitlements, order.buyer_email, base),
     });
     await send({ to: order.buyer_email, ...confirmation, category: "store_order_confirmation", sourceId: order.id });
 
@@ -113,6 +115,29 @@ export function pdfLinksForOrder(
     if (!entitled) continue;
     seen.add(item.product_id);
     links.push({ title: item.title, url: `${base}${emailPdfPath({ productId: item.product_id, email })}` });
+  }
+  return links;
+}
+
+/** Flipbook items the buyer kept, with no PDF. One My Library link per product. */
+export function readLinksForOrder(
+  items: StoreOrderItem[],
+  entitlements: StoreEntitlement[],
+  email: string,
+  base: string
+): EmailReadLink[] {
+  const selfIds = new Set(items.filter((i) => i.purpose === "self").map((i) => i.id));
+  const seen = new Set<string>();
+  const links: EmailReadLink[] = [];
+  const address = email.toLowerCase();
+  for (const item of items) {
+    if (item.purpose !== "self" || seen.has(item.product_id)) continue;
+    const mine = entitlements.filter(
+      (e) => !e.revoked_at && e.email === address && e.product_id === item.product_id && e.order_item_id != null && selfIds.has(e.order_item_id)
+    );
+    if (!mine.length || mine.some((e) => e.includes_pdf)) continue;
+    seen.add(item.product_id);
+    links.push({ title: item.title, url: `${base}/store/library/${item.product_id}` });
   }
   return links;
 }

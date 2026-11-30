@@ -28,6 +28,12 @@ export async function POST(request: Request) {
           .filter((e) => e.includes_pdf && isEntitlementActive(e))
           .map((e) => e.product_id);
       },
+      listReadableProductIds: async (email) => {
+        const { data } = await listEntitlementsFor(admin, { userId: null, email });
+        return ((data ?? []) as StoreEntitlement[])
+          .filter((e) => isEntitlementActive(e))
+          .map((e) => e.product_id);
+      },
       makePdfLink: (productId, email, title) => ({ title, url: `${appUrl()}${emailPdfPath({ productId, email })}` }),
       makeSignInLink: (email) => makeBuyerSignInLink(email),
       send: sendStoreEmail,

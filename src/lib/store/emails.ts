@@ -62,14 +62,52 @@ function itemLine(i: Pick<StoreOrderItem, "title" | "variant_label" | "quantity"
 }
 
 export type EmailPdfLink = { title: string; url: string };
+export type EmailReadLink = { title: string; url: string };
+
+/** Titles like "Year-End Review 2026" or "Year End Review". */
+export function isYearEndReviewTitle(title: string): boolean {
+  return /year[-\s]?end\s+review/i.test(title);
+}
+
+export function pdfDownloadLabel(title: string, many: boolean): string {
+  if (isYearEndReviewTitle(title)) return many ? `Download your year-end review — ${title}` : "Download your year-end review";
+  return many ? `Download your PDF — ${title}` : "Download your PDF";
+}
+
+export function readCtaLabel(title: string, many: boolean): string {
+  if (isYearEndReviewTitle(title)) return "Open your year-end review";
+  return many ? `Open ${title}` : `Open your ${title}`;
+}
 
 function pdfButtons(pdfs: EmailPdfLink[] | undefined): string {
   if (!pdfs?.length) return "";
   const many = pdfs.length > 1;
   return [
-    ...pdfs.map((p) => feButton(p.url, many ? `Download your PDF — ${p.title}` : "Download your PDF")),
-    feParagraph(`This download link lasts 7 days and doesn't need you to sign in. It counts as one of your ${PDF_DOWNLOAD_LIMIT} PDF downloads.`),
+    ...pdfs.map((p) => feButton(p.url, pdfDownloadLabel(p.title, many), "filled", { block: true })),
+    feParagraph(
+      `This download link lasts 7 days and doesn't need you to sign in. It counts as one of your ${PDF_DOWNLOAD_LIMIT} PDF downloads. After it expires, or if you need the file again, sign in to My Library with this same email.`
+    ),
   ].join("");
+}
+
+function readButtons(reads: EmailReadLink[] | undefined): string {
+  if (!reads?.length) return "";
+  const many = reads.length > 1;
+  return [
+    ...reads.map((r) => feButton(r.url, readCtaLabel(r.title, many), "filled", { block: true })),
+    feParagraph(
+      "This opens My Library. Sign in with this same email — we'll send a sign-in link; there's no password. You can come back and read it there any time, or use Resend my purchases on that page if you need this email again."
+    ),
+  ].join("");
+}
+
+function readyParagraph(items: Array<Pick<StoreOrderItem, "title" | "purpose">>, hasPdf: boolean, hasRead: boolean): string {
+  if (!hasPdf && !hasRead) return "";
+  const yearEnd = items.some((i) => i.purpose === "self" && isYearEndReviewTitle(i.title));
+  if (yearEnd && hasPdf && !hasRead) return feParagraph("Your year-end review is ready to download.");
+  if (yearEnd) return feParagraph("Your year-end review is ready to read in My Library.");
+  if (hasRead) return feParagraph("Your purchase is ready to read in My Library.");
+  return "";
 }
 
 
@@ -87,8 +125,15 @@ export const STORE_LIBRARY_DISPLAY = "ffsahub.com/store/library";
  * already given to the buyer. Step 1's visible text is always the public
  * ffsahub.com/store/library address.
  */
-export function accessLaterSection(urls?: { library?: string }): string {
+export function accessLaterSection(urls?: { library?: string; includesPdf?: boolean }): string {
   const library = libraryUrl(urls);
+  const includesPdf = urls?.includesPdf;
+  const step3 =
+    includesPdf === true
+      ? `<strong>Step 3.</strong> Read online, or download the PDF (up to ${PDF_DOWNLOAD_LIMIT} downloads). If the 7-day email link has expired, sign in here to download again.`
+      : includesPdf === false
+        ? `<strong>Step 3.</strong> Open the title and read it in your browser. You can come back any time — request a new sign-in link if you need one.`
+        : `<strong>Step 3.</strong> Read online, or download the PDF where it's included (up to ${PDF_DOWNLOAD_LIMIT} downloads).`;
   return [
     feDivider(),
     feEyebrow("How to access your purchase later"),
@@ -96,9 +141,7 @@ export function accessLaterSection(urls?: { library?: string }): string {
       `<strong>Step 1.</strong> Go to <a href="${feEsc(library)}">${feEsc(STORE_LIBRARY_DISPLAY)}</a> and sign in with this same email address. We'll email you a sign-in link; there's no password.`
     ),
     feParagraph("<strong>Step 2.</strong> Open My Library."),
-    feParagraph(
-      `<strong>Step 3.</strong> Read online, or download the PDF where it's included (up to ${PDF_DOWNLOAD_LIMIT} downloads).`
-    ),
+    feParagraph(step3),
     feButton(library, "Open My Library"),
     feParagraph(
       `Need help? Reply to this email or write to <a href="mailto:${feEsc(STORE_HELP_EMAIL)}">${feEsc(STORE_HELP_EMAIL)}</a>.`
@@ -129,9 +172,11 @@ function deliveryNotice(order: StoreOrder): string {
   return feNotice("Delivery", `We'll email you when it's on its way. We're sending it to:<br>${parts.join("<br>")}`);
 }
 
-export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[], links: { library: string; orders: string; pdfs?: EmailPdfLink[] }) {
+export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[], links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }) {
   const readable = items.some((i) => i.purpose === "self");
   const packs = items.some((i) => i.purpose === "code_pack");
+  const hasPdf = Boolean(links.pdfs?.length);
+  const hasRead = Boolean(links.reads?.length);
   const body = [
     feEyebrow(`Order ${order.reference}`),
     feHeading("Thank you. It's yours."),
@@ -142,13 +187,15 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
           ? `We've received ${formatZar(order.total_cents)} for your order, with ${formatZar(order.discount_cents)} off from your code.`
           : `We've received ${formatZar(order.total_cents)} for your order.`
     ),
+    readyParagraph(items, hasPdf, hasRead),
     pdfButtons(links.pdfs),
+    readButtons(links.reads),
     feList(items.map(itemLine)),
     packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}">your orders page</a>. Hand one to each reader.`) : "",
     order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base.") : "",
     order.fulfilment_method === "delivery" ? deliveryNotice(order) : "",
     order.fulfilment_method === "delivery" ? totalsTable(orderTotals(order)) : "",
-    readable ? accessLaterSection({ library: links.library }) : "",
+    readable ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined }) : "",
   ].join("");
   return { subject: `Your Fire & Fragrance order ${order.reference}`, html: doc("Your order is confirmed", body) };
 }
@@ -310,15 +357,17 @@ export function mediaNoticeEmail(
   };
 }
 
-export function purchasesEmail(orders: Array<{ reference: string; items: string[] }>, signInUrl: string, pdfs?: EmailPdfLink[]) {
+export function purchasesEmail(orders: Array<{ reference: string; items: string[] }>, signInUrl: string, pdfs?: EmailPdfLink[], reads?: EmailReadLink[]) {
+  const hasPdf = Boolean(pdfs?.length);
   const body = [
     feEyebrow("Your purchases"),
     feHeading("Everything you've bought"),
     pdfButtons(pdfs),
+    readButtons(reads),
     ...orders.map((o) => feEyebrow(`Order ${o.reference}`) + feList(o.items)),
-    feButton(signInUrl, "Open My Library"),
+    feButton(signInUrl, "Open My Library", "filled", { block: true }),
     feParagraph("This link signs you in and works once. It expires in an hour."),
-    accessLaterSection(),
+    accessLaterSection({ includesPdf: hasPdf ? true : reads?.length ? false : undefined }),
   ].join("");
   return { subject: "Your Fire & Fragrance purchases", html: doc("Your purchases and a sign-in link", body) };
 }

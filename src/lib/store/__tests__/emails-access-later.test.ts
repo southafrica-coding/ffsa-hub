@@ -49,7 +49,7 @@ const confirmationLinks = {
   orders: "https://hub.test/store/orders",
 };
 
-function expectAccessLater(html: string, library: string) {
+function expectAccessLater(html: string, library: string, pdf: "included" | "none" | "maybe" = "maybe") {
   expect(html).toContain("How to access your purchase later");
   expect(html).toContain("Step 1.");
   expect(html).toContain("Go to");
@@ -60,8 +60,19 @@ function expectAccessLater(html: string, library: string) {
   expect(html).toContain("Step 2.");
   expect(html).toContain("Open My Library");
   expect(html).toContain("Step 3.");
-  expect(html).toContain("Read online, or download the PDF where it's included");
-  expect(html).toContain(`up to ${PDF_DOWNLOAD_LIMIT} downloads`);
+  if (pdf === "included") {
+    expect(html).toContain("Read online, or download the PDF (up to");
+    expect(html).toContain(`up to ${PDF_DOWNLOAD_LIMIT} downloads`);
+    expect(html).toContain("If the 7-day email link has expired");
+    expect(html).toContain("sign in here to download again");
+  } else if (pdf === "none") {
+    expect(html).toContain("Open the title and read it in your browser");
+    expect(html).toContain("request a new sign-in link if you need one");
+    expect(html).not.toContain("download the PDF");
+  } else {
+    expect(html).toContain("Read online, or download the PDF where it's included");
+    expect(html).toContain(`up to ${PDF_DOWNLOAD_LIMIT} downloads`);
+  }
   expect(html).toContain(`mailto:${STORE_HELP_EMAIL}`);
   expect(html).toContain(STORE_HELP_EMAIL);
   expect(html).toContain("Reply to this email or write to");
@@ -79,7 +90,7 @@ describe("How to access your purchase later", () => {
 
   it("puts the three steps, library link and help email in the confirmation", () => {
     const mail = orderConfirmationEmail(order, [selfBundle], { ...confirmationLinks, pdfs: [pdf] });
-    expectAccessLater(mail.html, confirmationLinks.library);
+    expectAccessLater(mail.html, confirmationLinks.library, "included");
   });
 
   it("puts the PDF button near the top of the confirmation, before the items and the access section", () => {
@@ -116,7 +127,7 @@ describe("How to access your purchase later", () => {
       "https://hub.test/store/auth/confirm?token_hash=t",
       [pdf]
     );
-    expectAccessLater(resend.html, library);
+    expectAccessLater(resend.html, library, "included");
     expect(resend.html).toContain("https://hub.test/store/auth/confirm?token_hash=t");
     expect(resend.html).toContain("This link signs you in and works once");
   });

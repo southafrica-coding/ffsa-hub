@@ -56,7 +56,7 @@ describe("Download your PDF in Store emails", () => {
       pdfs: [pdf, { title: "Year-End Review", url: "https://hub.test/store/pdf?p=other&v=buyer@example.org&e=1&s=sig2" }],
     });
     expect(mail.html).toContain("Download your PDF — Example Print + Digital");
-    expect(mail.html).toContain("Download your PDF — Year-End Review");
+    expect(mail.html).toContain("Download your year-end review — Year-End Review");
   });
 
   it("resend-purchases includes the button only for PDF items, and never attaches a file", () => {
