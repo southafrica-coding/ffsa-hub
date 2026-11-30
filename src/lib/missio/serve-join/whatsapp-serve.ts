@@ -250,7 +250,7 @@ export async function submitWhatsAppServe(db: Client, input: WhatsAppServeInput)
     session_id: input.sessionId,
     contact_id: contact?.id ?? null,
   };
-  let { error: submitError } = await db.from("missio_serve_submissions").insert(submissionRow);
+  const { error: submitError } = await db.from("missio_serve_submissions").insert(submissionRow);
   if (submitError) {
     if (isMissingWhatsAppServeColumns(submitError) || isMissingServeJoinTable(submitError)) {
       return fail(503, "unapplied", "Volunteers cannot store a WhatsApp sign-up until migration 429 is applied.");

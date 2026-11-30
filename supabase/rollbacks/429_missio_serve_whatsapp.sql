@@ -7,8 +7,9 @@
 -- with a length check, and restores people team_ids 1–12.
 -- Leaves 428's nullable in_house_church, time_ids 0–8, and
 -- house_shape (NULL allowed). Fails if a WhatsApp row with a
--- null email is already stored. Does not touch earlier Missio
--- migrations.
+-- null email is already stored, or if a WhatsApp sign-up stored
+-- only a typed team (team_ids empty with team_other). Does not
+-- touch earlier Missio migrations.
 -- ============================================================
 
 DROP INDEX IF EXISTS public.missio_serve_submissions_session_key;
