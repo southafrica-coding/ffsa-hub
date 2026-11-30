@@ -815,10 +815,6 @@
   box-shadow: var(--shadow-2);
 }
 
-.end {
-  height: 1px;
-}
-
 .sheetHead {
   display: flex;
   flex-wrap: wrap;

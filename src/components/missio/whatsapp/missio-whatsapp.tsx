@@ -324,7 +324,7 @@ function ThreadPanel({
   const markedFor = useRef<string | null>(null);
   const list = useRef<HTMLOListElement>(null);
   const stickToBottom = useRef(true);
-  const lastCount = useRef(0);
+  const lastSeenId = useRef<string | null>(null);
 
   const load = useCallback(
     () =>
@@ -352,7 +352,7 @@ function ThreadPanel({
     );
   }, [client, threadId, unread, onRead]);
 
-  const count = state.kind === "ready" ? state.data.messages.length : 0;
+  const lastMessageId = state.kind === "ready" ? (state.data.messages.at(-1)?.id ?? null) : null;
 
   useLayoutEffect(() => {
     const el = list.current;
@@ -370,9 +370,9 @@ function ThreadPanel({
   }, [state.kind]);
 
   useLayoutEffect(() => {
-    const grew = count > lastCount.current;
-    const opened = lastCount.current === 0 && count > 0;
-    if (grew && (opened || stickToBottom.current)) {
+    const opened = lastSeenId.current === null && lastMessageId !== null;
+    const arrived = lastMessageId !== null && lastMessageId !== lastSeenId.current;
+    if (arrived && (opened || stickToBottom.current)) {
       const el = list.current;
       if (el) {
         const box = scrollContainerOf(el) ?? el;
@@ -380,8 +380,8 @@ function ThreadPanel({
         stickToBottom.current = true;
       }
     }
-    lastCount.current = count;
-  }, [count]);
+    lastSeenId.current = lastMessageId;
+  }, [lastMessageId]);
 
   if (state.kind === "loading") {
     return (
@@ -476,6 +476,7 @@ function ThreadPanel({
         client={client}
         now={now}
         onSent={(message) => {
+          stickToBottom.current = true;
           setState((prev) =>
             prev.kind === "ready" ? { ...prev, data: { ...prev.data, messages: [...prev.data.messages, message] } } : prev
           );
