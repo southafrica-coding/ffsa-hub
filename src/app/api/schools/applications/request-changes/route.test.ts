@@ -71,7 +71,7 @@ vi.mock("@/lib/schools/change-request-server", async (importOriginal) => {
       email: "danielle@ffsouthafrica.com",
     }),
   };
-}));
+});
 
 const route = await import("./route");
 
