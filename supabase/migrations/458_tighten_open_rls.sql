@@ -22,8 +22,14 @@
 -- /legal/consent and the prayer-room API all read through it.
 --
 -- Two small SECURITY DEFINER helpers are added. Both read only the caller's
--- own rows, pin search_path, and are executable by authenticated and
--- service_role only (not PUBLIC, not anon).
+-- own rows, run with search_path '' (every name fully qualified), and are
+-- executable by authenticated and service_role only (not PUBLIC, not anon).
+--
+-- Deactivated users: has_org_role, is_program_staff and is_program_leader
+-- do not check users.is_active (left as they are), so every branch below
+-- that relies on them also requires public.is_active_hub_user(). A still-
+-- valid JWT of a deactivated user therefore gets nothing from 458's
+-- policies.
 --
 -- Idempotent: helpers use CREATE OR REPLACE, every policy is dropped with
 -- IF EXISTS before it is created. Rollback:
@@ -42,7 +48,7 @@ RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
   SELECT EXISTS (
     SELECT 1
@@ -53,33 +59,69 @@ AS $$
 $$;
 
 -- True when the caller can open the program page's reference-questions
--- data: admin, schools access to the program, program staff, or any
--- schools.* permission (direct or via role bundle, global or scoped to
--- this program). Mirrors the app gate on /schools/[programId].
+-- data: an active Hub user who is admin, has schools access to the
+-- program, is program staff, or holds any schools.* permission (direct or
+-- via a role bundle, global or scoped to this program). Mirrors the app
+-- gate on /schools/[programId].
+--
+-- The two EXISTS blocks are has_permission_for(key, program) for the eight
+-- keys in one query each (same joins and scope rule as the prod body), and
+-- is_active_hub_user() covers is_program_staff and the is_program_leader
+-- arm of has_schools_access, which skip users.is_active.
 CREATE OR REPLACE FUNCTION public.has_program_view_access(target_program_id uuid)
 RETURNS boolean
 LANGUAGE sql
 STABLE
 SECURITY DEFINER
-SET search_path = public
+SET search_path = ''
 AS $$
-  SELECT public.is_admin()
-      OR public.has_schools_access(target_program_id)
-      OR public.is_program_staff(target_program_id)
-      OR EXISTS (
-        SELECT 1
-        FROM unnest(ARRAY[
-          'schools.view',
-          'schools.manage',
-          'schools.view_applications',
-          'schools.approve_applications',
-          'schools.manage_enrollments',
-          'schools.manage_attendance',
-          'schools.assignable_as_contact',
-          'schools.templates.manage'
-        ]) AS k(key)
-        WHERE public.has_permission_for(k.key, target_program_id)
-      );
+  SELECT public.is_active_hub_user()
+     AND (
+          public.is_admin()
+       OR public.has_schools_access(target_program_id)
+       OR public.is_program_staff(target_program_id)
+       OR EXISTS (
+            SELECT 1
+            FROM public.user_permissions up
+            JOIN public.permissions p ON p.id = up.permission_id
+            WHERE up.user_id = (SELECT auth.uid())
+              AND p.key = ANY (ARRAY[
+                'schools.view',
+                'schools.manage',
+                'schools.view_applications',
+                'schools.approve_applications',
+                'schools.manage_enrollments',
+                'schools.manage_attendance',
+                'schools.assignable_as_contact',
+                'schools.templates.manage'
+              ])
+              AND (
+                up.scope_type IS NULL
+                OR (up.scope_type = 'program' AND up.scope_id = target_program_id)
+              )
+          )
+       OR EXISTS (
+            SELECT 1
+            FROM public.user_roles ur
+            JOIN public.role_permissions rp ON rp.role_id = ur.role_id
+            JOIN public.permissions p ON p.id = rp.permission_id
+            WHERE ur.user_id = (SELECT auth.uid())
+              AND p.key = ANY (ARRAY[
+                'schools.view',
+                'schools.manage',
+                'schools.view_applications',
+                'schools.approve_applications',
+                'schools.manage_enrollments',
+                'schools.manage_attendance',
+                'schools.assignable_as_contact',
+                'schools.templates.manage'
+              ])
+              AND (
+                ur.scope_type IS NULL
+                OR (ur.scope_type = 'program' AND ur.scope_id = target_program_id)
+              )
+          )
+     );
 $$;
 
 REVOKE ALL ON FUNCTION public.is_active_hub_user() FROM PUBLIC, anon;
@@ -96,7 +138,7 @@ DROP POLICY IF EXISTS "slack_settings_select_all" ON public.slack_settings;
 DROP POLICY IF EXISTS "slack_settings_admin_read" ON public.slack_settings;
 CREATE POLICY "slack_settings_admin_read" ON public.slack_settings
   FOR SELECT TO authenticated
-  USING (public.is_admin());
+  USING ((SELECT public.is_admin()));
 
 -- ────────────────────────────────────────────────────────────
 -- 2. user_label_assignments: own rows, or prayer-room staff
@@ -106,7 +148,7 @@ DROP POLICY IF EXISTS "Users read own label assignments, prayer room staff read 
 CREATE POLICY "Users read own label assignments, prayer room staff read all"
   ON public.user_label_assignments
   FOR SELECT TO authenticated
-  USING (user_id = (SELECT auth.uid()) OR public.is_prayer_room_staff());
+  USING (user_id = (SELECT auth.uid()) OR (SELECT public.is_prayer_room_staff()));
 
 -- ────────────────────────────────────────────────────────────
 -- 3. user_labels: any active Hub user (label names, not personal data;
@@ -116,7 +158,7 @@ DROP POLICY IF EXISTS "Anyone can read labels" ON public.user_labels;
 DROP POLICY IF EXISTS "Hub users can read labels" ON public.user_labels;
 CREATE POLICY "Hub users can read labels" ON public.user_labels
   FOR SELECT TO authenticated
-  USING (public.is_active_hub_user());
+  USING ((SELECT public.is_active_hub_user()));
 
 -- ────────────────────────────────────────────────────────────
 -- 4. consent_records INSERT: only your own, never tied to an application
@@ -137,7 +179,7 @@ DROP POLICY IF EXISTS "Anyone can read consent agreements" ON public.consent_agr
 DROP POLICY IF EXISTS "Hub users can read consent agreements" ON public.consent_agreements;
 CREATE POLICY "Hub users can read consent agreements" ON public.consent_agreements
   FOR SELECT TO authenticated
-  USING (public.is_active_hub_user());
+  USING ((SELECT public.is_active_hub_user()));
 
 -- ────────────────────────────────────────────────────────────
 -- 6. reference_questions: people who can open the program
@@ -164,6 +206,7 @@ CREATE POLICY "Staff and Missio house roles can read forms" ON public.forms
       AND kind = 'missio_weekly_feedback'
       AND event_id IS NULL
       AND (SELECT public.has_org_role('missio', ARRAY['pastor', 'coach', 'house_church_leader']))
+      AND (SELECT public.is_active_hub_user())
     )
     OR (SELECT (public.is_admin() OR public.has_role('comms_admin')))
     OR (

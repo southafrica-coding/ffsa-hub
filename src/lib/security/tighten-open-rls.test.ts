@@ -69,7 +69,7 @@ describe("458 tighten open RLS", () => {
 
   it("keeps slack_settings (bot_token_ref) to admins", () => {
     expect(code(migration)).toMatch(
-      /CREATE POLICY "slack_settings_admin_read" ON public\.slack_settings\s+FOR SELECT TO authenticated\s+USING \(public\.is_admin\(\)\);/
+      /CREATE POLICY "slack_settings_admin_read" ON public\.slack_settings\s+FOR SELECT TO authenticated\s+USING \(\(SELECT public\.is_admin\(\)\)\);/
     );
   });
 
@@ -84,6 +84,27 @@ describe("458 tighten open RLS", () => {
     expect(m).not.toBeNull();
     const roles = m![1].split(",").map((s) => s.trim().replace(/'/g, ""));
     expect([...roles].sort()).toEqual([...MISSIO_HOUSE_ROLES].sort());
+  });
+
+  it("requires an active Hub user where the old helpers skip is_active", () => {
+    const sql = code(migration);
+    // has_org_role ignores users.is_active, so the Missio branch adds it.
+    expect(sql).toMatch(
+      /has_org_role\('missio', ARRAY\[[^\]]*\]\)\)\s+AND \(SELECT public\.is_active_hub_user\(\)\)/
+    );
+    // is_program_staff / is_program_leader ignore it too.
+    const helper = sql.slice(sql.indexOf("FUNCTION public.has_program_view_access"));
+    expect(helper).toMatch(/AS \$\$\s+SELECT public\.is_active_hub_user\(\)\s+AND \(/);
+  });
+
+  it("runs the new helpers with an empty search_path", () => {
+    const sql = code(migration);
+    const defs = sql.match(/CREATE OR REPLACE FUNCTION[\s\S]*?\$\$;/g) ?? [];
+    expect(defs).toHaveLength(2);
+    for (const d of defs) {
+      expect(d).toContain("SET search_path = ''");
+      expect(d).not.toMatch(/SET search_path = public/);
+    }
   });
 
   it("grants the new helpers to authenticated and service_role only", () => {
