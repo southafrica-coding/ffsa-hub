@@ -16,8 +16,22 @@ export const PCO_FIXTURE_PLANS = {
         "series_title": null,
         "dates": "December 6, 2026",
         "sort_date": "2026-12-06T09:30:00Z"
+      },
+      "relationships": {
+        "plan_times": {
+          "data": [
+            { "type": "PlanTime", "id": "pt-3" },
+            { "type": "PlanTime", "id": "pt-1" },
+            { "type": "PlanTime", "id": "pt-2" }
+          ]
+        }
       }
     }
+  ],
+  "included": [
+    { "type": "PlanTime", "id": "pt-1", "attributes": { "time_type": "other", "name": "Setup", "starts_at": "2026-12-05T12:00:00Z", "ends_at": "2026-12-05T13:30:00Z" } },
+    { "type": "PlanTime", "id": "pt-2", "attributes": { "time_type": "rehearsal", "name": null, "starts_at": "2026-12-05T13:30:00Z", "ends_at": "2026-12-05T15:00:00Z" } },
+    { "type": "PlanTime", "id": "pt-3", "attributes": { "time_type": "service", "name": null, "starts_at": "2026-12-06T07:30:00Z", "ends_at": "2026-12-06T09:30:00Z" } }
   ]
 };
 

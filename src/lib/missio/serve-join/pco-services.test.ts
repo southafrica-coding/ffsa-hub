@@ -92,7 +92,21 @@ describe("buildSundayPlan (real Missio Sunday shape)", () => {
       seriesTitle: null,
       dates: "December 6, 2026",
       sortDate: "2026-12-06T09:30:00Z",
+      serviceTimes: [
+        { kind: "other", name: "Setup", startsAt: "2026-12-05T12:00:00Z", endsAt: "2026-12-05T13:30:00Z" },
+        { kind: "rehearsal", name: null, startsAt: "2026-12-05T13:30:00Z", endsAt: "2026-12-05T15:00:00Z" },
+        { kind: "service", name: null, startsAt: "2026-12-06T07:30:00Z", endsAt: "2026-12-06T09:30:00Z" },
+      ],
     });
+  });
+
+  it("ignores plan times that belong to another plan", () => {
+    const other = buildSundayPlan(
+      { ...RAW, plans: { ...PCO_FIXTURE_PLANS, data: [{ ...PCO_FIXTURE_PLANS.data[0], relationships: { plan_times: { data: [] } } }] } },
+      DEFAULT_PCO_SUNDAYS_CONFIG,
+      "2026-11-30T19:00:00.000Z"
+    );
+    expect(other.plan?.serviceTimes).toEqual([]);
   });
 
   it("maps Hub form teams to PCO teams by name", () => {
@@ -207,7 +221,7 @@ describe("loadMissioSundayPlan", () => {
         `Basic ${Buffer.from("app-id-test:secret-test").toString("base64")}`
       );
     }
-    expect(calls[0].url).toContain("/services/v2/service_types/1846441/plans?filter=future&order=sort_date&per_page=1");
+    expect(calls[0].url).toContain("/services/v2/service_types/1846441/plans?filter=future&order=sort_date&per_page=1&include=plan_times");
     expect(calls.map((c) => new URL(c.url).pathname).sort()).toEqual([
       "/services/v2/service_types/1846441/plans",
       "/services/v2/service_types/1846441/plans/93665456/needed_positions",

@@ -8,14 +8,16 @@ import { PCO_SUNDAYS_ENABLED } from "./flags";
  *
  * Returns the next future plan for one service type, its teams, positions, and
  * needed/filled counts. GET only: this module never writes to Planning Center.
- * It never returns person names, ids or notes, only counts per position.
+ * It never returns person names, ids or notes, only counts per position. The
+ * leader-only roster (names, contacts, blockouts) lives in ./pco-roster.ts.
  *
  * Fails safe: with PCO_SUNDAYS_ENABLED off, PCO_APP_ID / PCO_SECRET missing, or
  * Planning Center down or rate-limited, it returns a non-"ok" status with no
  * plan and no teams, so callers keep their existing empty state.
  */
 
-const PCO_SERVICES = "https://api.planningcenteronline.com/services/v2";
+export const PCO_SERVICES = "https://api.planningcenteronline.com/services/v2";
+export const PCO_PEOPLE = "https://api.planningcenteronline.com/people/v2";
 
 /** Missio Sunday Service in Planning Center Services. */
 export const MISSIO_SUNDAY_SERVICE_TYPE_ID = "1846441";
@@ -164,6 +166,15 @@ export type PcoSundayPlan = {
   dates: string | null;
   /** ISO timestamp of the first service time. */
   sortDate: string | null;
+  /** Service, rehearsal and other times on the plan, earliest first (ISO UTC). */
+  serviceTimes: PcoServiceTime[];
+};
+
+export type PcoServiceTime = {
+  kind: "service" | "rehearsal" | "other";
+  name: string | null;
+  startsAt: string;
+  endsAt: string | null;
 };
 
 export type PcoSundayStatus =
@@ -193,14 +204,14 @@ export class PcoServicesUnavailableError extends Error {
 
 // --- JSON:API shapes (only the fields we read) -----------------------------
 
-type Ref = { type?: string; id?: string } | null | undefined;
-type Resource = {
+export type Ref = { type?: string; id?: string } | null | undefined;
+export type Resource = {
   type?: string;
   id?: string;
   attributes?: Record<string, unknown>;
   relationships?: Record<string, { data?: Ref | Ref[] } | undefined>;
 };
-type ListBody = { data?: Resource[]; included?: Resource[]; links?: { next?: string | null } };
+export type ListBody = { data?: Resource[]; included?: Resource[]; links?: { next?: string | null } };
 
 export type PcoServicesRaw = {
   plans: ListBody;
@@ -219,17 +230,17 @@ export function normalizePcoTeamName(value: string): string {
     .toLowerCase();
 }
 
-function str(value: unknown): string | null {
+export function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
 
-function relId(resource: Resource, key: string): string | null {
+export function relId(resource: Resource, key: string): string | null {
   const data = resource.relationships?.[key]?.data;
   if (!data || Array.isArray(data)) return null;
   return data.id ? String(data.id) : null;
 }
 
-function relIds(resource: Resource, key: string): string[] {
+export function relIds(resource: Resource, key: string): string[] {
   const data = resource.relationships?.[key]?.data;
   if (!Array.isArray(data)) return [];
   return data.map((ref) => (ref?.id ? String(ref.id) : "")).filter(Boolean);
@@ -237,6 +248,38 @@ function relIds(resource: Resource, key: string): string[] {
 
 function emptyResult(status: PcoSundayStatus, serviceTypeId: string, fetchedAt: string | null = null): PcoSundayResult {
   return { status, serviceTypeId, plan: null, teams: [], unmatchedHubTeamIds: [], fetchedAt };
+}
+
+function serviceTimeKind(value: unknown): PcoServiceTime["kind"] {
+  return value === "service" || value === "rehearsal" ? value : "other";
+}
+
+/** One PCO Plan row (plus its included PlanTime rows) as a Hub plan. No people. */
+export function planFromResource(planRow: Resource, included: readonly Resource[]): PcoSundayPlan {
+  const attrs = planRow.attributes ?? {};
+  const timeIds = new Set(relIds(planRow, "plan_times"));
+  const serviceTimes = included
+    .filter((row) => row.type === "PlanTime" && row.id && timeIds.has(String(row.id)))
+    .map((row): PcoServiceTime | null => {
+      const startsAt = str(row.attributes?.starts_at);
+      if (!startsAt) return null;
+      return {
+        kind: serviceTimeKind(row.attributes?.time_type),
+        name: str(row.attributes?.name),
+        startsAt,
+        endsAt: str(row.attributes?.ends_at),
+      };
+    })
+    .filter((time): time is PcoServiceTime => time !== null)
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  return {
+    id: String(planRow.id),
+    title: str(attrs.title),
+    seriesTitle: str(attrs.series_title),
+    dates: str(attrs.dates),
+    sortDate: str(attrs.sort_date),
+    serviceTimes,
+  };
 }
 
 /** Turn raw PCO responses into the Hub's plan summary. No network, no names. */
@@ -248,14 +291,7 @@ export function buildSundayPlan(
   const planRow = (raw.plans.data ?? []).find((row) => row.id);
   if (!planRow) return emptyResult("no_upcoming_plan", config.serviceTypeId, fetchedAt);
 
-  const attrs = planRow.attributes ?? {};
-  const plan: PcoSundayPlan = {
-    id: String(planRow.id),
-    title: str(attrs.title),
-    seriesTitle: str(attrs.series_title),
-    dates: str(attrs.dates),
-    sortDate: str(attrs.sort_date),
-  };
+  const plan = planFromResource(planRow, raw.plans.included ?? []);
 
   const positionNames = new Map<string, string>();
   for (const row of raw.teams.included ?? []) {
@@ -357,9 +393,9 @@ export function buildSundayPlan(
 
 // --- rate limit + fetch ------------------------------------------------------
 
-type Clock = { now: () => number; sleep: (ms: number) => Promise<void> };
+export type Clock = { now: () => number; sleep: (ms: number) => Promise<void> };
 
-const realClock: Clock = {
+export const realClock: Clock = {
   now: () => Date.now(),
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 };
@@ -399,7 +435,7 @@ function retryAfterMs(response: Response): number | null {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
 }
 
-async function pcoGet(url: string, auth: string, deps: Required<PcoServicesDeps>): Promise<ListBody> {
+export async function pcoGet(url: string, auth: string, deps: Required<PcoServicesDeps>): Promise<ListBody> {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await deps.limiter.take();
     let response: Response;
@@ -430,13 +466,18 @@ async function pcoGet(url: string, auth: string, deps: Required<PcoServicesDeps>
   throw new PcoServicesUnavailableError(429);
 }
 
-/** GET a list, following links.next up to a few pages. Only PCO URLs are followed. */
-async function pcoGetAll(url: string, auth: string, deps: Required<PcoServicesDeps>): Promise<ListBody> {
+/** GET a list, following links.next up to a few pages. Only PCO URLs under `origin` are followed. */
+export async function pcoGetAll(
+  url: string,
+  auth: string,
+  deps: Required<PcoServicesDeps>,
+  origin: string = PCO_SERVICES
+): Promise<ListBody> {
   const data: Resource[] = [];
   const included: Resource[] = [];
   let next: string | null = url;
   for (let page = 0; next && page < PCO_MAX_PAGES; page += 1) {
-    if (!next.startsWith(`${PCO_SERVICES}/`)) break;
+    if (!next.startsWith(`${origin}/`)) break;
     const body = await pcoGet(next, auth, deps);
     data.push(...(body.data ?? []));
     included.push(...(body.included ?? []));
@@ -457,7 +498,7 @@ export async function fetchSundayRaw(
     limiter: deps.limiter ?? sharedLimiter,
   };
   const st = `${PCO_SERVICES}/service_types/${encodeURIComponent(serviceTypeId)}`;
-  const plans = await pcoGet(`${st}/plans?filter=future&order=sort_date&per_page=1`, auth, full);
+  const plans = await pcoGet(`${st}/plans?filter=future&order=sort_date&per_page=1&include=plan_times`, auth, full);
   const planId = plans.data?.find((row) => row.id)?.id;
   if (!planId) return { plans, teams: {}, teamMembers: {}, neededPositions: {} };
   const plan = `${st}/plans/${encodeURIComponent(String(planId))}`;
@@ -471,7 +512,8 @@ export async function fetchSundayRaw(
 
 // --- cached loader -------------------------------------------------------------
 
-const sharedLimiter = new PcoRateLimiter();
+/** One limiter per process for every PCO read (plan summary and rosters). */
+export const sharedLimiter = new PcoRateLimiter();
 const cache = new Map<string, { expires: number; result: PcoSundayResult }>();
 const inflight = new Map<string, Promise<PcoSundayResult>>();
 
