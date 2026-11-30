@@ -234,8 +234,17 @@ export type PcoServicesRaw = {
 
 // --- pure mapping ------------------------------------------------------------
 
+/**
+ * Must match migration 460's SQL normaliser:
+ * lower(btrim(regexp_replace(regexp_replace(name, '\s*\([^)]*\)\s*$', ''), '\s+', ' ', 'g'))).
+ * JS and Postgres disagree on two characters, so they are fixed first:
+ * U+FEFF is whitespace to JS but not to Postgres (dropped), and U+0085 is
+ * whitespace to Postgres but not to JS (made a space).
+ */
 export function normalizePcoTeamName(value: string): string {
   return value
+    .replace(/\uFEFF/g, "")
+    .replace(/\u0085/g, " ")
     .replace(/\s*\([^)]*\)\s*$/, "")
     .trim()
     .replace(/\s+/g, " ")

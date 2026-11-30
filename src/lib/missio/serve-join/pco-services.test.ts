@@ -87,6 +87,13 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("normalizePcoTeamName", () => {
+  it("matches the 460 SQL normaliser on U+FEFF and U+0085", () => {
+    expect(normalizePcoTeamName("\uFEFFUshers")).toBe("ushers");
+    expect(normalizePcoTeamName("Kids\uFEFFChurch")).toBe("kidschurch");
+    expect(normalizePcoTeamName("Kids\u0085Church")).toBe("kids church");
+    expect(normalizePcoTeamName("Ushers\u0085(Team 2)")).toBe("ushers");
+    expect(normalizePcoTeamName("\u0085 Welcome\u00a0Team\t")).toBe("welcome team");
+  });
   it("ignores case, extra spaces and a trailing (...) suffix", () => {
     expect(normalizePcoTeamName("Setup/Teardown Team (Team 1)")).toBe("setup/teardown team");
     expect(normalizePcoTeamName("  Audio/Visual ")).toBe("audio/visual");
