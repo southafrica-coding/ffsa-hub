@@ -1,22 +1,50 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const state = vi.hoisted(() => ({
-  applied: { ok: true as const, email: "new@example.com", contactSync: "updated_primary" as const },
-  calls: [] as Array<{ userId: string; newEmail: string }>,
+  applied: {
+    ok: true as const,
+    email: "new@example.com",
+    from: "old@example.com" as string | null,
+    contactSync: "updated_primary" as const,
+  },
+  calls: [] as Array<{ userId: string; newEmail: string; issuedAt?: number }>,
+  notices: [] as string[],
 }));
 
 vi.mock("@/lib/supabase/admin", () => ({
-  createAdminClient: () => ({ tag: "admin" }),
+  createAdminClient: () => ({
+    tag: "admin",
+    from: () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const b: any = {
+        select: () => b,
+        eq: () => b,
+        maybeSingle: async () => ({ data: { first_name: "Ada" }, error: null }),
+      };
+      return b;
+    },
+  }),
 }));
 
 vi.mock("@/lib/users/apply-email-change", () => ({
   applyConfirmedEmailChange: async (
     _admin: unknown,
-    args: { userId: string; newEmail: string }
+    args: { userId: string; newEmail: string; issuedAt?: number }
   ) => {
     state.calls.push(args);
     return state.applied;
   },
+}));
+
+vi.mock("@/lib/email/resend", () => ({
+  getResend: () => ({
+    emails: {
+      send: async (msg: { to: string }) => {
+        state.notices.push(msg.to);
+        return { id: "n1" };
+      },
+    },
+  }),
 }));
 
 import { signEmailChangeToken } from "@/lib/tokens/email-change";
@@ -33,8 +61,14 @@ function post(body: unknown) {
 }
 
 beforeEach(() => {
-  state.applied = { ok: true, email: "new@example.com", contactSync: "updated_primary" };
+  state.applied = {
+    ok: true,
+    email: "new@example.com",
+    from: "old@example.com",
+    contactSync: "updated_primary",
+  };
   state.calls = [];
+  state.notices = [];
   process.env.UNSUBSCRIBE_TOKEN_SECRET = "test-email-change-secret";
 });
 
@@ -50,7 +84,10 @@ describe("POST /api/account/confirm-email", () => {
     const res = await post({ token });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, email: "new@example.com" });
-    expect(state.calls).toEqual([{ userId: "u1", newEmail: "new@example.com" }]);
+    expect(state.calls).toEqual([
+      expect.objectContaining({ userId: "u1", newEmail: "new@example.com", issuedAt: expect.any(Number) }),
+    ]);
+    expect(state.notices).toEqual(["old@example.com"]);
   });
 
   it("forwards a helper failure (cancelled or taken)", async () => {

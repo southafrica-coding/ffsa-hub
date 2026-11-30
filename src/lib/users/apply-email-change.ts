@@ -27,7 +27,7 @@ export type ContactSyncStatus =
   | "error";
 
 export type ApplyEmailChangeResult =
-  | { ok: true; email: string; contactSync: ContactSyncStatus }
+  | { ok: true; email: string; from: string | null; contactSync: ContactSyncStatus }
   | { ok: false; status: 400 | 409 | 500; error: string };
 
 export function normalizeLoginEmail(raw: string): string {
@@ -45,9 +45,9 @@ function emailKey(value: string | null | undefined): string {
 }
 
 /**
- * Look up an Auth user by email through GoTrue's admin API (email query).
- * Exact match only: if the filter is ignored and a page of users comes back,
- * we still only accept a row whose email equals the address.
+ * Look up an Auth user by email through GoTrue's admin list endpoint.
+ * The list API filters with `filter` (LIKE), not `email`, so we pass
+ * filter + a large page and still require an exact address match.
  */
 export async function findAuthUserIdByEmail(
   email: string,
@@ -62,7 +62,7 @@ export async function findAuthUserIdByEmail(
   }
   const fetchFn = deps?.fetch ?? fetch;
   const res = await fetchFn(
-    `${url}/auth/v1/admin/users?email=${encodeURIComponent(needle)}`,
+    `${url}/auth/v1/admin/users?filter=${encodeURIComponent(needle)}&per_page=1000`,
     {
       headers: { Authorization: `Bearer ${key}`, apikey: key },
       cache: "no-store",
@@ -83,13 +83,15 @@ export async function emailTakenByAnother(
   deps?: { findAuthId?: (email: string) => Promise<string | null> }
 ): Promise<boolean> {
   const needle = normalizeLoginEmail(email);
-  const { data: taken } = await admin
+  // Emails are stored lowercased. `.eq` avoids ilike wildcard surprises, and
+  // a maybeSingle error (two rows) is treated as taken.
+  const { data: taken, error } = await admin
     .from("users")
     .select("id")
-    .ilike("email", needle)
+    .eq("email", needle)
     .neq("id", exceptUserId)
     .maybeSingle();
-  if (taken?.id) return true;
+  if (error || taken?.id) return true;
   const findAuth = deps?.findAuthId ?? findAuthUserIdByEmail;
   const authId = await findAuth(needle);
   return !!authId && authId !== exceptUserId;
@@ -136,21 +138,15 @@ export async function applyConfirmedEmailChange(
   args: {
     userId: string;
     newEmail: string;
+    // Token issued-at, Unix seconds. A resend must mint a new token so the
+    // earlier link falls behind the latest request's created_at.
+    issuedAt?: number;
     findAuthId?: (email: string) => Promise<string | null>;
   }
 ): Promise<ApplyEmailChangeResult> {
   const newEmail = normalizeLoginEmail(args.newEmail);
   if (!isValidLoginEmail(newEmail)) {
     return { ok: false, status: 400, error: "Enter a valid email address." };
-  }
-
-  const latest = await latestEmailChangeEvent(admin, args.userId);
-  if (latest?.action === "email_change_cancelled") {
-    return {
-      ok: false,
-      status: 400,
-      error: "This email change was cancelled. Request a new confirmation link.",
-    };
   }
 
   const { data: current } = await admin
@@ -164,7 +160,27 @@ export async function applyConfirmedEmailChange(
   const oldEmail = emailKey(current.email);
 
   if (oldEmail === newEmail) {
-    return { ok: true, email: newEmail, contactSync: "none" };
+    return { ok: true, email: newEmail, from: oldEmail || null, contactSync: "none" };
+  }
+
+  const stale =
+    "This confirmation link is no longer valid. Request a new one from your profile.";
+  const latest = await latestEmailChangeEvent(admin, args.userId);
+  if (latest?.action !== "email_change_requested" || latest.to !== newEmail) {
+    return { ok: false, status: 400, error: stale };
+  }
+  const issuedAt = args.issuedAt;
+  const requestedMs = Date.parse(latest.created_at);
+  // Tokens are issued a moment before the audit row is written; allow a
+  // small skew so a just-minted link still matches its own request.
+  const IAT_SKEW_MS = 5_000;
+  if (
+    typeof issuedAt !== "number" ||
+    !Number.isFinite(issuedAt) ||
+    !Number.isFinite(requestedMs) ||
+    issuedAt * 1000 < requestedMs - IAT_SKEW_MS
+  ) {
+    return { ok: false, status: 400, error: stale };
   }
 
   const taken = await emailTakenByAnother(admin, newEmail, args.userId, {
@@ -191,6 +207,10 @@ export async function applyConfirmedEmailChange(
     .update({ email: newEmail })
     .eq("id", args.userId);
   if (userErr) {
+    // Auth already has the new address. Re-applying this same confirm
+    // link (while it is still valid) retries the public.users write. We
+    // don't revert auth here: a failed revert could leave them unable to
+    // sign in with either address.
     return { ok: false, status: 500, error: "Couldn't update your email. Please try again." };
   }
 
@@ -208,7 +228,7 @@ export async function applyConfirmedEmailChange(
     changes: { from: oldEmail || null, to: newEmail, contact_sync: contactSync },
   });
 
-  return { ok: true, email: newEmail, contactSync };
+  return { ok: true, email: newEmail, from: oldEmail || null, contactSync };
 }
 
 async function syncLinkedContactEmail(
@@ -259,10 +279,35 @@ async function syncLinkedContactEmail(
     }
 
     if (primary && keyOf(primary) === args.oldEmail) {
+      const now = new Date().toISOString();
+      const { data: inserted, error: insertErr } = await admin
+        .from("contact_emails")
+        .insert({
+          contact_id: contactId,
+          email: args.newEmail,
+          label: "primary",
+          is_primary: false,
+          source: "email_change",
+        })
+        .select("id")
+        .single();
+      if (insertErr || !inserted?.id) return "error";
       await admin
         .from("contact_emails")
-        .update({ email: args.newEmail, updated_at: new Date().toISOString() })
+        .update({ is_primary: false, label: "old", updated_at: now })
         .eq("id", primary.id);
+      const { error: promoteErr } = await admin
+        .from("contact_emails")
+        .update({ is_primary: true, updated_at: now })
+        .eq("id", inserted.id);
+      if (promoteErr) {
+        // Don't leave the contact with no primary.
+        await admin
+          .from("contact_emails")
+          .update({ is_primary: true, updated_at: now })
+          .eq("id", primary.id);
+        return "error";
+      }
       return "updated_primary";
     }
 

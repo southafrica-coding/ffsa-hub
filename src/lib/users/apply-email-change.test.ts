@@ -80,7 +80,11 @@ function builder(table: string) {
     },
     maybeSingle() {
       single = true;
-      return b.then ? b : Promise.resolve(finish());
+      return Promise.resolve(finish());
+    },
+    single() {
+      single = true;
+      return Promise.resolve(finish());
     },
     then(resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) {
       return Promise.resolve(finish()).then(resolve, reject);
@@ -239,7 +243,7 @@ describe("findAuthUserIdByEmail", () => {
     });
     expect(id).toBe("hit");
     const calledUrl = String((fetchFn.mock.calls[0] as unknown[] | undefined)?.[0] ?? "");
-    expect(calledUrl).toContain("/auth/v1/admin/users?email=new%40example.com");
+    expect(calledUrl).toContain("/auth/v1/admin/users?filter=new%40example.com&per_page=1000");
   });
 
   it("returns null when the address is not in the response", async () => {
@@ -299,21 +303,41 @@ describe("pending events", () => {
   });
 });
 
+
+const REQUESTED_AT = "2026-11-30T10:00:00.000Z";
+const REQUEST_IAT = Date.parse(REQUESTED_AT) / 1000;
+
+function requested(to: string, at = REQUESTED_AT): AuditRow {
+  return {
+    action: "email_change_requested",
+    changes: { to },
+    created_at: at,
+    resource_type: "users",
+    resource_id: "u1",
+  };
+}
+
 describe("applyConfirmedEmailChange", () => {
   it("updates auth and public.users, and the primary contact email when it matches the old login", async () => {
+    state.audits = [requested("new@example.com")];
     const result = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "New@Example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
-    expect(result).toEqual({ ok: true, email: "new@example.com", contactSync: "updated_primary" });
+    expect(result).toEqual({ ok: true, email: "new@example.com", from: "old@example.com", contactSync: "updated_primary" });
     expect(state.authUpdate).toEqual({
       id: "u1",
       email: "new@example.com",
       email_confirm: true,
     });
     expect(state.users[0]?.email).toBe("new@example.com");
-    expect(state.emails[0]?.email).toBe("new@example.com");
+    const primary = state.emails.find((e) => e.is_primary);
+    const kept = state.emails.find((e) => e.id === "e1");
+    expect(primary?.email).toBe("new@example.com");
+    expect(kept?.email).toBe("old@example.com");
+    expect(kept?.is_primary).toBe(false);
     expect(state.audits[0]?.action).toBe("email_changed");
     expect(state.audits[0]?.changes).toEqual({
       from: "old@example.com",
@@ -339,9 +363,11 @@ describe("applyConfirmedEmailChange", () => {
         is_primary: false,
       },
     ];
+    state.audits = [requested("new@example.com")];
     const promoted = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "new@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
     expect(promoted).toMatchObject({ ok: true, contactSync: "promoted_existing" });
@@ -365,9 +391,11 @@ describe("applyConfirmedEmailChange", () => {
         is_primary: true,
       },
     ];
+    state.audits = [requested("busy@example.com")];
     const skipped = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "busy@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
     expect(skipped).toMatchObject({ ok: true, contactSync: "skipped_other_contact" });
@@ -385,9 +413,11 @@ describe("applyConfirmedEmailChange", () => {
         is_primary: true,
       },
     ];
+    state.audits = [requested("new@example.com")];
     const left = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "new@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
     expect(left).toMatchObject({ ok: true, contactSync: "skipped_primary_differs" });
@@ -395,9 +425,11 @@ describe("applyConfirmedEmailChange", () => {
 
     state.users[0]!.email = "old@example.com";
     state.emails = [];
+    state.audits = [requested("fresh@example.com")];
     const added = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "fresh@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
     expect(added).toMatchObject({ ok: true, contactSync: "added_primary" });
@@ -426,20 +458,102 @@ describe("applyConfirmedEmailChange", () => {
     expect(cancelled).toMatchObject({ ok: false, status: 400 });
     expect(state.authUpdate).toBeNull();
 
-    state.audits = [];
+    state.audits = [requested("buyer@example.com")];
     const authTaken = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "buyer@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => "auth-buyer",
     });
     expect(authTaken).toMatchObject({ ok: false, status: 409 });
 
+    state.audits = [requested("taken@example.com")];
     const pubTaken = await applyConfirmedEmailChange(admin(), {
       userId: "u1",
       newEmail: "taken@example.com",
+      issuedAt: REQUEST_IAT,
       findAuthId: async () => null,
     });
     expect(pubTaken).toMatchObject({ ok: false, status: 409 });
     expect(state.authUpdate).toBeNull();
+  });
+});
+
+describe("stale confirm links", () => {
+  const ev = (action: string, to: string | null, at: string): AuditRow => ({
+    action,
+    changes: to ? { to } : {},
+    created_at: at,
+    resource_type: "users",
+    resource_id: "u1",
+  });
+
+  it("P1: a later request for B rejects the earlier link for A", async () => {
+    state.audits = [
+      ev("email_change_requested", "b@example.com", "2026-11-30T10:01:00Z"),
+      ev("email_change_requested", "typo@attacker.test", "2026-11-30T10:00:00Z"),
+    ];
+    const r = await applyConfirmedEmailChange(admin(), {
+      userId: "u1",
+      newEmail: "typo@attacker.test",
+      issuedAt: Date.parse("2026-11-30T10:00:00Z") / 1000,
+      findAuthId: async () => null,
+    });
+    expect(r.ok).toBe(false);
+    expect(state.authUpdate).toBeNull();
+  });
+
+  it("P2: cancel then a new request does not revive the cancelled link", async () => {
+    state.audits = [
+      ev("email_change_requested", "right@example.com", "2026-11-30T10:02:00Z"),
+      ev("email_change_cancelled", null, "2026-11-30T10:01:00Z"),
+      ev("email_change_requested", "typo@attacker.test", "2026-11-30T10:00:00Z"),
+    ];
+    const r = await applyConfirmedEmailChange(admin(), {
+      userId: "u1",
+      newEmail: "typo@attacker.test",
+      issuedAt: Date.parse("2026-11-30T10:00:00Z") / 1000,
+      findAuthId: async () => null,
+    });
+    expect(r.ok).toBe(false);
+    expect(state.authUpdate).toBeNull();
+  });
+
+  it("P3: after a confirmed change, an older still-unexpired link cannot change it again", async () => {
+    state.users[0]!.email = "right@example.com";
+    state.audits = [
+      ev("email_changed", "right@example.com", "2026-11-30T10:03:00Z"),
+      ev("email_change_requested", "right@example.com", "2026-11-30T10:02:00Z"),
+      ev("email_change_requested", "typo@attacker.test", "2026-11-30T10:00:00Z"),
+    ];
+    const r = await applyConfirmedEmailChange(admin(), {
+      userId: "u1",
+      newEmail: "typo@attacker.test",
+      issuedAt: Date.parse("2026-11-30T10:00:00Z") / 1000,
+      findAuthId: async () => null,
+    });
+    expect(r.ok).toBe(false);
+    expect(state.authUpdate).toBeNull();
+    expect(state.users[0]?.email).toBe("right@example.com");
+  });
+
+  it("a resend of the same address supersedes the earlier link via iat", async () => {
+    state.audits = [ev("email_change_requested", "new@example.com", "2026-11-30T10:02:00.000Z")];
+    const oldLink = await applyConfirmedEmailChange(admin(), {
+      userId: "u1",
+      newEmail: "new@example.com",
+      issuedAt: Date.parse("2026-11-30T10:00:00.000Z") / 1000,
+      findAuthId: async () => null,
+    });
+    expect(oldLink.ok).toBe(false);
+    expect(state.authUpdate).toBeNull();
+
+    const fresh = await applyConfirmedEmailChange(admin(), {
+      userId: "u1",
+      newEmail: "new@example.com",
+      issuedAt: Date.parse("2026-11-30T10:02:00.000Z") / 1000,
+      findAuthId: async () => null,
+    });
+    expect(fresh).toMatchObject({ ok: true, email: "new@example.com" });
   });
 });

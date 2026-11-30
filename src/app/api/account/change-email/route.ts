@@ -3,13 +3,26 @@ import { createServerClient } from "@supabase/ssr";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { signEmailChangeToken } from "@/lib/tokens/email-change";
-import { emailChangeConfirmHtml } from "@/lib/email/templates/email-change";
+import {
+  emailChangeConfirmHtml,
+  emailChangeRequestedNoticeHtml,
+} from "@/lib/email/templates/email-change";
 import { getResend } from "@/lib/email/resend";
+import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
+import { userHasPassword } from "@/lib/auth/account-state";
 import {
   emailTakenByAnother,
+  getPendingEmailChange,
   isValidLoginEmail,
   normalizeLoginEmail,
 } from "@/lib/users/apply-email-change";
+
+const RATE_LIMIT = { limit: 5, windowSeconds: 60 * 60 };
+
+function fromAddress() {
+  const fromEmail = (process.env.RESEND_FROM_EMAIL || "noreply@ffsahub.com").trim();
+  return `Fire & Fragrance SA <${fromEmail}>`;
+}
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -33,6 +46,14 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "That's already your email address." }, { status: 400 });
   }
 
+  const limit = await getRateLimiter().hit(`email-change:${user.id}`, RATE_LIMIT);
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "You've tried this a few times already. Please wait an hour and try again." },
+      { status: 429, headers: { "Retry-After": String(retryAfterSeconds(limit)) } }
+    );
+  }
+
   // Re-authenticate with the current password using a throwaway client that
   // doesn't touch the user's session cookies (so this check can't rotate or
   // clobber their live session).
@@ -46,8 +67,17 @@ export async function POST(request: Request) {
     password: currentPassword,
   });
   if (reauthErr) {
-    return NextResponse.json({ error: "Your current password is incorrect." }, { status: 403 });
+    const hasPassword = await userHasPassword(createAdminClient(), user.id);
+    return NextResponse.json(
+      {
+        error: hasPassword
+          ? "Your current password is incorrect."
+          : "You haven't set a password yet. Use Forgot password / first-time setup, then try again.",
+      },
+      { status: 403 }
+    );
   }
+  await verifier.auth.signOut({ scope: "local" });
 
   const admin = createAdminClient();
 
@@ -70,14 +100,15 @@ export async function POST(request: Request) {
     .eq("id", user.id)
     .maybeSingle();
 
-  const fromEmail = (process.env.RESEND_FROM_EMAIL || "noreply@ffsahub.com").trim();
+  const firstName = profile?.first_name || undefined;
+  const from = fromAddress();
   try {
     await getResend().emails.send({
-      from: `Fire & Fragrance SA <${fromEmail}>`,
+      from,
       to: newEmail,
       subject: "Confirm your new FFSA Hub email",
       html: emailChangeConfirmHtml({
-        firstName: profile?.first_name || undefined,
+        firstName,
         confirmUrl,
         newEmail,
       }),
@@ -89,20 +120,45 @@ export async function POST(request: Request) {
     );
   }
 
-  await admin.from("audit_logs").insert({
+  const oldEmail = (user.email ?? "").toLowerCase() || null;
+  if (oldEmail && oldEmail !== newEmail) {
+    try {
+      await getResend().emails.send({
+        from,
+        to: oldEmail,
+        subject: "Your FFSA Hub email change was requested",
+        html: emailChangeRequestedNoticeHtml({
+          firstName,
+          oldEmail,
+          newEmail,
+        }),
+      });
+    } catch {
+      // The confirmation mail already went to the new address. Don't fail
+      // the request if the notice to the old one can't go out.
+    }
+  }
+
+  const { error: auditErr } = await admin.from("audit_logs").insert({
     user_id: user.id,
     action: "email_change_requested",
     resource_type: "users",
     resource_id: user.id,
-    changes: { from: (user.email ?? "").toLowerCase() || null, to: newEmail },
+    changes: { from: oldEmail, to: newEmail },
   });
+  if (auditErr) {
+    return NextResponse.json(
+      { error: "Couldn't record the email change. Please try again." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({ ok: true, email: newEmail });
 }
 
 // Cancel a pending self-service email change. The current address stays
-// in force; a later confirm link for this user is rejected until they
-// request a new one.
+// in force; any outstanding confirm link for this user is rejected until
+// they request a new one.
 export async function DELETE() {
   const supabase = await createClient();
   const {
@@ -113,13 +169,24 @@ export async function DELETE() {
   }
 
   const admin = createAdminClient();
-  await admin.from("audit_logs").insert({
+  const pending = await getPendingEmailChange(admin, user.id);
+  if (!pending) {
+    return NextResponse.json({ error: "No email change is waiting to be confirmed." }, { status: 404 });
+  }
+
+  const { error: auditErr } = await admin.from("audit_logs").insert({
     user_id: user.id,
     action: "email_change_cancelled",
     resource_type: "users",
     resource_id: user.id,
-    changes: { from: (user.email ?? "").toLowerCase() || null },
+    changes: { from: (user.email ?? "").toLowerCase() || null, to: pending },
   });
+  if (auditErr) {
+    return NextResponse.json(
+      { error: "Couldn't cancel the email change. Please try again." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({ ok: true });
 }

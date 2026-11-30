@@ -144,7 +144,7 @@ describe("EditableProfileSection email change", () => {
       body: { newEmail: "new@example.com", currentPassword: "secret" },
     });
 
-    await click(Array.from(view.host.querySelectorAll("button")).find((b) => b.textContent === "Cancel")!);
+    await click(Array.from(view.host.querySelectorAll("button")).find((b) => b.textContent === "Cancel change")!);
     await settle();
     expect(calls).toContainEqual({
       url: "/api/account/change-email",

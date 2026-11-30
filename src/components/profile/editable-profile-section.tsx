@@ -283,7 +283,7 @@ export function EditableProfileSection({
     draftEmail.trim().toLowerCase() !== (emailChange.currentEmail ?? "").trim().toLowerCase();
 
   return (
-    <div className="rounded-xl border p-4 space-y-3">
+    <div className="min-w-0 rounded-xl border p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div>
           <h3 className="text-xs uppercase tracking-wider text-muted-foreground font-semibold">
@@ -321,7 +321,7 @@ export function EditableProfileSection({
               />
               {emailChanging && (
                 <div className="space-y-2">
-                  <p className="text-[11px] text-muted-foreground break-words">
+                  <p className="break-words text-[11px] text-muted-foreground [overflow-wrap:anywhere]">
                     We&apos;ll email a confirmation link to the new address. You keep
                     signing in with {emailChange.currentEmail} until you click it.
                   </p>
@@ -390,7 +390,7 @@ export function EditableProfileSection({
               <ViewRow label="Email" value={emailChange.currentEmail || "—"} />
               {pendingEmail && (
                 <div className="rounded-md border bg-muted/40 px-3 py-2 text-sm space-y-2">
-                  <p className="break-words text-[color:var(--text-secondary)]">
+                  <p className="break-words text-[color:var(--text-secondary)] [overflow-wrap:anywhere]">
                     Check{" "}
                     <span className="font-medium text-[color:var(--text-strong)]">
                       {pendingEmail}
@@ -421,7 +421,7 @@ export function EditableProfileSection({
                       disabled={loading}
                       onClick={() => void cancelPending()}
                     >
-                      Cancel
+                      Cancel change
                     </Button>
                   </div>
                   {resendOpen && (
@@ -564,8 +564,8 @@ function ViewRow({
       <div className="text-[11px] uppercase tracking-wide text-muted-foreground">
         {label}
       </div>
-      <div className="text-sm mt-0.5 break-words">{value}</div>
-      {hint && <div className="text-[11px] text-muted-foreground mt-0.5">{hint}</div>}
+      <div className="mt-0.5 break-words text-sm [overflow-wrap:anywhere]">{value}</div>
+      {hint && <div className="mt-0.5 text-[11px] text-muted-foreground [overflow-wrap:anywhere]">{hint}</div>}
     </div>
   );
 }

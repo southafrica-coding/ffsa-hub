@@ -6,8 +6,13 @@ type Audit = { action: string; changes: unknown; user_id: string; resource_id: s
 const state = vi.hoisted(() => ({
   user: { id: "u1", email: "old@example.com" } as User | null,
   passwordOk: true,
+  hasPassword: true,
   taken: false,
   sendOk: true,
+  limited: false,
+  auditError: null as { message: string } | null,
+  pending: null as string | null,
+  signedOut: 0,
   sends: [] as Array<{ to: string; subject: string; html: string }>,
   audits: [] as Audit[],
   token: "tok",
@@ -26,9 +31,28 @@ vi.mock("@/lib/supabase/admin", () => ({
       const b: any = {
         select: () => b,
         eq: () => b,
-        maybeSingle: async () => ({ data: { first_name: "Ada" }, error: null }),
+        in: () => b,
+        order: () => b,
+        limit: () => b,
+        maybeSingle: async () => {
+          if (table === "audit_logs") {
+            if (!state.pending) return { data: null, error: null };
+            return {
+              data: {
+                action: "email_change_requested",
+                changes: { to: state.pending },
+                created_at: "2026-11-30T10:00:00.000Z",
+              },
+              error: null,
+            };
+          }
+          return { data: { first_name: "Ada" }, error: null };
+        },
         insert: async (row: Audit) => {
-          if (table === "audit_logs") state.audits.push(row);
+          if (table === "audit_logs") {
+            if (state.auditError) return { data: null, error: state.auditError };
+            state.audits.push(row);
+          }
           return { data: row, error: null };
         },
       };
@@ -41,6 +65,10 @@ vi.mock("@supabase/ssr", () => ({
   createServerClient: () => ({
     auth: {
       signInWithPassword: async () => ({ error: state.passwordOk ? null : { message: "invalid" } }),
+      signOut: async () => {
+        state.signedOut += 1;
+        return { error: null };
+      },
     },
   }),
 }));
@@ -55,6 +83,8 @@ vi.mock("@/lib/tokens/email-change", () => ({
 vi.mock("@/lib/email/templates/email-change", () => ({
   emailChangeConfirmHtml: ({ confirmUrl, newEmail }: { confirmUrl: string; newEmail: string }) =>
     `confirm:${newEmail}:${confirmUrl}`,
+  emailChangeRequestedNoticeHtml: ({ oldEmail, newEmail }: { oldEmail: string; newEmail: string }) =>
+    `notice:${oldEmail}:${newEmail}:wasn't you? contact the office`,
 }));
 
 vi.mock("@/lib/email/resend", () => ({
@@ -79,6 +109,21 @@ vi.mock("@/lib/users/apply-email-change", async () => {
   };
 });
 
+vi.mock("@/lib/auth/account-state", () => ({
+  userHasPassword: async () => state.hasPassword,
+}));
+
+vi.mock("@/lib/rate-limit", () => ({
+  getRateLimiter: () => ({
+    hit: async () => ({
+      allowed: !state.limited,
+      remaining: 0,
+      resetAt: new Date(Date.now() + 3_600_000),
+    }),
+  }),
+  retryAfterSeconds: () => 3600,
+}));
+
 import { DELETE, POST } from "./route";
 
 function post(body: unknown) {
@@ -94,8 +139,13 @@ function post(body: unknown) {
 beforeEach(() => {
   state.user = { id: "u1", email: "old@example.com" };
   state.passwordOk = true;
+  state.hasPassword = true;
   state.taken = false;
   state.sendOk = true;
+  state.limited = false;
+  state.auditError = null;
+  state.pending = null;
+  state.signedOut = 0;
   state.sends = [];
   state.audits = [];
   process.env.NEXT_PUBLIC_SUPABASE_URL = "https://example.supabase.co";
@@ -116,12 +166,31 @@ describe("POST /api/account/change-email", () => {
     expect((await same.json()).error).toMatch(/already your email/i);
   });
 
+  it("429 before the password check when the person is rate-limited", async () => {
+    state.limited = true;
+    state.passwordOk = false;
+    const res = await post({ newEmail: "new@example.com", currentPassword: "pw" });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBe("3600");
+    expect(state.signedOut).toBe(0);
+    expect(state.sends).toHaveLength(0);
+  });
+
   it("403 when the current password is wrong", async () => {
     state.passwordOk = false;
     const res = await post({ newEmail: "new@example.com", currentPassword: "wrong" });
     expect(res.status).toBe(403);
     expect((await res.json()).error).toMatch(/password is incorrect/i);
     expect(state.sends).toHaveLength(0);
+    expect(state.signedOut).toBe(0);
+  });
+
+  it("403 with a setup hint when the account has no password", async () => {
+    state.passwordOk = false;
+    state.hasPassword = false;
+    const res = await post({ newEmail: "new@example.com", currentPassword: "x" });
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toMatch(/Forgot password/i);
   });
 
   it("409 when the address is already in use", async () => {
@@ -129,6 +198,7 @@ describe("POST /api/account/change-email", () => {
     const res = await post({ newEmail: "taken@example.com", currentPassword: "pw" });
     expect(res.status).toBe(409);
     expect(state.sends).toHaveLength(0);
+    expect(state.signedOut).toBe(1);
   });
 
   it("500 when the confirmation email cannot be sent", async () => {
@@ -138,13 +208,22 @@ describe("POST /api/account/change-email", () => {
     expect(state.audits).toHaveLength(0);
   });
 
-  it("sends a confirmation link and records the request", async () => {
+  it("500 when the audit insert fails after the mail goes out", async () => {
+    state.auditError = { message: "audit down" };
+    const res = await post({ newEmail: "new@example.com", currentPassword: "pw" });
+    expect(res.status).toBe(500);
+    expect(state.sends.length).toBeGreaterThan(0);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("sends a confirmation link, notifies the old address, and records the request", async () => {
     const res = await post({ newEmail: "  New@Example.com ", currentPassword: "pw" });
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, email: "new@example.com" });
-    expect(state.sends).toHaveLength(1);
-    expect(state.sends[0]?.to).toBe("new@example.com");
+    expect(state.signedOut).toBe(1);
+    expect(state.sends.map((s) => s.to)).toEqual(["new@example.com", "old@example.com"]);
     expect(state.sends[0]?.html).toContain("https://www.ffsahub.com/account/confirm-email?token=");
+    expect(state.sends[1]?.html).toMatch(/wasn't you\? contact the office/i);
     expect(state.audits).toEqual([
       expect.objectContaining({
         user_id: "u1",
@@ -162,14 +241,30 @@ describe("DELETE /api/account/change-email", () => {
     expect((await DELETE()).status).toBe(401);
   });
 
-  it("records a cancellation", async () => {
+  it("404 when nothing is pending", async () => {
+    state.pending = null;
+    const res = await DELETE();
+    expect(res.status).toBe(404);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("500 when the cancel cannot be recorded", async () => {
+    state.pending = "new@example.com";
+    state.auditError = { message: "audit down" };
+    const res = await DELETE();
+    expect(res.status).toBe(500);
+    expect(state.audits).toHaveLength(0);
+  });
+
+  it("records a cancellation when a change is pending", async () => {
+    state.pending = "new@example.com";
     const res = await DELETE();
     expect(res.status).toBe(200);
     expect(state.audits).toEqual([
       expect.objectContaining({
         action: "email_change_cancelled",
         user_id: "u1",
-        changes: { from: "old@example.com" },
+        changes: { from: "old@example.com", to: "new@example.com" },
       }),
     ]);
   });
