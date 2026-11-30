@@ -280,7 +280,11 @@ describe("460 Missio PCO team map", () => {
     );
     expect(code460).toMatch(/DROP INDEX IF EXISTS public\.missio_pco_team_map_pco_team_name_ci_key/);
     expect(code460).toMatch(
-      /CREATE UNIQUE INDEX missio_pco_team_map_pco_team_name_ci_key\s+ON public\.missio_pco_team_map \(\s*lower\(regexp_replace\(btrim\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\)\), '\\s\+', ' ', 'g'\)\)/
+      /CREATE UNIQUE INDEX missio_pco_team_map_pco_team_name_ci_key\s+ON public\.missio_pco_team_map \(\s*lower\(btrim\(regexp_replace\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\), '\\s\+', ' ', 'g'\)\)\)/
+    );
+    expect(code460).toMatch(/missio_pco_team_map_pco_team_name_normalised_not_blank/);
+    expect(code460).toMatch(
+      /CHECK \(\s*lower\(btrim\(regexp_replace\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\), '\\s\+', ' ', 'g'\)\)\) <> ''/
     );
     expect(code460).toMatch(/ALTER COLUMN is_public SET DEFAULT false/);
   });
@@ -302,7 +306,7 @@ describe("460 Missio PCO team map", () => {
     expect(privateOnly.map((r) => r.pcoTeamName)).toEqual(["Worship Team", "Service Leaders", "Host"]);
     expect(privateOnly.every((r) => r.isPublic === false)).toBe(true);
     expect(code460).toMatch(
-      /ON CONFLICT \(lower\(regexp_replace\(btrim\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\)\), '\\s\+', ' ', 'g'\)\)\) DO NOTHING/
+      /ON CONFLICT \(lower\(btrim\(regexp_replace\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\), '\\s\+', ' ', 'g'\)\)\)\) DO NOTHING/
     );
     expect(code460).toMatch(/INSERT INTO public\.missio_pco_config \(id, service_type_id\)\s+VALUES \(true, '1846441'\)\s+ON CONFLICT \(id\) DO NOTHING/);
   });

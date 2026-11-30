@@ -9,10 +9,13 @@
 -- is_public defaults to false, matching the loader: unconfigured
 -- or newly inserted teams stay private until an admin sets them.
 --
--- The unique index on pco_team_name uses the same normalisation
--- as the Sundays loader (normalizePcoTeamName): strip a trailing
--- "(...)", trim, collapse spaces, lower-case. So "Ushers" and
--- "Ushers (Team 1)" cannot both be stored.
+-- The unique index, ON CONFLICT target and not-blank CHECK use
+-- the same normalisation as the Sundays loader
+-- (normalizePcoTeamName): strip a trailing "(...)", collapse
+-- whitespace, btrim, lower-case. Collapse happens before trim
+-- so a leading or trailing tab normalises the same as "Ushers".
+-- "Ushers" and "Ushers (Team 1)" cannot both be stored, and a
+-- name that is only "(...)" is rejected.
 --
 -- Numbered 460. 459 is on origin/main (141168ac, #790) and was
 -- applied to prod at 21:56 SAST on 30 Nov 2026. No 460 file on
@@ -118,18 +121,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_hub_team_id_key
 DROP INDEX IF EXISTS public.missio_pco_team_map_pco_team_name_ci_key;
 CREATE UNIQUE INDEX missio_pco_team_map_pco_team_name_ci_key
   ON public.missio_pco_team_map (
-    lower(regexp_replace(btrim(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', '')), '\s+', ' ', 'g'))
+    lower(btrim(regexp_replace(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', ''), '\s+', ' ', 'g')))
   );
 
 ALTER TABLE public.missio_pco_team_map
   ALTER COLUMN is_public SET DEFAULT false;
+
+-- Reject names that are empty after the loader normalisation
+-- ('(Team 1)', '()', '  (x)  '). The raw btrim CHECK above is
+-- kept as a first pass. DROP/ADD so a re-apply over 44fdcc4d
+-- adds the constraint.
+ALTER TABLE public.missio_pco_team_map
+  DROP CONSTRAINT IF EXISTS missio_pco_team_map_pco_team_name_normalised_not_blank;
+ALTER TABLE public.missio_pco_team_map
+  ADD CONSTRAINT missio_pco_team_map_pco_team_name_normalised_not_blank
+  CHECK (
+    lower(btrim(regexp_replace(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', ''), '\s+', ' ', 'g'))) <> ''
+  );
 
 COMMENT ON TABLE public.missio_pco_team_map IS
   'Maps Hub serve-team slugs (src/lib/missio/serve-teams.ts) to Planning Center Services team names. hub_team_id NULL means a PCO-only team. pco_team_id, when set, pins a PCO team id and wins over the name.';
 COMMENT ON COLUMN public.missio_pco_team_map.hub_team_id IS
   'Serve-form slug (tech-team, setup-and-set-down, …), or NULL for a PCO-only team. Not a foreign key: serve-teams is a TypeScript module, not a table.';
 COMMENT ON COLUMN public.missio_pco_team_map.pco_team_name IS
-  'Planning Center team name. Uniqueness and loader matching both strip a trailing "(...)", trim, collapse spaces and ignore case.';
+  'Planning Center team name. Uniqueness, the not-blank CHECK and loader matching all strip a trailing "(...)", collapse whitespace, trim and ignore case.';
 COMMENT ON COLUMN public.missio_pco_team_map.pco_team_id IS
   'Optional pinned Planning Center team id (digits only). Wins over the name when set.';
 COMMENT ON COLUMN public.missio_pco_team_map.is_public IS
@@ -168,7 +183,7 @@ VALUES
   (NULL,                  'Worship Team',         false, 7),
   (NULL,                  'Service Leaders',      false, 8),
   (NULL,                  'Host',                 false, 9)
-ON CONFLICT (lower(regexp_replace(btrim(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', '')), '\s+', ' ', 'g'))) DO NOTHING;
+ON CONFLICT (lower(btrim(regexp_replace(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', ''), '\s+', ' ', 'g')))) DO NOTHING;
 
 COMMIT;
 
