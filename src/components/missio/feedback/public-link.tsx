@@ -10,10 +10,10 @@ import ui from "../house-churches/ui.module.css";
 import styles from "./history.module.css";
 
 /**
- * The one public weekly feedback link (Jack, 23 Nov 2026): anyone opens it,
- * picks their house church, and fills the form in. Copy it or send it on
- * WhatsApp. Used on Weekly feedback, the Feedback form editor and (compact)
- * the house page.
+ * The one public weekly feedback link: anyone opens it, picks their house
+ * church, and fills the form in. Copy it or send it on WhatsApp. The full
+ * card lives on the Feedback form tab; compact is used on Home and the
+ * house page.
  */
 export function PublicFeedbackLink({ compact = false, origin }: { compact?: boolean; origin?: string }) {
   const [here, setHere] = useState(origin ?? "");
@@ -42,11 +42,12 @@ export function PublicFeedbackLink({ compact = false, origin }: { compact?: bool
     >
       {compact ? null : (
         <>
+          <p className={styles.publicKicker}>Public link</p>
           <h2 className={styles.publicTitle} id="public-feedback-link-title">
-            One link for every house church
+            Share the form
           </h2>
           <p className={styles.quiet}>
-            No login. Leaders open it, choose their house church, and fill in the week. Answers land on that house.
+            Leaders open this link, choose their house church, and fill in the week. No login. The address does not change.
           </p>
           <p className={`${ui.mono} ${styles.publicUrl}`} data-testid="public-feedback-url">
             {url}
@@ -60,7 +61,7 @@ export function PublicFeedbackLink({ compact = false, origin }: { compact?: bool
           onClick={() => void copy()}
           data-testid="public-feedback-copy"
         >
-          Copy public link
+          Copy link
         </button>
         <a
           className={`${ui.btn} ${ui.s} ${styles.publicBtn}`}

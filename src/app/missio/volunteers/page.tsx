@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { VolunteersBoard } from "@/components/missio/availability/volunteers-board";
+import { VolunteersPage } from "@/components/missio/volunteers/volunteers-page";
 
 export const dynamic = "force-dynamic";
 
@@ -8,5 +8,5 @@ export const metadata: Metadata = {
 };
 
 export default function MissioVolunteersPage() {
-  return <VolunteersBoard />;
+  return <VolunteersPage />;
 }

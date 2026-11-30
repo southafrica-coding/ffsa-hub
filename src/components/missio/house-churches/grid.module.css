@@ -117,6 +117,27 @@
   .pageMap .feedbackLink {
     margin: -6px 0 0;
   }
+
+  /* Two stacked toolbars (Map/Grid, then the module tabs) were heavy at 390. */
+  .page {
+    gap: 10px;
+  }
+
+  .seg {
+    padding: 2px;
+    background: color-mix(in srgb, var(--subtle, #eeeadf) 50%, var(--page, #f3f0e8));
+    border-radius: 10px;
+  }
+
+  .seg button {
+    height: 36px;
+    font-size: 13px !important;
+    font-weight: 500 !important;
+  }
+
+  .head .review {
+    height: 40px;
+  }
 }
 
 .state {

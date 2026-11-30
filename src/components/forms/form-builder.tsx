@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -23,11 +23,13 @@ import {
   CHOICE_TYPES,
   FIELD_TYPE_LABELS,
   describeField,
+  fieldTypeLabel,
   routeChip,
 } from "./describe";
 import { RoutesEditor } from "./route-editor";
 import { SharePanel } from "./share-panel";
 import { isMissioPublicFeedbackForm } from "@/lib/missio/public-feedback-link";
+import missioSkin from "./form-builder-missio.module.css";
 
 // ============================================================
 // Form builder — shared by /forms and /events/[id]/forms
@@ -89,18 +91,9 @@ function hasContactField(schema: FormSchema): boolean {
   return schema.steps.some((s) => s.fields.some((f) => f.key === "email" || f.key === "phone"));
 }
 
-export function FormBuilder({
-  eventId,
-  form,
-  initialSchema,
-  outcomes = [],
-  labels = [],
-  responsesHref,
-  backHref,
-  backLabel,
-  questionsOnly = false,
-  contextLabel,
-}: {
+export type FormBuilderHandle = { save: () => Promise<void> };
+
+export type FormBuilderProps = {
   /** Set for an event form; absent for a Hub form under /forms. */
   eventId?: string;
   form: FormBuilderMeta;
@@ -119,10 +112,33 @@ export function FormBuilder({
   questionsOnly?: boolean;
   /** The small line above the name. Defaults to "Event form" / "Hub form". */
   contextLabel?: string;
-}) {
+  /**
+   * "missio" restyles this builder for the House churches form tab.
+   * The default "hub" skin leaves /forms and event forms unchanged.
+   */
+  skin?: "hub" | "missio";
+};
+
+export const FormBuilder = forwardRef<FormBuilderHandle, FormBuilderProps>(function FormBuilder({
+  eventId,
+  form,
+  initialSchema,
+  outcomes = [],
+  labels = [],
+  responsesHref,
+  backHref,
+  backLabel,
+  questionsOnly = false,
+  contextLabel,
+  skin = "hub",
+}, ref) {
   const isEvent = Boolean(eventId);
   // Opens publicly at /f/<slug> with a house picker, whatever access_mode says.
   const missioPublic = isMissioPublicFeedbackForm({ kind: form.kind, slug: form.slug, event_id: eventId ?? null });
+  const missio = skin === "missio";
+  const btn = missio ? missioSkin.btn : BTN;
+  const btnPrimary = missio ? missioSkin.btnPrimary : BTN_PRIMARY;
+  const btnQuiet = missio ? missioSkin.btnQuiet : BTN_QUIET;
   const router = useRouter();
   const [name, setName] = useState(form.name);
   const [schema, setSchema] = useState<FormSchema>(initialSchema);
@@ -272,6 +288,8 @@ export function FormBuilder({
     router.refresh();
   }
 
+  useImperativeHandle(ref, () => ({ save: () => save() }));
+
   const publicUrl = origin ? `${origin}/f/${form.slug}` : `/f/${form.slug}`;
   const scannableUrl = origin ? `${origin}/f/${form.slug}` : "";
 
@@ -294,15 +312,15 @@ export function FormBuilder({
       .map((r) => r.field);
     const step = schema.steps.find((s) => s.id === selected.stepId)!;
     return (
-      <div data-testid="question-view">
-        <div className="border-b border-ink bg-white px-5 pb-4 pt-4 md:px-8">
-          <button type="button" onClick={() => setSelectedId(null)} className={BTN_QUIET}>
+      <div data-testid="question-view" data-form-skin={skin} className={missio ? missioSkin.root : undefined}>
+        <div className={missio ? missioSkin.questionHead : "border-b border-ink bg-white px-5 pb-4 pt-4 md:px-8"}>
+          <button type="button" onClick={() => setSelectedId(null)} className={btnQuiet}>
             ← {name || "Form"}
           </button>
-          <div className="masthead-context mt-2">
+          <div className={missio ? missioSkin.questionKicker : "masthead-context mt-2"}>
             Question {selected.position + 1} of {flat.length} · Route to
           </div>
-          <h1 className="masthead-title !text-[clamp(28px,8vw,44px)]">
+          <h1 className={missio ? missioSkin.questionTitle : "masthead-title !text-[clamp(28px,8vw,44px)]"}>
             {selected.field.label || "Untitled question"}
           </h1>
           <p className="mt-3 text-[15px] leading-relaxed text-[color:var(--text-secondary)]">
@@ -327,8 +345,8 @@ export function FormBuilder({
           )}
         </div>
 
-        <div className="section-bar">
-          <span className="section-bar-title">Always kept</span>
+        <div className={missio ? missioSkin.sectionBar : "section-bar"}>
+          <span className={missio ? missioSkin.sectionTitle : "section-bar-title"}>Always kept</span>
         </div>
         <div className="px-5 py-4 md:px-8">
           <div className="border border-[color:var(--rule-strong)] bg-bone p-3">
@@ -340,9 +358,9 @@ export function FormBuilder({
           </div>
         </div>
 
-        <div className="section-bar">
-          <span className="section-bar-title">Then, if…</span>
-          <span className="section-bar-meta">
+        <div className={missio ? missioSkin.sectionBar : "section-bar"}>
+          <span className={missio ? missioSkin.sectionTitle : "section-bar-title"}>Then, if…</span>
+          <span className={missio ? missioSkin.sectionMeta : "section-bar-meta"}>
             {(selected.field.routes ?? []).length} route
             {(selected.field.routes ?? []).length === 1 ? "" : "s"}
           </span>
@@ -360,7 +378,7 @@ export function FormBuilder({
               type="button"
               onClick={() => moveField(selected.field.id, -1)}
               disabled={selected.fieldIdx === 0}
-              className={BTN_QUIET}
+              className={btnQuiet}
             >
               Move up
             </button>
@@ -368,28 +386,28 @@ export function FormBuilder({
               type="button"
               onClick={() => moveField(selected.field.id, 1)}
               disabled={selected.fieldIdx === step.fields.length - 1}
-              className={BTN_QUIET}
+              className={btnQuiet}
             >
               Move down
             </button>
             <button
               type="button"
               onClick={() => removeField(selected.field.id)}
-              className={`${BTN_QUIET} hover:!text-destructive`}
+              className={`${btnQuiet} hover:!text-destructive`}
             >
               Remove question
             </button>
           </div>
           {notices}
           <div className="flex gap-2">
-            <button type="button" onClick={() => setSelectedId(null)} className={`${BTN} flex-1`}>
+            <button type="button" onClick={() => setSelectedId(null)} className={`${btn} flex-1`}>
               Back to the form
             </button>
             <button
               type="button"
               onClick={() => save()}
               disabled={busy}
-              className={`${BTN_PRIMARY} flex-1`}
+              className={`${btnPrimary} flex-1`}
             >
               Save
             </button>
@@ -401,10 +419,27 @@ export function FormBuilder({
 
   // ── the form: header, share, settings, questions ──────────
   return (
-    <div data-testid="form-view">
+    <div data-testid="form-view" data-form-skin={skin} className={missio ? missioSkin.root : undefined}>
+      {missio && questionsOnly ? (
+        <div className={missioSkin.nameBlock}>
+          <label htmlFor="missio-form-name" className={missioSkin.nameLabel}>
+            Form name
+          </label>
+          <input
+            id="missio-form-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            aria-label="Form name"
+            className={missioSkin.nameInput}
+          />
+          <p className={missioSkin.hint}>
+            Live. Anyone with the link can fill it in. Changes reach every house the next time the form is opened.
+          </p>
+        </div>
+      ) : (
       <div className="border-b border-ink bg-white px-5 pb-4 pt-4 md:px-8 md:pb-5 md:pt-6">
         {backHref && (
-          <Link href={backHref} className={BTN_QUIET}>
+          <Link href={backHref} className={btnQuiet}>
             ← {backLabel ?? "Back"}
           </Link>
         )}
@@ -425,25 +460,26 @@ export function FormBuilder({
           )}
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
-          <Link href={responsesHref} className={BTN}>
+          <Link href={responsesHref} className={btn}>
             Responses
           </Link>
-          <button type="button" onClick={() => save()} disabled={busy} className={BTN}>
+          <button type="button" onClick={() => save()} disabled={busy} className={btn}>
             Save
           </button>
           {questionsOnly ? null : isActive ? (
-            <button type="button" onClick={() => save(false)} disabled={busy} className={BTN}>
+            <button type="button" onClick={() => save(false)} disabled={busy} className={btn}>
               Unpublish
             </button>
           ) : (
-            <button type="button" onClick={() => save(true)} disabled={busy} className={BTN_PRIMARY}>
+            <button type="button" onClick={() => save(true)} disabled={busy} className={btnPrimary}>
               Save &amp; publish
             </button>
           )}
         </div>
       </div>
+      )}
 
-      <div className={questionsOnly && !err && !msg ? "hidden" : "space-y-3 px-5 py-5 md:px-8"}>
+      <div className={questionsOnly && !err && !msg ? "hidden" : missio ? undefined : "space-y-3 px-5 py-5 md:px-8"}>
         {notices}
         {!questionsOnly && !hasContactField(schema) && (
           <p className="border border-amber-border bg-[color:var(--yellow-dim,#FFF6DD)] px-3 py-2 text-[13px] text-amber">
@@ -535,22 +571,22 @@ export function FormBuilder({
       )}
 
       {schema.steps.map((step, sIdx) => (
-        <section key={step.id} aria-label={step.title || `Section ${sIdx + 1}`}>
-          <div className="section-bar">
+        <section key={step.id} aria-label={step.title || `Section ${sIdx + 1}`} className={missio ? missioSkin.section : undefined}>
+          <div className={missio ? missioSkin.sectionBar : "section-bar"}>
             <input
               aria-label={`Section ${sIdx + 1} title`}
               value={step.title}
               onChange={(e) => updateStep(step.id, { title: e.target.value })}
-              className="section-bar-input min-w-0 flex-1 outline-none"
+              className={missio ? missioSkin.sectionTitle : "section-bar-input min-w-0 flex-1 outline-none"}
             />
-            <span className="section-bar-meta">
+            <span className={missio ? missioSkin.sectionMeta : "section-bar-meta"}>
               {step.fields.length} question{step.fields.length === 1 ? "" : "s"}
             </span>
           </div>
-          <div className="px-5 py-3 md:px-8">
-            <ul className="border border-[color:var(--rule-strong)]">
+          <div className={missio ? missioSkin.fields : "px-5 py-3 md:px-8"}>
+            <ul className={missio ? missioSkin.list : "border border-[color:var(--rule-strong)]"}>
               {step.fields.length === 0 && (
-                <li className="px-3.5 py-3 text-[13px] text-[color:var(--text-tertiary)]">
+                <li className={missio ? missioSkin.empty : "px-3.5 py-3 text-[13px] text-[color:var(--text-tertiary)]"}>
                   No questions in this section yet.
                 </li>
               )}
@@ -565,11 +601,12 @@ export function FormBuilder({
                       : null
                   }
                   onOpen={() => setSelectedId(field.id)}
+                  skin={skin}
                 />
               ))}
             </ul>
             <div className="mt-2 flex flex-wrap gap-x-4">
-              <button type="button" onClick={() => addField(step.id)} className={BTN_QUIET}>
+              <button type="button" onClick={() => addField(step.id)} className={btnQuiet}>
                 + Add question
               </button>
               {schema.steps.length > 1 && (
@@ -578,7 +615,7 @@ export function FormBuilder({
                     type="button"
                     onClick={() => moveStep(sIdx, -1)}
                     disabled={sIdx === 0}
-                    className={BTN_QUIET}
+                    className={btnQuiet}
                   >
                     Section up
                   </button>
@@ -586,14 +623,14 @@ export function FormBuilder({
                     type="button"
                     onClick={() => moveStep(sIdx, 1)}
                     disabled={sIdx === schema.steps.length - 1}
-                    className={BTN_QUIET}
+                    className={btnQuiet}
                   >
                     Section down
                   </button>
                   <button
                     type="button"
                     onClick={() => removeStep(step.id)}
-                    className={`${BTN_QUIET} hover:!text-destructive`}
+                    className={`${btnQuiet} hover:!text-destructive`}
                   >
                     Remove section
                   </button>
@@ -604,17 +641,17 @@ export function FormBuilder({
         </section>
       ))}
 
-      <div className="space-y-2 border-t border-[color:var(--rule)] px-5 py-4 md:px-8">
-        <button type="button" onClick={addStep} className={`${BTN} w-full`}>
+      <div className={missio ? missioSkin.foot : "space-y-2 border-t border-[color:var(--rule)] px-5 py-4 md:px-8"}>
+        <button type="button" onClick={addStep} className={`${btn} w-full`}>
           Add section
         </button>
         <button
           type="button"
           onClick={() => save()}
           disabled={busy}
-          className={`${BTN_PRIMARY} w-full`}
+          className={`${btnPrimary} w-full`}
         >
-          Save form
+          {missio ? "Save" : "Save form"}
         </button>
         <p className="text-[12px] text-[color:var(--text-tertiary)]">
           Tap a question to edit it and set where its answer goes.
@@ -622,24 +659,62 @@ export function FormBuilder({
       </div>
     </div>
   );
-}
+});
+FormBuilder.displayName = "FormBuilder";
 
 // ────────────────────────────────────────────────────────────
 // A question in the list
 // ────────────────────────────────────────────────────────────
+
+function missioFieldMeta(field: FormField): string {
+  const type =
+    field.type === "stepper" || field.type === "number"
+      ? "Number"
+      : field.type === "checkbox" || field.type === "yes_no" || field.type === "consent"
+        ? "Yes / no"
+        : field.type === "text"
+          ? "Text"
+          : field.type === "long_text"
+            ? "Long text"
+            : field.type === "dropdown" || field.type === "radio"
+              ? "Choice"
+              : field.type === "multiselect"
+                ? "Choose many"
+                : field.type === "linear_scale"
+                  ? "Scale"
+                  : fieldTypeLabel(field.type);
+  if (field.parentFieldId) return `${type} · if sharing`;
+  if (field.required) return `${type} · required`;
+  return type;
+}
 
 function QuestionRow({
   field,
   problem,
   parentLabel,
   onOpen,
+  skin = "hub",
 }: {
   field: FormField;
   problem?: string;
   parentLabel: string | null;
   onOpen: () => void;
+  skin?: "hub" | "missio";
 }) {
   const routes = field.routes ?? [];
+  if (skin === "missio") {
+    return (
+      <li className={`${missioSkin.row} ${field.parentFieldId ? missioSkin.rowNested : ""}`}>
+        <button type="button" onClick={onOpen} className={missioSkin.rowBtn}>
+          <span className={missioSkin.rowCopy}>
+            <span className={missioSkin.rowLabel}>{field.label || "Untitled question"}</span>
+            {problem ? <span className={missioSkin.rowProblem}>{problem}</span> : null}
+          </span>
+          <span className={missioSkin.rowMeta}>{missioFieldMeta(field)}</span>
+        </button>
+      </li>
+    );
+  }
   return (
     <li className="border-b border-[color:var(--rule)] last:border-b-0">
       <button

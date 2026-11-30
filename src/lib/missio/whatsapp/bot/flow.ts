@@ -16,7 +16,19 @@
 // until they type "menu" or a pastor-word, or the rest runs out
 // (SESSION_IDLE_MS), when the next message gets the welcome again.
 
-import { AVAILABILITY, EXPERIENCE, HANDOFF_DEFERRED, HANDOFF_HUMAN, MAIN_MENU, SERVE_CLOSE, type MenuId } from "./copy";
+import {
+  AVAILABILITY,
+  EXPERIENCE,
+  HANDOFF_DEFERRED,
+  HANDOFF_HUMAN,
+  MAIN_MENU,
+  ONRAMP_ASK_NAME_NEW,
+  ONRAMP_ASK_NAME_SERVE,
+  ONRAMP_NAME_RETRY,
+  SERVE_CLOSE,
+  onrampLink,
+  type MenuId,
+} from "./copy";
 import {
   addedMessage,
   availabilityMessage,
@@ -37,6 +49,7 @@ export const SESSION_IDLE_MS = 6 * 60 * 60 * 1000;
 /** Misses at one step before "Talk to a person" goes first. */
 export const MISSES_BEFORE_HUMAN_FIRST = 2;
 export const MAX_NOTE = 1000;
+export const MAX_ONRAMP_NAME = 80;
 export const MAX_OTHER_TEAM = 60;
 export const MAX_TEAMS = 10;
 
@@ -49,6 +62,8 @@ export type FlowInput = {
   teams: readonly Team[];
   /** Their first name for the thank-you, when we know it. */
   name: string | null;
+  /** When true, “I’m new” and “I want to serve” open the serve-join form on-ramp. Default off. */
+  onrampEnabled?: boolean;
 };
 
 export type FlowDecision = {
@@ -60,6 +75,8 @@ export type FlowDecision = {
   interest?: { teams: ServeTeam[]; availability: SessionData["availability"]; experience: SessionData["experience"] };
   /** Add this note to the interest written at the thank-you. */
   note?: string;
+  /** Issue a personal /serve/missio/join link and replace {{JOIN_URL}} in replies. */
+  issueJoinLink?: { name: string };
 };
 
 const HUMAN_WORDS = new Set(["talk to a person", "a person", "person", "pastor", "a pastor", "talk to a pastor", "human", "talk to someone"]);
@@ -113,10 +130,54 @@ function startServe(teams: readonly Team[]): FlowDecision {
   return { replies: [firstTeamsMessage(teams)], session: { flow: "serve", step: "teams", data: { teams: [], page: 0 }, failures: 0 } };
 }
 
-function choose(choice: MenuId, teams: readonly Team[]): FlowDecision {
+function startOnramp(kind: "new" | "serve"): FlowDecision {
+  const body = kind === "new" ? ONRAMP_ASK_NAME_NEW : ONRAMP_ASK_NAME_SERVE;
+  return { replies: [{ kind: "text", body }], session: { flow: "onramp", step: "name", data: { onrampKind: kind }, failures: 0 } };
+}
+
+function choose(choice: MenuId, teams: readonly Team[], onrampEnabled = false): FlowDecision {
   if (choice === "human") return handoff("human");
+  if (onrampEnabled && (choice === "new" || choice === "serve")) return startOnramp(choice);
   if (DEFERRED.has(choice)) return handoff("deferred");
   return startServe(teams);
+}
+
+function parseOnrampName(text: string | null, replyId: string | null): string | null {
+  if (replyId) return null;
+  const name = (text ?? "").replace(/\s+/g, " ").trim();
+  if (!name || name.length > MAX_ONRAMP_NAME) return null;
+  if (!/\p{L}/u.test(name)) return null;
+  if (/https?:\/\//i.test(name)) return null;
+  const key = normalise(name);
+  if (HUMAN_WORDS.has(key) || MENU_WORDS.has(key) || key === "stop" || key === "unsubscribe") return null;
+  return name;
+}
+
+function onrampStep(session: NonNullable<FlowSession>, input: FlowInput): FlowDecision {
+  const kind = session.data.onrampKind === "new" ? "new" : "serve";
+  if (session.step === "name") {
+    const name = parseOnrampName(input.inbound.kind === "text" ? input.inbound.text : null, input.inbound.replyId);
+    if (!name) {
+      const failures = session.failures + 1;
+      if (failures >= MISSES_BEFORE_HUMAN_FIRST) return handoff("human");
+      return { replies: [{ kind: "text", body: ONRAMP_NAME_RETRY }], session: { ...session, failures } };
+    }
+    return {
+      replies: [{ kind: "text", body: onrampLink(name) }],
+      session: { flow: "onramp", step: "sent", data: { onrampKind: kind, onrampName: name }, failures: 0 },
+      issueJoinLink: { name },
+    };
+  }
+  if (session.step === "sent") {
+    const name = session.data.onrampName;
+    if (!name) return startOnramp(kind);
+    return {
+      replies: [{ kind: "text", body: onrampLink(name) }],
+      session: { flow: "onramp", step: "sent", data: { onrampKind: kind, onrampName: name }, failures: 0 },
+      issueJoinLink: { name },
+    };
+  }
+  return welcome();
 }
 
 /** The prompt for the step they're on, to send again after a miss. */
@@ -135,6 +196,10 @@ function promptFor(session: NonNullable<FlowSession>, teams: readonly Team[], na
       return experienceMessage();
     case "serve:note":
       return thanksMessage(name, chosen.map((t) => t.name));
+    case "onramp:name":
+      return { kind: "text", body: session.data.onrampKind === "new" ? ONRAMP_ASK_NAME_NEW : ONRAMP_ASK_NAME_SERVE };
+    case "onramp:sent":
+      return { kind: "text", body: onrampLink(session.data.onrampName ?? "") };
     default:
       return welcomeMessage();
   }
@@ -243,28 +308,30 @@ export function decide(input: FlowInput): FlowDecision {
   if (isHumanRequest(input)) return handoff("human");
   if (isMenuRequest(input)) return welcome();
 
+  const onramp = Boolean(input.onrampEnabled);
   const session = input.session;
   if (!session) {
     // A first message: a recognised choice goes straight there; anything else gets the welcome.
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams) : welcome();
+    return choice ? choose(choice, input.teams, onramp) : welcome();
   }
 
   if (session.flow === "rest") {
     // A tap on an old menu still works; anything else waits for a pastor or "menu".
     const choice = input.inbound.replyId ? mainChoice(input) : null;
-    return choice ? choose(choice, input.teams) : { replies: [], session: null };
+    return choice ? choose(choice, input.teams, onramp) : { replies: [], session: null };
   }
 
   if (session.flow === "menu") {
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams) : miss(session, input.teams, input.name);
+    return choice ? choose(choice, input.teams, onramp) : miss(session, input.teams, input.name);
   }
 
-  // Mid-serve, a tap on the main menu (an older message) changes course.
+  // Mid-serve or mid-on-ramp, a tap on the main menu (an older message) changes course.
   if (input.inbound.replyId && MAIN_MENU.some((r) => r.id === input.inbound.replyId)) {
-    return choose(input.inbound.replyId as MenuId, input.teams);
+    return choose(input.inbound.replyId as MenuId, input.teams, onramp);
   }
+  if (session.flow === "onramp") return onrampStep(session, input);
   return serveStep(session, input);
 }
 

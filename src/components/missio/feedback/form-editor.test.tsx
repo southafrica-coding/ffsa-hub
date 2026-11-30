@@ -9,7 +9,11 @@ import { MissioFeedbackFormEditor, type MissioWeeklyFormView } from "./form-edit
 
 // fetch is a stub: nothing reaches a database.
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }) }));
+const nav = { pathname: "/missio/house-churches/form" };
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+  usePathname: () => nav.pathname,
+}));
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
     <a href={href} {...rest}>
@@ -59,6 +63,7 @@ describe("Missio feedback form editor", () => {
     );
     expect(host.querySelector("[data-testid=missio-feedback-form-denied]")?.textContent).toContain("Pastors only");
     expect(host.querySelector("[data-testid=form-view]")).toBeNull();
+    expect(host.querySelector("[data-testid=house-module-tab-form]")).toBeNull();
   });
 
   it("says so honestly when the form isn't there or is off", () => {
@@ -68,9 +73,10 @@ describe("Missio feedback form editor", () => {
       </MissioViewerProvider>
     );
     expect(host.querySelector("[data-testid=missio-feedback-form-closed]")?.textContent).toContain("isn’t open yet");
+    expect(host.querySelector("[data-testid=house-module-tab-form]")?.getAttribute("aria-current")).toBe("page");
   });
 
-  it("edits questions only: no publish, no access mode, no /f link, and saves just name and schema", async () => {
+  it("edits questions only under the House churches form tab, with a Missio skin, and saves just name and schema", async () => {
     const calls: Array<{ url: string; body: unknown }> = [];
     vi.stubGlobal(
       "fetch",
@@ -86,15 +92,21 @@ describe("Missio feedback form editor", () => {
     );
     const view = host.querySelector("[data-testid=form-view]") as HTMLElement;
     expect(view).toBeTruthy();
-    expect(view.textContent).toContain("Missio · weekly feedback form");
+    expect(view.getAttribute("data-form-skin")).toBe("missio");
+    expect(view.textContent).not.toContain("Missio · weekly feedback form");
     expect(view.textContent).not.toContain("Unpublish");
     expect(view.textContent).not.toContain("Save & publish");
     expect(view.querySelector("[aria-label='Who can fill it in']")).toBeNull();
     expect(view.textContent).not.toContain("/f/missio-weekly-feedback");
     expect(view.querySelector("a[href='/forms']")).toBeNull();
-    expect(view.querySelector("a[href='/missio/house-churches/feedback']")).toBeTruthy();
+    expect(view.querySelector("a[href='/missio/house-churches/feedback']")).toBeNull();
+    expect(host.querySelector("[data-testid=house-module-tab-form]")?.getAttribute("href")).toBe("/missio/house-churches/form");
+    expect(host.textContent).toContain("Live. Anyone with the link can fill it in");
 
-    const save = [...view.querySelectorAll("button")].find((b) => b.textContent === "Save") as HTMLButtonElement;
+    const save = [...host.querySelectorAll("button")].find((b) => b.textContent === "Save") as HTMLButtonElement;
+    const share = host.querySelector("[data-testid=public-feedback-link]") as HTMLElement;
+    expect(share).toBeTruthy();
+    expect(save.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     await act(async () => {
       save.click();
       await Promise.resolve();
@@ -105,7 +117,7 @@ describe("Missio feedback form editor", () => {
     expect(Object.keys(calls[0]?.body as object).sort()).toEqual(["name", "schema"]);
   });
 
-  it("shows the one public link with Copy public link and Send on WhatsApp, and no personal-link wording", () => {
+  it("shows the one public link with Copy link and Send on WhatsApp, and no personal-link wording", () => {
     const host = mount(
       <MissioViewerProvider me={me(["pastor"])}>
         <MissioFeedbackFormEditor pastor form={form} />
@@ -114,10 +126,11 @@ describe("Missio feedback form editor", () => {
     const block = host.querySelector("[data-testid=public-feedback-link]") as HTMLElement;
     expect(block).toBeTruthy();
     expect(block.querySelector("[data-testid=public-feedback-url]")?.textContent).toMatch(/\/f\/missio-weekly-feedback$/);
-    expect(block.querySelector("[data-testid=public-feedback-copy]")?.textContent).toBe("Copy public link");
+    expect(block.querySelector("[data-testid=public-feedback-copy]")?.textContent).toBe("Copy link");
     expect(block.querySelector("[data-testid=public-feedback-whatsapp]")?.textContent).toBe("Send on WhatsApp");
     expect(host.textContent).toContain("choose their");
     expect(host.textContent).not.toMatch(/Personal link only|comes later|aren’t made yet|Copy the leader|house’s own link/);
-    expect(host.textContent).toContain("Anyone with the link · picks a house church");
+    expect(host.textContent).not.toContain("Anyone with the link · picks a house church");
+    expect(host.textContent).toContain("Share the form");
   });
 });

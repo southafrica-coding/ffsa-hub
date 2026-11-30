@@ -16,6 +16,7 @@
 
 import { after } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { SERVE_JOIN_ONRAMP_ENABLED } from "@/lib/missio/serve-join/flags";
 import { sendConfig } from "../config";
 import { approvedTemplates } from "../server";
 import { WhatsAppNotInstalledError } from "../store";
@@ -39,6 +40,12 @@ function liveDeps(): BotDeps {
     notify: {
       loadTemplates: () => (config ? approvedTemplates(config) : Promise.resolve({ ok: false as const })),
       leadersFor: supabaseLeadersFor(admin),
+    },
+    onrampEnabled: SERVE_JOIN_ONRAMP_ENABLED,
+    issueJoinLink: async ({ orgId, threadId, e164, name }) => {
+      const { issueJoinLink } = await import("@/lib/missio/serve-join/service");
+      const origin = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.ffsahub.com").trim().replace(/\/$/, "");
+      return issueJoinLink(admin, { orgId, threadId, e164, name, origin });
     },
   };
 }

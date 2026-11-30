@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import type {
   BotModeAction,
@@ -18,6 +18,8 @@ import { useMissioViewer } from "../viewer";
 import content from "../content.module.css";
 import { whatsAppClient, whatsAppThreadHref, WhatsAppApiError, type WhatsAppClient } from "./client";
 import { Composer } from "./composer";
+import { lastPreviewPrefix } from "./preview";
+import { isNearBottom, scrollContainerOf, scrollToEnd } from "./scroll";
 import { bubbleTime, dayLabel, listTime, sameDay, statusWord } from "./format";
 import { CheckIcon, ChevronIcon, ClockIcon, DoubleCheckIcon, WarnIcon, WhatsAppGlyph } from "./icons";
 import styles from "./whatsapp.module.css";
@@ -227,7 +229,7 @@ function ThreadRow({ thread, on, now }: { thread: ThreadSummary; on: boolean; no
           </span>
           <span className={styles.rowBottom}>
             <span className={styles.rowPreview}>
-              {thread.lastDirection === "out" ? <span className={styles.you}>You: </span> : null}
+              {thread.lastDirection === "out" ? <span className={styles.you}>{lastPreviewPrefix(thread)}</span> : null}
               {thread.lastPreview || "No messages yet"}
             </span>
             {unread ? (
@@ -320,8 +322,9 @@ function ThreadPanel({
 }) {
   const [state, setState] = useState<Load<ThreadResponse>>({ kind: "loading" });
   const markedFor = useRef<string | null>(null);
-  const bottom = useRef<HTMLDivElement>(null);
-  const lastCount = useRef(0);
+  const list = useRef<HTMLOListElement>(null);
+  const stickToBottom = useRef(true);
+  const lastSeenId = useRef<string | null>(null);
 
   const load = useCallback(
     () =>
@@ -349,13 +352,36 @@ function ThreadPanel({
     );
   }, [client, threadId, unread, onRead]);
 
-  const count = state.kind === "ready" ? state.data.messages.length : 0;
-  useEffect(() => {
-    if (count !== lastCount.current) {
-      lastCount.current = count;
-      bottom.current?.scrollIntoView?.({ block: "end" });
+  const lastMessageId = state.kind === "ready" ? (state.data.messages.at(-1)?.id ?? null) : null;
+
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (!el) return;
+    const onScroll = () => {
+      const box = scrollContainerOf(el) ?? el;
+      stickToBottom.current = isNearBottom(box);
+    };
+    document.addEventListener("scroll", onScroll, true);
+    el.addEventListener("scroll", onScroll);
+    return () => {
+      document.removeEventListener("scroll", onScroll, true);
+      el.removeEventListener("scroll", onScroll);
+    };
+  }, [state.kind]);
+
+  useLayoutEffect(() => {
+    const opened = lastSeenId.current === null && lastMessageId !== null;
+    const arrived = lastMessageId !== null && lastMessageId !== lastSeenId.current;
+    if (arrived && (opened || stickToBottom.current)) {
+      const el = list.current;
+      if (el) {
+        const box = scrollContainerOf(el) ?? el;
+        scrollToEnd(box);
+        stickToBottom.current = true;
+      }
     }
-  }, [count]);
+    lastSeenId.current = lastMessageId;
+  }, [lastMessageId]);
 
   if (state.kind === "loading") {
     return (
@@ -418,7 +444,7 @@ function ThreadPanel({
 
       {data.serving && data.serving.length > 0 ? <ServingCard interests={data.serving} /> : null}
 
-      <ol className={styles.messages} aria-label="Messages" data-testid="whatsapp-messages">
+      <ol ref={list} className={styles.messages} aria-label="Messages" data-testid="whatsapp-messages">
         {data.messages.length === 0 ? (
           <li className={styles.noMessages}>No messages with them yet.</li>
         ) : (
@@ -450,6 +476,7 @@ function ThreadPanel({
         client={client}
         now={now}
         onSent={(message) => {
+          stickToBottom.current = true;
           setState((prev) =>
             prev.kind === "ready" ? { ...prev, data: { ...prev.data, messages: [...prev.data.messages, message] } } : prev
           );
@@ -457,8 +484,6 @@ function ThreadPanel({
           onSent();
         }}
       />
-      {/* Scrolled to on open and on each new message, so the newest message and the composer are in view. */}
-      <div ref={bottom} className={styles.end} aria-hidden="true" />
     </div>
   );
 }

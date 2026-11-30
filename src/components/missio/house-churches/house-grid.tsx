@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { CAMPUS_LABEL } from "../access";
 import { missioPublicFeedbackPath } from "@/lib/missio/public-feedback-link";
+import { HouseModuleTabs } from "./module-tabs";
 import { houseChurchesClient, type HouseChurchesClient } from "./client";
 import {
   coachNames,
@@ -123,11 +124,7 @@ export function HouseChurchGrid({ client = houseChurchesClient }: { client?: Hou
           </Link>
         ) : null}
       </div>
-      {ready ? (
-        <Link href="/missio/house-churches/feedback" className={g.feedbackLink} data-testid="feedback-link">
-          Weekly feedback
-        </Link>
-      ) : null}
+      <HouseModuleTabs />
 
       {state.phase === "loading" ? (
         <div className={`${ui.card} ${g.state}`} data-state="loading" role="status">
@@ -293,7 +290,7 @@ function HouseCard({ house }: { house: HouseSummary }) {
         </span>
       </Link>
       <a href={missioPublicFeedbackPath(house.id)} className={`${ui.btn} ${ui.s} ${g.cardFeedback}`} data-testid="house-weekly-feedback">
-        Weekly feedback<span className={g.srOnly}> for {title}</span>
+        This week’s form<span className={g.srOnly}> for {title}</span>
       </a>
     </article>
   );
