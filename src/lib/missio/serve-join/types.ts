@@ -79,13 +79,14 @@ export type SignupView = {
   source: SignupSource;
   submitterName: string;
   submitterPhone: string;
-  submitterEmail: string;
+  submitterEmail: string | null;
   timeLabels: string[];
   availabilityLabel: string | null;
   experienceLabel: string | null;
   houseLabel: string | null;
   campusLabel: string | null;
   note: string | null;
+  threadId: string | null;
   people: SignupPersonView[];
 };
 

@@ -5,6 +5,9 @@
  */
 export const SERVE_JOIN_CONSENT_VERSION = "serve-join-2026-11-29";
 
+/** WhatsApp in-chat serve: implied by writing to this number (STOP is offered). */
+export const SERVE_JOIN_WHATSAPP_CONSENT_VERSION = "serve-join-whatsapp-2026-11-30";
+
 export const SERVE_JOIN_DATA_CONSENT_TEXT =
   "I agree Missio may keep these details, including my children’s, to arrange serving.";
 

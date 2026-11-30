@@ -160,3 +160,55 @@ describe("428 Missio serve form config", () => {
     expect(down428).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_house_shape/);
   });
 });
+
+const migration429 = readFileSync(path.join(root, "supabase/migrations/429_missio_serve_whatsapp.sql"), "utf8");
+const rollback429 = readFileSync(path.join(root, "supabase/rollbacks/429_missio_serve_whatsapp.sql"), "utf8");
+const code429 = stripSqlComments(migration429);
+const down429 = stripSqlComments(rollback429);
+
+describe("429 Missio WhatsApp serve to Volunteers", () => {
+  it("is migration 429 and has a rollback", () => {
+    expect(path.basename(path.join(root, "supabase/migrations/429_missio_serve_whatsapp.sql"))).toBe(
+      "429_missio_serve_whatsapp.sql"
+    );
+    expect(rollback429).toMatch(/Rollback for 429_missio_serve_whatsapp/);
+  });
+
+  it("is additive and does not seed sign-ups or form settings", () => {
+    expect(code429).toMatch(/ADD COLUMN IF NOT EXISTS thread_id/);
+    expect(code429).toMatch(/ADD COLUMN IF NOT EXISTS session_id/);
+    expect(code429).toMatch(/ADD COLUMN IF NOT EXISTS contact_id/);
+    expect(code429).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS missio_serve_submissions_session_key/);
+    expect(code429).not.toMatch(/\bINSERT\s+INTO\b/i);
+    expect(code429).not.toMatch(/missio_serve_form_config/);
+  });
+
+  it("lets a WhatsApp row omit email, time slots and house church", () => {
+    expect(code429).toMatch(/ALTER COLUMN submitter_email DROP NOT NULL/);
+    expect(code429).toMatch(/ALTER COLUMN in_house_church DROP NOT NULL/);
+    expect(code429).toMatch(/submitter_email IS NULL AND source = 'whatsapp'/);
+    expect(code429).toMatch(/source = 'whatsapp' AND pg_catalog\.cardinality\(time_ids\) BETWEEN 0 AND 8/);
+    expect(code429).toMatch(/source = 'whatsapp' AND in_house_church IS NULL AND house_id IS NULL/);
+  });
+
+  it("allows team_other to stand alone when no form team mapped", () => {
+    expect(code429).toMatch(/pg_catalog\.cardinality\(team_ids\) BETWEEN 0 AND 12/);
+    expect(code429).toMatch(/team_other IS NOT NULL AND length\(team_other\) BETWEEN 1 AND 200/);
+  });
+
+  it("is re-runnable: drops new checks before adding them", () => {
+    expect(code429).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_email_shape/);
+    expect(code429).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_time_ids_shape/);
+    expect(code429).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_submissions_house_shape/);
+    expect(code429).toMatch(/DROP CONSTRAINT IF EXISTS missio_serve_people_teams_shape/);
+  });
+
+  it("rollback drops only the 429 columns and restores earlier checks", () => {
+    expect(down429).toMatch(/DROP COLUMN IF EXISTS thread_id/);
+    expect(down429).toMatch(/DROP COLUMN IF EXISTS session_id/);
+    expect(down429).toMatch(/DROP COLUMN IF EXISTS contact_id/);
+    expect(down429).toMatch(/ALTER COLUMN submitter_email SET NOT NULL/);
+    expect(down429).not.toMatch(/DROP TABLE/i);
+    expect(down429).not.toMatch(/\bINSERT\s+INTO\b/i);
+  });
+});

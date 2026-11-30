@@ -47,6 +47,23 @@ function liveDeps(): BotDeps {
       const origin = (process.env.NEXT_PUBLIC_APP_URL ?? "https://www.ffsahub.com").trim().replace(/\/$/, "");
       return issueJoinLink(admin, { orgId, threadId, e164, name, origin });
     },
+    submitWhatsAppServe: async (input) => {
+      const { submitWhatsAppServe } = await import("@/lib/missio/serve-join/service");
+      return submitWhatsAppServe(admin, input);
+    },
+    loadServeFormContext: async (orgId) => {
+      const { defaultServeFormConfig } = await import("@/lib/missio/serve-form-config");
+      const { loadServeFormConfig } = await import("@/lib/missio/serve-form-config-server");
+      const { listHouses } = await import("@/lib/missio/serve-join/service");
+      const loaded = await loadServeFormConfig(admin, orgId);
+      const config = loaded.ok ? loaded.body.config : defaultServeFormConfig();
+      const houses = await listHouses(admin, orgId);
+      return { questions: config.questions, houses };
+    },
+    lookupServeProfile: async (input) => {
+      const { loadWhatsAppServeProfile } = await import("@/lib/missio/serve-join/whatsapp-serve");
+      return loadWhatsAppServeProfile(admin, input);
+    },
   };
 }
 

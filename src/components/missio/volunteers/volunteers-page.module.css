@@ -337,6 +337,40 @@
   overflow-wrap: anywhere;
 }
 
+.nameRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.sourceChip {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e7f0e6;
+  color: #1e4d2e;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.threadLink {
+  color: var(--link, #2f5d50);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.threadLink:hover {
+  text-decoration: underline;
+}
+
+
 .statusField {
   display: flex;
   flex-direction: column;

@@ -78,6 +78,7 @@ export function fixtureSignups(): SignupView[] {
       houseLabel: "House 7 — Riverside (Missio Potch)",
       campusLabel: "Missio Potch",
       note: "Happy to help with coffee after the gathering too.",
+      threadId: "preview-thread-thandi",
       people: [
         {
           id: "p1",
@@ -140,6 +141,7 @@ export function fixtureSignups(): SignupView[] {
       houseLabel: null,
       campusLabel: "Missio JHB",
       note: null,
+      threadId: null,
       people: [
         {
           id: "p4",
@@ -172,6 +174,7 @@ export function fixtureSignups(): SignupView[] {
       houseLabel: "House 2 (Missio Potch)",
       campusLabel: "Missio Potch",
       note: null,
+      threadId: null,
       people: [
         {
           id: "p5",
@@ -206,7 +209,7 @@ export function fixtureFormSettings() {
   return {
     config: {
       ...config,
-      teams: config.teams.map((team) => ({ ...team, description: descriptions[team.id] ?? "" })),
+      teams: config.teams.map((team) => ({ ...team, description: descriptions[team.id] ?? team.description })),
     },
     persisted: false,
     unapplied: false,

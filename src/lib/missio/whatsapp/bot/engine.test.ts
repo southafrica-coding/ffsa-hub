@@ -1,11 +1,13 @@
+import { SETUP_AND_SET_DOWN_NOTE } from "@/lib/missio/serve-teams";
 import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
 import { memoryStore, type MemoryStore } from "../testing/memory-store";
 import { inboundPayload, TEST_PHONE_NUMBER_ID } from "../testing/payloads";
 import { handleWebhook } from "../webhook";
 import {
   AVAILABILITY,
   FALLBACK,
-  FALLBACK_TEAMS,
   HANDOFF_DEFERRED,
   HANDOFF_HUMAN,
   MAIN_MENU,
@@ -13,9 +15,11 @@ import {
   SERVE_TEAMS,
   WELCOME,
 } from "./copy";
-import { FALLBACK_TEAM_LIST, processBotJob, type BotDeps } from "./engine";
+import { DEFAULT_SERVE_FORM_QUESTIONS } from "@/lib/missio/serve-form-config";
+import { defaultBotServeTeams, processBotJob, type BotDeps } from "./engine";
 import { createLimiter } from "./limiter";
 import { runBotJobs } from "./schedule";
+import type { WhatsAppServeInput } from "@/lib/missio/serve-join/whatsapp-serve";
 import type { BotJob } from "./types";
 
 // Fakes only: the store is in memory and Graph is a mocked fetch. No Meta,
@@ -24,6 +28,11 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 
 const CONFIG = { accessToken: "test-token-not-real", phoneNumberId: TEST_PHONE_NUMBER_ID, wabaId: "300000000000003" };
 const START = Date.parse("2026-11-23T12:00:00Z");
+
+const TEST_HOUSES = [
+  { id: "11111111-1111-4111-8111-111111111111", label: "House 1 — Riverside (Missio Potch)", campus: "potch" as const },
+  { id: "22222222-2222-4222-8222-222222222222", label: "House 2 — Hillside (Missio JHB)", campus: "jhb" as const },
+];
 
 type Sent = { to: string; type: string; text?: { body: string }; interactive?: Record<string, any> }; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -45,6 +54,7 @@ function harness(opts: { teams?: Array<{ id: string; name: string }>; teamsError
     notify: { loadTemplates: async () => ({ ok: true, templates: [] }), leadersFor: async () => [] },
     fetcher,
     now: () => new Date(clock),
+    loadServeFormContext: async () => ({ questions: DEFAULT_SERVE_FORM_QUESTIONS, houses: TEST_HOUSES }),
   };
 
   /** One message from them through the real webhook handler, then the bot. */
@@ -83,6 +93,18 @@ const bodyOf = (m: Sent) => m.text?.body ?? m.interactive?.body?.text;
 const rowIds = (m: Sent) => (m.interactive?.action?.sections?.[0]?.rows ?? []).map((r: { id: string }) => r.id);
 const rowTitles = (m: Sent) => (m.interactive?.action?.sections?.[0]?.rows ?? []).map((r: { title: string }) => r.title);
 const buttonIds = (m: Sent) => (m.interactive?.action?.buttons ?? []).map((b: { reply: { id: string } }) => b.reply.id);
+
+/** After experience, collect the remaining public-form fields and agree to consents. Last reply is the thank-you. */
+async function finishSignup(h: ReturnType<typeof harness>) {
+  await h.say("Example");
+  await h.say("sam@example.com");
+  await h.say({ id: "house:yes", title: "Yes", kind: "button" });
+  await h.say({ id: `house:${TEST_HOUSES[0].id}`, title: "House 1 — Riverside (Missio Potch)" });
+  await h.say({ id: "time:sunday_service", title: "Sunday service" });
+  await h.say({ id: "time:done", title: "Done", kind: "button" });
+  await h.say({ id: "consent:yes", title: "I agree", kind: "button" });
+  return h.say({ id: "photo:no", title: "No", kind: "button" });
+}
 
 describe("welcome", () => {
   it("answers a first message with the welcome and the main list, inside the window", async () => {
@@ -147,7 +169,7 @@ describe("serving", () => {
     { id: "00000000-0000-4000-8000-0000000000b2", name: "Kids" },
   ];
 
-  it("happy path: teams → how often → experience → thank-you → note → one interest, no person created", async () => {
+  it("happy path: teams → how often → experience → profile → consents → thank-you → note → one interest, no person created", async () => {
     const h = harness({ teams: TEAMS });
     h.store.contactNames.set("contact-1", "Sam");
     h.store.contacts.set("+27820000001", "contact-1");
@@ -179,6 +201,8 @@ describe("serving", () => {
 
     expect(h.store.interests).toHaveLength(0);
     r = await h.say({ id: "exp:a_little", title: "A little", kind: "button" });
+    expect(bodyOf(r.replies[0])).toBe("What’s your surname?");
+    r = await finishSignup(h);
     expect(bodyOf(r.replies[0])).toBe(
       "Thank you, Sam. We’ve noted your interest in Kids and Coffee bar and let the team leader know. They’ll follow up.\n\n" +
         "If you want to add a note — experience, times that work, anything else — send it now, or tap Done."
@@ -218,6 +242,8 @@ describe("serving", () => {
     await h.say("Done");
     await h.say("Most Sundays");
     await h.say("Not yet");
+    expect(h.store.interests).toHaveLength(0);
+    await finishSignup(h);
     expect(h.store.interests).toHaveLength(1);
     expect(h.store.interests[0].contactId).toBeNull();
     expect(h.thread().contact_id).toBeNull();
@@ -229,17 +255,88 @@ describe("serving", () => {
     expect(h.store.interests[0].note).toBeNull();
   });
 
-  it("uses the fallback team list when missio_teams is empty", async () => {
+  it("uses the Form settings default teams when none are loaded", async () => {
     const h = harness({ teams: [] });
     const { replies } = await h.say({ id: "serve", title: "I want to serve" });
-    expect(rowTitles(replies[0])).toEqual([...FALLBACK_TEAMS.map((t) => t.name), "Other"]);
-    expect(rowIds(replies[0])).toEqual([...FALLBACK_TEAM_LIST.map((t) => `team:${t.id}`), "team:other"]);
+    const defaults = defaultBotServeTeams();
+    expect(rowTitles(replies[0])).toEqual([...defaults.map((t) => t.name), "Other"]);
+    expect(rowIds(replies[0])).toEqual([...defaults.map((t) => `team:${t.id}`), "team:other"]);
+    const setup = replies[0].interactive?.action?.sections?.[0]?.rows?.find((row: { id: string }) => row.id === "team:setup-and-set-down");
+    expect(setup?.description).toBe(SETUP_AND_SET_DOWN_NOTE);
   });
 
-  it("uses the fallback team list when the teams read fails (closed, not open)", async () => {
+  it("uses the Form settings default teams when the teams read fails (closed, not open)", async () => {
     const h = harness({ teamsError: true });
     const { replies } = await h.say({ id: "serve", title: "I want to serve" });
-    expect(rowTitles(replies[0])).toEqual([...FALLBACK_TEAMS.map((t) => t.name), "Other"]);
+    expect(rowTitles(replies[0])).toEqual([...defaultBotServeTeams().map((t) => t.name), "Other"]);
+  });
+
+  it("writes a Volunteers signup once when the serve flow completes, and still saves the interest", async () => {
+    const submitWhatsAppServe = vi.fn(async (_input: WhatsAppServeInput) => ({ ok: true as const, body: { id: "signup-1", created: true } }));
+    const h = harness({ teams: TEAMS });
+    h.deps.submitWhatsAppServe = submitWhatsAppServe;
+    await h.say("I want to serve");
+    await h.say({ id: `team:${TEAMS[0].id}`, title: "Welcome" });
+    await h.say("Done");
+    await h.say("Most Sundays");
+    await h.say("Not yet");
+    expect(h.store.interests).toHaveLength(0);
+    expect(submitWhatsAppServe).not.toHaveBeenCalled();
+    await finishSignup(h);
+    expect(h.store.interests).toHaveLength(1);
+    expect(submitWhatsAppServe).toHaveBeenCalledTimes(1);
+    expect(submitWhatsAppServe.mock.calls[0][0]).toMatchObject({
+      sessionId: h.store.sessions[0].id,
+      threadId: h.thread().id,
+      firstName: "Sam",
+      lastName: "Example",
+      email: "sam@example.com",
+      availability: "most_sundays",
+      experience: "not_yet",
+      timeIds: ["sunday_service"],
+      inHouseChurch: true,
+      houseId: TEST_HOUSES[0].id,
+      dataConsent: true,
+      whatsappOptIn: true,
+      teams: [{ id: TEAMS[0].id, name: "Welcome" }],
+    });
+    await h.say("I can do mornings");
+    expect(submitWhatsAppServe).toHaveBeenCalledTimes(2);
+    expect(submitWhatsAppServe.mock.calls[1][0].note).toBe("I can do mornings");
+  });
+
+  it("skips profile questions already known from a uniquely matched contact, then writes after consents", async () => {
+    const submitWhatsAppServe = vi.fn(async (_input: WhatsAppServeInput) => ({ ok: true as const, body: { id: "signup-known", created: true } }));
+    const h = harness({ teams: TEAMS });
+    h.deps.submitWhatsAppServe = submitWhatsAppServe;
+    h.deps.lookupServeProfile = async () => ({
+      firstName: "Sam",
+      lastName: "Example",
+      email: "sam@example.com",
+      inHouseChurch: true,
+      houseId: TEST_HOUSES[0].id,
+      campus: "potch",
+    });
+    await h.say("I want to serve");
+    await h.say({ id: `team:${TEAMS[0].id}`, title: "Welcome" });
+    await h.say("Done");
+    await h.say("Most Sundays");
+    let r = await h.say("Not yet");
+    expect(bodyOf(r.replies[0])).toBe("When could you serve? Pick one or more, then tap Done.");
+    await h.say({ id: "time:sunday_service", title: "Sunday service" });
+    await h.say({ id: "time:done", title: "Done", kind: "button" });
+    r = await h.say({ id: "consent:yes", title: "I agree", kind: "button" });
+    expect(bodyOf(r.replies[0])).toContain("Photos may be taken");
+    r = await h.say({ id: "photo:no", title: "No", kind: "button" });
+    expect(bodyOf(r.replies[0])).toMatch(/^Thank you, Sam\./);
+    expect(submitWhatsAppServe).toHaveBeenCalledTimes(1);
+    expect(submitWhatsAppServe.mock.calls[0][0]).toMatchObject({
+      firstName: "Sam",
+      lastName: "Example",
+      email: "sam@example.com",
+      houseId: TEST_HOUSES[0].id,
+      dataConsent: true,
+    });
   });
 
   it("pages a long team list: never more than 10 rows", async () => {
@@ -312,7 +409,7 @@ describe("misses", () => {
   it("puts Talk to a person first on a button step too", async () => {
     const h = harness();
     await h.say("I want to serve");
-    await h.say("Kids");
+    await h.say({ id: "team:kids-church", title: "Kids Church" });
     await h.say("Done");
     await h.say("Most Sundays");
     await h.say("maybe");
@@ -364,12 +461,14 @@ describe("STOP and START", () => {
   it("a tapped “Yes” button answers the question; it isn't an opt-in", async () => {
     const h = harness();
     await h.say("I want to serve");
-    await h.say("Kids");
+    await h.say({ id: "team:kids-church", title: "Kids Church" });
     await h.say("Done");
     await h.say("Most Sundays");
     await h.say({ id: "exp:yes", title: "Yes", kind: "button" });
     const tapped = h.store.messages.find((m) => m.wa_reply_id === "exp:yes");
     expect(tapped?.opt_change).toBeNull();
+    expect(h.store.interests).toHaveLength(0);
+    await finishSignup(h);
     expect(h.store.interests[0].experience).toBe("yes");
   });
 

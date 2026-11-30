@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMissingServeFormConfigTable, isMissingServeJoinTable } from "./errors";
+import { isMissingServeFormConfigTable, isMissingServeJoinTable, isMissingWhatsAppServeColumns } from "./errors";
 
 describe("isMissingServeJoinTable", () => {
   it("recognises Postgres and PostgREST missing-table errors", () => {
@@ -41,5 +41,17 @@ describe("isMissingServeFormConfigTable", () => {
     expect(isMissingServeFormConfigTable({ code: "42501", message: "permission denied for table missio_serve_form_config" })).toBe(
       false
     );
+  });
+});
+
+describe("isMissingWhatsAppServeColumns", () => {
+  it("recognises a missing 429 column", () => {
+    expect(isMissingWhatsAppServeColumns({ code: "42703", message: "column session_id does not exist" })).toBe(true);
+    expect(isMissingWhatsAppServeColumns({ code: "PGRST204", message: "Could not find the 'thread_id' column in the schema cache" })).toBe(true);
+  });
+
+  it("ignores ordinary errors", () => {
+    expect(isMissingWhatsAppServeColumns({ code: "42501", message: "permission denied for table missio_serve_submissions" })).toBe(false);
+    expect(isMissingWhatsAppServeColumns({ code: "42703", message: "column served_before does not exist" })).toBe(false);
   });
 });

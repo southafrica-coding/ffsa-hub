@@ -319,6 +319,10 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
       if (state.teamsError) throw new Error("teams read failed");
       return [...state.teams];
     },
+    async serveFormTeams() {
+      if (state.teamsError) throw new Error("teams read failed");
+      return [...state.teams];
+    },
     async contactFirstName(contactId) {
       return contactNames.get(contactId) ?? null;
     },

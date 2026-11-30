@@ -96,6 +96,31 @@ export function serveThanks(name: string | null, teams: readonly string[]): stri
 
 export const SERVE_CLOSE = "Thank you. If you need anything else, type menu.";
 
+export const SERVE_ASK_LAST = "What’s your surname?";
+export const SERVE_LAST_RETRY = "Please type your surname, or reply SKIP if you don’t use one.";
+export const SERVE_ASK_EMAIL = "What’s your email, so a team leader can follow up?";
+export const SERVE_EMAIL_RETRY =
+  "Please type a valid email, or reply SKIP if you truly don’t have one.";
+export const SERVE_ASK_HOUSE = "Are you in a Missio house church?";
+export const SERVE_ASK_WHICH_HOUSE = "Which house church are you in?";
+export const SERVE_MORE_HOUSES = { title: "More houses", description: "See the rest of the list" };
+export const SERVE_ASK_CAMPUS = "Which Missio campus are you part of?";
+export const SERVE_ASK_TIMES = "When could you serve? Pick one or more, then tap Done.";
+export const SERVE_ASK_TIMES_AGAIN = "Which other time could you serve?";
+export const SERVE_TIMES_BUTTON = "Times";
+
+export function serveTimeAdded(label: string): string {
+  return `Added ${label}. Pick another time, or tap Done.`;
+}
+
+export const SERVE_CONSENT_INTRO = "To finish your volunteer sign-up, please agree:";
+export const SERVE_CONSENT_DECLINED =
+  "That’s okay. We won’t save a volunteer sign-up. Type menu if you need anything else, or talk to a person.";
+export const AGREE = "I agree";
+export const NO = "No";
+export const YES = "Yes";
+export const NOT_YET = "Not yet";
+
 // ── Serve-join on-ramp (only when SERVE_JOIN_ONRAMP_ENABLED is on) ──
 
 export const ONRAMP_ASK_NAME_SERVE = "We’d love to have you serve with us. What’s your name?";
@@ -118,11 +143,21 @@ export const ONRAMP_NAME_RETRY = "Please type your name — first name and surna
 
 export const STATUS_LINE: Record<string, string> = {
   "menu:main": "Bot is showing the menu",
+  "serve:name": "Bot is asking for their name",
   "serve:teams": "Bot is asking which team",
   "serve:other": "Bot is asking which team",
   "serve:added": "Bot is asking about another team",
   "serve:availability": "Bot is asking how often they could help",
   "serve:experience": "Bot is asking if they’ve served before",
+  "serve:last": "Bot is asking for their surname",
+  "serve:email": "Bot is asking for their email",
+  "serve:house": "Bot is asking about house church",
+  "serve:which_house": "Bot is asking which house church",
+  "serve:campus": "Bot is asking which campus",
+  "serve:times": "Bot is asking when they could serve",
+  "serve:times_added": "Bot is asking about another time",
+  "serve:consent": "Bot is asking them to agree to keep details",
+  "serve:photo": "Bot is asking about photos",
   "serve:note": "Bot is waiting for an optional note",
   "onramp:name": "Bot is asking for their name",
   "onramp:sent": "Bot has sent a serve form link",

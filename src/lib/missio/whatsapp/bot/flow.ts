@@ -33,16 +33,41 @@ import {
   addedMessage,
   availabilityMessage,
   experienceMessage,
+  campusMessage,
+  consentMessage,
   firstTeamsMessage,
+  houseChurchMessage,
+  housesMessage,
   HUMAN_ID,
   ID,
   otherTeamMessage,
+  photoMessage,
   thanksMessage,
+  timeAddedMessage,
+  timesMessage,
   welcomeMessage,
   withFallback,
   withHumanFirst,
 } from "./messages";
+import type { ServeFormQuestions } from "@/lib/missio/serve-form-config";
+import { splitName } from "@/lib/missio/serve-join/labels";
+import { TIME_LABELS } from "@/lib/missio/serve-join/schema";
 import type { BotHandoffReason, BotMessage, ServeTeam, SessionData, SessionFlow, Team } from "./types";
+import {
+  addTime,
+  campusFromInput,
+  consentDeclined,
+  continueSignup,
+  emailRetryMessage,
+  houseFromInput,
+  lastRetryMessage,
+  parseEmail,
+  parseLastName,
+  seedServeData,
+  timeFromInput,
+  type ServeHouseChoice,
+  type ServeKnownProfile,
+} from "./serve-followup";
 
 /** A session untouched this long is over: the next message starts with the welcome. */
 export const SESSION_IDLE_MS = 6 * 60 * 60 * 1000;
@@ -64,6 +89,11 @@ export type FlowInput = {
   name: string | null;
   /** When true, “I’m new” and “I want to serve” open the serve-join form on-ramp. Default off. */
   onrampEnabled?: boolean;
+  /** Visible form questions; defaults to every optional question on. */
+  questions?: ServeFormQuestions;
+  houses?: readonly ServeHouseChoice[];
+  /** Already known from a uniquely matched contact. Unasked when present. */
+  profile?: ServeKnownProfile;
 };
 
 export type FlowDecision = {
@@ -126,8 +156,15 @@ function handoff(reason: "human" | "deferred"): FlowDecision {
   return { replies: [{ kind: "text", body: reason === "human" ? HANDOFF_HUMAN : HANDOFF_DEFERRED }], session: { close: "handed_off" }, handoff: reason };
 }
 
-function startServe(teams: readonly Team[]): FlowDecision {
-  return { replies: [firstTeamsMessage(teams)], session: { flow: "serve", step: "teams", data: { teams: [], page: 0 }, failures: 0 } };
+function startServe(teams: readonly Team[], name: string | null, profile?: ServeKnownProfile): FlowDecision {
+  const data = seedServeData(profile, name);
+  if (!data.serveName) {
+    return {
+      replies: [{ kind: "text", body: ONRAMP_ASK_NAME_SERVE }],
+      session: { flow: "serve", step: "name", data, failures: 0 },
+    };
+  }
+  return { replies: [firstTeamsMessage(teams)], session: { flow: "serve", step: "teams", data, failures: 0 } };
 }
 
 function startOnramp(kind: "new" | "serve"): FlowDecision {
@@ -135,11 +172,17 @@ function startOnramp(kind: "new" | "serve"): FlowDecision {
   return { replies: [{ kind: "text", body }], session: { flow: "onramp", step: "name", data: { onrampKind: kind }, failures: 0 } };
 }
 
-function choose(choice: MenuId, teams: readonly Team[], onrampEnabled = false): FlowDecision {
+function choose(
+  choice: MenuId,
+  teams: readonly Team[],
+  onrampEnabled = false,
+  name: string | null = null,
+  profile?: ServeKnownProfile,
+): FlowDecision {
   if (choice === "human") return handoff("human");
   if (onrampEnabled && (choice === "new" || choice === "serve")) return startOnramp(choice);
   if (DEFERRED.has(choice)) return handoff("deferred");
-  return startServe(teams);
+  return startServe(teams, name, profile);
 }
 
 function parseOnrampName(text: string | null, replyId: string | null): string | null {
@@ -181,9 +224,13 @@ function onrampStep(session: NonNullable<FlowSession>, input: FlowInput): FlowDe
 }
 
 /** The prompt for the step they're on, to send again after a miss. */
-function promptFor(session: NonNullable<FlowSession>, teams: readonly Team[], name: string | null): BotMessage {
+function promptFor(session: NonNullable<FlowSession>, input: FlowInput): BotMessage {
+  const teams = input.teams;
+  const name = input.name;
   const chosen = session.data.teams ?? [];
   switch (`${session.flow}:${session.step}`) {
+    case "serve:name":
+      return { kind: "text", body: ONRAMP_ASK_NAME_SERVE };
     case "serve:teams":
       return firstTeamsMessage(teams, chosen, session.data.page ?? 0);
     case "serve:other":
@@ -194,6 +241,27 @@ function promptFor(session: NonNullable<FlowSession>, teams: readonly Team[], na
       return availabilityMessage();
     case "serve:experience":
       return experienceMessage();
+    case "serve:last":
+      return lastRetryMessage();
+    case "serve:email":
+      return emailRetryMessage();
+    case "serve:house":
+      return houseChurchMessage();
+    case "serve:which_house":
+      return housesMessage(input.houses ?? [], session.data.page ?? 0);
+    case "serve:campus":
+      return campusMessage();
+    case "serve:times":
+      return timesMessage(session.data.timeIds ?? []);
+    case "serve:times_added": {
+      const ids = session.data.timeIds ?? [];
+      const last = ids[ids.length - 1];
+      return last ? timeAddedMessage(TIME_LABELS[last as keyof typeof TIME_LABELS] ?? last) : timesMessage(ids);
+    }
+    case "serve:consent":
+      return consentMessage();
+    case "serve:photo":
+      return photoMessage();
     case "serve:note":
       return thanksMessage(name, chosen.map((t) => t.name));
     case "onramp:name":
@@ -205,9 +273,9 @@ function promptFor(session: NonNullable<FlowSession>, teams: readonly Team[], na
   }
 }
 
-function miss(session: NonNullable<FlowSession>, teams: readonly Team[], name: string | null): FlowDecision {
+function miss(session: NonNullable<FlowSession>, input: FlowInput): FlowDecision {
   const failures = session.failures + 1;
-  let message = withFallback(promptFor(session, teams, name));
+  let message = withFallback(promptFor(session, input));
   if (failures >= MISSES_BEFORE_HUMAN_FIRST) message = withHumanFirst(message);
   return { replies: [message], session: { ...session, failures } };
 }
@@ -248,6 +316,27 @@ function serveStep(session: NonNullable<FlowSession>, input: FlowInput): FlowDec
   const id = input.inbound.replyId;
 
   switch (session.step) {
+    case "name": {
+      const name = parseOnrampName(input.inbound.kind === "text" ? input.inbound.text : null, input.inbound.replyId);
+      if (!name) return miss(session, input);
+      const split = splitName(name);
+      const seeded = seedServeData(input.profile, split.firstName);
+      return {
+        replies: [firstTeamsMessage(input.teams)],
+        session: {
+          flow: "serve",
+          step: "teams",
+          data: {
+            ...seeded,
+            teams: [],
+            page: 0,
+            serveName: split.firstName,
+            lastName: split.lastName || seeded.lastName,
+          },
+          failures: 0,
+        },
+      };
+    }
     case "teams":
     case "added": {
       if (chosen.length > 0 && (id === ID.serveDone || words === "done")) return toAvailability(data);
@@ -263,36 +352,94 @@ function serveStep(session: NonNullable<FlowSession>, input: FlowInput): FlowDec
           session: { flow: "serve", step: "teams", data: { ...data, page: pick.page }, failures: 0 },
         };
       }
-      return miss(session, input.teams, input.name);
+      return miss(session, input);
     }
     case "other": {
       const typed = input.inbound.kind === "text" ? (input.inbound.text ?? "").replace(/\s+/g, " ").trim() : "";
       // A tap on an old list row still counts as picking that team.
       const pick = teamFromInput(input);
       if (pick && "team" in pick) return addTeam(data, { id: pick.team.id, name: pick.team.name });
-      if (!typed || id) return miss(session, input.teams, input.name);
+      if (!typed || id) return miss(session, input);
       return addTeam(data, { id: null, name: typed.slice(0, MAX_OTHER_TEAM) });
     }
     case "availability": {
       const found = AVAILABILITY.find((a) => id === `${ID.availPrefix}${a.id}` || normalise(a.title) === words);
-      if (!found) return miss(session, input.teams, input.name);
+      if (!found) return miss(session, input);
       return { replies: [experienceMessage()], session: { flow: "serve", step: "experience", data: { ...data, availability: found.id }, failures: 0 } };
     }
     case "experience": {
       const found = EXPERIENCE.find((e) => id === `${ID.expPrefix}${e.id}` || normalise(e.title) === words);
-      if (!found) return miss(session, input.teams, input.name);
-      const next = { ...data, experience: found.id };
-      return {
-        replies: [thanksMessage(input.name, chosen.map((t) => t.name))],
-        session: { flow: "serve", step: "note", data: next, failures: 0 },
-        interest: { teams: chosen, availability: next.availability, experience: found.id },
-      };
+      if (!found) return miss(session, input);
+      return continueSignup({ ...data, experience: found.id }, input);
+    }
+    case "last": {
+      if (input.inbound.replyId) return miss(session, input);
+      const parsed = parseLastName(input.inbound.text);
+      if (!parsed) return miss(session, input);
+      if ("skip" in parsed) return continueSignup({ ...data, lastNameSkipped: true }, input);
+      return continueSignup({ ...data, lastName: parsed.lastName }, input);
+    }
+    case "email": {
+      if (input.inbound.replyId) return miss(session, input);
+      const parsed = parseEmail(input.inbound.text);
+      if (!parsed) return miss(session, input);
+      if ("skip" in parsed) return continueSignup({ ...data, emailSkipped: true }, input);
+      return continueSignup({ ...data, email: parsed.email }, input);
+    }
+    case "house": {
+      const pick = houseFromInput(input);
+      if (!pick || !("yes" in pick)) return miss(session, input);
+      return continueSignup({ ...data, inHouseChurch: pick.yes, houseId: pick.yes ? data.houseId : undefined }, input);
+    }
+    case "which_house": {
+      const pick = houseFromInput(input);
+      if (pick && "page" in pick) {
+        return {
+          replies: [housesMessage(input.houses ?? [], pick.page)],
+          session: { flow: "serve", step: "which_house", data: { ...data, page: pick.page }, failures: 0 },
+        };
+      }
+      if (pick && "house" in pick) {
+        return continueSignup({ ...data, inHouseChurch: true, houseId: pick.house.id, campus: pick.house.campus }, input);
+      }
+      return miss(session, input);
+    }
+    case "campus": {
+      const campus = campusFromInput(input);
+      if (!campus) return miss(session, input);
+      return continueSignup({ ...data, campus, inHouseChurch: data.inHouseChurch ?? false, houseId: undefined }, input);
+    }
+    case "times":
+    case "times_added": {
+      const pick = timeFromInput(input);
+      if (pick && "more" in pick) {
+        return { replies: [timesMessage(data.timeIds ?? [])], session: { flow: "serve", step: "times", data, failures: 0 } };
+      }
+      if (pick && "done" in pick) {
+        if (!(data.timeIds && data.timeIds.length > 0)) return miss(session, input);
+        return continueSignup(data, input);
+      }
+      if (pick && "time" in pick) return addTime(data, pick.time);
+      return miss(session, input);
+    }
+    case "consent": {
+      const agreed = id === ID.consentYes || words === "i agree" || words === "agree" || words === "yes";
+      const declined = id === ID.consentNo || words === "no";
+      if (declined) return consentDeclined();
+      if (!agreed) return miss(session, input);
+      return continueSignup({ ...data, dataConsent: true, whatsappOptIn: true }, input);
+    }
+    case "photo": {
+      const yes = id === ID.photoYes || words === "yes";
+      const no = id === ID.photoNo || words === "no";
+      if (!yes && !no) return miss(session, input);
+      return continueSignup({ ...data, photoConsent: yes }, input);
     }
     case "note": {
       const rest = { flow: "rest" as const, step: "done", data: { interestId: data.interestId }, failures: 0 };
       if (id === ID.noteDone || words === "done") return { replies: [{ kind: "text", body: SERVE_CLOSE }], session: rest };
       const typed = input.inbound.kind === "text" && !id ? (input.inbound.text ?? "").trim() : "";
-      if (!typed) return miss(session, input.teams, input.name);
+      if (!typed) return miss(session, input);
       return { replies: [{ kind: "text", body: SERVE_CLOSE }], session: rest, note: typed.slice(0, MAX_NOTE) };
     }
     default:
@@ -313,23 +460,23 @@ export function decide(input: FlowInput): FlowDecision {
   if (!session) {
     // A first message: a recognised choice goes straight there; anything else gets the welcome.
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams, onramp) : welcome();
+    return choice ? choose(choice, input.teams, onramp, input.name) : welcome();
   }
 
   if (session.flow === "rest") {
     // A tap on an old menu still works; anything else waits for a pastor or "menu".
     const choice = input.inbound.replyId ? mainChoice(input) : null;
-    return choice ? choose(choice, input.teams, onramp) : { replies: [], session: null };
+    return choice ? choose(choice, input.teams, onramp, input.name) : { replies: [], session: null };
   }
 
   if (session.flow === "menu") {
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams, onramp) : miss(session, input.teams, input.name);
+    return choice ? choose(choice, input.teams, onramp, input.name) : miss(session, input);
   }
 
   // Mid-serve or mid-on-ramp, a tap on the main menu (an older message) changes course.
   if (input.inbound.replyId && MAIN_MENU.some((r) => r.id === input.inbound.replyId)) {
-    return choose(input.inbound.replyId as MenuId, input.teams, onramp);
+    return choose(input.inbound.replyId as MenuId, input.teams, onramp, input.name);
   }
   if (session.flow === "onramp") return onrampStep(session, input);
   return serveStep(session, input);

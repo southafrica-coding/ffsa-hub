@@ -13,7 +13,7 @@ import {
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import { SERVE_JOIN_CONSENT_VERSION } from "./consent";
 import { JOIN_HONEYPOT_NAME, JOIN_MIN_FILL_MS, JOIN_TOKEN_TTL_MS } from "./constants";
-import { isMissingServeJoinTable, isMissingServedBeforeColumn, OPENING_SOON_BOARD_MESSAGE, OPENING_SOON_FORM_MESSAGE } from "./errors";
+import { isMissingServeJoinTable, isMissingServedBeforeColumn, isMissingWhatsAppServeColumns, OPENING_SOON_BOARD_MESSAGE, OPENING_SOON_FORM_MESSAGE } from "./errors";
 import { PCO_MATCH_ENABLED, SERVE_PCO_INVITE_ENABLED } from "./flags";
 import { houseChurchLabel, CAMPUS_LABEL, displayName, splitName } from "./labels";
 import { inviteDecision, matchAllPeople, type PcoSearchPort } from "./match-pco";
@@ -337,10 +337,11 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
   const submissionId = randomUUID();
   const source = token?.thread_id ? "whatsapp" : token ? "token" : "open";
   const hasChild = input.people.some((person) => person.kind === "child");
-  const { error: submitError } = await db.from("missio_serve_submissions").insert({
+  const submissionRow: Record<string, unknown> = {
     id: submissionId,
     org_id: orgId,
     token_id: token?.id ?? null,
+    thread_id: token?.thread_id ?? null,
     source,
     status: "new",
     submitter_first: submitter.firstName,
@@ -360,7 +361,14 @@ export async function submitJoin(db: Client, args: SubmitArgs): Promise<Ok<Confi
     guardian_consent: hasChild ? input.guardianConsent : false,
     consent_version: SERVE_JOIN_CONSENT_VERSION,
     consent_at: now.toISOString(),
-  });
+  };
+  let { error: submitError } = await db.from("missio_serve_submissions").insert(submissionRow);
+  if (submitError && isMissingWhatsAppServeColumns(submitError)) {
+    const fallback = { ...submissionRow };
+    delete fallback.thread_id;
+    const retry = await db.from("missio_serve_submissions").insert(fallback);
+    submitError = retry.error;
+  }
   if (submitError) {
     log("submission insert failed");
     if (token) await releaseTokenClaim(db, token.id);
@@ -472,17 +480,31 @@ export async function listSignups(db: Client, orgId: string): Promise<Ok<SignupV
   const { data, error } = await db
     .from("missio_serve_submissions")
     .select(
-      "id, org_id, source, status, submitter_first, submitter_last, submitter_phone, submitter_email, time_ids, availability, experience, in_house_church, house_id, campus, note, created_at"
+      "id, org_id, source, status, submitter_first, submitter_last, submitter_phone, submitter_email, time_ids, availability, experience, in_house_church, house_id, campus, note, created_at, thread_id, contact_id"
     )
     .eq("org_id", orgId)
     .order("created_at", { ascending: false })
     .limit(100);
-  if (error) {
+  let listError = error;
+  let listData = data;
+  if (listError && isMissingWhatsAppServeColumns(listError)) {
+    const retry = await db
+      .from("missio_serve_submissions")
+      .select(
+        "id, org_id, source, status, submitter_first, submitter_last, submitter_phone, submitter_email, time_ids, availability, experience, in_house_church, house_id, campus, note, created_at"
+      )
+      .eq("org_id", orgId)
+      .order("created_at", { ascending: false })
+      .limit(100);
+    listError = retry.error;
+    listData = retry.data;
+  }
+  if (listError) {
     log("signups list failed");
-    if (isMissingServeJoinTable(error)) return openingSoon("board");
+    if (isMissingServeJoinTable(listError)) return openingSoon("board");
     return fail(503, "unavailable", "Sign-ups didn't load.");
   }
-  const submissions = (data ?? []) as SubmissionRow[];
+  const submissions = (listData ?? []) as SubmissionRow[];
   if (submissions.length === 0) return { ok: true, body: [] };
   const ids = submissions.map((row) => row.id);
   let people = await db
@@ -553,7 +575,7 @@ type SubmissionRow = {
   submitter_first: string;
   submitter_last: string | null;
   submitter_phone: string;
-  submitter_email: string;
+  submitter_email: string | null;
   time_ids: string[];
   availability: keyof typeof AVAILABILITY_LABELS | null;
   experience: keyof typeof EXPERIENCE_LABELS | null;
@@ -561,6 +583,7 @@ type SubmissionRow = {
   campus: "potch" | "jhb" | null;
   note: string | null;
   created_at: string;
+  thread_id?: string | null;
 };
 
 type PersonRow = {
@@ -597,7 +620,8 @@ function toSignupView(
     source: row.source,
     submitterName: displayName(row.submitter_first, row.submitter_last),
     submitterPhone: row.submitter_phone,
-    submitterEmail: row.submitter_email,
+    submitterEmail: row.submitter_email ?? null,
+    threadId: row.thread_id ?? null,
     timeLabels: (row.time_ids ?? []).map((id) => TIME_LABELS[id as keyof typeof TIME_LABELS] ?? id),
     availabilityLabel: row.availability ? AVAILABILITY_LABELS[row.availability] : null,
     experienceLabel: row.experience ? EXPERIENCE_LABELS[row.experience] : null,
@@ -649,3 +673,5 @@ async function releaseTokenClaim(db: Client, tokenId: string): Promise<void> {
   if (error) log("token claim release failed");
 }
 
+export { submitWhatsAppServe, uniqueMissioContactByPhone, loadWhatsAppServeProfile } from "./whatsapp-serve";
+export type { WhatsAppServeInput, WhatsAppServeResult } from "./whatsapp-serve";

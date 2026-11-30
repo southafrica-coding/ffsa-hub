@@ -6,6 +6,7 @@ import page from "@/components/missio/volunteers/volunteers-page.module.css";
 import { pcoBadgeState } from "@/lib/missio/serve-join/pco-status";
 import { ROLE_LABELS, AGE_BAND_LABELS } from "@/lib/missio/serve-join/schema";
 import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import { whatsAppThreadHref } from "@/components/missio/whatsapp/client";
 import type { SignupStatus, SignupView } from "@/lib/missio/serve-join/types";
 import styles from "./signups-board.module.css";
 
@@ -225,9 +226,25 @@ export function ServeSignupsBoard({
           <li key={row.id} className={page.card}>
             <div className={page.cardHead}>
               <div>
-                <p className={page.name}>{row.submitterName}</p>
+                <div className={page.nameRow}>
+                  <p className={page.name}>{row.submitterName}</p>
+                  {row.source === "whatsapp" ? (
+                    <span className={page.sourceChip} data-testid="signup-source-whatsapp">
+                      WhatsApp
+                    </span>
+                  ) : null}
+                </div>
                 <p className={page.meta}>
-                  {formatWhen(row.createdAt)} · {row.source === "whatsapp" ? "WhatsApp link" : row.source === "token" ? "Personal link" : "Open form"}
+                  {formatWhen(row.createdAt)}
+                  {row.source === "token" ? " · Personal link" : row.source === "open" ? " · Open form" : null}
+                  {row.threadId ? (
+                    <>
+                      {" · "}
+                      <a className={page.threadLink} href={whatsAppThreadHref({ threadId: row.threadId })}>
+                        Open chat
+                      </a>
+                    </>
+                  ) : null}
                 </p>
               </div>
               <label className={page.statusField}>
@@ -253,7 +270,7 @@ export function ServeSignupsBoard({
               </div>
               <div className={page.fact}>
                 <span className={page.k}>Email</span>
-                <span className={page.v}>{row.submitterEmail}</span>
+                <span className={page.v}>{row.submitterEmail ?? "No email yet"}</span>
               </div>
               {row.availabilityLabel || row.timeLabels.length ? (
                 <div className={page.fact}>
