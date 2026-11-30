@@ -356,10 +356,8 @@ export default function OnboardingPage() {
 
   async function handleFinish() {
     if (!userId || saving) return;
-    if (agreementsUnavailable) {
-      setError(AGREEMENTS_UNAVAILABLE_MESSAGE);
-      return;
-    }
+    // The step-7 alert already shows the message; don't repeat it as an error.
+    if (agreementsUnavailable) return;
     if (requiredAgreements.length === 0) {
       setError("Unable to load the required agreements. Please refresh and try again.");
       return;
@@ -1197,7 +1195,7 @@ export default function OnboardingPage() {
                   {step === 1 && !passwordSet ? (saving ? "Setting…" : "Set Password & Continue") : "Continue"}
                 </Button>
               ) : (
-                <Button onClick={handleFinish} disabled={saving}>
+                <Button onClick={handleFinish} disabled={saving || agreementsUnavailable}>
                   {saving ? "Saving…" : error ? "Try again" : "Complete Setup"}
                 </Button>
               )}

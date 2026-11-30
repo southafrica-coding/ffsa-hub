@@ -51,7 +51,7 @@ function BlockingOverlay({
 function AgreementsUnavailablePanel() {
   return (
     <div role="alert" className="mx-auto max-w-md rounded-lg border bg-background p-6 text-center shadow-sm">
-      <h2 className="text-lg font-semibold">Agreements unavailable</h2>
+      <h2 className="text-base font-semibold">Agreements unavailable</h2>
       <p className="mt-2 text-sm text-muted-foreground">
         {AGREEMENTS_UNAVAILABLE_MESSAGE}
       </p>
