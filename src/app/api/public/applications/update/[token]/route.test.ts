@@ -24,6 +24,11 @@ const h = vi.hoisted(() => ({
 vi.mock("@/lib/preview-writes", () => ({
   previewWriteRefusal: () => h.preview,
 }));
+vi.mock("@/lib/rate-limit", () => ({
+  clientIp: () => "127.0.0.1",
+  retryAfterSeconds: () => 60,
+  getRateLimiter: () => ({ hit: async () => ({ allowed: true }) }),
+}));
 vi.mock("@/lib/schools/change-request-actions", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/schools/change-request-actions")>();
   return {

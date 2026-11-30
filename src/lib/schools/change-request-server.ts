@@ -167,6 +167,9 @@ export function adminResubmitStore(admin: Admin): ResubmitStore {
       if (error) throw new Error(error.message);
       return (data?.answers as ApplicationAnswer[] | null) ?? [];
     },
+    async loadQuestions(programId) {
+      return loadSectionQuestions(admin, programId);
+    },
     async resubmitAtomic(tokenHash, answers) {
       const { data, error } = await admin.rpc("resubmit_application_changes", {
         p_token_hash: tokenHash,
@@ -330,21 +333,32 @@ export async function issueAndEmail(input: {
   sectionQuestions: FormSectionQuestion[];
 }): Promise<
   | { ok: true; rotated: boolean; emailed: boolean; skipped: boolean; expiresAt: string }
-  | { ok: false; code: "confirm_required" }
+  | { ok: false; code: "confirm_required" | "accepted_blocked" }
 > {
   const admin: Admin = createAdminClient();
-  const issued = await issueOrResendChangeRequest(
-    {
-      applicationId: input.applicationId,
-      programId: input.programId,
-      status: input.status,
-      actorId: input.actorId,
-      note: input.note,
-      sectionIds: input.sectionIds,
-      confirm: input.confirm,
-    },
-    adminIssueStore(admin)
-  );
+  let issued: Awaited<ReturnType<typeof issueOrResendChangeRequest>>;
+  try {
+    issued = await issueOrResendChangeRequest(
+      {
+        applicationId: input.applicationId,
+        programId: input.programId,
+        status: input.status,
+        actorId: input.actorId,
+        note: input.note,
+        sectionIds: input.sectionIds,
+        confirm: input.confirm,
+      },
+      adminIssueStore(admin)
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (/23505|duplicate key/i.test(message)) {
+      const unique = new Error("already_sent");
+      unique.name = "AlreadySentError";
+      throw unique;
+    }
+    throw err;
+  }
   if (!issued.ok) return issued;
   const labels = flaggedSectionLabels(input.sectionQuestions, issued.row.section_ids).map(
     (item) => item.label

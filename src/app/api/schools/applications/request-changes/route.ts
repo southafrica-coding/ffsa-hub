@@ -1,14 +1,15 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { userCanReadApplication } from "@/lib/auth/application-expiry";
 import { previewWriteRefusal } from "@/lib/preview-writes";
+import { userCanRequestApplicationChanges } from "@/lib/schools/change-request-access";
 import {
   filterValidSectionIds,
   formatExpiry,
   isOpenChangeRequest,
   normalizeNote,
   normalizeSectionIds,
+  sendBackIsBlocked,
   sendBackNeedsConfirm,
 } from "@/lib/schools/change-requests";
 import {
@@ -37,18 +38,18 @@ export async function GET(request: Request) {
   if (!responseId) {
     return NextResponse.json({ error: "response_id is required" }, { status: 400 });
   }
-  if (!(await userCanReadApplication(supabase, responseId))) {
-    return accessRefused(false);
-  }
 
   const admin = createAdminClient();
   const { data: application, error } = await admin
     .from("application_responses")
-    .select("id, program_id, status, applicant_email, applicant_info, programs(name)")
+    .select("id, program_id, status, applicant_email, applicant_info, user_id, assigned_staff_id, programs(name)")
     .eq("id", responseId)
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!application) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+  if (!(await userCanRequestApplicationChanges(supabase, user.id, application))) {
+    return accessRefused(false);
+  }
 
   const [questions, requests] = await Promise.all([
     loadSectionQuestions(admin, application.program_id),
@@ -115,9 +116,6 @@ export async function POST(request: Request) {
   if (!responseId) {
     return NextResponse.json({ error: "response_id is required" }, { status: 400 });
   }
-  if (!(await userCanReadApplication(supabase, responseId))) {
-    return NextResponse.json({ error: "Not authorized" }, { status: 403 });
-  }
 
   const note = normalizeNote(body.note);
   if (!note) {
@@ -134,11 +132,14 @@ export async function POST(request: Request) {
   const admin = createAdminClient();
   const { data: application, error } = await admin
     .from("application_responses")
-    .select("id, program_id, status, applicant_email, applicant_info, user_id, users!application_responses_user_id_fkey(first_name, preferred_name), programs(name)")
+    .select("id, program_id, status, applicant_email, applicant_info, user_id, assigned_staff_id, users!application_responses_user_id_fkey(first_name, preferred_name), programs(name)")
     .eq("id", responseId)
     .maybeSingle();
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!application) return NextResponse.json({ error: "Application not found" }, { status: 404 });
+  if (!(await userCanRequestApplicationChanges(supabase, user.id, application))) {
+    return NextResponse.json({ error: "Not authorized" }, { status: 403 });
+  }
 
   const applicantEmail = application.applicant_email?.trim();
   if (!applicantEmail) {
@@ -150,6 +151,15 @@ export async function POST(request: Request) {
 
   const questions = await loadSectionQuestions(admin, application.program_id);
   const validSections = filterValidSectionIds(sectionIds, questions);
+  if (sendBackIsBlocked(application.status)) {
+    return NextResponse.json(
+      {
+        error: "This applicant is already accepted. Sending the application back would leave their enrolment in place.",
+        code: "accepted_blocked",
+      },
+      { status: 409 }
+    );
+  }
   const confirm = body.confirm === true;
   if (sendBackNeedsConfirm(application.status) && !confirm) {
     return NextResponse.json(
@@ -188,6 +198,16 @@ export async function POST(request: Request) {
       sectionQuestions: questions,
     });
     if (!result.ok) {
+      if (result.code === "accepted_blocked") {
+        return NextResponse.json(
+          {
+            error:
+              "This applicant is already accepted. Sending the application back would leave their enrolment in place.",
+            code: "accepted_blocked",
+          },
+          { status: 409 }
+        );
+      }
       return NextResponse.json(
         {
           error:
@@ -206,9 +226,13 @@ export async function POST(request: Request) {
       expires_label: formatExpiry(result.expiresAt),
     });
   } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Could not send the request." },
-      { status: 500 }
-    );
+    const message = err instanceof Error ? err.message : "Could not send the request.";
+    if (message === "already_sent" || /23505|duplicate key/i.test(message)) {
+      return NextResponse.json(
+        { error: "This request was already sent. Refresh and try again.", code: "already_sent" },
+        { status: 409 }
+      );
+    }
+    return NextResponse.json({ error: message }, { status: 500 });
   }
 }

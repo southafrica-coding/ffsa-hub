@@ -70,6 +70,10 @@ COMMENT ON COLUMN public.application_change_requests.draft_answers IS
   'In-progress answers saved against an open request so a dropped session is not lost. Applied only on resubmit.';
 
 -- 3. Atomic resubmit: consume the token and write answers + status together.
+--    Field-whitelisting lives here so a caller cannot bypass the TS merge:
+--    only the program's non-header question ids are written, locked email /
+--    system_key / synthetic rows are left alone, and status only moves from
+--    changes_requested to resubmitted.
 CREATE OR REPLACE FUNCTION public.resubmit_application_changes(
   p_token_hash text,
   p_answers jsonb
@@ -82,11 +86,26 @@ AS $$
 DECLARE
   req public.application_change_requests%ROWTYPE;
   app public.application_responses%ROWTYPE;
+  existing jsonb;
+  incoming jsonb;
+  merged jsonb := '[]'::jsonb;
+  item jsonb;
+  qid text;
+  incoming_item jsonb;
+  incoming_answer text;
+  qtype text;
+  qkey text;
+  qlabel text;
+  allowed boolean;
+  locked boolean;
 BEGIN
   IF p_token_hash IS NULL OR p_token_hash !~ '^[0-9a-f]{64}$' THEN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_token');
   END IF;
   IF p_answers IS NULL OR jsonb_typeof(p_answers) <> 'array' THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'invalid_answers');
+  END IF;
+  IF jsonb_array_length(p_answers) > 200 THEN
     RETURN jsonb_build_object('ok', false, 'error', 'invalid_answers');
   END IF;
 
@@ -117,8 +136,90 @@ BEGIN
     RETURN jsonb_build_object('ok', false, 'error', 'missing_application');
   END IF;
 
+  IF app.status IS DISTINCT FROM 'changes_requested' THEN
+    RETURN jsonb_build_object('ok', false, 'error', 'closed');
+  END IF;
+
+  existing := COALESCE(app.answers, '[]'::jsonb);
+  IF jsonb_typeof(existing) <> 'array' THEN
+    existing := '[]'::jsonb;
+  END IF;
+
+  FOR item IN SELECT value FROM jsonb_array_elements(existing)
+  LOOP
+    qid := item->>'question_id';
+    IF qid IS NULL OR qid = '' THEN
+      merged := merged || jsonb_build_array(item);
+      CONTINUE;
+    END IF;
+
+    SELECT q.type, q.system_key, q.label
+      INTO qtype, qkey, qlabel
+      FROM public.application_questions q
+     WHERE q.program_id = app.program_id
+       AND q.id::text = qid
+     LIMIT 1;
+    allowed := FOUND AND (qtype IS DISTINCT FROM 'section_header');
+
+    locked :=
+      qid IN (
+        'email', 'first_name', 'last_name', 'phone', 'date_of_birth', 'gender',
+        'nationality', 'country', 'city', 'home_country', 'program_track'
+      )
+      OR lower(btrim(COALESCE(item->>'question_label', qlabel, ''))) = 'email'
+      OR COALESCE(qkey, '') <> '';
+
+    IF locked OR NOT allowed THEN
+      merged := merged || jsonb_build_array(item);
+      CONTINUE;
+    END IF;
+
+    incoming_item := NULL;
+    incoming_answer := NULL;
+    SELECT value INTO incoming_item
+      FROM jsonb_array_elements(p_answers) AS t(value)
+     WHERE t.value->>'question_id' = qid
+     LIMIT 1;
+
+    IF incoming_item IS NULL OR jsonb_typeof(incoming_item->'answer') <> 'string' THEN
+      merged := merged || jsonb_build_array(item);
+      CONTINUE;
+    END IF;
+
+    incoming_answer := incoming_item->>'answer';
+    IF char_length(incoming_answer) > 8000 THEN
+      merged := merged || jsonb_build_array(item);
+      CONTINUE;
+    END IF;
+
+    IF (
+         qtype = 'file'
+         OR incoming_answer LIKE 'applications/%'
+       )
+       AND incoming_answer <> ''
+       AND NOT (
+         incoming_answer ~ '^[Aa]pplications/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,64}/[0-9a-fA-F-]{36}-[A-Za-z0-9_-]{0,64}\.(jpg|jpeg|png|webp|gif|heic|heif|avif)$'
+         AND (
+           incoming_answer LIKE 'applications/' || app.id::text || '/%'
+           OR incoming_answer LIKE 'applications/' || app.program_id::text || '/%'
+         )
+       )
+    THEN
+      merged := merged || jsonb_build_array(item);
+      CONTINUE;
+    END IF;
+
+    merged := merged || jsonb_build_array(
+      jsonb_build_object(
+        'question_id', qid,
+        'question_label', COALESCE(nullif(incoming_item->>'question_label', ''), item->>'question_label', ''),
+        'answer', incoming_answer
+      )
+    );
+  END LOOP;
+
   UPDATE public.application_responses
-     SET answers = p_answers,
+     SET answers = merged,
          status = 'resubmitted',
          updated_at = now()
    WHERE id = app.id;
@@ -126,7 +227,7 @@ BEGIN
 
   UPDATE public.application_change_requests
      SET consumed_at = now(),
-         draft_answers = p_answers,
+         draft_answers = merged,
          updated_at = now()
    WHERE id = req.id;
 
@@ -140,34 +241,55 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.resubmit_application_changes(text, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.resubmit_application_changes(text, jsonb) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.resubmit_application_changes(text, jsonb) TO service_role;
 
 COMMENT ON FUNCTION public.resubmit_application_changes(text, jsonb) IS
-  'Service-role only. Consumes a valid change-request token and writes the new answers and resubmitted status in one transaction. Does not change applicant_email.';
+  'Service-role only. Consumes a valid change-request token and writes the new answers and resubmitted status in one transaction. Only moves status from changes_requested. Does not change applicant_email or locked/system_key answers.';
 
--- 4. RLS: no public reads or writes. Staff may SELECT rows whose
---    parent application they can already SELECT. Mutations go through
---    the admin client after the token is hashed.
+-- Close any open request when a leader (or any writer) moves the application
+-- to a decision status. changes_requested / resubmitted are the send-back loop
+-- itself and must not close the row.
+CREATE OR REPLACE FUNCTION public.close_open_change_requests_on_decision()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NEW.status IS DISTINCT FROM OLD.status
+     AND NEW.status IS DISTINCT FROM 'changes_requested'
+     AND NEW.status IS DISTINCT FROM 'resubmitted' THEN
+    UPDATE public.application_change_requests
+       SET superseded_at = COALESCE(superseded_at, now()),
+           updated_at = now()
+     WHERE application_response_id = NEW.id
+       AND consumed_at IS NULL
+       AND superseded_at IS NULL;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.close_open_change_requests_on_decision() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS close_open_change_requests_on_decision ON public.application_responses;
+CREATE TRIGGER close_open_change_requests_on_decision
+  AFTER UPDATE OF status ON public.application_responses
+  FOR EACH ROW
+  EXECUTE FUNCTION public.close_open_change_requests_on_decision();
+
+-- 4. RLS: no authenticated or anon reads/writes, including token_hash.
+--    Staff routes use the admin client after the permission helper.
 ALTER TABLE public.application_change_requests ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Staff can read change requests they can already read"
   ON public.application_change_requests;
-CREATE POLICY "Staff can read change requests they can already read"
-  ON public.application_change_requests
-  FOR SELECT
-  TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1
-        FROM public.application_responses ar
-       WHERE ar.id = application_response_id
-    )
-  );
 
-GRANT SELECT ON public.application_change_requests TO authenticated;
-GRANT ALL ON public.application_change_requests TO service_role;
+REVOKE ALL ON TABLE public.application_change_requests FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.application_change_requests TO service_role;
 
+DROP TRIGGER IF EXISTS set_updated_at ON public.application_change_requests;
 CREATE TRIGGER set_updated_at
   BEFORE UPDATE ON public.application_change_requests
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();

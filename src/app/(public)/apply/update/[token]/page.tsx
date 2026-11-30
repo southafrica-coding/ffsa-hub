@@ -4,6 +4,8 @@ import { UpdateApplicationClient } from "./update-application-form";
 export const metadata: Metadata = {
   title: "Update your application",
   description: "Update the answers on your application.",
+  robots: { index: false, follow: false },
+  referrer: "no-referrer",
 };
 
 export default async function UpdateApplicationPage({

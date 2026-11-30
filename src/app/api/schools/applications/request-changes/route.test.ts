@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   userId: "staff" as string | null,
-  canRead: true,
+  canRequest: true,
   preview: null as { status: 403; body: { error: string; message: string } } | null,
   issued: {
     ok: true as const,
@@ -42,8 +42,8 @@ vi.mock("@/lib/supabase/admin", () => ({
     }),
   }),
 }));
-vi.mock("@/lib/auth/application-expiry", () => ({
-  userCanReadApplication: async () => h.canRead,
+vi.mock("@/lib/schools/change-request-access", () => ({
+  userCanRequestApplicationChanges: async () => h.canRequest,
 }));
 vi.mock("@/lib/preview-writes", () => ({
   previewWriteRefusal: () => h.preview,
@@ -73,7 +73,7 @@ const route = await import("./route");
 
 beforeEach(() => {
   h.userId = "staff";
-  h.canRead = true;
+  h.canRequest = true;
   h.preview = null;
   h.issued = {
     ok: true,
@@ -100,7 +100,7 @@ function post(body: unknown) {
 }
 
 describe("POST /api/schools/applications/request-changes", () => {
-  it("lets assigned staff (anyone who can read) send an application back", async () => {
+  it("lets a program manager (or assigned staff) send an application back", async () => {
     const res = await post({ response_id: "a1", note: "Please update the photo." });
     expect(res.status).toBe(200);
     const data = await res.json();
@@ -113,8 +113,8 @@ describe("POST /api/schools/applications/request-changes", () => {
     });
   });
 
-  it("rejects an outsider who cannot read the application", async () => {
-    h.canRead = false;
+  it("rejects the applicant and anyone without the staff send-back permission", async () => {
+    h.canRequest = false;
     const res = await post({ response_id: "a1", note: "Please update the photo." });
     expect(res.status).toBe(403);
     expect(h.issueCalls).toEqual([]);
@@ -137,8 +137,16 @@ describe("POST /api/schools/applications/request-changes", () => {
     expect(h.issueCalls).toEqual([]);
   });
 
-  it("asks for confirm when the application is already decided", async () => {
+  it("refuses to send an accepted application back", async () => {
     h.application = { ...h.application, status: "accepted" };
+    const res = await post({ response_id: "a1", note: "Please update the photo.", confirm: true });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("accepted_blocked");
+    expect(h.issueCalls).toEqual([]);
+  });
+
+  it("asks for confirm when the application was rejected", async () => {
+    h.application = { ...h.application, status: "rejected" };
     const res = await post({ response_id: "a1", note: "Please update the photo." });
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("confirm_required");

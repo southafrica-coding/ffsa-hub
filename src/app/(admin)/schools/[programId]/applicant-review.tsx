@@ -235,7 +235,7 @@ export function ApplicantReview({
         <div
           className={cn(
             "mx-4 mt-3 shrink-0 border border-ink px-3.5 py-3 md:mx-7 md:mt-4",
-            banner.tone === "resubmitted" ? "border-[color:var(--green,#3E7F2B)] bg-[#eef6ea]" : "bg-[#FFF4D9]"
+            banner.tone === "resubmitted" ? "border-[color:var(--green)] bg-[color:var(--surface-hover)]" : "bg-[color:var(--yellow-dim)]"
           )}
         >
           <p className="text-[14px] font-semibold text-ink">{banner.title}</p>
@@ -243,7 +243,7 @@ export function ApplicantReview({
         </div>
       )}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 [grid-template-rows:minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_360px]">
+      <div className="grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:overflow-hidden lg:grid-cols-[minmax(0,1fr)_360px] lg:grid-rows-[minmax(0,1fr)]">
         {/* ── Her answers ── */}
         <div className="flex min-w-0 flex-col border-ink lg:border-r">
           <div className="shrink-0 border-b border-rule px-6 pb-4 pt-5 md:px-7">
@@ -283,7 +283,7 @@ export function ApplicantReview({
                   className={cn(
                     "border-b border-rule py-4",
                     (isFlagged || isUpdated) &&
-                      "-mx-2 border-l-[3px] border-l-yellow bg-[#FFF4D9] px-2"
+                      "-mx-2 border-l-[3px] border-l-yellow bg-[color:var(--yellow-dim)] px-2"
                   )}
                 >
                   {(isUpdated || isFlagged) && (
@@ -504,7 +504,7 @@ export function ApplicantReview({
               type="button"
               disabled={locked}
               onClick={onSendBack}
-              className="min-h-11 w-full border border-ink bg-yellow px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-ink hover:bg-[var(--yellow-dim,#FFF4D9)] disabled:opacity-50 md:w-auto md:min-w-[220px]"
+              className="min-h-11 w-full border border-ink bg-yellow px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-ink hover:bg-[color:var(--yellow-dim)] disabled:opacity-50 md:w-auto md:min-w-[220px]"
             >
               {sendBackBusy ? "SENDING…" : (sendBackLabel ?? "SEND BACK FOR CHANGES").toUpperCase()}
             </button>

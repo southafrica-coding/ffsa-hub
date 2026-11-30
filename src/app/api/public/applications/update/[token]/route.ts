@@ -1,14 +1,19 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWriteRefusal } from "@/lib/preview-writes";
+import { clientIp, getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import {
   type ApplicationAnswer,
+  allowedQuestionIds,
   answersForEdit,
   changeRequestAccessError,
   flaggedSectionLabels,
   formatExpiry,
   hashChangeRequestToken,
+  incomingAnswersTooLarge,
+  isLockedAnswerQuestion,
   questionIsFlagged,
+  sanitizeIncomingAnswers,
 } from "@/lib/schools/change-requests";
 import { resubmitChangeRequest } from "@/lib/schools/change-request-actions";
 import {
@@ -27,14 +32,28 @@ function tokenHashFrom(raw: string | undefined): string | null {
   return hashChangeRequestToken(raw);
 }
 
-function accessResponse(code: "unknown_token" | "consumed" | "expired") {
+function accessResponse(code: "unknown_token" | "consumed" | "expired" | "closed") {
   const message =
     code === "expired"
       ? "This link has expired. Reply to the email and we'll send you a new one."
-      : code === "consumed"
-        ? "These changes have already been sent in. If you need to update something else, wait for a new email from the school."
+      : code === "consumed" || code === "closed"
+        ? "This link is no longer open. If you need to update something else, wait for a new email from the school."
         : "This link is not valid.";
   return NextResponse.json({ error: message, code }, { status: code === "unknown_token" ? 404 : 409 });
+}
+
+async function rateLimited(request: Request) {
+  const limit = await getRateLimiter().hit(`application-update:${clientIp(request)}`, {
+    limit: 60,
+    windowSeconds: 60,
+  });
+  if (!limit.allowed) {
+    return NextResponse.json(
+      { error: "Too many attempts. Wait a minute and try again." },
+      { status: 429, headers: { "Retry-After": String(retryAfterSeconds(limit)) } }
+    );
+  }
+  return null;
 }
 
 async function loadOpenRequest(token: string) {
@@ -48,12 +67,14 @@ async function loadOpenRequest(token: string) {
   return { hash, admin, store, row };
 }
 
-export async function GET(_request: Request, ctx: Ctx) {
+export async function GET(request: Request, ctx: Ctx) {
+  const limited = await rateLimited(request);
+  if (limited) return limited;
   const { token } = await ctx.params;
   const loaded = await loadOpenRequest(token);
   if ("error" in loaded) return accessResponse(loaded.error ?? "unknown_token");
 
-  const { admin, store, row } = loaded;
+  const { admin, row } = loaded;
   const { data: application, error } = await admin
     .from("application_responses")
     .select("id, program_id, status, applicant_email, applicant_info, answers, users!application_responses_user_id_fkey(first_name, preferred_name), programs(name)")
@@ -94,7 +115,7 @@ export async function GET(_request: Request, ctx: Ctx) {
       options: question.options ?? null,
       system_key: question.system_key ?? null,
       flagged: questionIsFlagged(questions, question.id, row.section_ids),
-      locked: question.id === "email" || question.label.trim().toLowerCase() === "email" || question.system_key === "email",
+      locked: isLockedAnswerQuestion(question.id, question.label, question.system_key),
     })),
     answers,
   });
@@ -103,6 +124,8 @@ export async function GET(_request: Request, ctx: Ctx) {
 export async function PATCH(request: Request, ctx: Ctx) {
   const refusal = previewWriteRefusal();
   if (refusal) return NextResponse.json(refusal.body, { status: refusal.status });
+  const limited = await rateLimited(request);
+  if (limited) return limited;
 
   const { token } = await ctx.params;
   const loaded = await loadOpenRequest(token);
@@ -114,12 +137,18 @@ export async function PATCH(request: Request, ctx: Ctx) {
   } catch {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
-  if (!Array.isArray(body.answers)) {
+  if (!Array.isArray(body.answers) || incomingAnswersTooLarge(body.answers)) {
     return NextResponse.json({ error: "answers is required" }, { status: 400 });
   }
 
+  const questions = await loadSectionQuestions(loaded.admin, loaded.row.program_id);
   const existing = await loaded.store.loadAnswers(loaded.row.application_response_id);
-  const draft = answersForEdit(existing, body.answers as ApplicationAnswer[]);
+  const draft = sanitizeIncomingAnswers(existing, body.answers as ApplicationAnswer[], {
+    allowedQuestionIds: allowedQuestionIds(questions),
+    questions,
+    applicationId: loaded.row.application_response_id,
+    programId: loaded.row.program_id,
+  });
   // Table ships in migration 436; generated types will pick it up after apply.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const changeRequests = (loaded.admin as any).from("application_change_requests");
@@ -135,6 +164,8 @@ export async function PATCH(request: Request, ctx: Ctx) {
 export async function POST(request: Request, ctx: Ctx) {
   const refusal = previewWriteRefusal();
   if (refusal) return NextResponse.json(refusal.body, { status: refusal.status });
+  const limited = await rateLimited(request);
+  if (limited) return limited;
 
   const { token } = await ctx.params;
   const hash = tokenHashFrom(token);
@@ -146,7 +177,7 @@ export async function POST(request: Request, ctx: Ctx) {
   } catch {
     return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
   }
-  if (!Array.isArray(body.answers)) {
+  if (!Array.isArray(body.answers) || incomingAnswersTooLarge(body.answers)) {
     return NextResponse.json({ error: "answers is required" }, { status: 400 });
   }
 

@@ -6,16 +6,26 @@ export const CHANGE_REQUEST_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 
 export const CHANGE_REQUEST_NOTE_MAX = 4000;
 
+import { isValidApplicationUploadPath } from "@/lib/upload-paths";
 import {
   LOCKED_ANSWER_QUESTION_IDS,
+  SYNTHETIC_LOCKED_QUESTION_IDS,
   isLockedAnswerQuestion,
   type ApplicationAnswer,
 } from "./change-requests-client";
 
-export { LOCKED_ANSWER_QUESTION_IDS, isLockedAnswerQuestion, type ApplicationAnswer };
+export {
+  LOCKED_ANSWER_QUESTION_IDS,
+  SYNTHETIC_LOCKED_QUESTION_IDS,
+  isLockedAnswerQuestion,
+  type ApplicationAnswer,
+};
 
+export const ANSWER_MAX_LENGTH = 8000;
+export const ANSWERS_MAX_COUNT = 200;
+
+/** Confirmed send-back is still allowed from these. Accepted is refused outright. */
 export const TERMINAL_SEND_BACK_STATUSES = new Set([
-  "accepted",
   "rejected",
   "waitlisted",
   "cancelled",
@@ -109,42 +119,157 @@ export function changeRequestAccessError(
 
 /**
  * Sending back from a decided application needs the same confirm already
- * used when moving someone off accepted.
+ * used when moving someone off accepted. Accepted itself is blocked.
  */
 export function sendBackNeedsConfirm(status: string | null | undefined): boolean {
   return TERMINAL_SEND_BACK_STATUSES.has(status ?? "");
 }
 
+/** An accepted applicant stays accepted; sending back would leave the enrolment hanging. */
+export function sendBackIsBlocked(status: string | null | undefined): boolean {
+  return status === "accepted";
+}
+
+export type AnswerSanitizeContext = {
+  allowedQuestionIds: ReadonlySet<string>;
+  questions?: readonly FormSectionQuestion[];
+  applicationId?: string;
+  programId?: string;
+};
+
+export function isAllowedFileAnswer(
+  path: string,
+  applicationId: string,
+  programId: string
+): boolean {
+  if (!isValidApplicationUploadPath(path)) return false;
+  return (
+    path.startsWith(`applications/${applicationId}/`) ||
+    path.startsWith(`applications/${programId}/`)
+  );
+}
+
+function systemKeyFor(
+  questionId: string,
+  questions: readonly FormSectionQuestion[] | undefined
+): string | null {
+  return questions?.find((question) => question.id === questionId)?.system_key ?? null;
+}
+
+function isFileQuestion(
+  questionId: string,
+  questions: readonly FormSectionQuestion[] | undefined
+): boolean {
+  return questions?.find((question) => question.id === questionId)?.type === "file";
+}
+
+function looksLikeUploadPath(value: string): boolean {
+  return value.startsWith("applications/");
+}
+
+export function sanitizeIncomingAnswers(
+  existing: readonly ApplicationAnswer[],
+  incoming: readonly ApplicationAnswer[],
+  ctx: AnswerSanitizeContext
+): ApplicationAnswer[] {
+  const incomingById = new Map<string, ApplicationAnswer>();
+  const capped = incoming.slice(0, ANSWERS_MAX_COUNT);
+  for (const answer of capped) {
+    if (!answer?.question_id || typeof answer.answer !== "string") continue;
+    if (!ctx.allowedQuestionIds.has(answer.question_id)) continue;
+    if (
+      isLockedAnswerQuestion(
+        answer.question_id,
+        answer.question_label,
+        systemKeyFor(answer.question_id, ctx.questions)
+      )
+    ) {
+      continue;
+    }
+    if (answer.answer.length > ANSWER_MAX_LENGTH) continue;
+    if (
+      (isFileQuestion(answer.question_id, ctx.questions) || looksLikeUploadPath(answer.answer)) &&
+      ctx.applicationId &&
+      ctx.programId &&
+      answer.answer !== "" &&
+      !isAllowedFileAnswer(answer.answer, ctx.applicationId, ctx.programId)
+    ) {
+      continue;
+    }
+    incomingById.set(answer.question_id, {
+      question_id: answer.question_id,
+      question_label:
+        answer.question_label ||
+        existing.find((row) => row.question_id === answer.question_id)?.question_label ||
+        "",
+      answer: answer.answer,
+    });
+  }
+
+  const merged: ApplicationAnswer[] = [];
+  for (const row of existing) {
+    if (
+      isLockedAnswerQuestion(
+        row.question_id,
+        row.question_label,
+        systemKeyFor(row.question_id, ctx.questions)
+      )
+    ) {
+      merged.push(row);
+      continue;
+    }
+    merged.push(incomingById.get(row.question_id) ?? row);
+  }
+  return merged;
+}
+
 export function mergeApplicationAnswers(
   existing: readonly ApplicationAnswer[],
-  incoming: readonly ApplicationAnswer[]
+  incoming: readonly ApplicationAnswer[],
+  ctx?: AnswerSanitizeContext
 ): ApplicationAnswer[] {
+  if (ctx) return sanitizeIncomingAnswers(existing, incoming, ctx);
   const incomingById = new Map<string, ApplicationAnswer>();
   for (const answer of incoming) {
     if (!answer?.question_id || typeof answer.answer !== "string") continue;
     if (isLockedAnswerQuestion(answer.question_id, answer.question_label)) continue;
     incomingById.set(answer.question_id, {
       question_id: answer.question_id,
-      question_label: answer.question_label || existing.find((row) => row.question_id === answer.question_id)?.question_label || "",
+      question_label:
+        answer.question_label ||
+        existing.find((row) => row.question_id === answer.question_id)?.question_label ||
+        "",
       answer: answer.answer,
     });
   }
 
-  const seen = new Set<string>();
   const merged: ApplicationAnswer[] = [];
   for (const row of existing) {
-    seen.add(row.question_id);
     if (isLockedAnswerQuestion(row.question_id, row.question_label)) {
       merged.push(row);
       continue;
     }
     merged.push(incomingById.get(row.question_id) ?? row);
   }
-  for (const [id, row] of incomingById) {
-    if (seen.has(id)) continue;
-    merged.push(row);
-  }
   return merged;
+}
+
+export function allowedQuestionIds(questions: readonly FormSectionQuestion[]): Set<string> {
+  return new Set(
+    questions.filter((question) => question.type !== "section_header").map((question) => question.id)
+  );
+}
+
+export function incomingAnswersTooLarge(answers: unknown): boolean {
+  if (!Array.isArray(answers)) return true;
+  if (answers.length > ANSWERS_MAX_COUNT) return true;
+  return answers.some(
+    (item) =>
+      item &&
+      typeof item === "object" &&
+      typeof (item as { answer?: unknown }).answer === "string" &&
+      ((item as { answer: string }).answer.length > ANSWER_MAX_LENGTH)
+  );
 }
 
 export function filterValidSectionIds(

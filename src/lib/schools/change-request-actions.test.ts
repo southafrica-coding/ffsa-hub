@@ -127,13 +127,32 @@ describe("issue or resend", () => {
     expect(store.rows[0].note).toBe("Still need a clearer photo.");
   });
 
-  it("requires confirm from a decided application, then allows the send", async () => {
+  it("refuses to send an accepted application back", async () => {
     const store = memoryIssueStore();
     const blocked = await issueOrResendChangeRequest(
       {
         applicationId: APP,
         programId: PROG,
         status: "accepted",
+        actorId: STAFF,
+        note: "Please fix this.",
+        sectionIds: [],
+        confirm: true,
+        now: NOW,
+      },
+      store
+    );
+    expect(blocked).toEqual({ ok: false, code: "accepted_blocked" });
+    expect(store.rows).toHaveLength(0);
+  });
+
+  it("requires confirm from a rejected application, then allows the send", async () => {
+    const store = memoryIssueStore();
+    const blocked = await issueOrResendChangeRequest(
+      {
+        applicationId: APP,
+        programId: PROG,
+        status: "rejected",
         actorId: STAFF,
         note: "Please fix this.",
         sectionIds: [],
@@ -149,7 +168,7 @@ describe("issue or resend", () => {
       {
         applicationId: APP,
         programId: PROG,
-        status: "accepted",
+        status: "rejected",
         actorId: STAFF,
         note: "Please fix this.",
         sectionIds: [],
@@ -181,6 +200,12 @@ describe("resubmit", () => {
       },
       async loadAnswers() {
         return existing;
+      },
+      async loadQuestions() {
+        return [
+          { id: "email", label: "Email", type: "email", system_key: "email" },
+          { id: "church", label: "Current church", type: "short_text", system_key: null },
+        ];
       },
       async resubmitAtomic(hash, answers) {
         atomicCalls += 1;
@@ -231,6 +256,9 @@ describe("resubmit", () => {
       },
       async loadAnswers() {
         throw new Error("should not load another application's answers");
+      },
+      async loadQuestions() {
+        throw new Error("should not load questions");
       },
       async resubmitAtomic() {
         throw new Error("should not write");

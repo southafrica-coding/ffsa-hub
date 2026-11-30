@@ -16,6 +16,10 @@ import {
   questionIsFlagged,
   sectionIdForQuestion,
   sendBackNeedsConfirm,
+  sendBackIsBlocked,
+  sanitizeIncomingAnswers,
+  isAllowedFileAnswer,
+  allowedQuestionIds,
   updateUrl,
 } from "./change-requests";
 
@@ -97,7 +101,9 @@ describe("send-back confirm and notes", () => {
     expect(sendBackNeedsConfirm("submitted")).toBe(false);
     expect(sendBackNeedsConfirm("references_received")).toBe(false);
     expect(sendBackNeedsConfirm("resubmitted")).toBe(false);
-    expect(sendBackNeedsConfirm("accepted")).toBe(true);
+    expect(sendBackNeedsConfirm("accepted")).toBe(false);
+    expect(sendBackIsBlocked("accepted")).toBe(true);
+    expect(sendBackIsBlocked("rejected")).toBe(false);
     expect(sendBackNeedsConfirm("rejected")).toBe(true);
     expect(sendBackNeedsConfirm("cancelled")).toBe(true);
     expect(sendBackNeedsConfirm("waitlisted")).toBe(true);
@@ -178,5 +184,59 @@ describe("email guarantees", () => {
     expect(guaranteed.cta).toEqual({ label: "Update my application", url });
     expect(guaranteed.notice.html).toMatch(/expires on 14 Dec 2026/i);
     expect(guaranteed.notice.html).toMatch(/don't need a Hub account/i);
+  });
+});
+
+describe("incoming answer sanitization", () => {
+  const photo =
+    "applications/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/q-photo/11111111-1111-4111-8111-111111111111-passport.jpg";
+  const questions = [
+    { id: "email", label: "Email", type: "email", system_key: "email" },
+    { id: "q-church", label: "Current church", type: "short_text", system_key: null },
+    { id: "q-photo", label: "Passport photo", type: "file", system_key: null },
+    { id: "nationality", label: "Nationality", type: "country", system_key: "nationality" },
+  ];
+  const existing = [
+    { question_id: "email", question_label: "Email", answer: "thandi@x.com" },
+    { question_id: "q-church", question_label: "Current church", answer: "Hillsong" },
+    { question_id: "q-photo", question_label: "Passport photo", answer: photo },
+    { question_id: "nationality", question_label: "Nationality", answer: "South Africa" },
+  ];
+  const ctx = {
+    allowedQuestionIds: allowedQuestionIds(questions),
+    questions,
+    applicationId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    programId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+  };
+
+  it("drops unknown ids, locks email and system_key rows, and keeps the existing photo on a bad path", () => {
+    const merged = sanitizeIncomingAnswers(
+      existing,
+      [
+        { question_id: "email", question_label: "Email", answer: "evil@x.com" },
+        { question_id: "nationality", question_label: "Nationality", answer: "Other" },
+        { question_id: "invented", question_label: "Hacked", answer: "nope" },
+        { question_id: "q-church", question_label: "Current church", answer: "Hillsong, since 2023" },
+        { question_id: "q-photo", question_label: "Passport photo", answer: "https://evil.example/x.jpg" },
+      ],
+      ctx
+    );
+    expect(merged.find((row) => row.question_id === "email")?.answer).toBe("thandi@x.com");
+    expect(merged.find((row) => row.question_id === "nationality")?.answer).toBe("South Africa");
+    expect(merged.find((row) => row.question_id === "invented")).toBeUndefined();
+    expect(merged.find((row) => row.question_id === "q-church")?.answer).toBe("Hillsong, since 2023");
+    expect(merged.find((row) => row.question_id === "q-photo")?.answer).toBe(photo);
+  });
+
+  it("accepts a replacement photo under this application prefix", () => {
+    const next =
+      "applications/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa/q-photo/22222222-2222-4222-8222-222222222222-clear.jpg";
+    expect(isAllowedFileAnswer(next, ctx.applicationId, ctx.programId)).toBe(true);
+    const merged = sanitizeIncomingAnswers(
+      existing,
+      [{ question_id: "q-photo", question_label: "Passport photo", answer: next }],
+      ctx
+    );
+    expect(merged.find((row) => row.question_id === "q-photo")?.answer).toBe(next);
   });
 });

@@ -6,10 +6,14 @@ import {
   PublicFormInputStyles,
   PublicFormNotice,
   PublicFormShell,
+  PUBLIC_SHELL_TOKENS,
 } from "@/components/public-form-shell";
+import { FFSA_TINTS } from "@/lib/brand/ffsa";
 import { FormField } from "@/components/form/form-field";
 import { mapDbQuestion, type FileValue, type FormQuestion } from "@/lib/form-types";
 import { isLockedAnswerQuestion, type ApplicationAnswer } from "@/lib/schools/change-requests-client";
+
+const T = PUBLIC_SHELL_TOKENS;
 
 type LoadedQuestion = {
   id: string;
@@ -163,8 +167,8 @@ export function UpdateApplicationClient({ token }: { token: string }) {
       <div className="ffsa-public">
         <PublicFormInputStyles />
         <PublicFormShell eyebrow={state.programName} heading="We've got your updates" maxWidth={680}>
-          <p className="text-[15px] leading-relaxed text-[color:var(--text-secondary)]">
-            Thanks — we emailed {state.requesterName} to let them know this is back in. You don't need
+          <p className="text-[15px] leading-relaxed" style={{ color: T.textDim }}>
+            Thanks — we emailed {state.requesterName} to let them know this is back in. You don&apos;t need
             to do anything else unless the school writes again.
           </p>
         </PublicFormShell>
@@ -286,7 +290,7 @@ function ReadyForm({
       if (saveTimer.current) window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => {
         void saveDraft();
-      }, 800);
+      }, 2000);
     });
     return () => {
       sub.unsubscribe();
@@ -330,7 +334,9 @@ function ReadyForm({
   if (current.header || current.items.length) sections.push(current);
 
   const strayAnswers = data.answers.filter(
-    (answer) => !data.questions.some((question) => question.id === answer.question_id)
+    (answer) =>
+      !data.questions.some((question) => question.id === answer.question_id) &&
+      !isLockedAnswerQuestion(answer.question_id, answer.question_label)
   );
 
   return (
@@ -344,14 +350,24 @@ function ReadyForm({
         footerNote={`We'll email ${data.requester_name} when this comes back in. You can return to this link until ${data.expires_label}.`}
       >
         <div
-          className="mb-6 border border-ink bg-[#FFF4D9] px-4 py-4"
-          style={{ borderLeftWidth: 3, borderLeftColor: "#FFB801" }}
+          className="mb-6 px-4 py-4"
+          style={{
+            border: `1px solid ${T.border}`,
+            borderLeftWidth: 3,
+            borderLeftColor: T.yellow,
+            background: FFSA_TINTS.YELLOW_WASH,
+          }}
         >
-          <p className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+          <p
+            className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em]"
+            style={{ color: T.textDim }}
+          >
             A note from {data.requester_name}
           </p>
-          <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink">{data.note}</p>
-          <p className="mt-3 text-[12.5px] text-[color:var(--text-secondary)]">
+          <p className="whitespace-pre-wrap text-[15px] leading-relaxed" style={{ color: T.text }}>
+            {data.note}
+          </p>
+          <p className="mt-3 text-[12.5px]" style={{ color: T.textDim }}>
             This link is just for your application. It expires on {data.expires_label}. You don&apos;t
             need a Hub account.
           </p>
@@ -369,14 +385,23 @@ function ReadyForm({
             return (
               <section
                 key={section.header?.id ?? `block-${index}`}
-                className={
+                className={flagged ? "px-3 py-4 md:px-4" : "space-y-3"}
+                style={
                   flagged
-                    ? "border border-ink border-l-[3px] border-l-yellow bg-[#FFF4D9] px-3 py-4 md:px-4"
-                    : "space-y-3"
+                    ? {
+                        border: `1px solid ${T.border}`,
+                        borderLeftWidth: 3,
+                        borderLeftColor: T.yellow,
+                        background: FFSA_TINTS.YELLOW_WASH,
+                      }
+                    : undefined
                 }
               >
                 {flagged && (
-                  <span className="mb-2 inline-block bg-yellow px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink">
+                  <span
+                    className="mb-2 inline-block px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em]"
+                    style={{ background: T.yellow, color: "#000" }}
+                  >
                     Needs an update
                   </span>
                 )}
@@ -385,23 +410,25 @@ function ReadyForm({
                     return (
                       <h2
                         key={item.form.id}
-                        className="font-display text-[22px] font-black uppercase tracking-[-0.02em] text-ink"
+                        className="font-display text-[22px] font-black uppercase tracking-[-0.02em]"
+                        style={{ color: T.text }}
                       >
                         {item.form.label}
                       </h2>
                     );
                   }
-                  if (item.raw.locked || isLockedAnswerQuestion(item.form.id, item.form.label)) {
+                  if (item.raw.locked || isLockedAnswerQuestion(item.form.id, item.form.label, item.raw.system_key)) {
                     const value = String(form.getValues(item.form.id) ?? answersById.get(item.form.id)?.answer ?? "");
                     return (
                       <label key={item.form.id} className="block">
-                        <span className="mb-1 block text-[12px] font-medium text-[color:var(--text-secondary)]">
+                        <span className="mb-1 block text-[12px] font-medium" style={{ color: T.textDim }}>
                           {item.form.label}
                         </span>
                         <input
                           value={value}
                           readOnly
-                          className="w-full border border-rule bg-bone px-3 py-2.5 text-[15px] text-ink"
+                          className="w-full px-3 py-2.5 text-[15px]"
+                          style={{ border: `1px solid ${T.border}`, background: T.cardElev, color: T.text }}
                         />
                       </label>
                     );
@@ -409,7 +436,7 @@ function ReadyForm({
                   return (
                     <div key={item.form.id}>
                       {item.form.type === "file" && isStoragePath(String(answersById.get(item.form.id)?.answer ?? "")) && (
-                        <p className="mb-1 text-[12.5px] text-[color:var(--text-secondary)]">
+                        <p className="mb-1 text-[12.5px]" style={{ color: T.textDim }}>
                           A photo is already on file. Choose a clearer one to replace it.
                         </p>
                       )}
@@ -428,42 +455,38 @@ function ReadyForm({
           {strayAnswers.length > 0 && (
             <section className="space-y-3">
               {strayAnswers.map((answer) => {
-                const locked = isLockedAnswerQuestion(answer.question_id, answer.question_label);
                 return (
                   <label key={answer.question_id} className="block">
-                    <span className="mb-1 block text-[12px] font-medium text-[color:var(--text-secondary)]">
+                    <span className="mb-1 block text-[12px] font-medium" style={{ color: T.textDim }}>
                       {answer.question_label}
                     </span>
-                    {locked ? (
-                      <input
-                        value={answer.answer}
-                        readOnly
-                        className="w-full border border-rule bg-bone px-3 py-2.5 text-[15px] text-ink"
-                      />
-                    ) : (
-                      <input
-                        defaultValue={answer.answer}
-                        onChange={(event) => form.setValue(answer.question_id, event.target.value, { shouldDirty: true })}
-                        className="w-full border border-ink bg-transparent px-3 py-2.5 text-[15px] text-ink"
-                      />
-                    )}
+                    <input
+                      defaultValue={answer.answer}
+                      onChange={(event) => form.setValue(answer.question_id, event.target.value, { shouldDirty: true })}
+                      className="w-full px-3 py-2.5 text-[15px]"
+                      style={{ border: `1px solid ${T.border}`, background: T.cardElev, color: T.text }}
+                    />
                   </label>
                 );
               })}
             </section>
           )}
 
-          {error && <p className="text-[14px] text-destructive">{error}</p>}
+          {error && <p className="text-[14px]" style={{ color: T.red }}>{error}</p>}
 
-          <div className="sticky bottom-0 -mx-1 border-t border-ink bg-white px-1 py-3">
+          <div
+            className="sticky bottom-0 -mx-1 px-1 py-3"
+            style={{ borderTop: `1px solid ${T.border}`, background: T.card }}
+          >
             <button
               type="submit"
               disabled={busy}
-              className="inline-flex min-h-12 w-full items-center justify-center bg-[#FFB801] px-4 font-mono text-[12px] font-bold uppercase tracking-[0.14em] text-ink disabled:opacity-50"
+              className="inline-flex min-h-12 w-full items-center justify-center px-4 font-mono text-[12px] font-bold uppercase tracking-[0.14em] disabled:opacity-50"
+              style={{ background: T.yellow, color: "#000" }}
             >
               {busy ? "Sending…" : "Resubmit application  →"}
             </button>
-            <p className="mt-2 text-center text-[12px] text-[color:var(--text-secondary)]">
+            <p className="mt-2 text-center text-[12px]" style={{ color: T.textDim }}>
               {savedAt ? `Draft saved at ${savedAt}. ` : ""}
               Hi {firstName} — you can return until {data.expires_label}.
             </p>

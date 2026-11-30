@@ -1,11 +1,14 @@
 import {
   type ApplicationAnswer,
+  type FormSectionQuestion,
   type ChangeRequestRow,
+  allowedQuestionIds,
   changeRequestAccessError,
   changeRequestExpiry,
   createChangeRequestToken,
   isOpenChangeRequest,
-  mergeApplicationAnswers,
+  sanitizeIncomingAnswers,
+  sendBackIsBlocked,
   sendBackNeedsConfirm,
 } from "./change-requests";
 
@@ -49,12 +52,15 @@ export type NewChangeRequest = {
 
 export type IssueChangeRequestResult =
   | { ok: true; rawToken: string; row: ChangeRequestRow; rotated: boolean }
-  | { ok: false; code: "confirm_required" };
+  | { ok: false; code: "confirm_required" | "accepted_blocked" };
 
 export async function issueOrResendChangeRequest(
   input: IssueChangeRequestInput,
   store: IssueChangeRequestStore
 ): Promise<IssueChangeRequestResult> {
+  if (sendBackIsBlocked(input.status)) {
+    return { ok: false, code: "accepted_blocked" };
+  }
   if (sendBackNeedsConfirm(input.status) && input.confirm !== true) {
     return { ok: false, code: "confirm_required" };
   }
@@ -99,6 +105,7 @@ export async function issueOrResendChangeRequest(
 export type ResubmitStore = {
   loadByHash(tokenHash: string): Promise<ChangeRequestRow | null>;
   loadAnswers(applicationId: string): Promise<ApplicationAnswer[]>;
+  loadQuestions(programId: string): Promise<readonly FormSectionQuestion[]>;
   resubmitAtomic(tokenHash: string, answers: ApplicationAnswer[]): Promise<
     | { ok: true; application_id: string; program_id: string; requested_by: string }
     | { ok: false; error: string }
@@ -120,7 +127,7 @@ export async function resubmitChangeRequest(
       requestedBy: string;
       answers: ApplicationAnswer[];
     }
-  | { ok: false; code: "unknown_token" | "consumed" | "expired" }
+  | { ok: false; code: "unknown_token" | "consumed" | "expired" | "closed" }
 > {
   const now = input.now ?? new Date();
   const row = await store.loadByHash(input.tokenHash);
@@ -128,11 +135,20 @@ export async function resubmitChangeRequest(
   if (access || !row) return { ok: false, code: access ?? "unknown_token" };
 
   const existing = await store.loadAnswers(row.application_response_id);
-  const answers = mergeApplicationAnswers(existing, input.incomingAnswers);
+  const questions = await store.loadQuestions(row.program_id);
+  const answers = sanitizeIncomingAnswers(existing, input.incomingAnswers, {
+    allowedQuestionIds: allowedQuestionIds(questions),
+    questions,
+    applicationId: row.application_response_id,
+    programId: row.program_id,
+  });
   const written = await store.resubmitAtomic(input.tokenHash, answers);
   if (!written.ok) {
     const code =
-      written.error === "consumed" || written.error === "expired" || written.error === "unknown_token"
+      written.error === "consumed" ||
+      written.error === "expired" ||
+      written.error === "unknown_token" ||
+      written.error === "closed"
         ? written.error
         : "unknown_token";
     return { ok: false, code };

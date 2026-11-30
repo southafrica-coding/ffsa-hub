@@ -162,8 +162,8 @@ function ApplicantReview({
           className={cn(
             "mt-4 border border-ink px-3.5 py-3",
             sendBack.banner.tone === "resubmitted"
-              ? "border-[color:var(--green,#3E7F2B)] bg-[#eef6ea]"
-              : "bg-[#FFF4D9]"
+              ? "border-[color:var(--green)] bg-[color:var(--surface-hover)]"
+              : "bg-[color:var(--yellow-dim)]"
           )}
         >
           <p className="text-[14px] font-semibold text-ink">{sendBack.banner.title}</p>
@@ -245,7 +245,7 @@ function ApplicantReview({
           type="button"
           size="sm"
           variant="outline"
-          className="border-ink bg-yellow text-ink hover:bg-[var(--yellow-dim,#FFF4D9)]"
+          className="border-ink bg-yellow text-ink hover:bg-[color:var(--yellow-dim)]"
           onClick={() => sendBack.setOpen(true)}
           disabled={busy || sendBack.busy}
         >

@@ -114,7 +114,7 @@ export function SendBackSheet({
                       key={section.id}
                       className={cn(
                         "flex cursor-pointer items-center gap-3 border-b border-rule px-3 py-2.5 text-[14px] last:border-b-0",
-                        on && "bg-[var(--yellow-dim,#FFF4D9)]"
+                        on && "bg-[color:var(--yellow-dim)]"
                       )}
                     >
                       <span
