@@ -3,8 +3,8 @@ import { loadMissioSundayTeamRoster } from "@/lib/missio/serve-join/pco-roster";
 
 // GET /api/missio/sundays/teams/[teamId]/roster?plan=<pcoPlanId>
 //
-// Missio pastors, coaches and house church leaders only (the /missio page
-// roles). The role check runs inside loadMissioSundayTeamRoster before any
+// Active Missio pastors and team leaders only (MISSIO_SUNDAY_ROSTER_ROLES).
+// The role and is_active checks run inside loadMissioSundayTeamRoster before any
 // Planning Center read. Read-only; carries names and contact details, so the
 // response is never cached by the browser or a CDN.
 

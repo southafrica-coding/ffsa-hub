@@ -7,6 +7,13 @@ const access = vi.hoisted(() => ({
   result: null as unknown,
   calls: [] as Array<{ slug: string; roles?: readonly string[] }>,
 }));
+const active = vi.hoisted(() => ({ value: true, calls: [] as string[] }));
+vi.mock("@/lib/auth/grant-scope", () => ({
+  accountIsActive: vi.fn(async (_client: unknown, userId: string) => {
+    active.calls.push(userId);
+    return active.value;
+  }),
+}));
 vi.mock("@/lib/missio/access", () => ({
   MISSIO_SLUG: "missio",
   requireOrgRole: vi.fn(async (slug: string, roles?: readonly string[]) => {
@@ -32,7 +39,6 @@ import {
   PCO_FIXTURE_TEAMS,
   PCO_FIXTURE_TEAM_MEMBERS,
 } from "./pco-services.fixtures";
-import { canAccessMissio } from "@/components/missio/access";
 
 const ENV = { PCO_APP_ID: "app-id-test", PCO_SECRET: "secret-test" };
 const WORSHIP = "7652661";
@@ -173,6 +179,8 @@ beforeEach(() => {
   resetPcoRosterCache();
   access.result = PASTOR_ACCESS;
   access.calls = [];
+  active.value = true;
+  active.calls = [];
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 afterEach(() => vi.restoreAllMocks());
@@ -295,12 +303,30 @@ describe("resolveRosterTeam", () => {
 });
 
 describe("loadMissioSundayTeamRoster role gate", () => {
-  it("uses the same roles as the /missio pages", () => {
-    expect([...MISSIO_SUNDAY_ROSTER_ROLES].sort()).toEqual(["coach", "house_church_leader", "pastor"]);
-    for (const role of ["pastor", "coach", "house_church_leader", "team_leader", "finance", "admin"]) {
-      const me = { currentOrg: "missio", rolesByOrg: { missio: [role] } } as unknown as Parameters<typeof canAccessMissio>[0];
-      expect(canAccessMissio(me)).toBe((MISSIO_SUNDAY_ROSTER_ROLES as readonly string[]).includes(role));
+  it("is pastors and team leaders only (Jack, 30 Nov 2026)", () => {
+    expect([...MISSIO_SUNDAY_ROSTER_ROLES]).toEqual(["pastor", "team_leader"]);
+    for (const role of ["coach", "house_church_leader", "finance", "admin"]) {
+      expect((MISSIO_SUNDAY_ROSTER_ROLES as readonly string[]).includes(role)).toBe(false);
     }
+  });
+
+  it("refuses a deactivated account with 403 and makes no PCO request", async () => {
+    access.result = { user: { id: "u-off" }, orgId: "o1", roles: ["team_leader"], supabase: {} };
+    active.value = false;
+    const { impl, calls } = rosterFetch();
+    const out = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, opts({ fetchImpl: impl }));
+    expect("response" in out && out.response.status).toBe(403);
+    expect("response" in out && out.response.headers.get("cache-control")).toBe("private, no-store");
+    expect(active.calls).toEqual(["u-off"]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("lets an active team leader read the roster", async () => {
+    access.result = { user: { id: "u-tl" }, orgId: "o1", roles: ["team_leader"], supabase: {} };
+    const { impl } = rosterFetch();
+    const out = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, opts({ fetchImpl: impl }));
+    expect("roster" in out && out.roster.status).toBe("ok");
+    expect(active.calls).toEqual(["u-tl"]);
   });
 
   it("returns the 401 for signed-out callers and makes no PCO request", async () => {

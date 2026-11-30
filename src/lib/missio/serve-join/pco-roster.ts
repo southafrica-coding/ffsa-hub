@@ -1,5 +1,6 @@
 import "server-only";
-import type { NextResponse } from "next/server";
+import { NextResponse } from "next/server";
+import { accountIsActive } from "@/lib/auth/grant-scope";
 import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 import { PCO_SUNDAYS_ENABLED } from "./flags";
 import { pcoBasicAuth } from "./pco-client";
@@ -37,8 +38,13 @@ import {
  * here may be used on a public or signed-out surface.
  */
 
-/** Same roles that open the /missio pages (canAccessMissio). */
-export const MISSIO_SUNDAY_ROSTER_ROLES = ["pastor", "coach", "house_church_leader"] as const;
+/**
+ * Who sees volunteer contact details and decline reasons (Jack, 30 Nov 2026):
+ * Missio pastors and team leaders. Coaches and house church leaders don't.
+ * team_leader is not scoped to the leader's own PCO team yet: nothing links a
+ * Hub user to a PCO team today, so a team leader sees every Sunday team.
+ */
+export const MISSIO_SUNDAY_ROSTER_ROLES = ["pastor", "team_leader"] as const;
 
 /** Plans shown in the "next few Sundays" columns. */
 export const PCO_ROSTER_PLAN_COUNT = 4;
@@ -545,9 +551,10 @@ async function readRoster(teamId: string, planId: string | null, options: LoadRo
 }
 
 /**
- * Roster for one Missio Sunday team, for Missio pastors, coaches and house
- * church leaders only. Checks the caller's role (has_org_role) before any PCO
- * read: signed-out callers get a 401 response, other roles a 403. teamId is a
+ * Roster for one Missio Sunday team, for active Missio pastors and team
+ * leaders only (MISSIO_SUNDAY_ROSTER_ROLES). Checks the caller's role
+ * (has_org_role) and users.is_active before any PCO read: signed-out callers
+ * get a 401 response, other roles and deactivated accounts a 403. teamId is a
  * PCO team id on the service type or a Hub team id from the config; planId,
  * when given, must be one of the next PCO_ROSTER_PLAN_COUNT plans.
  */
@@ -557,6 +564,15 @@ export async function loadMissioSundayTeamRoster(
 ): Promise<{ response: NextResponse } | { roster: PcoSundayRoster }> {
   const auth = await requireOrgRole(MISSIO_SLUG, MISSIO_SUNDAY_ROSTER_ROLES);
   if ("response" in auth) return { response: auth.response };
+  // has_org_role doesn't look at users.is_active; a deactivated leader is refused here.
+  if (!(await accountIsActive(auth.supabase, auth.user.id))) {
+    return {
+      response: NextResponse.json(
+        { error: "Not authorized", code: "forbidden" },
+        { status: 403, headers: { "Cache-Control": "private, no-store" } }
+      ),
+    };
+  }
   const teamId = String(input.teamId ?? "").trim();
   const planId = input.planId ? String(input.planId).trim() : null;
   if (!TEAM_ID.test(teamId) || (planId !== null && !PLAN_ID.test(planId))) {
