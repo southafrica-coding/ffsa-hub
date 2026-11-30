@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({
   userId: "staff" as string | null,
+  canRead: true,
   canRequest: true,
   preview: null as { status: 403; body: { error: string; message: string } } | null,
   issued: {
@@ -42,6 +43,9 @@ vi.mock("@/lib/supabase/admin", () => ({
     }),
   }),
 }));
+vi.mock("@/lib/auth/application-expiry", () => ({
+  userCanReadApplication: async () => h.canRead,
+}));
 vi.mock("@/lib/schools/change-request-access", () => ({
   userCanRequestApplicationChanges: async () => h.canRequest,
 }));
@@ -73,6 +77,7 @@ const route = await import("./route");
 
 beforeEach(() => {
   h.userId = "staff";
+  h.canRead = true;
   h.canRequest = true;
   h.preview = null;
   h.issued = {
@@ -97,6 +102,10 @@ beforeEach(() => {
 
 function post(body: unknown) {
   return route.POST(new Request("http://x/api", { method: "POST", body: JSON.stringify(body) }));
+}
+
+function get(responseId = "a1") {
+  return route.GET(new Request(`http://x/api?response_id=${responseId}`));
 }
 
 describe("POST /api/schools/applications/request-changes", () => {
@@ -150,6 +159,41 @@ describe("POST /api/schools/applications/request-changes", () => {
     const res = await post({ response_id: "a1", note: "Please update the photo." });
     expect(res.status).toBe(409);
     expect((await res.json()).code).toBe("confirm_required");
+    expect(h.issueCalls).toEqual([]);
+  });
+});
+
+describe("GET /api/schools/applications/request-changes", () => {
+  it("returns the request history for staff who can read and send back", async () => {
+    const res = await get();
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.status).toBe("references_received");
+    expect(data.sections).toEqual([{ id: "sec-faith", label: "Faith & church" }]);
+  });
+
+  it("returns 403, not 404, when the application exists but the caller cannot read it", async () => {
+    h.canRead = false;
+    const res = await get();
+    expect(res.status).toBe(403);
+    expect((await res.json()).error).toBe("Not authorized");
+  });
+});
+
+describe("request-changes authorization", () => {
+  it("refuses a deactivated user even if they are the assigned staff", async () => {
+    h.canRead = false;
+    h.canRequest = true;
+    const res = await post({ response_id: "a1", note: "Please update the photo." });
+    expect(res.status).toBe(403);
+    expect(h.issueCalls).toEqual([]);
+  });
+
+  it("refuses sending an archived application back", async () => {
+    h.canRead = false;
+    h.canRequest = true;
+    const res = await post({ response_id: "a1", note: "Please update the photo." });
+    expect(res.status).toBe(403);
     expect(h.issueCalls).toEqual([]);
   });
 });

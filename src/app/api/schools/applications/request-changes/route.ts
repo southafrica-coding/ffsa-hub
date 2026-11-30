@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWriteRefusal } from "@/lib/preview-writes";
+import { userCanReadApplication } from "@/lib/auth/application-expiry";
 import { userCanRequestApplicationChanges } from "@/lib/schools/change-request-access";
 import {
   filterValidSectionIds,
@@ -37,6 +38,12 @@ export async function GET(request: Request) {
   const responseId = new URL(request.url).searchParams.get("response_id");
   if (!responseId) {
     return NextResponse.json({ error: "response_id is required" }, { status: 400 });
+  }
+
+  // RLS: school scope, active account, and the 6-month archive lock.
+  // Check before the admin read so a missing vs existing row is not leaked as 404.
+  if (!(await userCanReadApplication(supabase, responseId))) {
+    return accessRefused(false);
   }
 
   const admin = createAdminClient();
@@ -115,6 +122,10 @@ export async function POST(request: Request) {
   const responseId = body.response_id;
   if (!responseId) {
     return NextResponse.json({ error: "response_id is required" }, { status: 400 });
+  }
+
+  if (!(await userCanReadApplication(supabase, responseId))) {
+    return NextResponse.json({ error: "Not authorized" }, { status: 403 });
   }
 
   const note = normalizeNote(body.note);
@@ -204,6 +215,15 @@ export async function POST(request: Request) {
             error:
               "This applicant is already accepted. Sending the application back would leave their enrolment in place.",
             code: "accepted_blocked",
+          },
+          { status: 409 }
+        );
+      }
+      if (result.code === "status_changed") {
+        return NextResponse.json(
+          {
+            error: "This application was updated by someone else. Refresh and try again.",
+            code: "status_changed",
           },
           { status: 409 }
         );

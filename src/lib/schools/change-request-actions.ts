@@ -37,7 +37,11 @@ export type IssueChangeRequestStore = {
     }
   ): Promise<ChangeRequestRow>;
   supersede(id: string, at: string): Promise<void>;
-  setStatus(applicationId: string, status: "changes_requested"): Promise<void>;
+  setStatus(
+    applicationId: string,
+    status: "changes_requested",
+    expectedCurrentStatus: string
+  ): Promise<void>;
 };
 
 export type NewChangeRequest = {
@@ -52,7 +56,7 @@ export type NewChangeRequest = {
 
 export type IssueChangeRequestResult =
   | { ok: true; rawToken: string; row: ChangeRequestRow; rotated: boolean }
-  | { ok: false; code: "confirm_required" | "accepted_blocked" };
+  | { ok: false; code: "confirm_required" | "accepted_blocked" | "status_changed" };
 
 export async function issueOrResendChangeRequest(
   input: IssueChangeRequestInput,
@@ -78,8 +82,7 @@ export async function issueOrResendChangeRequest(
       section_ids: input.sectionIds,
       requested_by: input.actorId,
     });
-    await store.setStatus(input.applicationId, "changes_requested");
-    return { ok: true, rawToken: token.raw, row, rotated: true };
+    return finishIssue(store, input, token.raw, row, true, now);
   }
 
   if (open && !open.consumed_at && !open.superseded_at) {
@@ -98,8 +101,28 @@ export async function issueOrResendChangeRequest(
     },
     token.hash
   );
-  await store.setStatus(input.applicationId, "changes_requested");
-  return { ok: true, rawToken: token.raw, row, rotated: false };
+  return finishIssue(store, input, token.raw, row, false, now);
+}
+
+async function finishIssue(
+  store: IssueChangeRequestStore,
+  input: IssueChangeRequestInput,
+  rawToken: string,
+  row: ChangeRequestRow,
+  rotated: boolean,
+  now: Date
+): Promise<IssueChangeRequestResult> {
+  try {
+    await store.setStatus(input.applicationId, "changes_requested", input.status);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    if (message === "status_changed") {
+      await store.supersede(row.id, now.toISOString());
+      return { ok: false, code: "status_changed" };
+    }
+    throw err;
+  }
+  return { ok: true, rawToken, row, rotated };
 }
 
 export type ResubmitStore = {

@@ -135,12 +135,16 @@ export function adminIssueStore(admin: Admin): IssueChangeRequestStore {
         .eq("id", id);
       if (error) throw new Error(error.message);
     },
-    async setStatus(applicationId, status) {
-      const { error } = await admin
+    async setStatus(applicationId, status, expectedCurrentStatus) {
+      const { data, error } = await admin
         .from("application_responses")
         .update({ status })
-        .eq("id", applicationId);
+        .eq("id", applicationId)
+        .eq("status", expectedCurrentStatus)
+        .select("id")
+        .maybeSingle();
       if (error) throw new Error(error.message);
+      if (!data) throw new Error("status_changed");
     },
   };
 }
@@ -333,7 +337,7 @@ export async function issueAndEmail(input: {
   sectionQuestions: FormSectionQuestion[];
 }): Promise<
   | { ok: true; rotated: boolean; emailed: boolean; skipped: boolean; expiresAt: string }
-  | { ok: false; code: "confirm_required" | "accepted_blocked" }
+  | { ok: false; code: "confirm_required" | "accepted_blocked" | "status_changed" }
 > {
   const admin: Admin = createAdminClient();
   let issued: Awaited<ReturnType<typeof issueOrResendChangeRequest>>;

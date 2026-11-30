@@ -167,6 +167,18 @@ function looksLikeUploadPath(value: string): boolean {
   return value.startsWith("applications/");
 }
 
+function storedQuestionLabel(
+  questionId: string,
+  questions: readonly FormSectionQuestion[] | undefined,
+  existing: readonly ApplicationAnswer[]
+): string {
+  return (
+    questions?.find((question) => question.id === questionId)?.label ||
+    existing.find((row) => row.question_id === questionId)?.question_label ||
+    ""
+  );
+}
+
 export function sanitizeIncomingAnswers(
   existing: readonly ApplicationAnswer[],
   incoming: readonly ApplicationAnswer[],
@@ -180,7 +192,7 @@ export function sanitizeIncomingAnswers(
     if (
       isLockedAnswerQuestion(
         answer.question_id,
-        answer.question_label,
+        storedQuestionLabel(answer.question_id, ctx.questions, existing),
         systemKeyFor(answer.question_id, ctx.questions)
       )
     ) {
@@ -198,16 +210,15 @@ export function sanitizeIncomingAnswers(
     }
     incomingById.set(answer.question_id, {
       question_id: answer.question_id,
-      question_label:
-        answer.question_label ||
-        existing.find((row) => row.question_id === answer.question_id)?.question_label ||
-        "",
+      question_label: storedQuestionLabel(answer.question_id, ctx.questions, existing),
       answer: answer.answer,
     });
   }
 
   const merged: ApplicationAnswer[] = [];
+  const seen = new Set<string>();
   for (const row of existing) {
+    seen.add(row.question_id);
     if (
       isLockedAnswerQuestion(
         row.question_id,
@@ -219,6 +230,11 @@ export function sanitizeIncomingAnswers(
       continue;
     }
     merged.push(incomingById.get(row.question_id) ?? row);
+  }
+  // Flagged or newly added questions may have no existing row.
+  for (const [questionId, answer] of incomingById) {
+    if (seen.has(questionId)) continue;
+    merged.push(answer);
   }
   return merged;
 }
@@ -236,8 +252,8 @@ export function mergeApplicationAnswers(
     incomingById.set(answer.question_id, {
       question_id: answer.question_id,
       question_label:
-        answer.question_label ||
         existing.find((row) => row.question_id === answer.question_id)?.question_label ||
+        answer.question_label ||
         "",
       answer: answer.answer,
     });

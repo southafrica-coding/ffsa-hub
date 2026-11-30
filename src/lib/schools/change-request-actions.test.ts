@@ -73,7 +73,8 @@ function memoryIssueStore(seed: ChangeRequestRow[] = []) {
       const current = rows.find((item) => item.id === id);
       if (current) current.superseded_at = at;
     },
-    async setStatus(_applicationId, status) {
+    async setStatus(_applicationId, status, expectedCurrentStatus) {
+      if (store.status !== expectedCurrentStatus) throw new Error("status_changed");
       store.status = status;
     },
   };
@@ -148,6 +149,7 @@ describe("issue or resend", () => {
 
   it("requires confirm from a rejected application, then allows the send", async () => {
     const store = memoryIssueStore();
+    store.status = "rejected";
     const blocked = await issueOrResendChangeRequest(
       {
         applicationId: APP,
@@ -179,6 +181,28 @@ describe("issue or resend", () => {
     );
     expect(allowed.ok).toBe(true);
     expect(store.rows).toHaveLength(1);
+  });
+
+  it("does not overwrite a concurrent accept when setting changes_requested", async () => {
+    const store = memoryIssueStore();
+    store.status = "accepted";
+    const result = await issueOrResendChangeRequest(
+      {
+        applicationId: APP,
+        programId: PROG,
+        status: "references_received",
+        actorId: STAFF,
+        note: "Please fix this.",
+        sectionIds: [],
+        confirm: false,
+        now: NOW,
+      },
+      store
+    );
+    expect(result).toEqual({ ok: false, code: "status_changed" });
+    expect(store.status).toBe("accepted");
+    expect(store.rows).toHaveLength(1);
+    expect(store.rows[0].superseded_at).toBe(NOW.toISOString());
   });
 });
 

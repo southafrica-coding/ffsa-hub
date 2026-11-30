@@ -239,4 +239,33 @@ describe("incoming answer sanitization", () => {
     );
     expect(merged.find((row) => row.question_id === "q-photo")?.answer).toBe(next);
   });
+
+  it("keeps the stored question label and ignores an incoming rename", () => {
+    const merged = sanitizeIncomingAnswers(
+      existing,
+      [{ question_id: "q-church", question_label: "Renamed label", answer: "Hillsong, since 2023" }],
+      ctx
+    );
+    expect(merged.find((row) => row.question_id === "q-church")).toMatchObject({
+      question_label: "Current church",
+      answer: "Hillsong, since 2023",
+    });
+  });
+
+  it("lets the applicant answer a flagged question they never answered before", () => {
+    const questionsWithNew = [
+      ...questions,
+      { id: "q-new", label: "Tell us more about church", type: "long_text", system_key: null },
+    ];
+    const merged = sanitizeIncomingAnswers(
+      existing,
+      [{ question_id: "q-new", question_label: "Attacker label", answer: "I help with welcome." }],
+      { ...ctx, allowedQuestionIds: allowedQuestionIds(questionsWithNew), questions: questionsWithNew }
+    );
+    expect(merged.find((row) => row.question_id === "q-new")).toMatchObject({
+      question_label: "Tell us more about church",
+      answer: "I help with welcome.",
+    });
+    expect(merged.find((row) => row.question_id === "q-church")?.answer).toBe("Hillsong");
+  });
 });

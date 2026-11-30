@@ -252,27 +252,14 @@ function ReadyForm({
   }, [data.answers, data.questions]);
 
   const collect = useCallback(() => {
-    const fromQuestions = serializeAnswers(
+    // Only current questions. Leftover answers that are not in this request
+    // stay on the server and are not shown or posted.
+    return serializeAnswers(
       mapped.map((item) => item.form),
       labelMap,
       form.getValues()
     );
-    const seen = new Set(fromQuestions.map((row) => row.question_id));
-    const extras = data.answers.filter(
-      (row) => !seen.has(row.question_id) && !isLockedAnswerQuestion(row.question_id, row.question_label)
-    );
-    // Keep extra answers the form doesn't know about (e.g. identity fields shown as read-only).
-    return [
-      ...fromQuestions,
-      ...extras.map((row) => {
-        const value = form.getValues(row.question_id);
-        return {
-          ...row,
-          answer: value == null || value === "" ? row.answer : String(value),
-        };
-      }),
-    ];
-  }, [mapped, labelMap, form, data.answers]);
+  }, [mapped, labelMap, form]);
 
   const saveDraft = useCallback(async () => {
     const res = await fetch(`/api/public/applications/update/${encodeURIComponent(token)}`, {
@@ -332,12 +319,6 @@ function ReadyForm({
     }
   }
   if (current.header || current.items.length) sections.push(current);
-
-  const strayAnswers = data.answers.filter(
-    (answer) =>
-      !data.questions.some((question) => question.id === answer.question_id) &&
-      !isLockedAnswerQuestion(answer.question_id, answer.question_label)
-  );
 
   return (
     <div className="ffsa-public">
@@ -451,26 +432,6 @@ function ReadyForm({
               </section>
             );
           })}
-
-          {strayAnswers.length > 0 && (
-            <section className="space-y-3">
-              {strayAnswers.map((answer) => {
-                return (
-                  <label key={answer.question_id} className="block">
-                    <span className="mb-1 block text-[12px] font-medium" style={{ color: T.textDim }}>
-                      {answer.question_label}
-                    </span>
-                    <input
-                      defaultValue={answer.answer}
-                      onChange={(event) => form.setValue(answer.question_id, event.target.value, { shouldDirty: true })}
-                      className="w-full px-3 py-2.5 text-[15px]"
-                      style={{ border: `1px solid ${T.border}`, background: T.cardElev, color: T.text }}
-                    />
-                  </label>
-                );
-              })}
-            </section>
-          )}
 
           {error && <p className="text-[14px]" style={{ color: T.red }}>{error}</p>}
 

@@ -212,7 +212,74 @@ BEGIN
     merged := merged || jsonb_build_array(
       jsonb_build_object(
         'question_id', qid,
-        'question_label', COALESCE(nullif(incoming_item->>'question_label', ''), item->>'question_label', ''),
+        'question_label', COALESCE(nullif(qlabel, ''), item->>'question_label', ''),
+        'answer', incoming_answer
+      )
+    );
+  END LOOP;
+
+  -- Questions the applicant never answered (hidden at submit, or added later)
+  -- can still be written if they are allowed and not locked.
+  FOR incoming_item IN SELECT value FROM jsonb_array_elements(p_answers)
+  LOOP
+    qid := incoming_item->>'question_id';
+    IF qid IS NULL OR qid = '' THEN
+      CONTINUE;
+    END IF;
+    IF EXISTS (
+      SELECT 1
+        FROM jsonb_array_elements(merged) AS t(value)
+       WHERE t.value->>'question_id' = qid
+    ) THEN
+      CONTINUE;
+    END IF;
+
+    SELECT q.type, q.system_key, q.label
+      INTO qtype, qkey, qlabel
+      FROM public.application_questions q
+     WHERE q.program_id = app.program_id
+       AND q.id::text = qid
+     LIMIT 1;
+    allowed := FOUND AND (qtype IS DISTINCT FROM 'section_header');
+
+    locked :=
+      qid IN (
+        'email', 'first_name', 'last_name', 'phone', 'date_of_birth', 'gender',
+        'nationality', 'country', 'city', 'home_country', 'program_track'
+      )
+      OR lower(btrim(COALESCE(qlabel, ''))) = 'email'
+      OR COALESCE(qkey, '') <> '';
+
+    IF locked OR NOT allowed THEN
+      CONTINUE;
+    END IF;
+    IF jsonb_typeof(incoming_item->'answer') <> 'string' THEN
+      CONTINUE;
+    END IF;
+    incoming_answer := incoming_item->>'answer';
+    IF char_length(incoming_answer) > 8000 THEN
+      CONTINUE;
+    END IF;
+    IF (
+         qtype = 'file'
+         OR incoming_answer LIKE 'applications/%'
+       )
+       AND incoming_answer <> ''
+       AND NOT (
+         incoming_answer ~ '^[Aa]pplications/[A-Za-z0-9_-]{1,64}/[A-Za-z0-9_-]{1,64}/[0-9a-fA-F-]{36}-[A-Za-z0-9_-]{0,64}\.(jpg|jpeg|png|webp|gif|heic|heif|avif)$'
+         AND (
+           incoming_answer LIKE 'applications/' || app.id::text || '/%'
+           OR incoming_answer LIKE 'applications/' || app.program_id::text || '/%'
+         )
+       )
+    THEN
+      CONTINUE;
+    END IF;
+
+    merged := merged || jsonb_build_array(
+      jsonb_build_object(
+        'question_id', qid,
+        'question_label', COALESCE(qlabel, ''),
         'answer', incoming_answer
       )
     );
