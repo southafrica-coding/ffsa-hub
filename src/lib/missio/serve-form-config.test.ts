@@ -9,6 +9,7 @@ import {
   requiredServeFormTeamIds,
   suggestTeamId,
   validateServeFormConfig,
+  serveTeamPublicDescription,
   visibleServeTeams,
 } from "./serve-form-config";
 
@@ -19,6 +20,24 @@ describe("serve form config", () => {
     expect(config.questions).toEqual({ family: true, houseChurch: true, availability: true, servedBefore: true });
     expect(visibleServeTeams(config).map((team) => team.id)).toEqual(SERVE_TEAMS.map((team) => team.id));
     expect(config.teams.find((team) => team.id === "setup-and-set-down")?.description).toBe(SETUP_AND_SET_DOWN_NOTE);
+  });
+
+
+  it("falls back to the Saturday Setup note when a stored description is empty", () => {
+    const parsed = parseServeFormConfig({
+      title: "I’d like to serve",
+      intro: "Tell us how you can serve.",
+      questions: { family: true, houseChurch: true, availability: true, servedBefore: true },
+      teams: [{ id: "setup-and-set-down", label: "Setup and set down", description: "", sort: 0, hidden: false }],
+    });
+    const setup = parsed.teams.find((team) => team.id === "setup-and-set-down");
+    expect(setup?.description).toBe("");
+    expect(serveTeamPublicDescription({ id: "setup-and-set-down", description: "" })).toBe(SETUP_AND_SET_DOWN_NOTE);
+    expect(serveTeamPublicDescription({ id: "setup-and-set-down", description: "Chairs only" })).toBe(SETUP_AND_SET_DOWN_NOTE);
+    expect(SETUP_AND_SET_DOWN_NOTE).toBe("Setup serves on Saturdays, 2:00–3:30pm");
+    expect(visibleServeTeams(parsed)).toEqual([
+      { id: "setup-and-set-down", label: "Setup and set down", description: SETUP_AND_SET_DOWN_NOTE },
+    ]);
   });
 
   it("keeps a team id when the label is renamed and omits hidden teams from the public list", () => {

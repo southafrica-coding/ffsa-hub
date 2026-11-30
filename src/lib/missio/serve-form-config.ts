@@ -7,7 +7,7 @@
  * keys keep working when a label is renamed.
  */
 
-import { SERVE_TEAMS, type ServeTeamOption } from "@/lib/missio/serve-teams";
+import { SERVE_TEAMS, SETUP_AND_SET_DOWN_ID, SETUP_AND_SET_DOWN_NOTE, type ServeTeamOption } from "@/lib/missio/serve-teams";
 
 export const SERVE_FORM_TITLE_MAX = 120;
 export const SERVE_FORM_INTRO_MAX = 2000;
@@ -93,15 +93,28 @@ export function suggestTeamId(label: string, used: Iterable<string>): string {
   return id;
 }
 
+/**
+ * Public-facing team description. Setup always shows the Saturday time,
+ * even when a stored Form settings row has an empty description.
+ */
+export function serveTeamPublicDescription(team: { id: string; description?: string | null }): string | undefined {
+  if (team.id === SETUP_AND_SET_DOWN_ID) return SETUP_AND_SET_DOWN_NOTE;
+  const stored = team.description?.trim() ?? "";
+  return stored || undefined;
+}
+
 export function visibleServeTeams(config: ServeFormConfig): ServeTeamOption[] {
   return [...config.teams]
     .filter((team) => !team.hidden)
     .sort((a, b) => a.sort - b.sort || a.label.localeCompare(b.label))
-    .map((team) => ({
-      id: team.id,
-      label: team.label,
-      ...(team.description.trim() ? { description: team.description.trim() } : {}),
-    }));
+    .map((team) => {
+      const description = serveTeamPublicDescription(team);
+      return {
+        id: team.id,
+        label: team.label,
+        ...(description ? { description } : {}),
+      };
+    });
 }
 
 export function knownServeTeamIds(config: ServeFormConfig): Set<string> {

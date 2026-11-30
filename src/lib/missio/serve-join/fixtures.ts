@@ -72,7 +72,7 @@ export function fixtureSignups(): SignupView[] {
       submitterName: "Thandi Ndlovu",
       submitterPhone: "082 360 7001",
       submitterEmail: "thandi@example.com",
-      timeLabels: ["Sunday service", "Setup (before)"],
+      timeLabels: ["Sunday service", "Before Sunday service"],
       availabilityLabel: "Most Sundays",
       experienceLabel: "Yes",
       houseLabel: "House 7 — Riverside (Missio Potch)",

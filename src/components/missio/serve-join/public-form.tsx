@@ -28,7 +28,7 @@ import {
 } from "@/lib/missio/serve-join/schema";
 import type { ConfirmationView, ServeJoinFormView } from "@/lib/missio/serve-join/types";
 import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
-import { DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_QUESTIONS, DEFAULT_SERVE_FORM_TITLE } from "@/lib/missio/serve-form-config";
+import { DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_QUESTIONS, DEFAULT_SERVE_FORM_TITLE, serveTeamPublicDescription } from "@/lib/missio/serve-form-config";
 import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 import styles from "./public-form.module.css";
 
@@ -575,19 +575,22 @@ function TeamChips({
   return (
     <>
       <div className={styles.chips} role="group" aria-labelledby={labelledBy}>
-        {teams.map((team) => (
+        {teams.map((team) => {
+          const hint = serveTeamPublicDescription(team);
+          return (
           <button
             key={team.id}
             type="button"
             className={styles.chip}
             aria-pressed={selected.includes(team.id)}
-            title={team.description ?? undefined}
+            title={hint}
             onClick={() => onChange(toggle(selected, team.id))}
           >
             <span className={styles.chipLabel}>{team.label}</span>
-            {team.description ? <span className={styles.chipHint}>{team.description}</span> : null}
+            {hint ? <span className={styles.chipHint}>{hint}</span> : null}
           </button>
-        ))}
+          );
+        })}
       </div>
       {askServedBefore && picked.length > 0 ? (
         <div className={styles.servedList}>
@@ -597,7 +600,6 @@ function TeamChips({
             return (
               <div key={team.id} className={styles.servedItem}>
                 <p className={styles.servedTeam}>{team.label}</p>
-                {team.description ? <p className={styles.servedNote}>{team.description}</p> : null}
                 <p className={styles.servedQ} id={questionId}>
                   Have you served on this team before?
                 </p>

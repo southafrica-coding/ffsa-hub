@@ -183,8 +183,8 @@ export type JoinPersonInput = z.infer<ReturnType<typeof personSchemaFor>>;
 
 export const TIME_LABELS: Record<(typeof TIME_OPTIONS)[number], string> = {
   sunday_service: "Sunday service",
-  setup: "Setup (before)",
-  teardown: "Teardown (after)",
+  setup: "Before Sunday service",
+  teardown: "After Sunday service",
   midweek: "Midweek",
 };
 
