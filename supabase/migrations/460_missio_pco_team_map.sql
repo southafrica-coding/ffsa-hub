@@ -4,18 +4,24 @@
 -- Single-row public.missio_pco_config (service_type_id, default
 -- 1846441 = Missio Sunday Service) plus public.missio_pco_team_map,
 -- which maps Hub serve-team slugs (src/lib/missio/serve-teams.ts)
--- to Planning Center Services team names. Worship Team and
--- Service Leaders are PCO-only (hub_team_id NULL, is_public false).
+-- to Planning Center Services team names. Worship Team, Service
+-- Leaders and Host are PCO-only (hub_team_id NULL, is_public false).
+-- is_public defaults to false, matching the loader: unconfigured
+-- or newly inserted teams stay private until an admin sets them.
 --
--- Numbered 460. 459 is on the unmerged branch
--- fix/revoke-anon-helper-execute. No 460 file on origin/main
--- (1c87e4e2), any remote branch, or prod schema_migrations
--- (latest applied: 458), checked 30 Nov 2026.
+-- The unique index on pco_team_name uses the same normalisation
+-- as the Sundays loader (normalizePcoTeamName): strip a trailing
+-- "(...)", trim, collapse spaces, lower-case. So "Ushers" and
+-- "Ushers (Team 1)" cannot both be stored.
+--
+-- Numbered 460. 459 is on origin/main (141168ac, #790) and was
+-- applied to prod at 21:56 SAST on 30 Nov 2026. No 460 file on
+-- origin/main or any remote branch. The 460 tables do not exist
+-- on prod.
 --
 -- NOT APPLIED. Vercel previews share the production database,
 -- so applying this anywhere is Jack's call. Run it by hand in
--- the SQL Editor, after 458 (and after 459 if that branch has
--- already been applied). It only creates two new tables.
+-- the SQL Editor, after 459. It only creates two new tables.
 --
 -- Access model
 --   * anon / PUBLIC: no table privileges and no policies. The
@@ -94,31 +100,40 @@ CREATE TABLE IF NOT EXISTS public.missio_pco_team_map (
   pco_team_id    text NULL
                  CONSTRAINT missio_pco_team_map_pco_team_id_digits
                  CHECK (pco_team_id IS NULL OR pco_team_id ~ '^[0-9]+$'),
-  is_public      boolean NOT NULL DEFAULT true,
+  is_public      boolean NOT NULL DEFAULT false,
   sort           integer NOT NULL DEFAULT 0,
   updated_at     timestamptz NOT NULL DEFAULT now()
 );
 
--- Unique when present. Two PCO-only rows may both have NULL.
+-- Unique when present. Several PCO-only rows may all have NULL.
 CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_hub_team_id_key
   ON public.missio_pco_team_map (hub_team_id)
   WHERE hub_team_id IS NOT NULL;
 
--- Case- and trim-insensitive name uniqueness, and the conflict
--- target for the idempotent seed (covers the NULL hub_team_id rows).
-CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_pco_team_name_ci_key
-  ON public.missio_pco_team_map (lower(btrim(pco_team_name)));
+-- Same normalisation as normalizePcoTeamName in
+-- src/lib/missio/serve-join/pco-services.ts, and the conflict
+-- target for the idempotent seed (covers NULL hub_team_id rows).
+-- DROP first so a re-apply upgrades a draft that still indexed
+-- only lower(btrim(pco_team_name)).
+DROP INDEX IF EXISTS public.missio_pco_team_map_pco_team_name_ci_key;
+CREATE UNIQUE INDEX missio_pco_team_map_pco_team_name_ci_key
+  ON public.missio_pco_team_map (
+    lower(regexp_replace(btrim(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', '')), '\s+', ' ', 'g'))
+  );
+
+ALTER TABLE public.missio_pco_team_map
+  ALTER COLUMN is_public SET DEFAULT false;
 
 COMMENT ON TABLE public.missio_pco_team_map IS
   'Maps Hub serve-team slugs (src/lib/missio/serve-teams.ts) to Planning Center Services team names. hub_team_id NULL means a PCO-only team. pco_team_id, when set, pins a PCO team id and wins over the name.';
 COMMENT ON COLUMN public.missio_pco_team_map.hub_team_id IS
   'Serve-form slug (tech-team, setup-and-set-down, …), or NULL for a PCO-only team. Not a foreign key: serve-teams is a TypeScript module, not a table.';
 COMMENT ON COLUMN public.missio_pco_team_map.pco_team_name IS
-  'Planning Center team name. Matched case- and space-insensitively by the loader; a trailing "(...)" on the PCO name is ignored in app code, not here.';
+  'Planning Center team name. Uniqueness and loader matching both strip a trailing "(...)", trim, collapse spaces and ignore case.';
 COMMENT ON COLUMN public.missio_pco_team_map.pco_team_id IS
   'Optional pinned Planning Center team id (digits only). Wins over the name when set.';
 COMMENT ON COLUMN public.missio_pco_team_map.is_public IS
-  'Whether the team may be shown on public surfaces. Worship Team and Service Leaders are false.';
+  'Whether the team may be shown on public surfaces. Defaults to false. Worship Team, Service Leaders and Host are false.';
 
 DROP TRIGGER IF EXISTS set_updated_at ON public.missio_pco_team_map;
 CREATE TRIGGER set_updated_at
@@ -140,8 +155,8 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.missio_pco_team_map TO auth
 GRANT ALL ON TABLE public.missio_pco_team_map TO service_role;
 
 -- kids-church uses the live PCO name 'Kids Ministry' (the Hub
--- serve-teams label is still 'Kids Church'). PCO's Host team is
--- not seeded.
+-- serve-teams label is still 'Kids Church'). Worship Team,
+-- Service Leaders and Host are PCO-only and not public.
 INSERT INTO public.missio_pco_team_map (hub_team_id, pco_team_name, is_public, sort)
 VALUES
   ('tech-team',           'Audio/Visual',         true,  1),
@@ -151,8 +166,9 @@ VALUES
   ('intercession',        'Intercession',         true,  5),
   ('hospitality',         'Hospitality',          true,  6),
   (NULL,                  'Worship Team',         false, 7),
-  (NULL,                  'Service Leaders',      false, 8)
-ON CONFLICT (lower(btrim(pco_team_name))) DO NOTHING;
+  (NULL,                  'Service Leaders',      false, 8),
+  (NULL,                  'Host',                 false, 9)
+ON CONFLICT (lower(regexp_replace(btrim(regexp_replace(pco_team_name, '\s*\([^)]*\)\s*$', '')), '\s+', ' ', 'g'))) DO NOTHING;
 
 COMMIT;
 
@@ -161,7 +177,7 @@ COMMIT;
 -- ------------------------------------------------------------
 --   SELECT service_type_id FROM public.missio_pco_config;     -- 1846441
 --   SELECT hub_team_id, pco_team_name, is_public, sort
---     FROM public.missio_pco_team_map ORDER BY sort;          -- 8 rows
+--     FROM public.missio_pco_team_map ORDER BY sort;          -- 9 rows
 --   SELECT relname, relrowsecurity
 --     FROM pg_class WHERE relname IN ('missio_pco_config','missio_pco_team_map');
 --   -- anon has no table privilege on either; a non-admin

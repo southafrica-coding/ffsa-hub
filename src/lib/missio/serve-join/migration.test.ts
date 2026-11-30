@@ -247,6 +247,7 @@ const PCO_SEED: Array<{ hubTeamId: string | null; pcoTeamName: string; isPublic:
   { hubTeamId: "hospitality", pcoTeamName: "Hospitality", isPublic: true, sort: 6 },
   { hubTeamId: null, pcoTeamName: "Worship Team", isPublic: false, sort: 7 },
   { hubTeamId: null, pcoTeamName: "Service Leaders", isPublic: false, sort: 8 },
+  { hubTeamId: null, pcoTeamName: "Host", isPublic: false, sort: 9 },
 ];
 
 describe("460 Missio PCO team map", () => {
@@ -272,17 +273,19 @@ describe("460 Missio PCO team map", () => {
     expect(code460).toMatch(/btrim\(pco_team_name\) <> ''/);
     expect(code460).toMatch(/pco_team_id\s+text NULL/);
     expect(code460).toMatch(/pco_team_id IS NULL OR pco_team_id ~ '\^\[0-9\]\+\$'/);
-    expect(code460).toMatch(/is_public\s+boolean NOT NULL DEFAULT true/);
+    expect(code460).toMatch(/is_public\s+boolean NOT NULL DEFAULT false/);
     expect(code460).toMatch(/sort\s+integer NOT NULL DEFAULT 0/);
     expect(code460).toMatch(
       /CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_hub_team_id_key\s+ON public\.missio_pco_team_map \(hub_team_id\)\s+WHERE hub_team_id IS NOT NULL/
     );
+    expect(code460).toMatch(/DROP INDEX IF EXISTS public\.missio_pco_team_map_pco_team_name_ci_key/);
     expect(code460).toMatch(
-      /CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_pco_team_name_ci_key\s+ON public\.missio_pco_team_map \(lower\(btrim\(pco_team_name\)\)\)/
+      /CREATE UNIQUE INDEX missio_pco_team_map_pco_team_name_ci_key\s+ON public\.missio_pco_team_map \(\s*lower\(regexp_replace\(btrim\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\)\), '\\s\+', ' ', 'g'\)\)/
     );
+    expect(code460).toMatch(/ALTER COLUMN is_public SET DEFAULT false/);
   });
 
-  it("seeds every serve-teams slug plus the two PCO-only rows, and no extras", () => {
+  it("seeds every serve-teams slug plus the three PCO-only rows, and no extras", () => {
     for (const row of PCO_SEED) {
       const hub = row.hubTeamId === null ? "NULL" : `'${row.hubTeamId}'`;
       const pub = row.isPublic ? "true" : "false";
@@ -295,8 +298,12 @@ describe("460 Missio PCO team map", () => {
     const seededHubIds = PCO_SEED.map((r) => r.hubTeamId).filter((id): id is string => id !== null);
     expect([...seededHubIds].sort()).toEqual([...SERVE_TEAMS.map((t) => t.id)].sort());
     expect(code460).not.toMatch(/'Kids Church'/);
-    expect(code460).not.toMatch(/'Host'/);
-    expect(code460).toMatch(/ON CONFLICT \(lower\(btrim\(pco_team_name\)\)\) DO NOTHING/);
+    const privateOnly = PCO_SEED.filter((r) => r.hubTeamId === null);
+    expect(privateOnly.map((r) => r.pcoTeamName)).toEqual(["Worship Team", "Service Leaders", "Host"]);
+    expect(privateOnly.every((r) => r.isPublic === false)).toBe(true);
+    expect(code460).toMatch(
+      /ON CONFLICT \(lower\(regexp_replace\(btrim\(regexp_replace\(pco_team_name, '\\s\*\\\(\[\^\)\]\*\\\)\\s\*\$', ''\)\), '\\s\+', ' ', 'g'\)\)\) DO NOTHING/
+    );
     expect(code460).toMatch(/INSERT INTO public\.missio_pco_config \(id, service_type_id\)\s+VALUES \(true, '1846441'\)\s+ON CONFLICT \(id\) DO NOTHING/);
   });
 
