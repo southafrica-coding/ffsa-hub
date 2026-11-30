@@ -9,7 +9,7 @@ const wrapUpSchool = vi.hoisted(() =>
   vi.fn(async (..._args: unknown[]): Promise<WrapResult> => ({
     ok: true,
     updated: 2,
-    completedAt: "2026-11-20T00:00:00.000+02:00",
+    completedAt: "2026-11-20T12:00:00.000+02:00",
   }))
 );
 const userCanManageProgram = vi.hoisted(() =>
@@ -92,7 +92,7 @@ describe("POST /api/schools/enrollments/wrap-up", () => {
     wrapUpSchool.mockResolvedValue({
       ok: true,
       updated: 2,
-      completedAt: "2026-11-20T00:00:00.000+02:00",
+      completedAt: "2026-11-20T12:00:00.000+02:00",
     });
     userCanManageProgram.mockReset();
     userCanManageProgram.mockResolvedValue(true);
@@ -124,14 +124,14 @@ describe("POST /api/schools/enrollments/wrap-up", () => {
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.success).toBe(true);
-    expect(body.completedAt).toBe("2026-11-20T00:00:00.000+02:00");
+    expect(body.completedAt).toBe("2026-11-20T12:00:00.000+02:00");
     expect(wrapUpSchool).toHaveBeenCalledTimes(1);
     expect(wrapUpSchool).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({
         programId: "prog",
         wrappedUpBy: "lead",
-        completedAt: "2026-11-20T00:00:00.000+02:00",
+        completedAt: "2026-11-20T12:00:00.000+02:00",
         outcomes: allGraduated.outcomes,
       })
     );

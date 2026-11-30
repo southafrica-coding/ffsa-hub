@@ -26,7 +26,12 @@ export type NoticeStore = {
 };
 
 export type ReminderSender = {
-  email?: (to: string, subject: string, html: string, text: string) => Promise<void>;
+  email?: (
+    to: string,
+    subject: string,
+    html: string,
+    text: string
+  ) => Promise<{ error?: unknown } | void>;
   slack: (
     slackUserId: string,
     text: string,
@@ -256,16 +261,27 @@ export async function deliverNotices(input: {
       await input.store.stamp(school.programId, person.id, kind, result.ts ?? null);
       slacks += 1;
 
+      // Email is optional and off on the live cron (Slack-only). If a
+      // caller turns it on, a thrown error or a Resend {error} must not
+      // abort later leaders — the Slack DM has already been claimed.
       if (input.sendEmail && input.sender.email) {
-        const email = person.email?.trim().toLowerCase();
-        if (email) {
-          await input.sender.email(
-            email,
-            reminderSubject(school.programName, kind),
-            reminderHtml(payload),
-            text
-          );
-          emails += 1;
+        const address = person.email?.trim().toLowerCase();
+        if (address) {
+          try {
+            const sent = await input.sender.email(
+              address,
+              reminderSubject(school.programName, kind),
+              reminderHtml(payload),
+              text
+            );
+            if (sent && typeof sent === "object" && sent.error) {
+              /* leave emails uncounted; continue the run */
+            } else {
+              emails += 1;
+            }
+          } catch {
+            /* same: do not fail the rest of the run */
+          }
         }
       }
     }

@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWriteRefusal } from "@/lib/preview-writes";
-import { getResend } from "@/lib/email/resend";
 import { openConversation, postMessage } from "@/lib/slack/client";
 import { remindersEnabled, todayInJohannesburg } from "@/lib/schools/wrap-up";
 import {
@@ -15,17 +14,9 @@ import {
 export const maxDuration = 60;
 
 function liveSender(): ReminderSender {
-  const fromEmail = (process.env.RESEND_FROM_EMAIL || "noreply@ffsahub.com").trim();
+  // Slack-only: Jack's brief was a DM to each programme's leaders, and
+  // a Resend throw would have aborted the rest of the run.
   return {
-    async email(to, subject, html, text) {
-      await getResend().emails.send({
-        from: `Fire & Fragrance SA <${fromEmail}>`,
-        to,
-        subject,
-        html,
-        text,
-      });
-    },
     async slack(slackUserId, text, blocks) {
       try {
         const convo = await openConversation(slackUserId);
@@ -69,7 +60,6 @@ export async function GET(request: Request) {
     recipientsFor: (id) => leaderRecipients(admin, id),
     store: supabaseNoticeStore(admin),
     sender: liveSender(),
-    sendEmail: true,
   });
   return NextResponse.json({ ok: true, ...result });
 }

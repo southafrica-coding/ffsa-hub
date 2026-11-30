@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
-vi.mock("@/lib/email/resend", () => ({ getResend: () => ({ emails: { send: vi.fn() } }) }));
 vi.mock("@/lib/slack/client", () => ({
   postMessage: vi.fn(),
   openConversation: vi.fn(),
@@ -151,6 +150,36 @@ describe("deliverNotices", () => {
     });
     expect(retry.slacks).toBe(1);
     expect(retry.failed).toBe(0);
+  });
+
+  it("does not email on the live Slack-only path, and a failed optional email does not abort later DMs", async () => {
+    const slack = vi.fn(async (..._args: unknown[]): Promise<SlackResult> => ({ ok: true, ts: "1" }));
+    const email = vi.fn()
+      .mockRejectedValueOnce(new Error("resend down"))
+      .mockResolvedValueOnce({ error: { message: "bounce" } });
+
+    const silent = await deliverNotices({
+      schools: [school],
+      today: "2026-11-21",
+      recipientsFor: async () => [leaders[0]],
+      store: memoryNoticeStore(),
+      sender: { slack, email },
+    });
+    expect(silent.slacks).toBe(1);
+    expect(silent.emails).toBe(0);
+    expect(email).not.toHaveBeenCalled();
+
+    const continued = await deliverNotices({
+      schools: [school],
+      today: "2026-11-21",
+      recipientsFor: async () => leaders,
+      store: memoryNoticeStore(),
+      sender: { slack, email },
+      sendEmail: true,
+    });
+    expect(continued).toMatchObject({ slacks: 2, emails: 0, failed: 0 });
+    expect(email).toHaveBeenCalledTimes(2);
+    expect(slack).toHaveBeenCalledTimes(3);
   });
 
   it("stays silent when no school is due", async () => {

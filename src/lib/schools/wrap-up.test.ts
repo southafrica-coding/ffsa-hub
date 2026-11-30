@@ -81,7 +81,7 @@ describe("default list and confirm summary", () => {
   });
 
   it("uses the school end date, not now, for completed_at", () => {
-    expect(wrapUpCompletedAt(END)).toBe("2026-11-20T00:00:00.000+02:00");
+    expect(wrapUpCompletedAt(END)).toBe("2026-11-20T12:00:00.000+02:00");
     expect(formatEndedOn(END)).toBe("20 Nov");
     expect(wrapUpNeedsYouCopy({ endDate: END, arrivedCount: 47 })).toBe(
       "This school ended 20 Nov. Record outcomes for 47 students."
@@ -89,6 +89,16 @@ describe("default list and confirm summary", () => {
     expect(wrapUpNeedsYouCopy({ endDate: END, arrivedCount: 1 })).toBe(
       "This school ended 20 Nov. Record outcomes for 1 student."
     );
+  });
+
+  it("stamps noon SAST so a school ending 28 Nov still displays 28 Nov after a UTC round-trip", () => {
+    const stored = wrapUpCompletedAt("2026-11-28");
+    expect(stored).toBe("2026-11-28T12:00:00.000+02:00");
+    // PostgREST's to_json emits timestamptz in UTC ("2026-11-28T10:00:00+00:00").
+    const utc = new Date(stored).toISOString();
+    expect(utc).toBe("2026-11-28T10:00:00.000Z");
+    expect(utc.slice(0, 10)).toBe("2026-11-28");
+    expect(formatEndedOn("2026-11-28")).toBe("28 Nov");
   });
 });
 

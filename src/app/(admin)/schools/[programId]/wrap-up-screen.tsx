@@ -98,7 +98,7 @@ export function WrapUpScreen({
           </button>
         }
       />
-      <div className="border-b border-rule bg-white px-5 pb-3 md:px-8">
+      <div className="border-b border-rule bg-background px-5 pb-3 md:px-8">
         <span className="font-mono text-[10px] font-bold tracking-[0.14em] text-[color:var(--text-secondary)]">
           {programName.toUpperCase()} · ENDED {formatEndedOn(endDate).toUpperCase()} {endDate.slice(0, 4)}
         </span>
@@ -124,11 +124,21 @@ export function WrapUpScreen({
                     type="button"
                     onClick={() => setStatus(s.enrollmentId, opt)}
                     className={cn(
-                      "flex-1 px-2 py-2 font-mono text-[8.5px] font-bold uppercase tracking-[0.08em] md:flex-none md:px-3 md:text-[9px]",
-                      status === opt ? "bg-ink text-white" : "text-[color:var(--text-secondary)]"
+                      "flex min-h-10 flex-1 items-center justify-center px-1.5 text-center font-mono text-[12px] font-bold uppercase leading-tight tracking-[0.06em] md:flex-none md:px-3",
+                      status === opt
+                        ? "bg-ink text-white dark:bg-yellow dark:text-ink"
+                        : "text-[color:var(--text-secondary)]"
                     )}
                   >
-                    {WRAP_UP_STATUS_LABELS[opt]}
+                    {opt === "did_not_graduate" ? (
+                      <>
+                        Didn’t
+                        <br />
+                        graduate
+                      </>
+                    ) : (
+                      WRAP_UP_STATUS_LABELS[opt]
+                    )}
                   </button>
                 ))}
               </div>
@@ -137,8 +147,8 @@ export function WrapUpScreen({
         })}
       </ul>
 
-      <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-ink bg-white px-5 py-3 md:px-8">
-        <p className="text-[13.5px] font-semibold text-[color:var(--text-secondary)]">
+      <div className="sticky bottom-0 flex flex-wrap items-center justify-between gap-3 border-t border-ink bg-background px-5 py-3 md:px-8">
+        <p className="text-[14px] font-semibold text-[color:var(--text-secondary)]">
           Completion date will be {formatEndedOn(endDate)} {endDate.slice(0, 4)}, the day the school ended.
         </p>
         <button
@@ -152,8 +162,8 @@ export function WrapUpScreen({
 
       {confirming && (
         <div className="fixed inset-0 z-50 flex items-end bg-black/45 md:items-center md:justify-center">
-          <div className="w-full border-t border-ink bg-white px-5 py-7 md:w-[480px] md:border md:px-7">
-            <h2 className="font-display text-[32px] font-black uppercase leading-[0.95] tracking-[-0.01em]">
+          <div className="w-full border-t border-ink bg-background px-5 py-7 md:w-[480px] md:border md:px-7">
+            <h2 className="font-display text-[28px] font-black uppercase leading-[0.95] tracking-[-0.01em]">
               Record these outcomes?
             </h2>
             <p className="mt-3 text-[14px] text-[color:var(--text-secondary)]">

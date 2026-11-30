@@ -129,8 +129,14 @@ BEGIN
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.wrap_up_school(uuid, jsonb, timestamptz, uuid) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION public.wrap_up_school(uuid, jsonb, timestamptz, uuid) TO service_role;
+-- New functions inherit EXECUTE for anon and authenticated from this
+-- database's default ACL. REVOKE FROM PUBLIC does not drop those
+-- role-specific grants, so revoke them by name and grant only to
+-- service_role. Copy this pattern for any later SECURITY DEFINER RPC.
+REVOKE ALL ON FUNCTION public.wrap_up_school(uuid, jsonb, timestamptz, uuid)
+  FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.wrap_up_school(uuid, jsonb, timestamptz, uuid)
+  TO service_role;
 
 
 -- ────────────────────────────────────────────────────────────
@@ -156,7 +162,7 @@ CREATE INDEX IF NOT EXISTS school_wrap_up_notices_program_idx
 
 ALTER TABLE public.school_wrap_up_notices ENABLE ROW LEVEL SECURITY;
 
-REVOKE ALL ON TABLE public.school_wrap_up_notices FROM PUBLIC;
+REVOKE ALL ON TABLE public.school_wrap_up_notices FROM PUBLIC, anon, authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.school_wrap_up_notices TO service_role;
 
 COMMENT ON TABLE public.school_wrap_up_notices IS

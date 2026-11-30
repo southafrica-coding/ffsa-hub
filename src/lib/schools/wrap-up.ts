@@ -121,9 +121,12 @@ export function confirmCopy(s: OutcomeSummary, endDate: string): string {
   return `${who}. Their completion date will be ${date}.`;
 }
 
-/** Start of the school end date in Africa/Johannesburg, for completed_at. */
+/** Noon on the school end date in Africa/Johannesburg, for completed_at.
+ *  Midnight SAST is still the previous calendar day in UTC, and PostgREST
+ *  returns timestamptz in UTC, so a `.slice(0, 10)` would show the day
+ *  before. Noon SAST stays on the same date after a UTC round-trip. */
 export function wrapUpCompletedAt(endDate: string): string {
-  return `${endDate}T00:00:00.000+02:00`;
+  return `${endDate}T12:00:00.000+02:00`;
 }
 
 export function formatEndedOn(endDate: string): string {
