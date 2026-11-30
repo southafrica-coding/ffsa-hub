@@ -1,5 +1,6 @@
 import "server-only";
 import { pcoBasicAuth } from "./pco-client";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { PCO_SUNDAYS_ENABLED } from "./flags";
 
 /**
@@ -65,6 +66,69 @@ export const DEFAULT_PCO_SUNDAYS_CONFIG: PcoSundaysConfig = {
     { hubTeamId: null, pcoTeamName: "Service Leaders", pcoTeamId: null, isPublic: false },
   ],
 };
+
+// --- config rows (Hub Data: missio_pco_config + missio_pco_team_map) ---------
+
+export type MissioPcoConfigRow = { service_type_id?: string | null };
+export type MissioPcoTeamMapRow = {
+  hub_team_id?: string | null;
+  pco_team_name?: string | null;
+  pco_team_id?: string | null;
+  is_public?: boolean | null;
+  sort?: number | null;
+};
+
+/**
+ * Rows to config. No config row keeps the default service type. Team rows
+ * replace the default map (an empty table means "no teams mapped"); rows
+ * without a PCO team name are dropped. Missing is_public reads as false.
+ */
+export function pcoSundaysConfigFromRows(
+  configRow: MissioPcoConfigRow | null | undefined,
+  teamRows: readonly MissioPcoTeamMapRow[]
+): PcoSundaysConfig {
+  const serviceTypeId = configRow?.service_type_id?.trim() || DEFAULT_PCO_SUNDAYS_CONFIG.serviceTypeId;
+  const teams = teamRows
+    .map((row, index) => ({ row, index }))
+    .filter(({ row }) => Boolean(row.pco_team_name?.trim()))
+    .sort((a, b) => (a.row.sort ?? 0) - (b.row.sort ?? 0) || a.index - b.index)
+    .map(({ row }) => ({
+      hubTeamId: row.hub_team_id?.trim() || null,
+      pcoTeamName: row.pco_team_name!.trim(),
+      pcoTeamId: row.pco_team_id?.trim() || null,
+      isPublic: row.is_public === true,
+    }));
+  return { serviceTypeId, teams };
+}
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ConfigClient = any;
+
+/**
+ * Read the PCO Sundays config with the service role. Falls back to the code
+ * default if the tables aren't there yet (migration unapplied) or the read fails.
+ */
+export async function loadPcoSundaysConfig(db?: ConfigClient): Promise<PcoSundaysConfig> {
+  try {
+    const client: ConfigClient = db ?? createAdminClient();
+    const [config, teams] = await Promise.all([
+      client.from("missio_pco_config").select("service_type_id").limit(1).maybeSingle(),
+      client
+        .from("missio_pco_team_map")
+        .select("hub_team_id, pco_team_name, pco_team_id, is_public, sort")
+        .order("sort", { ascending: true }),
+    ]);
+    if (config.error || teams.error) {
+      console.error("[missio-pco-services] config read failed; using defaults");
+      return DEFAULT_PCO_SUNDAYS_CONFIG;
+    }
+    if (!config.data && (teams.data ?? []).length === 0) return DEFAULT_PCO_SUNDAYS_CONFIG;
+    return pcoSundaysConfigFromRows(config.data, teams.data ?? []);
+  } catch {
+    console.error("[missio-pco-services] config read failed; using defaults");
+    return DEFAULT_PCO_SUNDAYS_CONFIG;
+  }
+}
 
 export type PcoSundayPositionCounts = {
   name: string;
@@ -422,22 +486,26 @@ export type LoadSundayOptions = PcoServicesDeps & {
   /** Defaults to PCO_SUNDAYS_ENABLED. Tests only. */
   enabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
+  /** Client for the config read when no config is passed. Defaults to the service role. */
+  configDb?: ConfigClient;
 };
 
 /**
- * Next Missio Sunday plan with team/position counts. Never throws: every
+ * Next Missio Sunday plan with team/position counts. Uses options.config, or
+ * the missio_pco_* tables, or the code default, in that order. Never throws: every
  * failure becomes a non-"ok" status with an empty plan.
  */
 export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Promise<PcoSundayResult> {
-  const config = options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG;
   const enabled = options.enabled ?? PCO_SUNDAYS_ENABLED;
-  if (!enabled) return emptyResult("disabled", config.serviceTypeId);
+  if (!enabled) return emptyResult("disabled", (options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG).serviceTypeId);
 
   const auth = pcoBasicAuth(options.env ?? process.env);
   if (!auth) {
     console.error("[missio-pco-services] PCO_SUNDAYS_ENABLED is on but PCO_APP_ID or PCO_SECRET is missing");
-    return emptyResult("not_configured", config.serviceTypeId);
+    return emptyResult("not_configured", (options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG).serviceTypeId);
   }
+  // Without an explicit config, read Hub Data's tables (defaults if unavailable).
+  const config = options.config ?? (await loadPcoSundaysConfig(options.configDb));
 
   const clock = options.clock ?? realClock;
   const key = `${config.serviceTypeId}:${JSON.stringify(config.teams)}`;

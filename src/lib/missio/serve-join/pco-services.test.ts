@@ -11,7 +11,9 @@ import {
   PcoRateLimiter,
   buildSundayPlan,
   loadMissioSundayPlan,
+  loadPcoSundaysConfig,
   normalizePcoTeamName,
+  pcoSundaysConfigFromRows,
   resetPcoSundayCache,
   type PcoServicesRaw,
 } from "./pco-services";
@@ -323,5 +325,91 @@ describe("PcoRateLimiter", () => {
 
   it("defaults below PCO's 100 per 20 seconds", () => {
     expect(PCO_RATE_MAX).toBeLessThan(100);
+  });
+});
+
+describe("pcoSundaysConfigFromRows", () => {
+  it("maps Hub Data rows, sorted by sort, dropping nameless rows", () => {
+    expect(
+      pcoSundaysConfigFromRows({ service_type_id: " 999 " }, [
+        { hub_team_id: null, pco_team_name: "Worship Team", pco_team_id: null, is_public: false, sort: 2 },
+        { hub_team_id: "tech-team", pco_team_name: " Audio/Visual ", pco_team_id: "7652627", is_public: true, sort: 1 },
+        { hub_team_id: "x", pco_team_name: "  ", is_public: true, sort: 0 },
+        { hub_team_id: "", pco_team_name: "Host", pco_team_id: "", is_public: null, sort: 2 },
+      ])
+    ).toEqual({
+      serviceTypeId: "999",
+      teams: [
+        { hubTeamId: "tech-team", pcoTeamName: "Audio/Visual", pcoTeamId: "7652627", isPublic: true },
+        { hubTeamId: null, pcoTeamName: "Worship Team", pcoTeamId: null, isPublic: false },
+        { hubTeamId: null, pcoTeamName: "Host", pcoTeamId: null, isPublic: false },
+      ],
+    });
+  });
+
+  it("keeps the default service type without a config row", () => {
+    expect(pcoSundaysConfigFromRows(null, []).serviceTypeId).toBe("1846441");
+  });
+});
+
+describe("loadPcoSundaysConfig", () => {
+  function fakeDb(config: { data: unknown; error: unknown }, teams: { data: unknown; error: unknown }) {
+    const from = vi.fn((table: string) => {
+      if (table === "missio_pco_config") {
+        return { select: () => ({ limit: () => ({ maybeSingle: async () => config }) }) };
+      }
+      return { select: () => ({ order: async () => teams }) };
+    });
+    return { from };
+  }
+
+  it("reads both tables and maps them", async () => {
+    const db = fakeDb(
+      { data: { service_type_id: "1846441" }, error: null },
+      { data: [{ hub_team_id: "hospitality", pco_team_name: "Hospitality", pco_team_id: null, is_public: true, sort: 0 }], error: null }
+    );
+    const config = await loadPcoSundaysConfig(db);
+    expect(db.from).toHaveBeenCalledWith("missio_pco_config");
+    expect(db.from).toHaveBeenCalledWith("missio_pco_team_map");
+    expect(config.teams).toEqual([{ hubTeamId: "hospitality", pcoTeamName: "Hospitality", pcoTeamId: null, isPublic: true }]);
+  });
+
+  it("falls back to defaults when the tables are missing or empty", async () => {
+    const missing = fakeDb({ data: null, error: { code: "42P01" } }, { data: null, error: { code: "42P01" } });
+    expect(await loadPcoSundaysConfig(missing)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+    const empty = fakeDb({ data: null, error: null }, { data: [], error: null });
+    expect(await loadPcoSundaysConfig(empty)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+  });
+
+  it("falls back to defaults when the client throws", async () => {
+    const db = { from: () => { throw new Error("boom"); } };
+    expect(await loadPcoSundaysConfig(db)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+  });
+});
+
+describe("loadMissioSundayPlan config source", () => {
+  it("reads the config tables when no config is passed", async () => {
+    const from = vi.fn((table: string) =>
+      table === "missio_pco_config"
+        ? { select: () => ({ limit: () => ({ maybeSingle: async () => ({ data: { service_type_id: "1846441" }, error: null }) }) }) }
+        : {
+            select: () => ({
+              order: async () => ({
+                data: [{ hub_team_id: "welcoming", pco_team_name: "Host", pco_team_id: null, is_public: true, sort: 0 }],
+                error: null,
+              }),
+            }),
+          }
+    );
+    const { impl } = pcoFetch();
+    const out = await loadMissioSundayPlan({ enabled: true, fetchImpl: impl, env: ENV, clock: fakeClock(), configDb: { from } });
+    expect(from).toHaveBeenCalledWith("missio_pco_team_map");
+    expect(out.teams.find((t) => t.name === "Host")).toMatchObject({ hubTeamId: "welcoming", isPublic: true });
+  });
+
+  it("does not read config when disabled", async () => {
+    const from = vi.fn();
+    await loadMissioSundayPlan({ configDb: { from } });
+    expect(from).not.toHaveBeenCalled();
   });
 });
