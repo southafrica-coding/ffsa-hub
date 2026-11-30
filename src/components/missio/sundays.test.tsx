@@ -3,22 +3,172 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import { MissioSundays } from "./sundays";
+import type { PcoSundayResult, PcoSundayTeam } from "./sundays-types";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+function team(over: Partial<PcoSundayTeam>): PcoSundayTeam {
+  return {
+    pcoTeamId: "t",
+    name: "Team",
+    hubTeamId: null,
+    isPublic: false,
+    positions: [],
+    confirmed: 0,
+    pending: 0,
+    declined: 0,
+    stillNeeded: 0,
+    slots: 0,
+    ...over,
+  };
+}
+
+const okResult: PcoSundayResult = {
+  status: "ok",
+  serviceTypeId: "1846441",
+  plan: {
+    id: "plan-6",
+    title: "Sunday",
+    seriesTitle: "BIG CHURCH DECEMBER",
+    dates: "December 6, 2026",
+    sortDate: "2026-12-06T07:00:00Z",
+    serviceTimes: [{ kind: "service", name: null, startsAt: "2026-12-06T07:00:00Z", endsAt: "2026-12-06T09:00:00Z" }],
+  },
+  fetchedAt: "2026-11-30T15:12:00Z",
+  unmatchedHubTeamIds: [],
+  teams: [
+    team({
+      pcoTeamId: "av",
+      name: "Audio/Visual",
+      hubTeamId: "tech-team",
+      isPublic: true,
+      confirmed: 1,
+      pending: 1,
+      stillNeeded: 1,
+      slots: 3,
+      positions: [
+        { name: "FOH", confirmed: 1, pending: 0, declined: 0, stillNeeded: 0 },
+        { name: "Livestream", confirmed: 0, pending: 0, declined: 0, stillNeeded: 1 },
+        { name: "Slides", confirmed: 0, pending: 1, declined: 0, stillNeeded: 0 },
+      ],
+    }),
+    team({
+      pcoTeamId: "worship",
+      name: "Worship Team",
+      isPublic: false,
+      confirmed: 8,
+      pending: 1,
+      stillNeeded: 2,
+      slots: 11,
+    }),
+    team({
+      pcoTeamId: "host",
+      name: "Host",
+      isPublic: false,
+      confirmed: 1,
+      pending: 0,
+      stillNeeded: 0,
+      slots: 1,
+    }),
+    team({
+      pcoTeamId: "kids",
+      name: "Kids Ministry",
+      hubTeamId: "kids-church",
+      isPublic: true,
+      confirmed: 2,
+      pending: 0,
+      stillNeeded: 0,
+      slots: 2,
+    }),
+    team({
+      pcoTeamId: "ushers",
+      name: "Ushers",
+      hubTeamId: "welcoming",
+      isPublic: true,
+      confirmed: 0,
+      pending: 0,
+      stillNeeded: 2,
+      slots: 2,
+    }),
+  ],
+};
+
+async function render(node: React.ReactNode) {
+  const host = document.createElement("div");
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  await act(async () => {
+    root.render(node);
+  });
+  return { host, root, unmount: async () => { await act(async () => root.unmount()); host.remove(); } };
+}
+
 describe("Missio Sundays tab", () => {
-  it("says Planning Center isn't linked, and shows no run sheet", () => {
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const root = createRoot(host);
-    act(() => root.render(<MissioSundays />));
+  it("keeps the original empty state when the flag is off", async () => {
+    const { host, unmount } = await render(<MissioSundays />);
     const page = host.querySelector("[data-testid=missio-sundays]") as HTMLElement;
     expect(page.querySelector("h1")?.textContent).toBe("Sundays aren’t linked yet");
     expect(page.textContent).toContain("Sundays will show the Planning Center run sheet here");
-    // Nothing made up: no times, team counts or links out.
     expect(page.textContent).not.toMatch(/\d/);
     expect(page.querySelector("a, button")).toBeNull();
-    act(() => root.unmount());
-    host.remove();
+    await unmount();
+  });
+
+  it("still shows the original empty state when the flag is forced off, even if a result is passed", async () => {
+    const { host, unmount } = await render(<MissioSundays enabled={false} result={okResult} />);
+    expect(host.textContent).toContain("Sundays aren’t linked yet");
+    expect(host.textContent).not.toContain("BIG CHURCH DECEMBER");
+    await unmount();
+  });
+
+  it("renders the plan title and service time from Planning Center, with no invented clock", async () => {
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
+    expect(host.textContent).toContain("BIG CHURCH DECEMBER");
+    expect(host.textContent).toContain("09:00");
+    expect(host.textContent).toContain("From Planning Center");
+    expect(host.textContent).toContain("Kids Ministry");
+    expect(host.textContent).toContain("Ushers");
+    expect(host.textContent).not.toContain("Coming soon");
+    await unmount();
+  });
+
+  it("offers join links only on public teams, preselected, and never on Worship, Service Leaders or Host", async () => {
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
+    const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
+    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=tech-team"))).toBe(true);
+    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=welcoming"))).toBe(true);
+    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=kids-church"))).toBe(true);
+    const worship = host.querySelector("[data-testid=sundays-team-worship]") as HTMLElement;
+    const hostTeam = host.querySelector("[data-testid=sundays-team-host]") as HTMLElement;
+    expect(worship.textContent).toContain("Invite-only");
+    expect(worship.querySelector("a[href*='/serve/missio/join']")).toBeNull();
+    expect(hostTeam.querySelector("a[href*='/serve/missio/join']")).toBeNull();
+    expect(host.querySelector("a[href='/missio/sundays/team/av']")).not.toBeNull();
+    await unmount();
+  });
+
+  it("shows generic copy for empty and error states, never raw server text", async () => {
+    for (const status of ["not_configured", "no_upcoming_plan", "unavailable"] as const) {
+      const { host, unmount } = await render(
+        <MissioSundays
+          enabled
+          result={{
+            status,
+            serviceTypeId: "1846441",
+            plan: null,
+            teams: [],
+            unmatchedHubTeamIds: [],
+            fetchedAt: status === "no_upcoming_plan" ? "2026-11-30T15:12:00Z" : null,
+          }}
+        />
+      );
+      const text = host.textContent ?? "";
+      expect(text).not.toContain("ECONNREFUSED");
+      expect(text).not.toContain("Planning Center Services unavailable");
+      if (status === "not_configured") expect(text).toContain("Sundays aren’t linked yet");
+      if (status === "no_upcoming_plan") expect(text).toContain("No upcoming Sunday plan");
+      if (status === "unavailable") expect(text).toContain("We couldn’t load this Sunday’s plan");
+      await unmount();
+    }
   });
 });

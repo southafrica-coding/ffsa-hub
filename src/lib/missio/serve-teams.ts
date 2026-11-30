@@ -25,10 +25,11 @@ export type ServeTeamOption = {
 export const SETUP_AND_SET_DOWN_ID = "setup-and-set-down";
 export const SETUP_AND_SET_DOWN_NOTE = "Setup serves on Saturdays, 2:00–3:30pm";
 
+/** Display label for the stored `welcoming` id (Jack, Nov 2026). The id stays `welcoming` so existing submissions stay compatible. */
 export const SERVE_TEAMS: readonly ServeTeamOption[] = [
   { id: "intercession", label: "Intercession (Prayer)" },
   { id: "kids-church", label: "Kids Church" },
-  { id: "welcoming", label: "Welcoming" },
+  { id: "welcoming", label: "Ushers" },
   { id: "hospitality", label: "Hospitality" },
   { id: "setup-and-set-down", label: "Setup and set down", description: SETUP_AND_SET_DOWN_NOTE },
   { id: "tech-team", label: "Tech team" },

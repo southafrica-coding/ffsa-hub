@@ -11,11 +11,22 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
-export default async function ServeJoinPage() {
+function teamFromSearch(searchParams: { team?: string | string[] }): string | null {
+  const raw = searchParams.team;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return value ?? null;
+}
+
+export default async function ServeJoinPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ team?: string | string[] }>;
+}) {
+  const preselectedTeamId = teamFromSearch(await searchParams);
   try {
     const result = await loadJoinForm(adminClient(), null);
     if (!result.ok) return <JoinStatus state={result.code === "opening_soon" ? "opening" : "unavailable"} />;
-    return <PublicJoinForm view={result.body} token={null} endpoint="/api/serve/missio/join" />;
+    return <PublicJoinForm view={result.body} token={null} endpoint="/api/serve/missio/join" preselectedTeamId={preselectedTeamId} />;
   } catch (error) {
     console.error("[serve/missio/join]", error instanceof Error ? error.message : "lookup failed");
     return <JoinStatus state="unavailable" />;

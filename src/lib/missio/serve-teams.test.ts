@@ -6,7 +6,7 @@ describe("SERVE_TEAMS", () => {
     expect(SERVE_TEAMS.map((team) => team.label)).toEqual([
       "Intercession (Prayer)",
       "Kids Church",
-      "Welcoming",
+      "Ushers",
       "Hospitality",
       "Setup and set down",
       "Tech team",
@@ -32,7 +32,7 @@ describe("SERVE_TEAMS", () => {
     expect(ids).not.toContain("other");
     expect(isKnownServeTeamId("sound")).toBe(false);
     expect(isKnownServeTeamId("tech-team")).toBe(true);
-    expect(serveTeamLabel("welcoming")).toBe("Welcoming");
+    expect(serveTeamLabel("welcoming")).toBe("Ushers");
   });
 
   it("tells people that Setup serves on Saturdays, 2:00–3:30pm", () => {

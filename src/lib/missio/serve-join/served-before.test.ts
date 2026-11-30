@@ -16,9 +16,9 @@ describe("served-before helpers", () => {
   });
 
   it("labels a team with the answered served-before state", () => {
-    expect(teamLabelWithServedBefore("welcoming", { welcoming: true })).toBe("Welcoming (served before)");
-    expect(teamLabelWithServedBefore("welcoming", { welcoming: false })).toBe("Welcoming (not before)");
-    expect(teamLabelWithServedBefore("welcoming", {})).toBe("Welcoming");
+    expect(teamLabelWithServedBefore("welcoming", { welcoming: true })).toBe("Ushers (served before)");
+    expect(teamLabelWithServedBefore("welcoming", { welcoming: false })).toBe("Ushers (not before)");
+    expect(teamLabelWithServedBefore("welcoming", {})).toBe("Ushers");
     expect(teamLabelWithServedBefore("setup-and-set-down", null)).toBe("Setup and set down");
   });
 

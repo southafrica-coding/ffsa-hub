@@ -30,6 +30,7 @@ import type { ConfirmationView, ServeJoinFormView } from "@/lib/missio/serve-joi
 import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
 import { DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_QUESTIONS, DEFAULT_SERVE_FORM_TITLE, serveTeamPublicDescription } from "@/lib/missio/serve-form-config";
 import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import { resolvePreselectedTeamId } from "@/components/missio/sundays-types";
 import styles from "./public-form.module.css";
 
 const skin = missioSkinVars() as CSSProperties;
@@ -104,12 +105,17 @@ export function PublicJoinForm({
   view,
   token,
   endpoint,
+  preselectedTeamId = null,
 }: {
   view: ServeJoinFormView;
   token: string | null;
   endpoint: string;
+  /** Public form team id from ?team=. Unknown values are ignored. */
+  preselectedTeamId?: string | null;
 }) {
   const startedAt = useMemo(() => Date.now(), []);
+  const teamsForPrefill = view.teams.length > 0 ? view.teams : SERVE_TEAMS;
+  const initialTeamId = resolvePreselectedTeamId(preselectedTeamId, teamsForPrefill);
   const [people, setPeople] = useState<JoinPersonInput[]>(() => [
     {
       role: "submitter",
@@ -118,7 +124,7 @@ export function PublicJoinForm({
       lastName: view.prefill.lastName,
       phone: view.prefill.phone ?? "",
       email: view.prefill.email,
-      teamIds: [],
+      teamIds: initialTeamId ? [initialTeamId] : [],
       servedBefore: {},
     },
   ]);

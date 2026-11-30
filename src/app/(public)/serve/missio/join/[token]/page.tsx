@@ -14,8 +14,21 @@ export const metadata: Metadata = {
   referrer: "no-referrer",
 };
 
-export default async function ServeJoinTokenPage({ params }: { params: Promise<{ token: string }> }) {
+function teamFromSearch(searchParams: { team?: string | string[] }): string | null {
+  const raw = searchParams.team;
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return value ?? null;
+}
+
+export default async function ServeJoinTokenPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ token: string }>;
+  searchParams: Promise<{ team?: string | string[] }>;
+}) {
   const { token } = await params;
+  const preselectedTeamId = teamFromSearch(await searchParams);
   const headerList = await headers();
   const forwarded = new Headers();
   const forwardedFor = headerList.get("x-forwarded-for");
@@ -35,7 +48,7 @@ export default async function ServeJoinTokenPage({ params }: { params: Promise<{
       if (result.code === "opening_soon") return <JoinStatus state="opening" />;
       return <JoinStatus state="unavailable" />;
     }
-    return <PublicJoinForm view={result.body} token={token} endpoint={`/api/serve/missio/join/${token}`} />;
+    return <PublicJoinForm view={result.body} token={token} endpoint={`/api/serve/missio/join/${token}`} preselectedTeamId={preselectedTeamId} />;
   } catch (error) {
     console.error("[serve/missio/join/token]", error instanceof Error ? error.message : "lookup failed");
     return <JoinStatus state="unavailable" />;
