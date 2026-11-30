@@ -13,6 +13,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ConfirmDeleteDialog } from "@/components/confirm-delete-dialog";
 import type { OkrKeyResult } from "@/types/okrs";
+import { failureFromStatus, failureMessage } from "./dept-model";
 
 /**
  * Create or edit one key result.
@@ -98,7 +99,7 @@ export function KeyResultDialog({
     setSaving(false);
 
     if (!res.ok) {
-      setError((await res.json().catch(() => ({}))).error ?? "Could not save that key result");
+      setError(failureMessage(failureFromStatus(res.status), "that key result"));
       return;
     }
 
@@ -125,7 +126,7 @@ export function KeyResultDialog({
     if (!keyResult) return false;
     const res = await fetch(`/api/okrs/key-results/${keyResult.id}`, { method: "DELETE" });
     if (!res.ok) {
-      toast.error((await res.json().catch(() => ({}))).error ?? "Could not delete that key result");
+      toast.error(failureMessage(failureFromStatus(res.status), "that change"));
       return false;
     }
     toast.success("Key result deleted");
