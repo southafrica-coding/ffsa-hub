@@ -36,6 +36,22 @@ export type ReviewCheck = { label: string; value: string; ok: boolean };
 
 export type PipelineStage = { key: string; label: string; count: number };
 
+export type ChangeRequestHistoryItem = {
+  id: string;
+  when: string;
+  who: string;
+  text: string;
+  note?: string | null;
+  sections?: string | null;
+  state: "open" | "done" | "past";
+};
+
+export type ReviewBanner = {
+  tone: "requested" | "resubmitted";
+  title: string;
+  body: string;
+};
+
 export type ShownInterviewReview = {
   id: string;
   authorName: string;
@@ -92,6 +108,14 @@ export function ApplicantReview({
   onDecision,
   onClose,
   extras,
+  banner,
+  flaggedQuestionIds,
+  updatedQuestionIds,
+  requestHistory,
+  onSendBack,
+  sendBackLabel,
+  sendBackBusy,
+  canDecide = true,
 }: {
   name: string;
   email: string;
@@ -132,6 +156,15 @@ export function ApplicantReview({
   /** Reference chasing, email history, staff assignment — parent-owned. Rendered
    *  inline under the answers: it is all part of the application. */
   extras?: React.ReactNode;
+  banner?: ReviewBanner | null;
+  flaggedQuestionIds?: string[];
+  updatedQuestionIds?: string[];
+  requestHistory?: ChangeRequestHistoryItem[];
+  onSendBack?: () => void;
+  sendBackLabel?: string;
+  sendBackBusy?: boolean;
+  /** False for assigned staff on their own board — they can send back, not decide. */
+  canDecide?: boolean;
 }) {
   // The admin shell animates its content wrapper, and a transformed ancestor
   // becomes the containing block for `position: fixed` — which trapped this
@@ -161,25 +194,27 @@ export function ApplicantReview({
 
   if (!mounted) return null;
 
-  const locked = busy || noteSaving || interviewSaving;
+  const locked = busy || noteSaving || interviewSaving || !!sendBackBusy;
+  const flagged = new Set(flaggedQuestionIds ?? []);
+  const updated = new Set(updatedQuestionIds ?? []);
 
   return createPortal(
     <div className="fixed inset-0 z-50 flex flex-col bg-white">
-      {/* ── Pipeline strip. Wraps on a phone so eight stages stay on screen. ── */}
+      {/* ── Pipeline strip. Horizontal on a phone so the new send-back stages still fit. ── */}
       <div className="flex shrink-0 items-start gap-2 border-b border-ink bg-[var(--surface-hover)] px-3 py-3 md:px-6">
-        <div className="flex min-w-0 flex-1 flex-wrap gap-1">
+        <div className="flex min-w-0 flex-1 flex-nowrap gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap">
           {stages.map((s) => {
             const hot = s.key === currentStatus;
             return (
               <div
                 key={s.key}
                 className={cn(
-                  "min-w-0 basis-[calc(50%-0.25rem)] border px-2 py-2 sm:basis-[140px] sm:flex-1",
+                  "w-[102px] shrink-0 border px-2 py-2 md:w-auto md:min-w-[88px] md:flex-1",
                   hot ? "border-ink bg-yellow" : "border-rule bg-white"
                 )}
               >
-                <div className="numeral text-[22px] leading-none sm:text-[26px]">{s.count}</div>
-                <div className="mt-1 break-words font-mono text-[8px] font-bold leading-tight tracking-[0.08em] text-[color:var(--text-secondary)] sm:text-[8.5px] sm:tracking-[0.12em]">
+                <div className="numeral text-[22px] leading-none sm:text-[24px]">{s.count}</div>
+                <div className="mt-1 font-mono text-[8px] font-bold leading-tight tracking-[0.06em] text-[color:var(--text-secondary)] sm:text-[8.5px]">
                   {s.label}
                 </div>
               </div>
@@ -195,6 +230,18 @@ export function ApplicantReview({
           ✕
         </button>
       </div>
+
+      {banner && (
+        <div
+          className={cn(
+            "mx-4 mt-3 shrink-0 border border-ink px-3.5 py-3 md:mx-7 md:mt-4",
+            banner.tone === "resubmitted" ? "border-[color:var(--green,#3E7F2B)] bg-[#eef6ea]" : "bg-[#FFF4D9]"
+          )}
+        >
+          <p className="text-[14px] font-semibold text-ink">{banner.title}</p>
+          <p className="mt-0.5 text-[13px] text-[color:var(--text-secondary)]">{banner.body}</p>
+        </div>
+      )}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 [grid-template-rows:minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_360px]">
         {/* ── Her answers ── */}
@@ -215,12 +262,35 @@ export function ApplicantReview({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-6 md:px-7">
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7 md:px-7">
+            {requestHistory && requestHistory.length > 0 && (
+              <div className="mb-4 border border-ink bg-bone p-3 lg:hidden">
+                <p className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+                  Request history
+                </p>
+                <ChangeRequestHistoryList items={requestHistory} />
+              </div>
+            )}
             {answers.length === 0 ? (
               <p className="mono-label py-10 text-center">No answers on this application</p>
             ) : (
-              answers.map((a, i) => (
-                <div key={`${a.question_id}-${i}`} className="border-b border-rule py-4">
+              answers.map((a, i) => {
+                const isUpdated = updated.has(a.question_id);
+                const isFlagged = flagged.has(a.question_id);
+                return (
+                <div
+                  key={`${a.question_id}-${i}`}
+                  className={cn(
+                    "border-b border-rule py-4",
+                    (isFlagged || isUpdated) &&
+                      "-mx-2 border-l-[3px] border-l-yellow bg-[#FFF4D9] px-2"
+                  )}
+                >
+                  {(isUpdated || isFlagged) && (
+                    <span className="mb-1.5 inline-block bg-yellow px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink">
+                      {isUpdated ? "Updated" : "Needs an update"}
+                    </span>
+                  )}
                   <div className="mb-1.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)]">
                     {a.question_label}
                   </div>
@@ -229,7 +299,8 @@ export function ApplicantReview({
                     {renderAnswer ? renderAnswer(a.answer) : a.answer}
                   </div>
                 </div>
-              ))
+              );
+              })
             )}
 
             {extras && (
@@ -381,6 +452,15 @@ export function ApplicantReview({
             )}
           </div>
 
+          {requestHistory && requestHistory.length > 0 && (
+            <div className="hidden border-t border-rule px-5 py-4 lg:block">
+              <p className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+                Request history
+              </p>
+              <ChangeRequestHistoryList items={requestHistory} />
+            </div>
+          )}
+
           <div className="mt-auto border-t border-rule bg-bone px-5 py-4">
             <div className="mb-2 flex items-center justify-between gap-3">
               <label htmlFor="applicant-internal-note" className="mono-label">
@@ -418,34 +498,84 @@ export function ApplicantReview({
         <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-secondary)]">
           {acceptConsequence}
         </span>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => onDecision("rejected")}
-            className="border border-rule-strong px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-[color:var(--text-secondary)] hover:border-ink hover:text-ink disabled:opacity-50"
-          >
-            REJECT
-          </button>
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => onDecision("waitlisted")}
-            className="border border-ink px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-ink hover:bg-bone disabled:opacity-50"
-          >
-            WAITLIST
-          </button>
-          <button
-            type="button"
-            disabled={locked}
-            onClick={() => onDecision("accepted")}
-            className="bg-ink px-5 py-2.5 font-mono text-[10px] font-bold tracking-[0.14em] text-white hover:bg-[var(--ink-bg-hover)] disabled:opacity-50"
-          >
-            {busy ? "SAVING…" : "ACCEPT →"}
-          </button>
+        <div className="flex flex-col gap-2 md:flex-row md:flex-wrap md:items-center md:justify-end">
+          {onSendBack && (
+            <button
+              type="button"
+              disabled={locked}
+              onClick={onSendBack}
+              className="min-h-11 w-full border border-ink bg-yellow px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-ink hover:bg-[var(--yellow-dim,#FFF4D9)] disabled:opacity-50 md:w-auto md:min-w-[220px]"
+            >
+              {sendBackBusy ? "SENDING…" : (sendBackLabel ?? "SEND BACK FOR CHANGES").toUpperCase()}
+            </button>
+          )}
+          {canDecide && (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => onDecision("rejected")}
+                className="min-h-11 flex-1 border border-rule-strong px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-[color:var(--text-secondary)] hover:border-ink hover:text-ink disabled:opacity-50 md:flex-none"
+              >
+                REJECT
+              </button>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => onDecision("waitlisted")}
+                className="min-h-11 flex-1 border border-ink px-4 py-2.5 font-mono text-[10px] font-bold tracking-[0.12em] text-ink hover:bg-bone disabled:opacity-50 md:flex-none"
+              >
+                WAITLIST
+              </button>
+              <button
+                type="button"
+                disabled={locked}
+                onClick={() => onDecision("accepted")}
+                className="min-h-11 flex-1 bg-ink px-5 py-2.5 font-mono text-[10px] font-bold tracking-[0.14em] text-white hover:bg-[var(--ink-bg-hover)] disabled:opacity-50 md:flex-none"
+              >
+                {busy ? "SAVING…" : "ACCEPT →"}
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>,
     document.body
+  );
+}
+
+
+function ChangeRequestHistoryList({ items }: { items: ChangeRequestHistoryItem[] }) {
+  return (
+    <div>
+      {items.map((item) => (
+        <div key={item.id} className="grid grid-cols-[14px_minmax(0,1fr)] gap-2.5 border-b border-rule py-2.5 last:border-b-0">
+          <span
+            className={cn(
+              "mt-1 h-2.5 w-2.5 rounded-full",
+              item.state === "open"
+                ? "border-2 border-ink bg-yellow"
+                : item.state === "done"
+                  ? "bg-[color:var(--green,#3E7F2B)]"
+                  : "bg-ink"
+            )}
+          />
+          <div>
+            <p className="font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)]">
+              {item.when} · {item.who}
+            </p>
+            <p className="mt-0.5 text-[13.5px] text-ink">{item.text}</p>
+            {item.note && (
+              <p className="mt-1.5 border-l-[3px] border-yellow pl-2.5 text-[13px] text-[color:var(--text-secondary)]">
+                {item.note}
+              </p>
+            )}
+            {item.sections && (
+              <p className="mt-1 text-[12.5px] text-[color:var(--text-secondary)]">{item.sections}</p>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
   );
 }

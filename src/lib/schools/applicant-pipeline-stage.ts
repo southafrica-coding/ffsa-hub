@@ -31,6 +31,8 @@
 
 export const PIPELINE_STAGE_ORDER = [
   "submitted",
+  "changes_requested",
+  "resubmitted",
   "references_received",
   "interview_scheduled",
   "interview_complete",
@@ -48,6 +50,8 @@ export const STORED_APPLICATION_STATUSES = [
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
   "accepted",
   "waitlisted",
   "rejected",
@@ -64,6 +68,8 @@ export function isStoredApplicationStatus(value: string): value is StoredApplica
 
 export const PIPELINE_STAGE_LABEL: Record<PipelineStageKey, string> = {
   submitted: "Submitted",
+  changes_requested: "Changes requested",
+  resubmitted: "Resubmitted",
   references_received: "References received",
   interview_scheduled: "Interview scheduled",
   interview_complete: "Interview complete",
@@ -71,6 +77,20 @@ export const PIPELINE_STAGE_LABEL: Record<PipelineStageKey, string> = {
   waitlisted: "Waitlisted",
   rejected: "Rejected",
   cancelled: "Cancelled",
+};
+
+/** Short labels for the review pipeline chips, so they fit on a phone. */
+export const PIPELINE_STAGE_CHIP_LABEL: Record<PipelineStageKey, string> = {
+  submitted: "Submitted",
+  changes_requested: "Sent back",
+  resubmitted: "Back in",
+  references_received: "Refs",
+  interview_scheduled: "Interview",
+  interview_complete: "Done",
+  accepted: "Accepted",
+  waitlisted: "Waitlist",
+  rejected: "Rejected",
+  cancelled: "Cancel",
 };
 
 /** Filter chips, in the order the applicants tab renders them. */
@@ -162,6 +182,11 @@ export function derivePipelineStage(input: {
   reviews: readonly InterviewReviewFact[];
 }): PipelineStageKey | string {
   if (TERMINAL_STATUSES.has(input.storedStatus)) return input.storedStatus;
+  // Send-back is a side loop: stay here even if references are already in
+  // or an interview outcome exists, until staff moves the application on.
+  if (input.storedStatus === "changes_requested" || input.storedStatus === "resubmitted") {
+    return input.storedStatus;
+  }
   if (interviewIsComplete(input.reviews)) return "interview_complete";
   if (input.storedStatus === "interview_scheduled") return "interview_scheduled";
   if (

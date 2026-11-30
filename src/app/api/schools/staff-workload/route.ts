@@ -46,7 +46,7 @@ export async function GET() {
     sb.from("application_responses")
       .select("assigned_staff_id, status, program_id")
       .not("assigned_staff_id", "is", null)
-      .in("status", ["submitted", "references_received", "interview_scheduled", "waitlisted"]),
+      .in("status", ["submitted", "references_received", "interview_scheduled", "changes_requested", "resubmitted", "waitlisted"]),
     sb.from("enrollments")
       .select("assigned_staff_id, status, program_id")
       .not("assigned_staff_id", "is", null)

@@ -37,6 +37,8 @@ const AWAITING_STATUSES = [
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
 ];
 
 // How many applicants the pipeline column lists before it stops. The band

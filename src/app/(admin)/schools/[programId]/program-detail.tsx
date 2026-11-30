@@ -55,6 +55,8 @@ import {
 import { todayInSouthAfrica } from "@/lib/finance/student-balance";
 import { GradesMatrix } from "./grades-matrix";
 import { ApplicantReview, type PipelineStage, type ReviewCheck, type ShownInterviewReview } from "./applicant-review";
+import { SendBackSheet } from "@/components/schools/send-back-sheet";
+import { useSendBack } from "@/components/schools/use-send-back";
 import {
   INTERVIEW_OUTCOME_LABEL,
   type InterviewOutcome,
@@ -70,6 +72,7 @@ import {
   type InterviewDraft,
 } from "@/lib/schools/interview-review-form";
 import {
+  PIPELINE_STAGE_CHIP_LABEL,
   PIPELINE_STAGE_LABEL,
   PIPELINE_STAGE_ORDER,
   PIPELINE_TABS,
@@ -959,6 +962,7 @@ export function ProgramDetail({
           <ApplicantsTab
             programId={program.id}
             programCode={program.code}
+            programName={program.name}
             responses={responses}
             removedResponses={removedResponses}
             referenceSlots={referenceSlots}
@@ -1851,6 +1855,7 @@ function formatInterviewWhen(iso: string): string {
 function ApplicantsTab({
   programId,
   programCode,
+  programName,
   responses,
   removedResponses,
   referenceSlots,
@@ -1861,6 +1866,7 @@ function ApplicantsTab({
 }: {
   programId: string;
   programCode: string;
+  programName: string;
   responses: AppResponse[];
   removedResponses: AppResponse[];
   referenceSlots: ReferenceSlot[];
@@ -1871,6 +1877,7 @@ function ApplicantsTab({
 }) {
   const router = useRouter();
   const [reviewingResponse, setReviewingResponse] = useState<AppResponse | null>(null);
+  const sendBack = useSendBack(reviewingResponse?.id ?? null);
 
   // Reference display in review dialog
   const [reviewReferences, setReviewReferences] = useState<ReferenceRequest[]>([]);
@@ -2207,6 +2214,8 @@ function ApplicantsTab({
     submitted: "secondary",
     references_received: "secondary",
     interview_scheduled: "secondary",
+    changes_requested: "secondary",
+    resubmitted: "secondary",
     interview_complete: "secondary",
     accepted: "default",
     rejected: "destructive",
@@ -2363,6 +2372,7 @@ function ApplicantsTab({
       if (!window.confirm(`${what} Close without saving?`)) return;
     }
     setReviewingResponse(null);
+    sendBack.setOpen(false);
   }
 
   async function handleSaveNote() {
@@ -2779,7 +2789,7 @@ function ApplicantsTab({
 
   const pipelineStages: PipelineStage[] = PIPELINE_STAGE_ORDER.map((key) => ({
     key,
-    label: PIPELINE_STAGE_LABEL[key].toUpperCase(),
+    label: PIPELINE_STAGE_CHIP_LABEL[key].toUpperCase(),
     count: responses.filter((r) => stageOf(r) === key).length,
   }));
 
@@ -3317,6 +3327,28 @@ function ApplicantsTab({
           A screen, not a dialog: the pipeline, her answers at a size you can
           read, references and readiness beside them, and a decision bar that
           never scrolls away. */}
+      {reviewingResponse && sendBack.open && (
+        <SendBackSheet
+          applicantName={respName(reviewingResponse)}
+          applicantEmail={respEmail(reviewingResponse)}
+          programName={programName}
+          sections={sendBack.sections}
+          initialNote={sendBack.latestOpen?.note ?? ""}
+          initialSectionIds={sendBack.latestOpen?.section_ids ?? []}
+          busy={sendBack.busy}
+          error={sendBack.error}
+          onClose={() => sendBack.setOpen(false)}
+          onSend={async (input) => {
+            const ok = await sendBack.send(input);
+            if (!ok) return;
+            setReviewingResponse((prev) =>
+              prev ? { ...prev, status: "changes_requested" } : prev
+            );
+            router.refresh();
+          }}
+        />
+      )}
+
       {reviewingResponse && (
         <ApplicantReview
           name={respName(reviewingResponse)}
@@ -3384,6 +3416,13 @@ function ApplicantsTab({
           }}
           onDecision={(status) => handleReviewSave(status)}
           onClose={closeReview}
+          banner={sendBack.banner}
+          flaggedQuestionIds={sendBack.flaggedQuestionIds}
+          updatedQuestionIds={sendBack.updatedQuestionIds}
+          requestHistory={sendBack.requestHistory}
+          onSendBack={() => sendBack.setOpen(true)}
+          sendBackLabel={sendBack.sendBackLabel}
+          sendBackBusy={sendBack.busy}
           extras={
             <div className="space-y-6">
           {/* Email, phone and the submitted date are NOT repeated here — the

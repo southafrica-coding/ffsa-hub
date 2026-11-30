@@ -342,6 +342,29 @@ describe("status write after the last required reference", () => {
       })
     ).toBeNull();
   });
+
+  it("keeps a send-back status even when references are complete or an interview is recorded", () => {
+    const bothIn = refs(
+      { slotId: FRIEND, status: "submitted" },
+      { slotId: LEADER, status: "submitted" }
+    );
+    expect(
+      derivePipelineStage({
+        storedStatus: "changes_requested",
+        requiredSlotIds: REQUIRED,
+        requests: bothIn,
+        reviews: [review("recommend")],
+      })
+    ).toBe("changes_requested");
+    expect(
+      derivePipelineStage({
+        storedStatus: "resubmitted",
+        requiredSlotIds: REQUIRED,
+        requests: bothIn,
+        reviews: [review("recommend")],
+      })
+    ).toBe("resubmitted");
+  });
 });
 
 describe("decision dropdown", () => {
@@ -399,10 +422,12 @@ describe("decision dropdown", () => {
 });
 
 describe("pipeline tab order", () => {
-  it("is All, Submitted, References received, Interview scheduled, Interview complete, Accepted, Waitlisted, Rejected, Cancelled, Unassigned", () => {
+  it("is All, Submitted, Changes requested, Resubmitted, then the rest of the pipeline, then Unassigned", () => {
     expect(PIPELINE_TABS.map((tab) => tab.label)).toEqual([
       "All",
       "Submitted",
+      "Changes requested",
+      "Resubmitted",
       "References received",
       "Interview scheduled",
       "Interview complete",
