@@ -2301,7 +2301,7 @@ BEGIN
   ELSE
     -- prior proacl: {postgres=X/postgres,service_role=X/postgres,anon=X/postgres,authenticated=X/postgres}
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, anon, authenticated, service_role', fn::regprocedure);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO anon, authenticated, service_role', fn::regprocedure);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role, anon, authenticated', fn::regprocedure);
   END IF;
 
   r_name := 'store_can_manage';
@@ -2317,7 +2317,7 @@ BEGIN
   ELSE
     -- prior proacl: {postgres=X/postgres,service_role=X/postgres,anon=X/postgres,authenticated=X/postgres}
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, anon, authenticated, service_role', fn::regprocedure);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO anon, authenticated, service_role', fn::regprocedure);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role, anon, authenticated', fn::regprocedure);
   END IF;
 
   r_name := 'store_can_view';
@@ -2333,7 +2333,7 @@ BEGIN
   ELSE
     -- prior proacl: {postgres=X/postgres,service_role=X/postgres,anon=X/postgres,authenticated=X/postgres}
     EXECUTE format('REVOKE EXECUTE ON FUNCTION %s FROM PUBLIC, anon, authenticated, service_role', fn::regprocedure);
-    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO anon, authenticated, service_role', fn::regprocedure);
+    EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role, anon, authenticated', fn::regprocedure);
   END IF;
 
   r_name := 'sync_outreach_team_budget';
@@ -2416,14 +2416,16 @@ BEGIN
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO PUBLIC, anon, authenticated, service_role', fn::regprocedure);
   END IF;
 
-  -- Restore the in-schema default ACL recorded from prod, and drop the
-  -- no-schema REVOKE FROM PUBLIC so new functions again get the built-in
-  -- PUBLIC EXECUTE grant.
-  EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO PUBLIC, anon, authenticated, service_role';
+  -- Restore the in-schema default ACL recorded from prod. Do not add
+  -- PUBLIC: prior prod is {postgres=X/postgres,anon=X/postgres,
+  -- authenticated=X/postgres,service_role=X/postgres}. Also drop the
+  -- no-schema REVOKE FROM PUBLIC so new functions again get the
+  -- built-in PUBLIC EXECUTE grant.
+  EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO postgres, anon, authenticated, service_role';
   EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE postgres GRANT EXECUTE ON FUNCTIONS TO PUBLIC';
 
   BEGIN
-    EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO PUBLIC, anon, authenticated, service_role';
+    EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO postgres, anon, authenticated, service_role';
     EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin GRANT EXECUTE ON FUNCTIONS TO PUBLIC';
   EXCEPTION
     WHEN OTHERS THEN
