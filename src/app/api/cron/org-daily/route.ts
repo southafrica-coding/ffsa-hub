@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { cronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 
@@ -11,9 +12,8 @@ export const maxDuration = 60;
 // org_end_due_ministries() in migration 252. Woven, ending 31 October 2026,
 // is the first one this will catch. Change sets (step J3) will apply here too.
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization");
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; refused when CRON_SECRET is unset.
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

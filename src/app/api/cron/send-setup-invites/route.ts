@@ -4,6 +4,7 @@ import { sendSetupLink, resolveSiteUrl } from "@/lib/auth/send-setup-link";
 import { userHasPassword } from "@/lib/auth/account-state";
 import { accountSetupEmailHtml } from "@/lib/email/templates/account-setup";
 import { todayIso } from "@/lib/schools/setup-invite-schedule";
+import { cronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 
@@ -25,9 +26,8 @@ type Client = any;
 const TIME_BUDGET_MS = 50_000;
 
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization");
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; refused when CRON_SECRET is unset.
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
