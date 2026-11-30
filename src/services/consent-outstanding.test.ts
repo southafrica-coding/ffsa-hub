@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { getOutstandingConsents } from "@/services/consent";
+import { getConsentGate, getOutstandingConsents } from "@/services/consent";
 import { createFakeSupabase, filterValue, measure, type FakeQuery } from "@/lib/testing/fake-supabase";
 
 type Agreements = Partial<Record<"privacy" | "child_protection" | "nda", string>>;
@@ -72,5 +72,64 @@ describe("getOutstandingConsents", () => {
     const { roundTrips } = await measure(20, () => getOutstandingConsents(f.client, "u1", true));
     expect(f.queries.filter((q) => q.table === "consent_agreements")).toHaveLength(3);
     expect(roundTrips).toBeLessThanOrEqual(2);
+  });
+});
+
+// Fail closed (458): when the caller's own read finds no current agreement,
+// the service role decides between "nothing published" and "can't read it".
+describe("getConsentGate (fails closed)", () => {
+  function admin(published: Agreements | "error" | "throw") {
+    return () => {
+      if (published === "throw") throw new Error("Missing Supabase admin environment variables");
+      return createFakeSupabase({
+        resolve: (q: FakeQuery) => {
+          if (published === "error") return { data: null, error: { message: "boom" } };
+          const kind = filterValue(q, "eq", "kind") as keyof Agreements;
+          return { data: published[kind] ? [{ id: `a-${kind}` }] : [] };
+        },
+      }).client;
+    };
+  }
+
+  it("blocks a kind that is published but the user can't read", async () => {
+    const session = client({ agreements: {}, accepted: [] }); // RLS hides every row
+    const out = await getConsentGate(session.client, "u1", true, { admin: admin(ALL) });
+    expect(out.unreadable).toEqual(["privacy", "child_protection", "nda"]);
+    expect(out.outstanding).toEqual([]);
+  });
+
+  it("still skips a kind with nothing published", async () => {
+    const session = client({ agreements: { privacy: "p2" }, accepted: [] });
+    const out = await getConsentGate(session.client, "u1", true, { admin: admin({ privacy: "p2" }) });
+    expect(out.unreadable).toEqual([]);
+    expect(out.outstanding.map((o) => o.kind)).toEqual(["privacy"]);
+  });
+
+  it("fails closed when the service-role check errors or can't be built", async () => {
+    const session = client({ agreements: {}, accepted: [] });
+    for (const a of [admin("error"), admin("throw")]) {
+      const out = await getConsentGate(session.client, "u1", false, { admin: a });
+      expect(out.unreadable).toEqual(["privacy", "child_protection"]);
+    }
+  });
+
+  it("never touches the service role when the user can read every agreement (pre-458 behaviour)", async () => {
+    const session = client({ agreements: ALL, accepted: ["p2"] });
+    let built = 0;
+    const out = await getConsentGate(session.client, "u1", true, {
+      admin: () => {
+        built += 1;
+        return admin(ALL)();
+      },
+    });
+    expect(built).toBe(0);
+    expect(out.unreadable).toEqual([]);
+    expect(out.outstanding.map((o) => o.kind)).toEqual(["child_protection", "nda"]);
+  });
+
+  it("matches getOutstandingConsents when nothing is unreadable", async () => {
+    const session = client({ agreements: ALL, accepted: ["c1"] });
+    const gate = await getConsentGate(session.client, "u1", true, { admin: admin(ALL) });
+    expect(gate.outstanding).toEqual(await getOutstandingConsents(session.client, "u1", true));
   });
 });

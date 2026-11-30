@@ -192,40 +192,119 @@ export type RequiredConsentStatus = OutstandingConsent & {
 };
 
 // Every policy this user must sign, with whether they already have — the
-// REQUIRED_CONSENTS for their audience. Skips kinds with no published row
-// (never lock out). `isStaff` gates the staff-only policies. Fail-open on a
-// read error, like hasAcceptedCurrent.
-export async function getRequiredConsentStatus(
+// REQUIRED_CONSENTS for their audience. `isStaff` gates the staff-only
+// policies. An acceptance-read error still fails open, as before.
+//
+// The agreement read fails CLOSED when the caller passes `admin`: if the
+// user's own (RLS) read finds no current agreement for a kind, the service
+// role checks whether one is actually published. None published → the kind
+// is skipped (nothing to sign yet). Published, or the check itself errors →
+// the kind is `unreadable` and the caller must block with a clear message
+// rather than wave the user through. Migration 458 limits consent_agreements
+// to active Hub users, so this is the path a user who fails that check would
+// take. A user whose own read works never touches the service role, so
+// behaviour is the same before and after 458. Without `admin` the old
+// fail-open skip is kept.
+export type ConsentCheck = {
+  status: RequiredConsentStatus[];
+  unreadable: ConsentKind[];
+};
+
+export async function checkRequiredConsents(
   supabase: Client,
   userId: string,
-  isStaff: boolean
-): Promise<RequiredConsentStatus[]> {
+  isStaff: boolean,
+  opts?: { admin?: () => Client }
+): Promise<ConsentCheck> {
   const applicable = REQUIRED_CONSENTS.filter(
     (r) => r.audience === "all" || (r.audience === "staff" && isStaff)
   );
   // Kinds are independent, so check them side by side (one agreement read
   // and one acceptance read each). Order follows REQUIRED_CONSENTS.
   const checks = await Promise.all(
-    applicable.map(async ({ kind }): Promise<RequiredConsentStatus | null> => {
-      const { data: agreement, error: agErr } = await getCurrentConsentAgreement(
-        supabase,
-        kind
-      );
-      if (agErr || !agreement) return null; // nothing published for this kind yet
-      const { data, error } = await getUserAcceptance(
-        supabase,
-        userId,
-        agreement.version
-      );
-      return {
-        kind,
-        agreement,
-        accepted: !!error || !!data,
-        accepted_at: data?.accepted_at ?? null,
-      };
-    })
+    applicable.map(
+      async ({ kind }): Promise<RequiredConsentStatus | ConsentKind | null> => {
+        const { data: agreement } = await getCurrentConsentAgreement(
+          supabase,
+          kind
+        );
+        if (!agreement) {
+          if (!opts?.admin) return null; // legacy: treat as nothing published
+          return (await isAgreementPublished(opts.admin, kind)) ? kind : null;
+        }
+        const { data, error } = await getUserAcceptance(
+          supabase,
+          userId,
+          agreement.version
+        );
+        return {
+          kind,
+          agreement,
+          accepted: !!error || !!data,
+          accepted_at: data?.accepted_at ?? null,
+        };
+      }
+    )
   );
-  return checks.filter((c): c is RequiredConsentStatus => c !== null);
+  return {
+    status: checks.filter(
+      (c): c is RequiredConsentStatus => c !== null && typeof c !== "string"
+    ),
+    unreadable: checks.filter((c): c is ConsentKind => typeof c === "string"),
+  };
+}
+
+// Service-role check: is a current agreement of this kind published? Any
+// error (or a missing service-role setup) counts as "yes", so the gate
+// fails closed instead of guessing that there is nothing to sign.
+async function isAgreementPublished(
+  admin: () => Client,
+  kind: ConsentKind
+): Promise<boolean> {
+  try {
+    const { data, error } = await admin()
+      .from("consent_agreements")
+      .select("id")
+      .eq("is_current", true)
+      .eq("kind", kind)
+      .limit(1);
+    if (error) return true;
+    return (data?.length ?? 0) > 0;
+  } catch {
+    return true;
+  }
+}
+
+// Status only (the onboarding wizard's shape). See checkRequiredConsents.
+export async function getRequiredConsentStatus(
+  supabase: Client,
+  userId: string,
+  isStaff: boolean,
+  opts?: { admin?: () => Client }
+): Promise<RequiredConsentStatus[]> {
+  return (await checkRequiredConsents(supabase, userId, isStaff, opts)).status;
+}
+
+// What the profile-completion gate needs: the agreements still owed, and the
+// kinds that are published but this user can't read (block on those).
+export async function getConsentGate(
+  supabase: Client,
+  userId: string,
+  isStaff: boolean,
+  opts: { admin: () => Client }
+): Promise<{ outstanding: OutstandingConsent[]; unreadable: ConsentKind[] }> {
+  const { status, unreadable } = await checkRequiredConsents(
+    supabase,
+    userId,
+    isStaff,
+    opts
+  );
+  return {
+    outstanding: status
+      .filter((s) => !s.accepted)
+      .map(({ kind, agreement }) => ({ kind, agreement })),
+    unreadable,
+  };
 }
 
 // The agreements this user must still accept.

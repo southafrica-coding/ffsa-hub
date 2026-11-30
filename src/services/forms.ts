@@ -1,4 +1,5 @@
 import type { TablesInsert, TablesUpdate } from "@/types/database";
+import { createAdminClient } from "@/lib/supabase/admin";
 
 type FormInsert = TablesInsert<"forms">;
 type FormUpdate = TablesUpdate<"forms">;
@@ -80,9 +81,13 @@ export async function deleteForm(supabase: Client, id: string) {
 // Slug generation — unique, derived from the form name
 // ────────────────────────────────────────────────────────────
 
+// The clash check reads through the service role on purpose: forms RLS
+// (458) hides other events' forms and every inactive form from an
+// event-scoped manager, and a check that can't see a clash hands back a slug
+// the unique index then rejects. Pass `db` only in tests.
 export async function generateUniqueFormSlug(
-  supabase: Client,
-  name: string
+  name: string,
+  db: Client = createAdminClient()
 ): Promise<string> {
   const base =
     name
@@ -96,7 +101,7 @@ export async function generateUniqueFormSlug(
   let n = 1;
   // Loop until the slug is free.
   for (;;) {
-    const { data } = await supabase
+    const { data } = await db
       .from("forms")
       .select("id")
       .eq("slug", candidate)

@@ -35,7 +35,7 @@ vi.mock("@/lib/auth/event-access", () => ({
   writeBlocked: () => false,
 }));
 vi.mock("@/services/forms", () => ({
-  generateUniqueFormSlug: async (_s: unknown, name: string) => name.toLowerCase().replace(/\s+/g, "-"),
+  generateUniqueFormSlug: async (name: string) => name.toLowerCase().replace(/\s+/g, "-"),
   createForm: async (_s: unknown, row: unknown) => {
     h.created.push(row);
     return { data: { id: "new-form", ...(row as object) }, error: null };

@@ -8,6 +8,8 @@
 // history, so these tables are typed here by hand — the same convention
 // the other post-140 services follow.
 
+import { createAdminClient } from "@/lib/supabase/admin";
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
 
@@ -101,10 +103,16 @@ export async function deleteFeedbackForm(supabase: Client, id: string) {
   return supabase.from("event_feedback_forms").delete().eq("id", id).select("id");
 }
 
-/** Slug for the public /fb/<slug> link. Event title + form title, deduped. */
+/**
+ * Slug for the public /fb/<slug> link. Event title + form title, deduped.
+ * The clash check reads through the service role: feedback-form RLS (458)
+ * hides other events' forms from an event-scoped manager, and a check that
+ * can't see a clash hands back a slug the unique index then rejects. Pass
+ * `db` only in tests.
+ */
 export async function generateUniqueFeedbackSlug(
-  supabase: Client,
-  seed: string
+  seed: string,
+  db: Client = createAdminClient()
 ): Promise<string> {
   const base =
     seed
@@ -117,7 +125,7 @@ export async function generateUniqueFeedbackSlug(
   let candidate = base;
   let n = 1;
   for (;;) {
-    const { data } = await supabase
+    const { data } = await db
       .from("event_feedback_forms")
       .select("id")
       .eq("slug", candidate)
