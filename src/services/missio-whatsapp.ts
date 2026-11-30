@@ -120,8 +120,12 @@ export async function listWhatsAppMessages(supabase: Client, orgId: string, thre
     .limit(options?.limit ?? 300);
 }
 
-export async function getWhatsAppMessageStatuses(supabase: Client, orgId: string, ids: string[]) {
-  return supabase.from(MESSAGES).select("id, status").eq("org_id", orgId).in("id", ids);
+export async function getWhatsAppMessageStatuses(supabase: Client, orgId: string, ids: string[], options?: BotOption) {
+  return supabase
+    .from(MESSAGES)
+    .select("id, status" + (options?.bot ? ", sent_by_bot" : ""))
+    .eq("org_id", orgId)
+    .in("id", ids);
 }
 
 // ────────────────────────────────────────────────────────────

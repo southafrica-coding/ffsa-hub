@@ -10,6 +10,7 @@ import { MissioViewerProvider } from "../viewer";
 import { WhatsAppApiError, type WhatsAppClient } from "./client";
 import { composerMode } from "./composer";
 import { MissioWhatsApp } from "./missio-whatsapp";
+import * as scroll from "./scroll";
 
 // Fake data only: made-up names and numbers, no API, no Meta.
 vi.mock("next/link", () => ({
@@ -131,6 +132,46 @@ describe("WhatsApp inbox", () => {
     expect(rows[1].textContent).toContain("You: Thanks!");
     expect(rows[1].textContent).toContain("Read");
     expect(rows[1].textContent).toContain("Opted out");
+  });
+
+  it("labels a bot's last message as Bot, not You", async () => {
+    const botInbox: InboxResponse = {
+      setup: "ready",
+      threads: [
+        { id: "t-bot", personId: null, name: null, phone: "+27 82 000 0003", profileName: "Lee", lastAt: "2026-11-23T13:30:00Z", lastPreview: "How can I help?", lastDirection: "out", lastStatus: "delivered", lastFromBot: true, unread: 0, optedOut: false },
+        { id: "t2", personId: null, name: null, phone: "+27 82 000 0002", profileName: "Visitor", lastAt: "2026-11-20T09:00:00Z", lastPreview: "Thanks!", lastDirection: "out", lastStatus: "read", lastFromBot: false, unread: 0, optedOut: true },
+      ],
+    };
+    const host = mount(<MissioWhatsApp client={fakeClient({ inbox: async () => botInbox })} now={() => NOW} />);
+    await settle();
+    const rows = [...host.querySelectorAll("[data-testid=whatsapp-thread-row]")];
+    expect(rows[0].textContent).toContain("Bot: How can I help?");
+    expect(rows[0].textContent).not.toContain("You: How can I help?");
+    expect(rows[1].textContent).toContain("You: Thanks!");
+  });
+
+  it("scrolls the messages list to the newest on open, and not when the pastor has scrolled up", async () => {
+    const toEnd = vi.spyOn(scroll, "scrollToEnd");
+    const near = vi.spyOn(scroll, "isNearBottom");
+    nav.search = "thread=t1";
+    const client = fakeClient();
+    const host = mount(<MissioWhatsApp client={client} now={() => NOW} />);
+    await settle();
+    await settle();
+    expect(toEnd).toHaveBeenCalled();
+    toEnd.mockClear();
+    near.mockReturnValue(false);
+    const list = host.querySelector("[data-testid=whatsapp-messages]") as HTMLOListElement;
+    list.dispatchEvent(new Event("scroll", { bubbles: true }));
+    const form = host.querySelector("[data-testid=composer-free]") as HTMLFormElement;
+    setValue(form.querySelector("textarea") as HTMLTextAreaElement, "See you Sunday");
+    await settle();
+    form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    await settle();
+    expect(client.sent).toEqual([{ threadId: "t1", text: "See you Sunday" }]);
+    expect(toEnd).not.toHaveBeenCalled();
+    toEnd.mockRestore();
+    near.mockRestore();
   });
 
   it("says so honestly when there are no conversations, or WhatsApp isn't switched on", async () => {

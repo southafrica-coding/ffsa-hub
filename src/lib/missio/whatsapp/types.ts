@@ -25,6 +25,8 @@ export type ThreadSummary = {
   lastPreview: string | null;
   lastDirection: "in" | "out" | null;
   lastStatus: MessageStatus | null;
+  /** The last outbound message was sent by the menu bot, not a pastor. */
+  lastFromBot?: boolean;
   unread: number;
   optedOut: boolean;
   /** The menu bot on this thread. Null until database update 397 is applied. */
