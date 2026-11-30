@@ -1,5 +1,5 @@
 import { defaultServeFormConfig, DEFAULT_SERVE_FORM_INTRO, DEFAULT_SERVE_FORM_TITLE } from "@/lib/missio/serve-form-config";
-import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import { SERVE_TEAMS, SETUP_AND_SET_DOWN_NOTE } from "@/lib/missio/serve-teams";
 import { houseChurchLabel } from "./labels";
 import type { ConfirmationView, ServeJoinFormView, SignupView } from "./types";
 
@@ -200,7 +200,7 @@ export function fixtureFormSettings() {
     "kids-church": "Serve with the children",
     welcoming: "Meet people at the door",
     hospitality: "Coffee, tea, and a table after",
-    "setup-and-set-down": "Chairs, stage, and pack-down",
+    "setup-and-set-down": SETUP_AND_SET_DOWN_NOTE,
     "tech-team": "Sound and visuals",
   };
   return {

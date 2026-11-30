@@ -269,8 +269,9 @@ export function FormSettingsPage({
             <p>{config.intro.trim() || "Tell us how you can serve at Missio."}</p>
             <div className={styles.previewChips}>
               {previewTeams.map((team) => (
-                <span key={team.id} className={styles.previewChip} title={team.description}>
+                <span key={team.id} className={styles.previewChip} title={team.description || undefined}>
                   {team.label}
+                  {team.description ? <span className={styles.previewChipHint}>{team.description}</span> : null}
                 </span>
               ))}
             </div>

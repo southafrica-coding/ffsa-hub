@@ -184,25 +184,47 @@
 .chip,
 .choice {
   display: inline-flex;
-  align-items: center;
+  flex-direction: column;
+  align-items: flex-start;
   justify-content: center;
   box-sizing: border-box;
   min-height: 44px;
   min-width: 0;
   max-width: 100%;
   padding: 8px 14px;
-  border-radius: 999px;
+  border-radius: 14px;
   border: 1px solid var(--rule-strong, #cfc8b6);
   background: var(--panel, #fbf9f4);
   color: var(--ink, #1c1b17);
   font: inherit;
-  text-align: center;
+  text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;
+  gap: 2px;
+}
+
+.chipLabel {
+  font-weight: 600;
+}
+
+.chipHint,
+.servedNote {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-2, #5b574d);
+  line-height: 1.35;
+}
+
+.servedNote {
+  margin: 2px 0 8px;
+  font-size: 14px;
 }
 
 .choice {
   flex: 1 1 calc(50% - 8px);
+  align-items: center;
+  text-align: center;
   border-radius: 10px;
 }
 

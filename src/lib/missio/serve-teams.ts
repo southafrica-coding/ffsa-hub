@@ -21,12 +21,16 @@ export type ServeTeamOption = {
   subRoles?: readonly ServeTeamSubRole[];
 };
 
+/** Shown wherever someone chooses Setup — public form, Form settings, and any other serve on-ramp. */
+export const SETUP_AND_SET_DOWN_ID = "setup-and-set-down";
+export const SETUP_AND_SET_DOWN_NOTE = "Setup serves on Saturdays, 2:00–3:30pm";
+
 export const SERVE_TEAMS: readonly ServeTeamOption[] = [
   { id: "intercession", label: "Intercession (Prayer)" },
   { id: "kids-church", label: "Kids Church" },
   { id: "welcoming", label: "Welcoming" },
   { id: "hospitality", label: "Hospitality" },
-  { id: "setup-and-set-down", label: "Setup and set down" },
+  { id: "setup-and-set-down", label: "Setup and set down", description: SETUP_AND_SET_DOWN_NOTE },
   { id: "tech-team", label: "Tech team" },
 ] as const;
 

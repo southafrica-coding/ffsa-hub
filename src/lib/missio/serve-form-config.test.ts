@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
+import { SERVE_TEAMS, SETUP_AND_SET_DOWN_NOTE } from "@/lib/missio/serve-teams";
 import {
   defaultServeFormConfig,
   isServeTeamId,
@@ -18,6 +18,7 @@ describe("serve form config", () => {
     expect(config.teams.map((team) => team.id)).toEqual(SERVE_TEAMS.map((team) => team.id));
     expect(config.questions).toEqual({ family: true, houseChurch: true, availability: true, servedBefore: true });
     expect(visibleServeTeams(config).map((team) => team.id)).toEqual(SERVE_TEAMS.map((team) => team.id));
+    expect(config.teams.find((team) => team.id === "setup-and-set-down")?.description).toBe(SETUP_AND_SET_DOWN_NOTE);
   });
 
   it("keeps a team id when the label is renamed and omits hidden teams from the public list", () => {

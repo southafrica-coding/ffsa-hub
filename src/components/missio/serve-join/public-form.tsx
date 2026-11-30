@@ -584,7 +584,8 @@ function TeamChips({
             title={team.description ?? undefined}
             onClick={() => onChange(toggle(selected, team.id))}
           >
-            {team.label}
+            <span className={styles.chipLabel}>{team.label}</span>
+            {team.description ? <span className={styles.chipHint}>{team.description}</span> : null}
           </button>
         ))}
       </div>
@@ -596,6 +597,7 @@ function TeamChips({
             return (
               <div key={team.id} className={styles.servedItem}>
                 <p className={styles.servedTeam}>{team.label}</p>
+                {team.description ? <p className={styles.servedNote}>{team.description}</p> : null}
                 <p className={styles.servedQ} id={questionId}>
                   Have you served on this team before?
                 </p>
