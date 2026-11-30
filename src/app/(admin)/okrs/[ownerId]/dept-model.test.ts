@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import type { OkrKeyResult, OkrObjective } from "@/types/okrs";
 import {
   ago,
+  applyOverride,
+  carriedValue,
   checkinDue,
   checkinQueue,
   countByStatus,
@@ -234,8 +236,30 @@ describe("errors map by status, never by server text", () => {
     expect(failureFromStatus(500)).toBe("server");
   });
   it("has a sentence for each", () => {
-    expect(failureMessage("forbidden")).toMatch(/leaders/);
+    expect(failureMessage("forbidden")).toBe("Only this department's leaders can post updates here.");
+    expect(failureMessage("forbidden", "that objective")).toBe("Only this department's leaders and admins can change that objective.");
     expect(failureMessage("network")).toMatch(/^You look offline\. That update hasn't been posted yet\.$/);
+  });
+});
+
+describe("tracked figures", () => {
+  it("carries the current figure when none is typed", () => {
+    expect(carriedValue(null, 9)).toBe(9);
+    expect(carriedValue(14, 9)).toBe(14);
+    expect(carriedValue(0, 9)).toBe(0);
+    expect(carriedValue(null, null)).toBeNull();
+  });
+  it("the instant update keeps the figure", () => {
+    const base = kr("a", { metric_start: 0, metric_target: 25, current_value: 9, last_checkin_at: daysAgo(40) });
+    expect(applyOverride(base, { status: "moving_forward", value: 9, at: NOW.toISOString() }).current_value).toBe(9);
+    expect(applyOverride(base, { status: "moving_forward", value: null, at: NOW.toISOString() }).current_value).toBe(9);
+    expect(applyOverride(base, { status: "moving_forward", value: 14, at: NOW.toISOString() })).toMatchObject({
+      current_value: 14,
+      current_status: "moving_forward",
+    });
+    // The server's newer copy wins.
+    const newer = { ...base, last_checkin_at: daysAgo(-1), current_value: 20 };
+    expect(applyOverride(newer, { status: "stuck", value: 9, at: NOW.toISOString() }).current_value).toBe(20);
   });
 });
 

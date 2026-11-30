@@ -126,7 +126,7 @@ export function KeyResultDialog({
     if (!keyResult) return false;
     const res = await fetch(`/api/okrs/key-results/${keyResult.id}`, { method: "DELETE" });
     if (!res.ok) {
-      toast.error(failureMessage(failureFromStatus(res.status), "that change"));
+      toast.error(failureMessage(failureFromStatus(res.status), "that key result"));
       return false;
     }
     toast.success("Key result deleted");

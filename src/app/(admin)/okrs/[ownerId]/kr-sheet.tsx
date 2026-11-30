@@ -11,6 +11,7 @@ import {
   QUICK_NOTES,
   STATUS_TEXT,
   ago,
+  carriedValue,
   failureMessage,
   freshness,
   parseMetricInput,
@@ -136,7 +137,9 @@ export function KrSheet({
     setFigureBad(false);
     setFailure(null);
     setPosting(true);
-    const value = hasMetric && parsed.ok ? parsed.value : null;
+    // A blank field keeps the current figure: the placeholder is not a value,
+    // and posting null would wipe it (the trigger copies value into current_value).
+    const value = carriedValue(hasMetric && parsed.ok ? parsed.value : null, kr.current_value);
     const r = await postDepartmentUpdate(kr.id, { status, value, comment: note.trim() || null });
     setPosting(false);
     if (!r.ok) {

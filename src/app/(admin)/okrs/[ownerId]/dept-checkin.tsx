@@ -8,6 +8,7 @@ import { postDepartmentUpdate } from "./dept-api";
 import {
   STATUS_TEXT,
   ago,
+  carriedValue,
   failureMessage,
   minutesLeft,
   shortName,
@@ -109,13 +110,15 @@ export function DeptCheckin({
     if (!cur || posting) return;
     setPosting(true);
     setFailure(null);
-    const r = await postDepartmentUpdate(cur.kr.id, { status, value: null, comment: note.trim() || null });
+    // No number field here, so the tracked figure is carried, never wiped.
+    const value = carriedValue(null, cur.kr.current_value);
+    const r = await postDepartmentUpdate(cur.kr.id, { status, value, comment: note.trim() || null });
     setPosting(false);
     if (!r.ok) {
       setFailure(r.kind);
       return;
     }
-    onPosted(cur.kr.id, status, null, r.at);
+    onPosted(cur.kr.id, status, value, r.at);
     const from = postedById.get(cur.kr.id)?.from ?? cur.kr.current_status;
     const next = [
       ...results.filter((x) => x.krId !== cur.kr.id),

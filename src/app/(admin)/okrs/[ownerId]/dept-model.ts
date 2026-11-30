@@ -305,7 +305,9 @@ export function failureMessage(kind: SaveFailure, what = "that update"): string 
     case "auth":
       return "Your session has ended. Sign in again, then post it.";
     case "forbidden":
-      return "Only this department's leaders can post updates here.";
+      return what === "that update"
+        ? "Only this department's leaders can post updates here."
+        : `Only this department's leaders and admins can change ${what}.`;
     case "invalid":
       return `We couldn't save ${what}. Check what you entered and try again.`;
     case "missing":
@@ -315,6 +317,32 @@ export function failureMessage(kind: SaveFailure, what = "that update"): string 
     default:
       return `Something went wrong saving ${what}. Try again.`;
   }
+}
+
+/* ── Tracked figures ────────────────────────────────────────────── */
+
+/**
+ * The figure a check-in should carry. The okr_checkins trigger copies the
+ * latest check-in's value into okr_key_results.current_value, so posting null
+ * would wipe a tracked figure. When nobody types a new one, the current figure
+ * is carried forward.
+ */
+export function carriedValue(typed: number | null, current: number | null): number | null {
+  return typed ?? current ?? null;
+}
+
+export type Override = { status: OkrStatus; value: number | null; at: string };
+
+/** Our own post shown at once; the server's copy wins once it is newer. */
+export function applyOverride(kr: OkrKeyResult, o: Override | undefined): OkrKeyResult {
+  if (!o) return kr;
+  if (kr.last_checkin_at && Date.parse(kr.last_checkin_at) > Date.parse(o.at)) return kr;
+  return {
+    ...kr,
+    current_status: o.status,
+    current_value: carriedValue(o.value, kr.current_value),
+    last_checkin_at: o.at,
+  };
 }
 
 /** Status presets the sheet offers as quick notes. */

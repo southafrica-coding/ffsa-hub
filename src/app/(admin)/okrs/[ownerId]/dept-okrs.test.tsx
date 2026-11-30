@@ -57,7 +57,7 @@ const objectives: OkrObjective[] = [
     timeline: null,
     is_archived: false,
     okr_key_results: [
-      kr("k1", 1, { description: "Grow local members by 25" }),
+      kr("k1", 1, { description: "Grow local members by 25", metric_start: 0, metric_target: 25, metric_unit: "members", current_value: 9 }),
       kr("k2", 2, { description: "Fund three partners", current_status: "stuck" }),
       kr("k3", 3, { description: "Start an onboarding system", current_status: "not_started", last_checkin_at: null }),
     ],
@@ -232,6 +232,57 @@ describe("key result sheet", () => {
     await flush();
     act(() => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })));
     expect(document.querySelector("[role=dialog]")).toBeNull();
+  });
+});
+
+describe("tracked figures are carried, never wiped", () => {
+  it("a blank sheet field posts the current figure and the instant update keeps it", async () => {
+    render();
+    act(() => button(/Grow local members by 25/).click());
+    await flush();
+    const dialog = document.querySelector("[role=dialog]")!;
+    expect(dialog.textContent).toContain("9 of 25 members");
+    expect((dialog.querySelector("input") as HTMLInputElement).value).toBe("");
+    await act(async () => button("Post Gym update").click());
+    await flush();
+    const post = calls.find((c) => c.method === "POST");
+    expect(post?.url).toBe("/api/okrs/key-results/k1/checkins");
+    expect(post?.body).toMatchObject({ value: 9 });
+    expect(dialog.textContent).toContain("Posted as a Gym update.");
+    expect(dialog.textContent).toContain("9 of 25 members");
+  });
+
+  it("a typed figure replaces it", async () => {
+    render();
+    act(() => button(/Grow local members by 25/).click());
+    await flush();
+    const input = document.querySelector("[role=dialog] input") as HTMLInputElement;
+    act(() => {
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      set.call(input, "14");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button("Post Gym update").click());
+    await flush();
+    expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ value: 14 });
+  });
+
+  it("the guided check-in posts the current figure", async () => {
+    render();
+    act(() => button(/Start Gym check-in/).click());
+    await flush();
+    await act(async () => button(/Post and next/).click()); // k2, stuck, no figure
+    await flush();
+    act(() => button("Skip").click()); // k3, never updated
+    await flush();
+    expect(document.body.textContent).toContain("Grow local members by 25");
+    await act(async () => button(/Post and finish/).click()); // k1, 9 of 25
+    await flush();
+    const posts = calls.filter((c) => c.method === "POST");
+    expect(posts.map((p) => [p.url, (p.body as { value: unknown }).value])).toEqual([
+      ["/api/okrs/key-results/k2/checkins", null],
+      ["/api/okrs/key-results/k1/checkins", 9],
+    ]);
   });
 });
 

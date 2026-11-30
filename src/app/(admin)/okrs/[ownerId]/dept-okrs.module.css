@@ -134,7 +134,9 @@
 .page { container: okr / inline-size; padding: 20px 16px 48px; max-width: 1180px; }
 
 .crumb { font-size: 12.5px; color: var(--o-t4); display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-.crumb a { color: var(--o-t4); text-decoration: none; min-height: 24px; display: inline-flex; align-items: center; }
+.crumb a { color: var(--o-t4); text-decoration: none; min-height: 24px; display: inline-flex; align-items: center; position: relative; }
+/* 24px visible, 44px to the finger. */
+.crumb a::after { content: ""; position: absolute; inset: -10px -8px; }
 .crumb a:hover { color: var(--o-t1); text-decoration: underline; }
 .crumb [aria-current] { color: var(--o-t2); }
 
@@ -248,7 +250,7 @@
   transition: all 0.15s; position: relative;
 }
 /* 36px visible, 44px to the finger. */
-.root .chip::after { content: ""; position: absolute; inset: -4px 0; }
+.root .chip::after { content: ""; position: absolute; inset: -5px 0; }
 .root .chip:hover { border-color: var(--o-ink); }
 .chipN { color: var(--o-t4); font-size: 12px; }
 .root .chip[aria-pressed="true"] { background: var(--o-ink); border-color: var(--o-ink); color: var(--o-paper); }
@@ -393,7 +395,7 @@
 .root .note[aria-invalid="true"] { border-color: var(--o-red) !important; }
 .hint { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
 .root .hint button { font-size: 12.5px; padding: 0 10px; min-height: 36px; background: var(--o-bone); color: var(--o-t3); position: relative; }
-.root .hint button::after { content: ""; position: absolute; inset: -4px 0; }
+.root .hint button::after { content: ""; position: absolute; inset: -5px 0; }
 .root .hint button:hover { color: var(--o-t1); background: var(--o-bone-3); }
 .root .save { margin-top: 14px; width: 100%; height: 48px; font-size: 15px; }
 .posted { margin-top: 8px; font-size: 12px; color: var(--o-t4); text-align: center; }

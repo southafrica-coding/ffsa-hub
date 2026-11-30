@@ -18,6 +18,7 @@ import { CheckinDone, DeptCheckin } from "./dept-checkin";
 import {
   BAR_ORDER,
   STATUS_TEXT,
+  applyOverride,
   ago,
   checkinDue,
   checkinQueue,
@@ -36,6 +37,7 @@ import {
   shortDate,
   splitObjectiveTitle,
   type BoardFilter,
+  type Override,
   type BoardKr,
   type QueueGroup,
   type RunResult,
@@ -52,8 +54,6 @@ export interface DeptInfo {
   /** Leaders' short names, context only. Empty for OKR-only teams. */
   leaders: string[];
 }
-
-type Override = { status: OkrStatus; value: number | null; at: string };
 
 /**
  * One department's OKRs: Direction A (the calm board) with Direction B (the
@@ -145,11 +145,11 @@ export function DeptOkrs({
     try {
       const res = await fetch(`/api/okrs/objectives/${encodeURIComponent(id)}`, { method: "DELETE" });
       if (!res.ok) {
-        setPageError(failureMessage(failureFromStatus(res.status), "that change"));
+        setPageError(failureMessage(failureFromStatus(res.status), "that objective"));
         return false;
       }
     } catch {
-      setPageError(failureMessage("network", "that change"));
+      setPageError(failureMessage("network", "that objective"));
       return false;
     }
     router.refresh();
@@ -202,7 +202,7 @@ export function DeptOkrs({
     <div ref={rootRef} className={s.root} data-dept={deptKey}>
       <div className={s.page}>
         <nav className={`${s.crumb} ${s.rise}`} aria-label="Breadcrumb">
-          <span>Operations</span>
+          <span>Strategy</span>
           <span aria-hidden>/</span>
           <Link href={`/okrs?cycle=${encodeURIComponent(cycle.slug)}`}>OKRs</Link>
           <span aria-hidden>/</span>
@@ -440,16 +440,6 @@ export function DeptOkrs({
   );
 }
 
-function applyOverride(kr: OkrKeyResult, o: Override | undefined): OkrKeyResult {
-  if (!o) return kr;
-  if (kr.last_checkin_at && Date.parse(kr.last_checkin_at) > Date.parse(o.at)) return kr;
-  return {
-    ...kr,
-    current_status: o.status,
-    current_value: o.value ?? kr.current_value,
-    last_checkin_at: o.at,
-  };
-}
 
 function barLabel(by: Record<OkrStatus, number>, total: number) {
   if (total === 0) return "No key results yet";

@@ -71,6 +71,8 @@ export default async function OwnerOkrsPage({
 
   return (
     <DeptOkrs
+      // A new cycle is a new board: fresh open objectives, filter and search.
+      key={cycle.id}
       dept={{ name: owner.name, kind: isTeam ? "team" : "ministry", cluster: context.cluster, leaders: context.leaders }}
       cycle={cycle}
       cycles={cycles}
