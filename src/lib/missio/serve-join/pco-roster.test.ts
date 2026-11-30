@@ -21,6 +21,7 @@ import {
   loadMissioSundayTeamRoster,
   resetPcoRosterCache,
   resolveRosterTeam,
+  toE164,
   type PcoRosterRaw,
 } from "./pco-roster";
 import { DEFAULT_PCO_SUNDAYS_CONFIG, PcoRateLimiter, buildSundayPlan, type PcoServicesRaw } from "./pco-services";
@@ -127,7 +128,7 @@ const PAST = {
   ],
 };
 
-const WORSHIP_TEAM = { pcoTeamId: WORSHIP, name: "Worship Team", hubTeamId: null, isPublic: false };
+const WORSHIP_TEAM = { pcoTeamId: WORSHIP, name: "Worship Team", hubTeamId: null, isPublic: false, publicKey: null };
 const FETCHED = "2026-11-30T19:00:00.000Z";
 
 function fakeClock(start = Date.parse(FETCHED)) {
@@ -376,5 +377,68 @@ describe("public plan summary stays count-only", () => {
     expect(out.plan?.serviceTimes).toHaveLength(3);
     const text = JSON.stringify(out);
     for (const word of ["pcoPersonId", "email", "phone", "blockout", "decline_reason", "Volunteer"]) expect(text).not.toContain(word);
+  });
+});
+
+describe("before-flag-on fixes (Review 593240dd)", () => {
+  it("carries the public serve-form key on the roster team", () => {
+    expect(resolveRosterTeam("tech-team", PCO_FIXTURE_TEAMS, DEFAULT_PCO_SUNDAYS_CONFIG)?.publicKey).toBe("tech");
+    expect(resolveRosterTeam(WORSHIP, PCO_FIXTURE_TEAMS, DEFAULT_PCO_SUNDAYS_CONFIG)?.publicKey).toBeNull();
+  });
+
+  it("resolves only the first of two same-name PCO teams to a Hub team id", () => {
+    const teams = {
+      data: [
+        { type: "Team", id: "1", attributes: { name: "Ushers (Team 1)" } },
+        { type: "Team", id: "2", attributes: { name: "Ushers (Leaders only)" } },
+      ],
+    };
+    expect(resolveRosterTeam("welcoming", teams, DEFAULT_PCO_SUNDAYS_CONFIG)?.pcoTeamId).toBe("1");
+    expect(resolveRosterTeam("2", teams, DEFAULT_PCO_SUNDAYS_CONFIG)).toMatchObject({ hubTeamId: null, isPublic: false, publicKey: null });
+  });
+
+  it("hands each caller its own roster copy", async () => {
+    const { impl, calls } = rosterFetch();
+    const o = opts({ fetchImpl: impl, clock: fakeClock() });
+    const a = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, o);
+    if (!("roster" in a)) throw new Error("expected roster");
+    const n = a.roster.members.length;
+    a.roster.members.length = 0;
+    const b = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, o);
+    if (!("roster" in b)) throw new Error("expected roster");
+    expect(b.roster.members).toHaveLength(n);
+    const before = calls.length;
+    const [c, d] = await Promise.all([
+      loadMissioSundayTeamRoster({ teamId: WORSHIP, planId: LATER }, o),
+      loadMissioSundayTeamRoster({ teamId: WORSHIP, planId: LATER }, o),
+    ]);
+    expect(c).toEqual(d);
+    expect(c).not.toBe(d);
+    expect(calls.length).toBeGreaterThan(before);
+  });
+
+  it("is unavailable, with no PCO reads, when the config read fails", async () => {
+    const { impl, calls } = rosterFetch();
+    const missing = { data: null, error: { code: "08006" } };
+    const configDb = {
+      from: (t: string) =>
+        t === "missio_pco_config"
+          ? { select: () => ({ limit: () => ({ maybeSingle: async () => missing }) }) }
+          : { select: () => ({ order: async () => missing }) },
+    };
+    const out = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, opts({ fetchImpl: impl, clock: fakeClock(), config: undefined, configDb }));
+    if (!("roster" in out)) throw new Error("expected roster");
+    expect(out.roster).toMatchObject({ status: "unavailable", team: null, members: [] });
+    expect(calls).toHaveLength(0);
+  });
+
+  it("normalises phones to E.164 when PCO has no e164", () => {
+    expect(toE164("+27 82 123 4567")).toBe("+27821234567");
+    expect(toE164("082 123 4567")).toBe("+27821234567");
+    expect(toE164("(082) 123-4567")).toBe("+27821234567");
+    expect(toE164("27821234567")).toBe("+27821234567");
+    expect(toE164("+1 (555) 010-0000")).toBe("+15550100000");
+    expect(toE164("12345")).toBeNull();
+    expect(toE164(null)).toBeNull();
   });
 });

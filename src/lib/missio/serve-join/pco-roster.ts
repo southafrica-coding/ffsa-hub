@@ -10,7 +10,8 @@ import {
   PCO_SUNDAY_FAILURE_TTL_MS,
   PcoServicesUnavailableError,
   loadPcoSundaysConfig,
-  normalizePcoTeamName,
+  matchPcoTeamConfigs,
+  pcoPublicTeamKey,
   pcoGet,
   pcoGetAll,
   planFromResource,
@@ -19,6 +20,7 @@ import {
   sharedLimiter,
   str,
   type ListBody,
+  type PcoPublicTeamKey,
   type PcoServicesDeps,
   type PcoSundayPlan,
   type PcoSundayTeamConfig,
@@ -82,7 +84,7 @@ export type PcoSundayRosterStatus =
 
 export type PcoSundayRoster = {
   status: PcoSundayRosterStatus;
-  team: { pcoTeamId: string; name: string; hubTeamId: string | null; isPublic: boolean } | null;
+  team: RosterTeam | null;
   /** The selected plan (default: the next one). */
   plan: PcoSundayPlan | null;
   /** The next up to PCO_ROSTER_PLAN_COUNT plans, in date order. */
@@ -108,7 +110,14 @@ export type PcoRosterRaw = {
   pastSchedules: Record<string, ListBody | null>;
 };
 
-type RosterTeam = NonNullable<PcoSundayRoster["team"]>;
+export type RosterTeam = {
+  pcoTeamId: string;
+  name: string;
+  hubTeamId: string | null;
+  isPublic: boolean;
+  /** Public serve-form key (the Invite ?team= value); null for private or unmapped teams. */
+  publicKey: PcoPublicTeamKey | null;
+};
 
 function emptyRoster(status: PcoSundayRosterStatus, fetchedAt: string | null = null): PcoSundayRoster {
   return { status, team: null, plan: null, plans: [], members: [], partial: false, fetchedAt };
@@ -132,6 +141,19 @@ function personName(row: Resource | undefined): string | null {
   );
 }
 
+/**
+ * PCO's e164 is used when present. Otherwise a South African local number
+ * (0 plus 9 digits, any spacing) becomes +27...; anything else is returned as PCO has it.
+ */
+export function toE164(value: string | null): string | null {
+  if (!value) return null;
+  const digits = value.replace(/[\s().-]/g, "");
+  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
+  if (/^0\d{9}$/.test(digits)) return `+27${digits.slice(1)}`;
+  if (/^27\d{9}$/.test(digits)) return `+${digits}`;
+  return null;
+}
+
 function pickContact(rows: Resource[], value: (row: Resource) => string | null): string | null {
   const usable = rows.filter((row) => row.attributes?.blocked !== true && value(row));
   const primary = usable.find((row) => row.attributes?.primary === true);
@@ -145,14 +167,13 @@ export function resolveRosterTeam(
   config: PcoSundaysConfig
 ): RosterTeam | null {
   const live = (teams.data ?? []).filter((row) => row.id && !row.attributes?.archived_at && !row.attributes?.deleted_at);
-  const configFor = (id: string, name: string): PcoSundayTeamConfig | null =>
-    config.teams.find((entry) => entry.pcoTeamId && entry.pcoTeamId === id) ??
-    config.teams.find((entry) => !entry.pcoTeamId && normalizePcoTeamName(entry.pcoTeamName) === normalizePcoTeamName(name)) ??
-    null;
+  const matches = matchPcoTeamConfigs(live, config);
   const asTeam = (row: Resource): RosterTeam => {
     const name = str(row.attributes?.name) ?? "Team";
-    const matched = configFor(String(row.id), name);
-    return { pcoTeamId: String(row.id), name, hubTeamId: matched?.hubTeamId ?? null, isPublic: matched?.isPublic ?? false };
+    const matched: PcoSundayTeamConfig | null = matches.get(String(row.id)) ?? null;
+    const hubTeamId = matched?.hubTeamId ?? null;
+    const isPublic = matched?.isPublic ?? false;
+    return { pcoTeamId: String(row.id), name, hubTeamId, isPublic, publicKey: pcoPublicTeamKey(hubTeamId, isPublic) };
   };
   const byId = live.find((row) => String(row.id) === teamId);
   if (byId) return asTeam(byId);
@@ -268,7 +289,11 @@ export function buildTeamRoster(
     m.email = pickContact(relRows(person, "emails", "Email"), (row) => str(row.attributes?.address));
     m.phone = pickContact(
       relRows(person, "phone_numbers", "PhoneNumber"),
-      (row) => str(row.attributes?.e164) ?? str(row.attributes?.international) ?? str(row.attributes?.number)
+      (row) =>
+        toE164(str(row.attributes?.e164)) ??
+        toE164(str(row.attributes?.international)) ??
+        toE164(str(row.attributes?.number)) ??
+        str(row.attributes?.number)
     );
 
     const blockouts = raw.blockouts[personId];
@@ -472,12 +497,14 @@ async function readRoster(teamId: string, planId: string | null, options: LoadRo
     return emptyRoster("not_configured");
   }
   const config = options.config ?? (await loadPcoSundaysConfig(options.configDb));
+  if (!config) return emptyRoster("unavailable");
   const clock = options.clock ?? realClock;
   const key = `${config.serviceTypeId}:${teamId}:${planId ?? ""}:${JSON.stringify(config.teams)}`;
   const hit = cache.get(key);
-  if (hit && hit.expires > clock.now()) return hit.roster;
+  // Callers get their own copy: cached and shared in-flight rosters are never handed out by reference.
+  if (hit && hit.expires > clock.now()) return structuredClone(hit.roster);
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending) return structuredClone(await pending);
 
   const run = (async () => {
     try {
@@ -499,7 +526,7 @@ async function readRoster(teamId: string, planId: string | null, options: LoadRo
     }
   })();
   inflight.set(key, run);
-  return run;
+  return structuredClone(await run);
 }
 
 /**

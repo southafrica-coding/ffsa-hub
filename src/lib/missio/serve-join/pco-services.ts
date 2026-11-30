@@ -106,11 +106,18 @@ export function pcoSundaysConfigFromRows(
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type ConfigClient = any;
 
+/** Postgres / PostgREST codes for "table not there" (migration 460 unapplied). */
+const MISSING_TABLE_CODES = new Set(["42P01", "PGRST205"]);
+const missingTable = (error: unknown) =>
+  MISSING_TABLE_CODES.has(String((error as { code?: unknown } | null)?.code ?? ""));
+
 /**
- * Read the PCO Sundays config with the service role. Falls back to the code
- * default if the tables aren't there yet (migration unapplied) or the read fails.
+ * Read the PCO Sundays config with the service role. Uses the code default
+ * only while the tables don't exist yet (migration unapplied). Any other read
+ * error returns null (callers report "unavailable"), so a failed read can never
+ * re-expose a team an admin hid. Empty tables mean "no teams mapped".
  */
-export async function loadPcoSundaysConfig(db?: ConfigClient): Promise<PcoSundaysConfig> {
+export async function loadPcoSundaysConfig(db?: ConfigClient): Promise<PcoSundaysConfig | null> {
   try {
     const client: ConfigClient = db ?? createAdminClient();
     const [config, teams] = await Promise.all([
@@ -120,15 +127,16 @@ export async function loadPcoSundaysConfig(db?: ConfigClient): Promise<PcoSunday
         .select("hub_team_id, pco_team_name, pco_team_id, is_public, sort")
         .order("sort", { ascending: true }),
     ]);
-    if (config.error || teams.error) {
-      console.error("[missio-pco-services] config read failed; using defaults");
-      return DEFAULT_PCO_SUNDAYS_CONFIG;
+    const errors = [config.error, teams.error].filter(Boolean);
+    if (errors.length > 0) {
+      if (errors.every(missingTable)) return DEFAULT_PCO_SUNDAYS_CONFIG;
+      console.error("[missio-pco-services] config read failed");
+      return null;
     }
-    if (!config.data && (teams.data ?? []).length === 0) return DEFAULT_PCO_SUNDAYS_CONFIG;
     return pcoSundaysConfigFromRows(config.data, teams.data ?? []);
   } catch {
-    console.error("[missio-pco-services] config read failed; using defaults");
-    return DEFAULT_PCO_SUNDAYS_CONFIG;
+    console.error("[missio-pco-services] config read failed");
+    return null;
   }
 }
 
@@ -142,6 +150,8 @@ export type PcoSundayPositionCounts = {
   declined: number;
   /** Open slots PCO still lists as needed for this plan. */
   stillNeeded: number;
+  /** confirmed + pending + stillNeeded: the slots this plan wants filled. */
+  slots: number;
 };
 
 export type PcoSundayTeam = {
@@ -149,6 +159,8 @@ export type PcoSundayTeam = {
   name: string;
   hubTeamId: string | null;
   isPublic: boolean;
+  /** Public serve-form key (the Invite ?team= value); null for private or unmapped teams. */
+  publicKey: PcoPublicTeamKey | null;
   positions: PcoSundayPositionCounts[];
   confirmed: number;
   pending: number;
@@ -230,6 +242,58 @@ export function normalizePcoTeamName(value: string): string {
     .toLowerCase();
 }
 
+/** Public serve-form keys, by Hub serve-team slug. */
+export type PcoPublicTeamKey = "tech" | "hospitality" | "intercession" | "ushers" | "kids-church" | "setup";
+const PUBLIC_KEY_BY_HUB_TEAM: Readonly<Record<string, PcoPublicTeamKey>> = {
+  "tech-team": "tech",
+  hospitality: "hospitality",
+  intercession: "intercession",
+  welcoming: "ushers",
+  "kids-church": "kids-church",
+  "setup-and-set-down": "setup",
+};
+
+/** The Invite ?team= key for a team, or null when it isn't public or has no form team. */
+export function pcoPublicTeamKey(hubTeamId: string | null, isPublic: boolean): PcoPublicTeamKey | null {
+  if (!isPublic || !hubTeamId) return null;
+  return PUBLIC_KEY_BY_HUB_TEAM[hubTeamId] ?? null;
+}
+
+const exactTeamName = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+
+/**
+ * Match live PCO teams to config entries. Each config entry is claimed by at
+ * most one PCO team: a pinned pcoTeamId first, then an exact name match, then a
+ * name match ignoring a trailing "(...)", in PCO's team order. So "Ushers (Team 1)"
+ * and "Ushers (Leaders only)" can't both inherit the Ushers mapping: only the
+ * first gets it and the other stays unmapped and private.
+ */
+export function matchPcoTeamConfigs(
+  rows: readonly Resource[],
+  config: PcoSundaysConfig
+): Map<string, PcoSundayTeamConfig> {
+  const out = new Map<string, PcoSundayTeamConfig>();
+  const claimed = new Set<PcoSundayTeamConfig>();
+  const live = rows.filter((row) => row.id).map((row) => ({ id: String(row.id), name: str(row.attributes?.name) ?? "" }));
+  const claim = (id: string, entry: PcoSundayTeamConfig | undefined) => {
+    if (!entry || out.has(id) || claimed.has(entry)) return;
+    out.set(id, entry);
+    claimed.add(entry);
+  };
+  for (const team of live) claim(team.id, config.teams.find((e) => e.pcoTeamId && e.pcoTeamId === team.id));
+  const free = (e: PcoSundayTeamConfig) => !e.pcoTeamId && !claimed.has(e);
+  for (const team of live) {
+    if (out.has(team.id) || !team.name) continue;
+    claim(team.id, config.teams.find((e) => free(e) && exactTeamName(e.pcoTeamName) === exactTeamName(team.name)));
+  }
+  for (const team of live) {
+    if (out.has(team.id) || !team.name) continue;
+    const key = normalizePcoTeamName(team.name);
+    claim(team.id, config.teams.find((e) => free(e) && normalizePcoTeamName(e.pcoTeamName) === key));
+  }
+  return out;
+}
+
 export function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
 }
@@ -306,27 +370,22 @@ export function buildSundayPlan(
   const configOrder = new Map<PcoSundayTeamConfig, number>();
   config.teams.forEach((entry, index) => configOrder.set(entry, index));
 
-  const configFor = (teamId: string, name: string): PcoSundayTeamConfig | null => {
-    const pinned = config.teams.find((entry) => entry.pcoTeamId && entry.pcoTeamId === teamId);
-    if (pinned) return pinned;
-    const key = normalizePcoTeamName(name);
-    return config.teams.find((entry) => !entry.pcoTeamId && normalizePcoTeamName(entry.pcoTeamName) === key) ?? null;
-  };
+  const liveTeams = (raw.teams.data ?? []).filter((row) => row.id && !row.attributes?.archived_at && !row.attributes?.deleted_at);
+  const matches = matchPcoTeamConfigs(liveTeams, config);
 
   const position = (entry: Work, name: string): PcoSundayPositionCounts => {
     const key = name.toLowerCase();
     let counts = entry.byPosition.get(key);
     if (!counts) {
-      counts = { name, confirmed: 0, pending: 0, declined: 0, stillNeeded: 0 };
+      counts = { name, confirmed: 0, pending: 0, declined: 0, stillNeeded: 0, slots: 0 };
       entry.byPosition.set(key, counts);
     }
     return counts;
   };
 
-  for (const row of raw.teams.data ?? []) {
-    if (!row.id || row.attributes?.archived_at || row.attributes?.deleted_at) continue;
+  for (const row of liveTeams) {
     const name = str(row.attributes?.name) ?? "Team";
-    const matched = configFor(String(row.id), name);
+    const matched = matches.get(String(row.id)) ?? null;
     const entry: Work = {
       team: {
         pcoTeamId: String(row.id),
@@ -334,6 +393,7 @@ export function buildSundayPlan(
         hubTeamId: matched?.hubTeamId ?? null,
         // Unconfigured PCO teams stay private until someone maps them.
         isPublic: matched?.isPublic ?? false,
+        publicKey: pcoPublicTeamKey(matched?.hubTeamId ?? null, matched?.isPublic ?? false),
         positions: [],
         confirmed: 0,
         pending: 0,
@@ -374,6 +434,7 @@ export function buildSundayPlan(
     .map(({ team, byPosition }) => {
       team.positions = [...byPosition.values()];
       for (const counts of team.positions) {
+        counts.slots = counts.confirmed + counts.pending + counts.stillNeeded;
         team.confirmed += counts.confirmed;
         team.pending += counts.pending;
         team.declined += counts.declined;
@@ -546,15 +607,18 @@ export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Pro
     console.error("[missio-pco-services] PCO_SUNDAYS_ENABLED is on but PCO_APP_ID or PCO_SECRET is missing");
     return emptyResult("not_configured", (options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG).serviceTypeId);
   }
-  // Without an explicit config, read Hub Data's tables (defaults if unavailable).
+  // Without an explicit config, read Hub Data's tables (code default only while
+  // they don't exist; any other read failure is "unavailable", never the default).
   const config = options.config ?? (await loadPcoSundaysConfig(options.configDb));
+  if (!config) return emptyResult("unavailable", DEFAULT_PCO_SUNDAYS_CONFIG.serviceTypeId);
 
   const clock = options.clock ?? realClock;
   const key = `${config.serviceTypeId}:${JSON.stringify(config.teams)}`;
   const hit = cache.get(key);
-  if (hit && hit.expires > clock.now()) return hit.result;
+  // Callers get their own copy: cached and shared in-flight results are never handed out by reference.
+  if (hit && hit.expires > clock.now()) return structuredClone(hit.result);
   const pending = inflight.get(key);
-  if (pending) return pending;
+  if (pending) return structuredClone(await pending);
 
   const run = (async () => {
     try {
@@ -574,5 +638,5 @@ export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Pro
     }
   })();
   inflight.set(key, run);
-  return run;
+  return structuredClone(await run);
 }

@@ -1,6 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+// Default service-role client: the config tables don't exist yet (460 unapplied),
+// so loads without a config use the code default, as in prod today.
+vi.mock("@/lib/supabase/admin", () => {
+  const missing = { data: null, error: { code: "PGRST205" } };
+  return {
+    createAdminClient: () => ({
+      from: (table: string) =>
+        table === "missio_pco_config"
+          ? { select: () => ({ limit: () => ({ maybeSingle: async () => missing }) }) }
+          : { select: () => ({ order: async () => missing }) },
+    }),
+  };
+});
 
 import {
   DEFAULT_PCO_SUNDAYS_CONFIG,
@@ -12,7 +25,9 @@ import {
   buildSundayPlan,
   loadMissioSundayPlan,
   loadPcoSundaysConfig,
+  matchPcoTeamConfigs,
   normalizePcoTeamName,
+  pcoPublicTeamKey,
   pcoSundaysConfigFromRows,
   resetPcoSundayCache,
   type PcoServicesRaw,
@@ -145,6 +160,7 @@ describe("buildSundayPlan (real Missio Sunday shape)", () => {
       pending: 0,
       declined: 0,
       stillNeeded: 0,
+      slots: 1,
     });
     expect(av).toMatchObject({ confirmed: 2, pending: 0, declined: 0, stillNeeded: 0, slots: 2 });
 
@@ -242,7 +258,8 @@ describe("loadMissioSundayPlan", () => {
     const clock = fakeClock();
     const opts = { enabled: true, fetchImpl: impl, env: ENV, clock };
     const [a, b] = await Promise.all([loadMissioSundayPlan(opts), loadMissioSundayPlan(opts)]);
-    expect(a).toBe(b);
+    expect(a).toEqual(b);
+    expect(a).not.toBe(b);
     expect(calls).toHaveLength(4);
     clock.advance(PCO_SUNDAY_CACHE_TTL_MS - 1);
     await loadMissioSundayPlan(opts);
@@ -385,19 +402,41 @@ describe("loadPcoSundaysConfig", () => {
     const config = await loadPcoSundaysConfig(db);
     expect(db.from).toHaveBeenCalledWith("missio_pco_config");
     expect(db.from).toHaveBeenCalledWith("missio_pco_team_map");
-    expect(config.teams).toEqual([{ hubTeamId: "hospitality", pcoTeamName: "Hospitality", pcoTeamId: null, isPublic: true }]);
+    expect(config?.teams).toEqual([{ hubTeamId: "hospitality", pcoTeamName: "Hospitality", pcoTeamId: null, isPublic: true }]);
   });
 
-  it("falls back to defaults when the tables are missing or empty", async () => {
-    const missing = fakeDb({ data: null, error: { code: "42P01" } }, { data: null, error: { code: "42P01" } });
-    expect(await loadPcoSundaysConfig(missing)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+  it("uses the code default only while the tables don't exist", async () => {
+    for (const code of ["42P01", "PGRST205"]) {
+      const missing = fakeDb({ data: null, error: { code } }, { data: null, error: { code } });
+      expect(await loadPcoSundaysConfig(missing)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+    }
+  });
+
+  it("treats empty tables as no teams mapped, never the default", async () => {
     const empty = fakeDb({ data: null, error: null }, { data: [], error: null });
-    expect(await loadPcoSundaysConfig(empty)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+    expect(await loadPcoSundaysConfig(empty)).toEqual({ serviceTypeId: DEFAULT_PCO_SUNDAYS_CONFIG.serviceTypeId, teams: [] });
   });
 
-  it("falls back to defaults when the client throws", async () => {
+  it("returns null (unavailable) on any other read error, so a hidden team can't reappear", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const denied = fakeDb({ data: null, error: { code: "42501", message: "password=hunter2" } }, { data: [], error: null });
+    expect(await loadPcoSundaysConfig(denied)).toBeNull();
+    const oneMissing = fakeDb({ data: null, error: { code: "42P01" } }, { data: null, error: { code: "57014" } });
+    expect(await loadPcoSundaysConfig(oneMissing)).toBeNull();
     const db = { from: () => { throw new Error("boom"); } };
-    expect(await loadPcoSundaysConfig(db)).toBe(DEFAULT_PCO_SUNDAYS_CONFIG);
+    expect(await loadPcoSundaysConfig(db)).toBeNull();
+    expect(JSON.stringify(spy.mock.calls)).not.toContain("hunter2");
+    spy.mockRestore();
+  });
+
+  it("a config read error makes the plan unavailable without calling PCO", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { impl, calls } = pcoFetch();
+    const db = fakeDb({ data: null, error: { code: "08006" } }, { data: null, error: { code: "08006" } });
+    const out = await loadMissioSundayPlan({ enabled: true, fetchImpl: impl, env: ENV, clock: fakeClock(), configDb: db });
+    expect(out).toMatchObject({ status: "unavailable", plan: null, teams: [] });
+    expect(calls).toHaveLength(0);
+    spy.mockRestore();
   });
 });
 
@@ -425,5 +464,74 @@ describe("loadMissioSundayPlan config source", () => {
     const from = vi.fn();
     await loadMissioSundayPlan({ configDb: { from } });
     expect(from).not.toHaveBeenCalled();
+  });
+});
+
+describe("before-flag-on fixes (Review 593240dd)", () => {
+  const team = (id: string, name: string) => ({ type: "Team", id, attributes: { name } });
+
+  it("lets only one PCO team claim each mapping (first in PCO order, exact name wins)", () => {
+    const config = DEFAULT_PCO_SUNDAYS_CONFIG;
+    const twoUshers = matchPcoTeamConfigs([team("1", "Ushers (Team 1)"), team("2", "Ushers (Leaders only)")], config);
+    expect(twoUshers.get("1")?.hubTeamId).toBe("welcoming");
+    expect(twoUshers.has("2")).toBe(false);
+    const exactLater = matchPcoTeamConfigs([team("1", "Ushers (Leaders only)"), team("2", "Ushers")], config);
+    expect(exactLater.get("2")?.hubTeamId).toBe("welcoming");
+    expect(exactLater.has("1")).toBe(false);
+    const pinned = matchPcoTeamConfigs([team("1", "Ushers"), team("9", "Door team")], {
+      ...config,
+      teams: [{ hubTeamId: "welcoming", pcoTeamName: "Ushers", pcoTeamId: "9", isPublic: true }],
+    });
+    expect(pinned.get("9")?.hubTeamId).toBe("welcoming");
+    expect(pinned.has("1")).toBe(false);
+  });
+
+  it("buildSundayPlan keeps the second same-name team private and unmapped", () => {
+    const raw: PcoServicesRaw = {
+      ...RAW,
+      teams: { data: [team("1", "Ushers (Team 1)"), team("2", "Ushers (Leaders only)")], included: [] },
+      teamMembers: { data: [] },
+      neededPositions: { data: [] },
+    };
+    const out = buildSundayPlan(raw, DEFAULT_PCO_SUNDAYS_CONFIG, "2026-11-30T00:00:00.000Z");
+    const byId = new Map(out.teams.map((t) => [t.pcoTeamId, t]));
+    expect(byId.get("1")).toMatchObject({ hubTeamId: "welcoming", isPublic: true, publicKey: "ushers" });
+    expect(byId.get("2")).toMatchObject({ hubTeamId: null, isPublic: false, publicKey: null });
+  });
+
+  it("hands each caller its own copy, so mutating a result can't corrupt the cache", async () => {
+    const { impl, calls } = pcoFetch();
+    const opts = { enabled: true, fetchImpl: impl, env: ENV, clock: fakeClock() };
+    const first = await loadMissioSundayPlan(opts);
+    const count = first.teams.length;
+    expect(count).toBeGreaterThan(0);
+    first.teams.length = 0;
+    if (first.plan) first.plan.serviceTimes.length = 0;
+    const second = await loadMissioSundayPlan(opts);
+    expect(second.teams).toHaveLength(count);
+    second.teams[0].positions.length = 0;
+    const third = await loadMissioSundayPlan(opts);
+    expect(third.teams[0].positions.length).toBeGreaterThan(0);
+    expect(calls).toHaveLength(4);
+  });
+
+  it("maps public serve-form keys only for public, mapped teams", () => {
+    expect(pcoPublicTeamKey("tech-team", true)).toBe("tech");
+    expect(pcoPublicTeamKey("setup-and-set-down", true)).toBe("setup");
+    expect(pcoPublicTeamKey("welcoming", true)).toBe("ushers");
+    expect(pcoPublicTeamKey("kids-church", true)).toBe("kids-church");
+    expect(pcoPublicTeamKey("intercession", true)).toBe("intercession");
+    expect(pcoPublicTeamKey("hospitality", true)).toBe("hospitality");
+    expect(pcoPublicTeamKey("hospitality", false)).toBeNull();
+    expect(pcoPublicTeamKey(null, true)).toBeNull();
+    expect(pcoPublicTeamKey("something-new", true)).toBeNull();
+  });
+
+  it("gives every position a slots total", () => {
+    const out = buildSundayPlan(RAW, DEFAULT_PCO_SUNDAYS_CONFIG, "2026-11-30T00:00:00.000Z");
+    for (const t of out.teams) {
+      for (const p of t.positions) expect(p.slots).toBe(p.confirmed + p.pending + p.stillNeeded);
+      expect(t.slots).toBe(t.positions.reduce((n, p) => n + p.slots, 0));
+    }
   });
 });
