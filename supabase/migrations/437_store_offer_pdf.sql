@@ -1,7 +1,9 @@
 -- Store: a product can include the clean low-res PDF without being
 -- Print + Digital. Year-End Review 2026 (digital) turns this on, and
--- every paid, non-refunded entitlement for that product is backfilled
--- so those buyers can download it too. Do not apply until Jack says so.
+-- paid, non-refunded entitlements for that product that have an
+-- order_item_id are backfilled so those buyers can download it too.
+-- Redeemed gifts that only have a code_id are not included. Do not
+-- apply until Jack says so.
 --
 -- Idempotent: ADD COLUMN IF NOT EXISTS; the product UPDATE is a no-op
 -- once offer_pdf is already true; the entitlement UPDATE only touches
@@ -22,9 +24,11 @@ UPDATE public.store_products
    AND slug = 'yearendreview2026'
    AND offer_pdf IS DISTINCT FROM true;
 
--- Every paid, non-refunded Year-End Review 2026 entitlement (purchase,
--- gift, or otherwise tied to a paid order item). A purchase that settles
--- between now and apply is included. Refunded / revoked rows are not.
+-- Every paid, non-refunded Year-End Review 2026 entitlement tied to a
+-- paid order item (order_item_id). Redeemed gifts that only have a
+-- code_id, and no order_item_id, are not included. A purchase that
+-- settles between now and apply is included. Refunded / revoked rows
+-- are not.
 UPDATE public.store_entitlements e
    SET includes_pdf = true
   FROM public.store_order_items i

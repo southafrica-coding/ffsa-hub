@@ -22,12 +22,15 @@ export const PRODUCT_COLUMNS_WITHOUT_OFFER_PDF =
 export const PRODUCT_COLUMNS =
   "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, offer_pdf, sort_order, created_at, updated_at";
 
-/** Postgres 42703 (and PostgREST's wording) when store_products.offer_pdf isn't there yet. */
-export function isOfferPdfColumnMissing(error: { code?: string; message: string } | null | undefined): boolean {
+/** Postgres 42703 on reads, or PostgREST PGRST204 on writes, when store_products.offer_pdf isn't there yet. */
+export function isOfferPdfColumnMissing(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
   const message = error.message ?? "";
   if (!/offer_pdf/.test(message)) return false;
   if (error.code === "42703") return true;
+  // Writes: PostgREST rejects the payload against the schema cache with PGRST204,
+  // not 42703. Real wording: Could not find the 'offer_pdf' column of 'store_products' in the schema cache.
+  if (error.code === "PGRST204") return true;
   return /column .+ does not exist/i.test(message);
 }
 

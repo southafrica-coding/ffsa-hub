@@ -12,6 +12,11 @@ import {
 } from "@/services/store";
 
 const MISSING = { code: "42703", message: "column store_products.offer_pdf does not exist" };
+/** Real PostgREST 16.6 write error when the column is not in the schema cache. */
+const PGRST204 = {
+  code: "PGRST204",
+  message: "Could not find the 'offer_pdf' column of 'store_products' in the schema cache",
+};
 const PRODUCT = { id: "prod-review", slug: "yearendreview2026", title: "Year-End Review 2026", kind: "digital", status: "published" };
 
 describe("isOfferPdfColumnMissing", () => {
@@ -19,8 +24,10 @@ describe("isOfferPdfColumnMissing", () => {
     expect(isOfferPdfColumnMissing(MISSING)).toBe(true);
     expect(isOfferPdfColumnMissing({ message: 'column "store_products.offer_pdf" does not exist' })).toBe(true);
     expect(isOfferPdfColumnMissing({ code: "42703", message: "column store_products.offer_pdf does not exist" })).toBe(true);
+    expect(isOfferPdfColumnMissing(PGRST204)).toBe(true);
     expect(isOfferPdfColumnMissing(null)).toBe(false);
     expect(isOfferPdfColumnMissing({ code: "42703", message: 'column store_products.cover_image_url does not exist' })).toBe(false);
+    expect(isOfferPdfColumnMissing({ code: "PGRST204", message: "Could not find the 'cover_image_url' column of 'store_products' in the schema cache" })).toBe(false);
     expect(isOfferPdfColumnMissing({ code: "42P01", message: 'relation "store_products" does not exist' })).toBe(false);
     expect(isOfferPdfColumnMissing({ code: "42501", message: "permission denied" })).toBe(false);
   });
@@ -29,7 +36,7 @@ describe("isOfferPdfColumnMissing", () => {
 type Call = { op: string; columns: string; payload?: unknown };
 
 /** A thenable query builder that fails when the offer_pdf column is requested or written. */
-function missingColumnClient(row: unknown, opts: { present?: boolean } = {}) {
+function missingColumnClient(row: unknown, opts: { present?: boolean; missingError?: { code?: string; message: string } } = {}) {
   const calls: Call[] = [];
   const from = () => {
     let columns = "";
@@ -40,7 +47,7 @@ function missingColumnClient(row: unknown, opts: { present?: boolean } = {}) {
       calls.push({ op, columns, payload });
       const mentionsColumn =
         columns.includes("offer_pdf") || (payload != null && typeof payload === "object" && "offer_pdf" in (payload as object));
-      if (!opts.present && mentionsColumn) return { data: null, error: MISSING };
+      if (!opts.present && mentionsColumn) return { data: null, error: opts.missingError ?? MISSING };
       let data = row;
       if (op === "maybeSingle" || op === "single") {
         data = Array.isArray(row) ? row[0] ?? null : row;
@@ -149,6 +156,24 @@ describe("product writes before migration 437", () => {
     expect(patch.error).toBeNull();
     expect(patch.data).toEqual({ ...PRODUCT, title: "Year-End Review 2026", offer_pdf: false });
     expect(updated.calls[0].payload).toMatchObject({ offer_pdf: true });
+    expect(updated.calls[1].payload).not.toHaveProperty("offer_pdf");
+  });
+
+  it("retries create and update on PostgREST PGRST204 (the real write error before 437)", async () => {
+    const created = missingColumnClient({ ...PRODUCT }, { missingError: PGRST204 });
+    const insert = await createProduct(created.client, { ...PRODUCT, offer_pdf: true } as never);
+    expect(insert.error).toBeNull();
+    expect(insert.data).toEqual({ ...PRODUCT, offer_pdf: false });
+    expect(created.calls).toHaveLength(2);
+    expect(created.calls[0].payload).toMatchObject({ offer_pdf: true });
+    expect(created.calls[1].payload).not.toHaveProperty("offer_pdf");
+    expect(created.calls[1].columns).toBe(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF);
+
+    const updated = missingColumnClient({ ...PRODUCT, title: "Year-End Review 2026" }, { missingError: PGRST204 });
+    const patch = await updateProduct(updated.client, PRODUCT.id, { offer_pdf: false, title: "Year-End Review 2026" });
+    expect(patch.error).toBeNull();
+    expect(patch.data).toEqual({ ...PRODUCT, title: "Year-End Review 2026", offer_pdf: false });
+    expect(updated.calls[0].payload).toMatchObject({ offer_pdf: false });
     expect(updated.calls[1].payload).not.toHaveProperty("offer_pdf");
   });
 });
