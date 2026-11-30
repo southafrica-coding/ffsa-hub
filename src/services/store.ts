@@ -14,36 +14,79 @@ import { applyOrdersFilter, type OrdersFilter, type OrdersQuery } from "@/lib/st
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const PRODUCT_COLUMNS =
+/** Columns as they exist on main, before migration 437. */
+export const PRODUCT_COLUMNS_WITHOUT_OFFER_PDF =
+  "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, sort_order, created_at, updated_at";
+
+/** Includes offer_pdf (437). Reads fall back to PRODUCT_COLUMNS_WITHOUT_OFFER_PDF if the column is missing. */
+export const PRODUCT_COLUMNS =
   "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, offer_pdf, sort_order, created_at, updated_at";
+
+/** Postgres 42703 (and PostgREST's wording) when store_products.offer_pdf isn't there yet. */
+export function isOfferPdfColumnMissing(error: { code?: string; message: string } | null | undefined): boolean {
+  if (!error) return false;
+  const message = error.message ?? "";
+  if (!/offer_pdf/.test(message)) return false;
+  if (error.code === "42703") return true;
+  return /column .+ does not exist/i.test(message);
+}
+
+function withDefaultOfferPdf<T>(data: T): T {
+  if (Array.isArray(data)) return data.map((row) => withDefaultOfferPdf(row)) as T;
+  if (data && typeof data === "object" && !("offer_pdf" in (data as object))) {
+    return { ...(data as object), offer_pdf: false } as T;
+  }
+  return data;
+}
+
+/** Select products with offer_pdf, or retry without it when 437 hasn't been applied. */
+export async function selectStoreProducts<T = any>(
+  run: (columns: string) => PromiseLike<{ data: T; error: { code?: string; message: string } | null }>
+): Promise<{ data: T; error: { code?: string; message: string } | null }> {
+  const first = await run(PRODUCT_COLUMNS);
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await run(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF);
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
+}
+
+function withoutOfferPdf<T extends Record<string, unknown>>(row: T): Omit<T, "offer_pdf"> {
+  const { offer_pdf: _offer, ...rest } = row;
+  void _offer;
+  return rest;
+}
 
 // ────────────────────────────────────────────────────────────
 // Catalogue
 // ────────────────────────────────────────────────────────────
 
 export async function listPublishedProducts(supabase: Client) {
-  return supabase
-    .from("store_products")
-    .select(PRODUCT_COLUMNS)
-    .eq("status", "published")
-    .order("sort_order")
-    .order("created_at", { ascending: false });
+  return selectStoreProducts((columns) =>
+    supabase
+      .from("store_products")
+      .select(columns)
+      .eq("status", "published")
+      .order("sort_order")
+      .order("created_at", { ascending: false })
+  );
 }
 
 export async function listAllProducts(supabase: Client) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).order("sort_order").order("created_at", { ascending: false });
+  return selectStoreProducts((columns) =>
+    supabase.from("store_products").select(columns).order("sort_order").order("created_at", { ascending: false })
+  );
 }
 
 export async function getProductBySlug(supabase: Client, slug: string) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).eq("slug", slug).maybeSingle();
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).eq("slug", slug).maybeSingle());
 }
 
 export async function getProduct(supabase: Client, id: string) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).eq("id", id).maybeSingle();
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).eq("id", id).maybeSingle());
 }
 
 export async function getProductsByIds(supabase: Client, ids: string[]) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).in("id", ids);
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).in("id", ids));
 }
 
 /**
@@ -144,16 +187,25 @@ export async function setShippingFeeCents(supabase: Client, cents: number, updat
 }
 
 export async function createProduct(supabase: Client, row: ProductRow & { created_by?: string | null }) {
-  return supabase.from("store_products").insert(row).select(PRODUCT_COLUMNS).single();
+  const first = await supabase.from("store_products").insert(row).select(PRODUCT_COLUMNS).single();
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await supabase.from("store_products").insert(withoutOfferPdf(row)).select(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF).single();
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
 }
 
 export async function updateProduct(supabase: Client, id: string, row: Partial<ProductRow>) {
-  return supabase
+  const patch = { ...row, updated_at: new Date().toISOString() };
+  const first = await supabase.from("store_products").update(patch).eq("id", id).select(PRODUCT_COLUMNS).single();
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await supabase
     .from("store_products")
-    .update({ ...row, updated_at: new Date().toISOString() })
+    .update(withoutOfferPdf(patch))
     .eq("id", id)
-    .select(PRODUCT_COLUMNS)
+    .select(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF)
     .single();
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
 }
 
 /** The product's background music path (store-audio bucket), if any. Not in PRODUCT_COLUMNS: only routes that need it read it. */

@@ -18,7 +18,7 @@ import type { FulfilmentStatus, StoreOrder, StoreOrderItem } from "./types";
 export const STORE_LIBRARY_PATH = "/store/library";
 export const STORE_HELP_EMAIL = "media@ffsouthafrica.com";
 
-export type StoreEmail = { to: string; subject: string; html: string; category: string; sourceId?: string | null };
+export type StoreEmail = { to: string; subject: string; html: string; text?: string; category: string; sourceId?: string | null };
 
 export type StoreEmailSender = (email: StoreEmail) => Promise<{ ok: boolean; skipped?: boolean; error?: string }>;
 
@@ -33,6 +33,7 @@ export const sendStoreEmail: StoreEmailSender = async (email) => {
     to: email.to,
     subject: email.subject,
     html: email.html,
+    text: email.text ?? htmlToPlainText(email.html),
     category: email.category,
     sourceType: "store_order",
     sourceId: email.sourceId ?? null,
@@ -52,6 +53,47 @@ export function mediaNotifyAddresses(): string[] {
 function doc(preview: string, body: string) {
   return ffsaEmailDocument({ previewText: preview, bodyHtml: body });
 }
+
+/** Plain-text sibling of a Store HTML email. Links keep their URLs. */
+export function htmlToPlainText(html: string): string {
+  const decoded = (s: string) =>
+    s
+      .replace(/&nbsp;/gi, " ")
+      .replace(/&amp;/gi, "&")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, '"')
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&rarr;/gi, "->")
+      .replace(/&bull;/gi, "-")
+      .replace(/&middot;/gi, "-")
+      .replace(/&#10022;/gi, "*")
+      .replace(/&#\d+;/g, " ");
+  const stripped = html
+    .replace(/<script[\s\S]*?<\/script>/gi, "")
+    .replace(/<style[\s\S]*?<\/style>/gi, "")
+    .replace(/<!--[\s\S]*?-->/g, "")
+    .replace(/<div[^>]*display:\s*none[\s\S]*?<\/div>/gi, "")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/(p|div|h[1-6]|li|tr|table|section|article)>/gi, "\n")
+    .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, label: string) => {
+      const text = decoded(label.replace(/<[^>]+>/g, "")).trim();
+      const url = decoded(href);
+      if (!text || text === url) return url;
+      return `${text} (${url})`;
+    })
+    .replace(/<[^>]+>/g, "");
+  return decoded(stripped)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n[ \t]+/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function mail(subject: string, html: string) {
+  return { subject, html, text: htmlToPlainText(html) };
+}
+
 
 function itemLine(i: Pick<StoreOrderItem, "title" | "variant_label" | "quantity" | "purpose" | "gift_recipient_email">) {
   // Plain text: feList escapes.
@@ -198,7 +240,7 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
     order.fulfilment_method === "delivery" ? totalsTable(orderTotals(order)) : "",
     readable ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined }) : "",
   ].join("");
-  return { subject: `Your Fire & Fragrance order ${order.reference}`, html: doc("Your order is confirmed", body) };
+  return mail(`Your Fire & Fragrance order ${order.reference}`, doc("Your order is confirmed", body));
 }
 
 export function eftInstructionsEmail(order: StoreOrder, bank: EftDetails, thanksUrl: string) {
@@ -217,7 +259,7 @@ export function eftInstructionsEmail(order: StoreOrder, bank: EftDetails, thanks
     ]),
     feButton(thanksUrl, "See your order"),
   ].join("");
-  return { subject: `Pay for order ${order.reference} by EFT`, html: doc("EFT details for your order", body) };
+  return mail(`Pay for order ${order.reference} by EFT`, doc("EFT details for your order", body));
 }
 
 export function giftEmail(input: { fromName: string; title: string; code: string; message: string | null; redeemUrl: string }) {
@@ -230,7 +272,7 @@ export function giftEmail(input: { fromName: string; title: string; code: string
     feParagraph("You'll read it in your browser. There's nothing to install."),
     accessLaterSection(),
   ].join("");
-  return { subject: `${input.fromName} sent you ${input.title}`, html: doc("A gift from Fire & Fragrance", body) };
+  return mail(`${input.fromName} sent you ${input.title}`, doc("A gift from Fire & Fragrance", body));
 }
 
 export function fulfilmentEmail(order: Pick<StoreOrder, "reference">, status: FulfilmentStatus, tracking: string | null, ordersUrl: string) {
@@ -249,7 +291,7 @@ export function fulfilmentEmail(order: Pick<StoreOrder, "reference">, status: Fu
     tracking ? feNotice("Tracking", feEsc(tracking)) : "",
     feButton(ordersUrl, "See your order"),
   ].join("");
-  return { subject: `Order ${order.reference}: ${fulfilmentLabel(status).toLowerCase()}`, html: doc(lines[status], body) };
+  return mail(`Order ${order.reference}: ${fulfilmentLabel(status).toLowerCase()}`, doc(lines[status], body));
 }
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -352,10 +394,10 @@ export function mediaNoticeEmail(
     extra ? feNotice("Check this", feEsc(extra)) : "",
     feButton(adminUrl, "Open the order"),
   ].join("");
-  return {
-    subject: who ? `Store: ${order.reference} paid · ${who}` : `Store: ${order.reference} paid`,
-    html: doc(`${order.reference} · ${formatZar(order.total_cents)}${name ? ` · ${name}` : ""}`, body),
-  };
+  return mail(
+    who ? `Store: ${order.reference} paid · ${who}` : `Store: ${order.reference} paid`,
+    doc(`${order.reference} · ${formatZar(order.total_cents)}${name ? ` · ${name}` : ""}`, body)
+  );
 }
 
 export function purchasesEmail(orders: Array<{ reference: string; items: string[] }>, signInUrl: string, pdfs?: EmailPdfLink[], reads?: EmailReadLink[]) {
@@ -370,7 +412,7 @@ export function purchasesEmail(orders: Array<{ reference: string; items: string[
     feParagraph("This link signs you in and works once. It expires in an hour."),
     accessLaterSection({ includesPdf: hasPdf ? true : reads?.length ? false : undefined }),
   ].join("");
-  return { subject: "Your Fire & Fragrance purchases", html: doc("Your purchases and a sign-in link", body) };
+  return mail("Your Fire & Fragrance purchases", doc("Your purchases and a sign-in link", body));
 }
 
 export function signInEmail(signInUrl: string) {
@@ -380,7 +422,7 @@ export function signInEmail(signInUrl: string) {
     feButton(signInUrl, "Sign in"),
     feParagraph("This link works once and expires in an hour. If you didn't ask for it, ignore this email."),
   ].join("");
-  return { subject: "Your sign-in link for My Library", html: doc("Sign in to My Library", body) };
+  return mail("Your sign-in link for My Library", doc("Sign in to My Library", body));
 }
 
 /** How an order was paid, in words. */

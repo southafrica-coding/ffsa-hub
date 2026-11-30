@@ -1,7 +1,11 @@
 -- Store: a product can include the clean low-res PDF without being
 -- Print + Digital. Year-End Review 2026 (digital) turns this on, and
--- the two existing paid purchases are backfilled so those buyers can
--- download it too. Do not apply until Jack says so.
+-- every paid, non-refunded entitlement for that product is backfilled
+-- so those buyers can download it too. Do not apply until Jack says so.
+--
+-- Idempotent: ADD COLUMN IF NOT EXISTS; the product UPDATE is a no-op
+-- once offer_pdf is already true; the entitlement UPDATE only touches
+-- rows that are still includes_pdf = false.
 
 BEGIN;
 
@@ -15,18 +19,20 @@ UPDATE public.store_products
    SET offer_pdf = true,
        updated_at = now()
  WHERE id = '3f00ea86-a269-4bd5-ae9d-fec6f91a01a6'
-   AND slug = 'yearendreview2026';
+   AND slug = 'yearendreview2026'
+   AND offer_pdf IS DISTINCT FROM true;
 
--- Existing paid Year-End Review 2026 purchases: ST-Z53H9S and ST-V2NCW5.
-UPDATE public.store_entitlements
+-- Every paid, non-refunded Year-End Review 2026 entitlement (purchase,
+-- gift, or otherwise tied to a paid order item). A purchase that settles
+-- between now and apply is included. Refunded / revoked rows are not.
+UPDATE public.store_entitlements e
    SET includes_pdf = true
- WHERE id IN (
-        '2538fa03-6f60-43cf-9012-0c25618e5066',
-        'ef6a2505-2a3e-4028-8935-f49ea35aeea2'
-      )
-   AND product_id = '3f00ea86-a269-4bd5-ae9d-fec6f91a01a6'
-   AND source = 'purchase'
-   AND revoked_at IS NULL
-   AND includes_pdf = false;
+  FROM public.store_order_items i
+  JOIN public.store_orders o ON o.id = i.order_id
+ WHERE e.order_item_id = i.id
+   AND e.product_id = '3f00ea86-a269-4bd5-ae9d-fec6f91a01a6'
+   AND e.revoked_at IS NULL
+   AND e.includes_pdf = false
+   AND o.status = 'paid';
 
 COMMIT;

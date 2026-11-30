@@ -89,7 +89,7 @@ export async function resendPurchases(deps: ResendDeps, input: { email: unknown;
     pdfs,
     reads
   );
-  const res = await deps.send({ to: email, subject: mail.subject, html: mail.html, category: "store_resend_purchases" });
+  const res = await deps.send({ to: email, subject: mail.subject, html: mail.html, text: mail.text, category: "store_resend_purchases" });
   return { message, sent: res.ok && !res.skipped, reason: res.ok ? undefined : "send-failed" };
 }
 
@@ -103,7 +103,7 @@ export async function sendSignInLink(deps: ResendDeps, input: { email: unknown; 
   const link = await deps.makeSignInLink(email);
   if (!link) return { message, sent: false, reason: "link-failed" };
   const mail = signInEmail(link);
-  const res = await deps.send({ to: email, subject: mail.subject, html: mail.html, category: "store_sign_in" });
+  const res = await deps.send({ to: email, subject: mail.subject, html: mail.html, text: mail.text, category: "store_sign_in" });
   return { message, sent: res.ok && !res.skipped, reason: res.ok ? undefined : "send-failed" };
 }
 

@@ -35,7 +35,7 @@ export async function POST(request: Request) {
           .map((e) => e.product_id);
       },
       makePdfLink: (productId, email, title) => ({ title, url: `${appUrl()}${emailPdfPath({ productId, email })}` }),
-      makeSignInLink: (email) => makeBuyerSignInLink(email),
+      makeSignInLink: (email, next) => makeBuyerSignInLink(email, next),
       send: sendStoreEmail,
     },
     { email: body?.email, ip: clientIp(request) }

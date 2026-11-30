@@ -1,17 +1,19 @@
--- Reverses 437_store_offer_pdf.sql. Restores the two backfilled
--- entitlements and drops store_products.offer_pdf.
+-- Reverses 437_store_offer_pdf.sql by dropping store_products.offer_pdf.
+-- Idempotent: DROP COLUMN IF EXISTS.
+--
+-- Entitlements are left alone on purpose. The forward migration grants
+-- includes_pdf on every paid, non-refunded Year-End Review 2026
+-- entitlement, and purchases that settle after 437 is applied get the
+-- same flag from the product. Those two groups cannot be told apart
+-- without pinning ids, so a rollback that cleared includes_pdf would
+-- also take the PDF away from buyers who purchased after apply. They
+-- keep the PDF.
+--
+-- After this rollback, product reads fall back to offer_pdf = false, so
+-- new digital settlements will not grant a PDF until 437 is applied
+-- again.
 
 BEGIN;
-
-UPDATE public.store_entitlements
-   SET includes_pdf = false
- WHERE id IN (
-        '2538fa03-6f60-43cf-9012-0c25618e5066',
-        'ef6a2505-2a3e-4028-8935-f49ea35aeea2'
-      )
-   AND product_id = '3f00ea86-a269-4bd5-ae9d-fec6f91a01a6'
-   AND source = 'purchase'
-   AND includes_pdf = true;
 
 ALTER TABLE public.store_products
   DROP COLUMN IF EXISTS offer_pdf;

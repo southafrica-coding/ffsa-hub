@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  htmlToPlainText,
   isYearEndReviewTitle,
   orderConfirmationEmail,
   pdfDownloadLabel,
@@ -132,5 +133,35 @@ describe("year-end review email CTAs", () => {
     expect(open).toBeGreaterThan(-1);
     expect(pdf).toBeGreaterThan(open);
     expect(access).toBeGreaterThan(pdf);
+  });
+});
+
+
+describe("store emails include a plain-text part", () => {
+  const pdfUrl = "https://www.ffsahub.com/store/pdf?p=3f00ea86-a269-4bd5-ae9d-fec6f91a01a6&v=jack%40ffsouthafrica.com";
+
+  it("puts the year-end review CTAs and URLs in the confirmation text part", () => {
+    const mail = orderConfirmationEmail(order, [yearEnd], {
+      ...confirmationLinks,
+      reads: [{ title: yearEnd.title, url: libraryUrl }],
+      pdfs: [{ title: yearEnd.title, url: pdfUrl }],
+    });
+    expect(mail.text).toBe(htmlToPlainText(mail.html));
+    expect(mail.text).toContain("Your year-end review is ready to read in My Library, and you can download the PDF.");
+    expect(mail.text).toContain("Open your year-end review");
+    expect(mail.text).toContain(libraryUrl);
+    expect(mail.text).toContain("Download the PDF");
+    expect(mail.text).toContain(pdfUrl);
+    expect(mail.text).toContain("7 days");
+    expect(mail.text).toContain("ffsahub.com/store/library");
+    expect(mail.text).not.toMatch(/<[^>]+>/);
+  });
+
+  it("htmlToPlainText keeps link URLs and strips tags", () => {
+    const text = htmlToPlainText('<p>Hello</p><a href="https://hub.test/a">Open your year-end review</a><br/>Thanks');
+    expect(text).toContain("Hello");
+    expect(text).toContain("Open your year-end review (https://hub.test/a)");
+    expect(text).toContain("Thanks");
+    expect(text).not.toMatch(/<[^>]+>/);
   });
 });
