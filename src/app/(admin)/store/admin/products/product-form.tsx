@@ -13,7 +13,7 @@ import { parseRandsToCents } from "@/lib/store/money";
 import type { ProductKind, ProductStatus, StoreProduct } from "@/lib/store/types";
 
 const KINDS: Array<{ id: ProductKind; label: string; hint: string }> = [
-  { id: "digital", label: "Digital", hint: "Read in the browser flipbook. No download." },
+  { id: "digital", label: "Digital", hint: "Read in the browser flipbook. You can also include a low-res PDF." },
   { id: "subscription", label: "Subscription", hint: "Flipbook access for a set time (12 months = yearly)." },
   { id: "bundle", label: "Print + Digital", hint: "Printed copy, the flipbook, and a low-res PDF." },
   { id: "physical", label: "Merch", hint: "Sizes, stock, collect at base." },
@@ -35,6 +35,7 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
     allow_delivery: product?.allow_delivery ?? false,
     allow_gift: product?.allow_gift ?? true,
     allow_code_packs: product?.allow_code_packs ?? false,
+    offer_pdf: product?.offer_pdf ?? false,
     sort_order: String(product?.sort_order ?? 100),
   });
   const [busy, setBusy] = useState(false);
@@ -62,6 +63,7 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
       preorder_ships_on: f.is_preorder && f.preorder_ships_on ? f.preorder_ships_on : null,
       allow_gift: f.allow_gift,
       allow_code_packs: f.allow_code_packs,
+      offer_pdf: f.offer_pdf,
       sort_order: Number(f.sort_order) || 100,
       cover_image_url: product?.cover_image_url ?? null,
     };
@@ -153,6 +155,9 @@ export function ProductForm({ product }: { product?: StoreProduct }) {
               <label className="flex items-center gap-2 text-[14px]"><Checkbox checked={f.allow_gift} onCheckedChange={(v) => set("allow_gift", !!v)} /> Can be bought as a gift</label>
             )}
             <label className="flex items-center gap-2 text-[14px]"><Checkbox checked={f.allow_code_packs} onCheckedChange={(v) => set("allow_code_packs", !!v)} /> Sell group code packs</label>
+            {(f.kind === "digital" || f.kind === "subscription") && (
+              <label className="flex items-center gap-2 text-[14px]"><Checkbox checked={f.offer_pdf} onCheckedChange={(v) => set("offer_pdf", !!v)} /> Include a low-res PDF download</label>
+            )}
           </div>
         )}
 

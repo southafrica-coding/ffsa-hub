@@ -38,6 +38,7 @@ export const productInputSchema = z.object({
   preorder_ships_on: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
   allow_gift: z.boolean().default(true),
   allow_code_packs: z.boolean().default(false),
+  offer_pdf: z.boolean().default(false),
   sort_order: z.number().int().min(0).max(10_000).default(100),
 });
 
@@ -53,9 +54,14 @@ export function kindHasFlipbook(k: ProductKind): boolean {
   return k === "digital" || k === "subscription" || k === "bundle";
 }
 
-/** Only Print + Digital buyers get the low-res PDF. */
+/** Print + Digital always includes the low-res PDF. */
 export function kindIncludesPdf(k: ProductKind): boolean {
   return k === "bundle";
+}
+
+/** Whether this product's buyers get the clean low-res PDF. */
+export function productIncludesPdf(p: Pick<StoreProduct, "kind"> & { offer_pdf?: boolean }): boolean {
+  return kindIncludesPdf(p.kind) || Boolean(p.offer_pdf);
 }
 
 /**
@@ -108,6 +114,7 @@ export function normaliseProductInput(
       allow_gift: p.allow_gift,
       // Code packs only make sense for something read in the library.
       allow_code_packs: kindHasFlipbook(p.kind) && p.allow_code_packs,
+      offer_pdf: (p.kind === "digital" || p.kind === "subscription") && Boolean(p.offer_pdf),
       sort_order: p.sort_order,
     },
   };

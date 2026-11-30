@@ -9,6 +9,7 @@
 // ============================================================
 
 import { generateCode } from "./codes";
+import { productIncludesPdf } from "./catalogue";
 import { entitlementShape } from "./entitlements";
 import type { FulfilmentStatus, StoreOrder, StoreOrderItem, StoreProduct } from "./types";
 
@@ -57,7 +58,7 @@ export function planSettlement(
     const product = byId.get(item.product_id);
     if (!product) throw new Error(`Order item ${item.id} has no product`);
     const readable = product.kind !== "physical";
-    const includesPdf = product.kind === "bundle";
+    const includesPdf = productIncludesPdf(product);
 
     if (item.purpose === "self") {
       if (readable) {

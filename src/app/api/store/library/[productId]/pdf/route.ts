@@ -8,7 +8,7 @@ import { bad } from "../../../_shared";
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-// GET /api/store/library/[productId]/pdf — Print + Digital buyers only,
+// GET /api/store/library/[productId]/pdf — Buyers whose entitlement includes a PDF,
 // signed in. Issues a clean low-res PDF (no watermark) and redirects to
 // a short-lived signed URL. The source PDF is never served. Each
 // entitlement gets 3 downloads; a slot is given back if the file can't

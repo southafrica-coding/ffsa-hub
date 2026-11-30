@@ -119,7 +119,7 @@ export function pdfLinksForOrder(
   return links;
 }
 
-/** Flipbook items the buyer kept, with no PDF. One My Library link per product. */
+/** Flipbook items the buyer kept (including those that also have a PDF). One My Library link per product. */
 export function readLinksForOrder(
   items: StoreOrderItem[],
   entitlements: StoreEntitlement[],
@@ -135,7 +135,7 @@ export function readLinksForOrder(
     const mine = entitlements.filter(
       (e) => !e.revoked_at && e.email === address && e.product_id === item.product_id && e.order_item_id != null && selfIds.has(e.order_item_id)
     );
-    if (!mine.length || mine.some((e) => e.includes_pdf)) continue;
+    if (!mine.length) continue;
     seen.add(item.product_id);
     links.push({ title: item.title, url: `${base}/store/library/${item.product_id}` });
   }

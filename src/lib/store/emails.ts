@@ -70,7 +70,7 @@ export function isYearEndReviewTitle(title: string): boolean {
 }
 
 export function pdfDownloadLabel(title: string, many: boolean): string {
-  if (isYearEndReviewTitle(title)) return many ? `Download your year-end review — ${title}` : "Download your year-end review";
+  if (isYearEndReviewTitle(title)) return many ? `Download the PDF — ${title}` : "Download the PDF";
   return many ? `Download your PDF — ${title}` : "Download your PDF";
 }
 
@@ -104,7 +104,8 @@ function readButtons(reads: EmailReadLink[] | undefined): string {
 function readyParagraph(items: Array<Pick<StoreOrderItem, "title" | "purpose">>, hasPdf: boolean, hasRead: boolean): string {
   if (!hasPdf && !hasRead) return "";
   const yearEnd = items.some((i) => i.purpose === "self" && isYearEndReviewTitle(i.title));
-  if (yearEnd && hasPdf && !hasRead) return feParagraph("Your year-end review is ready to download.");
+  if (yearEnd && hasPdf && hasRead) return feParagraph("Your year-end review is ready to read in My Library, and you can download the PDF.");
+  if (yearEnd && hasPdf) return feParagraph("Your year-end review is ready to download.");
   if (yearEnd) return feParagraph("Your year-end review is ready to read in My Library.");
   if (hasRead) return feParagraph("Your purchase is ready to read in My Library.");
   return "";
@@ -188,8 +189,8 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
           : `We've received ${formatZar(order.total_cents)} for your order.`
     ),
     readyParagraph(items, hasPdf, hasRead),
-    pdfButtons(links.pdfs),
     readButtons(links.reads),
+    pdfButtons(links.pdfs),
     feList(items.map(itemLine)),
     packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}">your orders page</a>. Hand one to each reader.`) : "",
     order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base.") : "",
@@ -362,8 +363,8 @@ export function purchasesEmail(orders: Array<{ reference: string; items: string[
   const body = [
     feEyebrow("Your purchases"),
     feHeading("Everything you've bought"),
-    pdfButtons(pdfs),
     readButtons(reads),
+    pdfButtons(pdfs),
     ...orders.map((o) => feEyebrow(`Order ${o.reference}`) + feList(o.items)),
     feButton(signInUrl, "Open My Library", "filled", { block: true }),
     feParagraph("This link signs you in and works once. It expires in an hour."),

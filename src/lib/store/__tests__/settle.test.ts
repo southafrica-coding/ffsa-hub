@@ -33,6 +33,13 @@ describe("what a paid order grants", () => {
     expect(plan.codes).toEqual([]);
   });
 
+  it("a digital product with offer_pdf grants the clean PDF as well as the flipbook", () => {
+    const yearEnd = { ...catalogue.products.find((p) => p.id === IDS.review)!, title: "Year-End Review 2026", offer_pdf: true };
+    const plan = planSettlement(order, [item(IDS.review)], [yearEnd, ...catalogue.products.filter((p) => p.id !== IDS.review)], { now: NOW });
+    expect(plan.entitlements[0]).toMatchObject({ product_id: IDS.review, includes_pdf: true, expires_at: null });
+    expect(plan.fulfilment).toBeNull();
+  });
+
   it("Print + Digital: the only entitlement with the low-res PDF, plus a parcel", () => {
     const plan = planSettlement({ ...order, fulfilment_method: "delivery" }, [item(IDS.bundle)], catalogue.products, { now: NOW });
     expect(plan.entitlements[0].includes_pdf).toBe(true);

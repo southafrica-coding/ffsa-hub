@@ -35,7 +35,7 @@ export async function issueCleanPdfDownload(
   const all = (ents ?? []) as StoreEntitlement[];
   const access = accessFor(all, who, productId);
   if (!access.pdf) {
-    return { ok: false, reason: "unentitled", message: "The PDF comes with Print + Digital only" };
+    return { ok: false, reason: "unentitled", message: "This purchase doesn't include a PDF" };
   }
 
   const [{ data: product }, { data: asset }] = await Promise.all([getProduct(admin, productId), getActiveAsset(admin, productId)]);

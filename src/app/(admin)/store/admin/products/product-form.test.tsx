@@ -40,6 +40,7 @@ function merch(over: Partial<StoreProduct> = {}): StoreProduct {
     preorder_ships_on: null,
     allow_gift: false,
     allow_code_packs: false,
+    offer_pdf: false,
     sort_order: 100,
     created_at: "2026-01-01T00:00:00.000Z",
     updated_at: "2026-01-01T00:00:00.000Z",

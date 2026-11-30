@@ -26,7 +26,7 @@ export async function GET(request: Request) {
     const body =
       verified.reason === "expired"
         ? "Download links in Store emails last 7 days. Sign in to My Library to download your PDF or keep reading it there."
-        : "This link can't be used. If you bought a Print + Digital item, sign in to My Library to download your PDF.";
+        : "This link can't be used. If you bought an item that includes a PDF, sign in to My Library to download it.";
     return htmlPage(title, body, verified.reason === "expired" ? 410 : 403);
   }
 
@@ -65,7 +65,7 @@ export async function GET(request: Request) {
   // to probe who owns a product.
   return htmlPage(
     "This download link isn't valid",
-    "This link can't be used. If you bought a Print + Digital item, sign in to My Library to download your PDF.",
+    "This link can't be used. If you bought an item that includes a PDF, sign in to My Library to download it.",
     403
   );
 }

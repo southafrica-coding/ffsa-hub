@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=390, initial-scale=1" />
+  <title>My Library · Year-End Review 2026</title>
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;600;700;900&family=Roboto+Condensed:wght@900&family=Space+Mono:wght@700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --ink: #0A0A0A;
+      --yellow: #FFB801;
+      --text-tertiary: #7C786C;
+      --rule-strong: #C9C4B4;
+      --bone-2: #F4F2EA;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    ul, li { list-style: none; }
+    body {
+      width: 390px;
+      margin: 0;
+      background: #fff;
+      color: var(--ink);
+      font-family: Roboto, "Helvetica Neue", Arial, sans-serif;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 56px;
+      padding: 0 16px;
+      border-bottom: 1px solid var(--ink);
+    }
+    .mark {
+      font-family: "Roboto Condensed", Roboto, sans-serif;
+      font-weight: 900;
+      font-size: 18px;
+      text-transform: uppercase;
+      letter-spacing: 0.02em;
+    }
+    .mark span { border-left: 1px solid var(--ink); margin-left: 12px; padding-left: 12px; }
+    nav.top { font-family: "Space Mono", monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; }
+    nav.top a { color: var(--text-tertiary); text-decoration: none; padding: 0 8px; }
+    nav.top a.active { color: var(--ink); position: relative; }
+    nav.top a.active::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -10px; height: 2px; background: var(--yellow); }
+    .tabs { border-bottom: 1px solid var(--ink); padding: 32px 16px 0; }
+    .context { font-family: "Space Mono", monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; color: var(--text-tertiary); display: flex; align-items: center; gap: 8px; }
+    .context::before { content: ""; width: 16px; height: 3px; background: var(--yellow); }
+    h1 { font-family: "Roboto Condensed", Roboto, sans-serif; font-weight: 900; font-size: 44px; line-height: 0.92; text-transform: uppercase; margin: 8px 0 0; letter-spacing: -0.02em; }
+    .tab-row { display: flex; gap: 4px; margin-top: 20px; }
+    .tab { font-family: "Space Mono", monospace; font-size: 10px; font-weight: 700; letter-spacing: 0.16em; text-transform: uppercase; min-height: 44px; display: inline-flex; align-items: center; padding: 0 16px; border: 1px solid var(--ink); border-bottom: 0; background: var(--ink); color: #fff; }
+    .tab.idle { border-color: transparent; background: transparent; color: var(--text-tertiary); }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 32px 12px; padding: 32px 16px 48px; }
+    .cover { aspect-ratio: 210 / 297; width: 100%; background: #0A0A0A; border: 1px solid var(--ink); display: flex; flex-direction: column; justify-content: flex-end; padding: 16px; color: #fff; }
+    .cover strong { font-family: "Roboto Condensed", Roboto, sans-serif; font-weight: 900; font-size: 22px; text-transform: uppercase; line-height: 0.9; }
+    .cover i { display: block; width: 32px; height: 3px; background: var(--yellow); margin-top: 12px; }
+    .chip { margin-top: 12px; display: inline-flex; font-family: "Space Mono", monospace; font-size: 9.5px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; border: 1px solid var(--rule-strong); color: #5C584C; padding: 5px 9px; }
+    h2 { margin-top: 8px; font-family: "Roboto Condensed", Roboto, sans-serif; font-weight: 900; font-size: 18px; text-transform: uppercase; line-height: 0.95; }
+    .meta { margin-top: 4px; font-family: "Space Mono", monospace; font-size: 10px; text-transform: uppercase; letter-spacing: 0.14em; color: var(--text-tertiary); }
+    .pdf { margin-top: 8px; display: inline-flex; align-items: center; min-height: 44px; font-size: 13px; font-weight: 600; color: var(--ink); text-decoration: underline; text-decoration-color: var(--yellow); text-decoration-thickness: 2px; text-underline-offset: 4px; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="mark">FF <span>Store</span></div>
+    <nav class="top"><a class="active" href="#">Library</a><a href="#">Cart</a></nav>
+  </header>
+  <div class="tabs">
+    <div class="context">Signed in as buyer@example.org</div>
+    <h1>My Library</h1>
+    <div class="tab-row">
+      <div class="tab">Library</div>
+      <div class="tab idle">Orders</div>
+      <div class="tab idle">Devices</div>
+    </div>
+  </div>
+  <ul class="grid">
+    <li>
+      <div class="cover"><strong>Year-End Review 2026</strong><i></i></div>
+      <span class="chip">Digital</span>
+      <h2>Year-End Review 2026</h2>
+      <p class="meta">Read</p>
+      <a class="pdf" href="#">Your PDF</a>
+    </li>
+  </ul>
+</body>
+</html>

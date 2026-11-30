@@ -74,7 +74,7 @@ export async function resendPurchases(deps: ResendDeps, input: { email: unknown;
 
   const pdfIds = new Set((await deps.listPdfProductIds?.(email)) ?? []);
   const readableIds = new Set((await deps.listReadableProductIds?.(email)) ?? []);
-  const readProductIds = uniqueSelfProductIds(orders, readableIds, pdfIds);
+  const readProductIds = uniqueSelfProductIds(orders, readableIds);
   const next = readProductIds.length === 1 ? `/store/library/${readProductIds[0]}` : "/store/library";
   const link = await deps.makeSignInLink(email, next);
   if (!link) return { message, sent: false, reason: "link-failed" };
@@ -82,7 +82,7 @@ export async function resendPurchases(deps: ResendDeps, input: { email: unknown;
   const pdfs = deps.makePdfLink
     ? pdfLinksFromOrders(orders, pdfIds, email, deps.makePdfLink)
     : [];
-  const reads = readLinksFromOrders(orders, readableIds, pdfIds, link);
+  const reads = readLinksFromOrders(orders, readableIds, link);
   const mail = purchasesEmail(
     orders.map((o) => ({ reference: o.reference, items: o.items.map(describe) })),
     link,
@@ -126,12 +126,12 @@ export function pdfLinksFromOrders(
   return links;
 }
 
-function uniqueSelfProductIds(orders: PaidOrderSummary[], include: Set<string>, exclude: Set<string>): string[] {
+function uniqueSelfProductIds(orders: PaidOrderSummary[], include: Set<string>): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const o of orders) {
     for (const i of o.items) {
-      if (i.purpose !== "self" || !i.product_id || seen.has(i.product_id) || !include.has(i.product_id) || exclude.has(i.product_id)) continue;
+      if (i.purpose !== "self" || !i.product_id || seen.has(i.product_id) || !include.has(i.product_id)) continue;
       seen.add(i.product_id);
       ids.push(i.product_id);
     }
@@ -139,18 +139,17 @@ function uniqueSelfProductIds(orders: PaidOrderSummary[], include: Set<string>, 
   return ids;
 }
 
-/** Self-purchased flipbook items with no PDF, one library (or sign-in) link per product. */
+/** Self-purchased flipbook items, one library (or sign-in) link per product. */
 export function readLinksFromOrders(
   orders: PaidOrderSummary[],
   readableProductIds: Set<string>,
-  pdfProductIds: Set<string>,
   url: string
 ): EmailReadLink[] {
   const seen = new Set<string>();
   const links: EmailReadLink[] = [];
   for (const o of orders) {
     for (const i of o.items) {
-      if (i.purpose !== "self" || !i.product_id || seen.has(i.product_id) || !readableProductIds.has(i.product_id) || pdfProductIds.has(i.product_id)) continue;
+      if (i.purpose !== "self" || !i.product_id || seen.has(i.product_id) || !readableProductIds.has(i.product_id)) continue;
       seen.add(i.product_id);
       links.push({ title: i.title, url });
     }

@@ -82,6 +82,14 @@ export default async function LibraryPage() {
                         : "Read"}
                   </p>
                 </Link>
+                {access.pdf ? (
+                  <a
+                    href={`/api/store/library/${product.id}/pdf`}
+                    className="mt-2 inline-flex min-h-11 items-center text-[13px] font-semibold text-ink underline decoration-yellow decoration-2 underline-offset-4"
+                  >
+                    Your PDF
+                  </a>
+                ) : null}
               </li>
             ))}
           </ul>

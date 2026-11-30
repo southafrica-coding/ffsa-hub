@@ -15,7 +15,7 @@ import { applyOrdersFilter, type OrdersFilter, type OrdersQuery } from "@/lib/st
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const PRODUCT_COLUMNS =
-  "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, sort_order, created_at, updated_at";
+  "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, offer_pdf, sort_order, created_at, updated_at";
 
 // ────────────────────────────────────────────────────────────
 // Catalogue

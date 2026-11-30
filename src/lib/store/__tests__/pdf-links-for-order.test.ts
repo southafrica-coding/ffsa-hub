@@ -80,7 +80,7 @@ describe("readLinksForOrder", () => {
     ]);
   });
 
-  it("skips Print + Digital items already covered by a PDF link, plus gifts and revoked entitlements", () => {
+  it("includes a library link for Print + Digital as well as digital, and skips gifts and merch without an entitlement", () => {
     const gift = item({ id: "item-g", purpose: "gift", title: "Gifted book" });
     const merch = item({ id: "item-m", product_id: "tee", title: "Tee" });
     const links = readLinksForOrder(
@@ -94,6 +94,7 @@ describe("readLinksForOrder", () => {
       "https://hub.test"
     );
     expect(links).toEqual([
+      { title: "Example Print + Digital", url: "https://hub.test/store/library/00000000-0000-4000-8000-000000000003" },
       { title: "Year-End Review 2026", url: "https://hub.test/store/library/digital-1" },
     ]);
   });

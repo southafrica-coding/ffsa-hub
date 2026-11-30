@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { kindHasFlipbook, kindLabel } from "@/lib/store/catalogue";
+import { kindHasFlipbook, kindLabel, productIncludesPdf } from "@/lib/store/catalogue";
 import { coverSrcFor } from "@/lib/store/cover";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
@@ -32,6 +32,7 @@ function whatYouGet(p: StoreProduct): string[] {
   if (p.kind === "digital") out.push("Read it in your browser, on up to 3 devices", "Opened pages stay readable offline");
   if (p.kind === "subscription") out.push(`Everything we publish for ${p.subscription_months === 12 ? "a year" : `${p.subscription_months} months`}`, "Read in your browser, on up to 3 devices");
   if (p.kind === "bundle") out.push("The printed copy", "The digital edition in your browser", "A low-res PDF");
+  else if (productIncludesPdf(p)) out.push("A low-res PDF you can download");
   if (p.kind === "physical" || p.kind === "bundle") {
     out.push("Collect at the base in Potchefstroom. We'll email you when it's ready");
   }

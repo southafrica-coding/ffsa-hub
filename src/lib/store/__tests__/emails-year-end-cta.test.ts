@@ -49,7 +49,7 @@ describe("year-end review email CTAs", () => {
     expect(isYearEndReviewTitle("Year-End Review 2026")).toBe(true);
     expect(isYearEndReviewTitle("Year End Review")).toBe(true);
     expect(isYearEndReviewTitle("Example Review")).toBe(false);
-    expect(pdfDownloadLabel("Year-End Review 2026", false)).toBe("Download your year-end review");
+    expect(pdfDownloadLabel("Year-End Review 2026", false)).toBe("Download the PDF");
     expect(pdfDownloadLabel("Example Print + Digital", false)).toBe("Download your PDF");
     expect(readCtaLabel("Year-End Review 2026", false)).toBe("Open your year-end review");
   });
@@ -69,7 +69,7 @@ describe("year-end review email CTAs", () => {
     expect(mail.html).toContain("Resend my purchases");
     expect(mail.html).toContain("Open the title and read it in your browser");
     expect(mail.html).not.toContain("Download your PDF");
-    expect(mail.html).not.toContain("Download your year-end review");
+    expect(mail.html).not.toContain("Download the PDF");
     expect(mail.html).not.toContain("download the PDF");
     const heading = mail.html.indexOf("Thank you");
     const cta = mail.html.indexOf("Open your year-end review");
@@ -81,11 +81,11 @@ describe("year-end review email CTAs", () => {
     expect(access).toBeGreaterThan(item);
   });
 
-  it("uses Download your year-end review when a PDF link is included", () => {
+  it("uses Download the PDF when a PDF link is included", () => {
     const raw = { title: "Year-End Review 2026", url: "https://www.ffsahub.com/store/pdf?p=prod&v=jack@ffsouthafrica.com&e=1&s=sig" };
     const mail = orderConfirmationEmail(order, [yearEnd], { ...confirmationLinks, pdfs: [raw] });
     expect(mail.html).toContain("Your year-end review is ready to download.");
-    expect(mail.html).toContain("Download your year-end review");
+    expect(mail.html).toContain("Download the PDF");
     expect(mail.html).toContain("store/pdf?p=prod");
     expect(mail.html).toContain("7 days");
     expect(mail.html).toContain("After it expires, or if you need the file again");
@@ -110,5 +110,27 @@ describe("year-end review email CTAs", () => {
     expect(mail.html).not.toContain("Download your PDF");
     expect(mail.html).not.toContain("download the PDF");
     vi.unstubAllEnvs();
+  });
+
+  it("shows Open your year-end review and Download the PDF together", () => {
+    const raw = { title: "Year-End Review 2026", url: "https://www.ffsahub.com/store/pdf?p=prod&v=jack@ffsouthafrica.com&e=1&s=sig" };
+    const mail = orderConfirmationEmail(order, [yearEnd], {
+      ...confirmationLinks,
+      pdfs: [raw],
+      reads: [{ title: yearEnd.title, url: libraryUrl }],
+    });
+    expect(mail.html).toContain("Your year-end review is ready to read in My Library, and you can download the PDF.");
+    expect(mail.html).toContain("Open your year-end review");
+    expect(mail.html).toContain("Download the PDF");
+    expect(mail.html).toContain(`href="${libraryUrl}"`);
+    expect(mail.html).toContain("store/pdf?p=prod");
+    expect(mail.html).toContain("7 days");
+    expect(mail.html).toContain("After it expires, or if you need the file again");
+    const open = mail.html.indexOf("Open your year-end review");
+    const pdf = mail.html.indexOf("Download the PDF");
+    const access = mail.html.indexOf("How to access your purchase later");
+    expect(open).toBeGreaterThan(-1);
+    expect(pdf).toBeGreaterThan(open);
+    expect(access).toBeGreaterThan(pdf);
   });
 });

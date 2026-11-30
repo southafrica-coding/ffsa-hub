@@ -133,4 +133,31 @@ describe("Resend my purchases — flipbook open links", () => {
     expect(mail.html).not.toContain("Download your PDF");
     expect(mail.html).not.toContain("prod-tee");
   });
+
+  it("shows Open your year-end review and Download the PDF when the title has both", async () => {
+    const paid = {
+      "has@example.org": [
+        {
+          reference: "ST-YEREVW",
+          items: [{ title: "Year-End Review 2026", variant_label: null, quantity: 1, purpose: "self", product_id: "prod-review" }],
+        },
+      ],
+    };
+    const makeSignInLink = vi.fn(async (_email: string, next?: string) => `https://hub.test/store/auth/confirm?token_hash=t&next=${next ?? ""}`);
+    const { d, send } = deps({
+      findPaidOrders: async (email) => paid[email as keyof typeof paid] ?? [],
+      listPdfProductIds: async () => ["prod-review"],
+      listReadableProductIds: async () => ["prod-review"],
+      makePdfLink: (productId, email, title) => ({ title, url: `https://hub.test/store/pdf?p=${productId}&v=${email}` }),
+      makeSignInLink,
+    });
+    const r = await resendPurchases(d, { email: "has@example.org", ip: "1.1.1.1" });
+    expect(r.sent).toBe(true);
+    expect(makeSignInLink).toHaveBeenCalledWith("has@example.org", "/store/library/prod-review");
+    const mail = (send.mock.calls[0] as unknown as [{ html: string }])[0];
+    expect(mail.html).toContain("Open your year-end review");
+    expect(mail.html).toContain("Download the PDF");
+    expect(mail.html).toContain("store/pdf?p=prod-review");
+    expect(mail.html).toContain("7 days");
+  });
 });
