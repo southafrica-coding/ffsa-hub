@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
+import { SERVE_TEAMS } from "@/lib/missio/serve-teams";
 
 const root = path.resolve(__dirname, "../../../..");
 const migration = readFileSync(path.join(root, "supabase/migrations/426_missio_serve_join.sql"), "utf8");
@@ -227,5 +228,108 @@ describe("429 Missio WhatsApp serve to Volunteers", () => {
     expect(down429).not.toMatch(/cardinality\(time_ids\) BETWEEN 1 AND 8/);
     expect(down429).toMatch(/in_house_church IS NULL AND house_id IS NULL/);
     expect(down429).toMatch(/pg_catalog\.cardinality\(team_ids\) BETWEEN 1 AND 12/);
+  });
+});
+
+
+const migration460 = readFileSync(path.join(root, "supabase/migrations/460_missio_pco_team_map.sql"), "utf8");
+const rollback460 = readFileSync(path.join(root, "supabase/rollbacks/460_missio_pco_team_map.sql"), "utf8");
+const migration457 = readFileSync(path.join(root, "supabase/migrations/457_revoke_anon_table_grants.sql"), "utf8");
+const code460 = stripSqlComments(migration460);
+const down460 = stripSqlComments(rollback460);
+
+const PCO_SEED: Array<{ hubTeamId: string | null; pcoTeamName: string; isPublic: boolean; sort: number }> = [
+  { hubTeamId: "tech-team", pcoTeamName: "Audio/Visual", isPublic: true, sort: 1 },
+  { hubTeamId: "setup-and-set-down", pcoTeamName: "Setup/Teardown Team", isPublic: true, sort: 2 },
+  { hubTeamId: "welcoming", pcoTeamName: "Ushers", isPublic: true, sort: 3 },
+  { hubTeamId: "kids-church", pcoTeamName: "Kids Ministry", isPublic: true, sort: 4 },
+  { hubTeamId: "intercession", pcoTeamName: "Intercession", isPublic: true, sort: 5 },
+  { hubTeamId: "hospitality", pcoTeamName: "Hospitality", isPublic: true, sort: 6 },
+  { hubTeamId: null, pcoTeamName: "Worship Team", isPublic: false, sort: 7 },
+  { hubTeamId: null, pcoTeamName: "Service Leaders", isPublic: false, sort: 8 },
+];
+
+describe("460 Missio PCO team map", () => {
+  it("is migration 460 and has a rollback", () => {
+    expect(path.basename(path.join(root, "supabase/migrations/460_missio_pco_team_map.sql"))).toBe(
+      "460_missio_pco_team_map.sql"
+    );
+    expect(rollback460).toMatch(/Rollback for 460_missio_pco_team_map/);
+  });
+
+  it("creates the agreed config and team-map columns", () => {
+    expect(code460).toMatch(/CREATE TABLE IF NOT EXISTS public\.missio_pco_config/);
+    expect(code460).toMatch(/id\s+boolean PRIMARY KEY DEFAULT true CHECK \(id\)/);
+    expect(code460).toMatch(/service_type_id\s+text NOT NULL DEFAULT '1846441'/);
+    expect(code460).toMatch(/service_type_id ~ '\^\[0-9\]\+\$'/);
+    expect(code460).toMatch(/updated_at\s+timestamptz NOT NULL DEFAULT now\(\)/);
+    expect(code460).toMatch(/updated_by\s+uuid NULL REFERENCES auth\.users \(id\) ON DELETE SET NULL/);
+
+    expect(code460).toMatch(/CREATE TABLE IF NOT EXISTS public\.missio_pco_team_map/);
+    expect(code460).toMatch(/id\s+uuid PRIMARY KEY DEFAULT gen_random_uuid\(\)/);
+    expect(code460).toMatch(/hub_team_id\s+text NULL/);
+    expect(code460).toMatch(/pco_team_name\s+text NOT NULL/);
+    expect(code460).toMatch(/btrim\(pco_team_name\) <> ''/);
+    expect(code460).toMatch(/pco_team_id\s+text NULL/);
+    expect(code460).toMatch(/pco_team_id IS NULL OR pco_team_id ~ '\^\[0-9\]\+\$'/);
+    expect(code460).toMatch(/is_public\s+boolean NOT NULL DEFAULT true/);
+    expect(code460).toMatch(/sort\s+integer NOT NULL DEFAULT 0/);
+    expect(code460).toMatch(
+      /CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_hub_team_id_key\s+ON public\.missio_pco_team_map \(hub_team_id\)\s+WHERE hub_team_id IS NOT NULL/
+    );
+    expect(code460).toMatch(
+      /CREATE UNIQUE INDEX IF NOT EXISTS missio_pco_team_map_pco_team_name_ci_key\s+ON public\.missio_pco_team_map \(lower\(btrim\(pco_team_name\)\)\)/
+    );
+  });
+
+  it("seeds every serve-teams slug plus the two PCO-only rows, and no extras", () => {
+    for (const row of PCO_SEED) {
+      const hub = row.hubTeamId === null ? "NULL" : `'${row.hubTeamId}'`;
+      const pub = row.isPublic ? "true" : "false";
+      expect(code460).toMatch(
+        new RegExp(
+          `\\(${hub},\\s*'${row.pcoTeamName.replace(/[\\/]/g, "\\$&")}',\\s*${pub},\\s*${row.sort}\\)`
+        )
+      );
+    }
+    const seededHubIds = PCO_SEED.map((r) => r.hubTeamId).filter((id): id is string => id !== null);
+    expect([...seededHubIds].sort()).toEqual([...SERVE_TEAMS.map((t) => t.id)].sort());
+    expect(code460).not.toMatch(/'Kids Church'/);
+    expect(code460).not.toMatch(/'Host'/);
+    expect(code460).toMatch(/ON CONFLICT \(lower\(btrim\(pco_team_name\)\)\) DO NOTHING/);
+    expect(code460).toMatch(/INSERT INTO public\.missio_pco_config \(id, service_type_id\)\s+VALUES \(true, '1846441'\)\s+ON CONFLICT \(id\) DO NOTHING/);
+  });
+
+  it("enables RLS, admin-only policies, and grants that keep anon out", () => {
+    for (const table of ["missio_pco_config", "missio_pco_team_map"]) {
+      expect(code460).toMatch(new RegExp(`ALTER TABLE public\\.${table} ENABLE ROW LEVEL SECURITY`));
+      expect(code460).toMatch(new RegExp(`REVOKE ALL ON TABLE public\\.${table} FROM PUBLIC, anon, authenticated`));
+      expect(code460).toMatch(
+        new RegExp(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public\\.${table} TO authenticated`)
+      );
+      expect(code460).toMatch(new RegExp(`GRANT ALL ON TABLE public\\.${table} TO service_role`));
+    }
+    expect(code460).toMatch(/CREATE POLICY "Admins manage missio PCO config"/);
+    expect(code460).toMatch(/CREATE POLICY "Admins manage missio PCO team map"/);
+    expect(code460).toMatch(/FOR ALL\s+TO authenticated\s+USING \(\(SELECT public\.is_admin\(\)\)\)\s+WITH CHECK \(\(SELECT public\.is_admin\(\)\)\)/);
+    expect(code460).toMatch(/EXECUTE FUNCTION public\.handle_updated_at\(\)/);
+    expect(code460).not.toMatch(/TO anon\b/);
+    expect(code460).not.toMatch(/GRANT [A-Z, ]+ ON TABLE public\.missio_pco_\w+ TO (PUBLIC|anon)/);
+    expect(code460).not.toMatch(/CREATE (OR REPLACE )?FUNCTION/i);
+    expect(code460).not.toMatch(/REFERENCES public\.serve_teams/);
+  });
+
+  it("does not add the new tables to 457's anon keep-list", () => {
+    expect(migration457).not.toMatch(/missio_pco_config/);
+    expect(migration457).not.toMatch(/missio_pco_team_map/);
+    expect(code460).not.toMatch(/GRANT SELECT ON TABLE public\.missio_pco/);
+  });
+
+  it("rollback drops only the two new tables and leaves the shared helpers", () => {
+    expect(down460).toMatch(/DROP TABLE IF EXISTS public\.missio_pco_team_map/);
+    expect(down460).toMatch(/DROP TABLE IF EXISTS public\.missio_pco_config/);
+    expect(down460).not.toMatch(/DROP FUNCTION/);
+    expect(down460).not.toMatch(/handle_updated_at/);
+    expect(down460).not.toMatch(/is_admin/);
   });
 });
