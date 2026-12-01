@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { Calendar } from "lucide-react";
 import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
@@ -21,6 +22,8 @@ import {
   type PcoSundayTeam,
   type SundayTeamsViewer,
 } from "./sundays-types";
+import { SundayDebrief } from "./sunday-feedback/debrief";
+import type { SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
 import styles from "./sundays.module.css";
 
 /**
@@ -33,6 +36,7 @@ export function MissioSundays({
   enabled = PCO_SUNDAYS_ENABLED,
   viewer,
   canOpenRoster = false,
+  debrief,
 }: {
   result?: PcoSundayResult | null;
   enabled?: boolean;
@@ -40,13 +44,33 @@ export function MissioSundays({
   viewer?: SundayTeamsViewer | null;
   /** Pastor and team_leader may open the roster; coaches and house church leaders may not. */
   canOpenRoster?: boolean;
+  /** Pastors-only Last Sunday notes. Hidden when omitted (flag off or not a pastor). */
+  debrief?: SundayDebriefView | null;
 }) {
-  if (!enabled) return <LegacyEmpty />;
-  if (!result || result.status === "disabled") return <LegacyEmpty />;
+  const panel = debrief ? <SundayDebrief view={debrief} /> : null;
+  if (!enabled) return <WithDebrief panel={panel}><LegacyEmpty /></WithDebrief>;
+  if (!result || result.status === "disabled") return <WithDebrief panel={panel}><LegacyEmpty /></WithDebrief>;
   if (result.status === "ok" && result.plan) {
-    return <SundaysBoard result={result} viewer={viewer} canOpenRoster={canOpenRoster} />;
+    return (
+      <WithDebrief panel={panel}>
+        <SundaysBoard result={result} viewer={viewer} canOpenRoster={canOpenRoster} />
+      </WithDebrief>
+    );
   }
-  return <SundayStatusState status={result.status} fetchedAt={result.fetchedAt} />;
+  return (
+    <WithDebrief panel={panel}>
+      <SundayStatusState status={result.status} fetchedAt={result.fetchedAt} />
+    </WithDebrief>
+  );
+}
+
+function WithDebrief({ panel, children }: { panel: ReactNode; children: ReactNode }) {
+  return (
+    <>
+      {children}
+      {panel}
+    </>
+  );
 }
 
 export function MissioSundaysForbidden() {
