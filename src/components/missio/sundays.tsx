@@ -248,8 +248,8 @@ function TeamCard({ team }: { team: PcoSundayTeam }) {
       {team.positions.length > 0 ? (
         <div className={styles.positions}>
           {team.positions.map((position) => {
-            const assigned = position.confirmed + position.pending;
-            const needed = assigned + position.stillNeeded;
+            const assigned = position.confirmed;
+            const needed = position.slots;
             return (
               <div className={styles.pos} key={position.name}>
                 <div className={styles.role}>{position.name}</div>

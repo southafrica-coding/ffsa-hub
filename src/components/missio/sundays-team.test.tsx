@@ -13,6 +13,7 @@ function member(over: Partial<PcoRosterMember> & { name: string; pcoPersonId: st
     selectedPlan: { status: "confirmed", positions: ["Team"], declineReason: null },
     email: null,
     phone: null,
+    phoneE164: null,
     lastServedAt: null,
     blockouts: [],
     upcoming: [],
@@ -22,7 +23,7 @@ function member(over: Partial<PcoRosterMember> & { name: string; pcoPersonId: st
 
 const roster: PcoSundayRoster = {
   status: "ok",
-  team: { pcoTeamId: "av", name: "Audio/Visual", hubTeamId: "tech-team", isPublic: true },
+  team: { pcoTeamId: "av", name: "Audio/Visual", hubTeamId: "tech-team", isPublic: true, publicKey: "tech" },
   plan: {
     id: "plan-6",
     title: "Sunday",
@@ -56,7 +57,7 @@ const roster: PcoSundayRoster = {
       pcoPersonId: "p1",
       name: "Jordan Hale",
       selectedPlan: { status: "confirmed", positions: ["FOH"], declineReason: null },
-      phone: "082 000 0101",
+      phone: "+27820000101",
       email: "jordan.hale@example.com",
       lastServedAt: "2026-11-22T08:00:00Z",
       blockouts: [],
@@ -105,7 +106,7 @@ describe("Missio Sunday team roster", () => {
   });
 
   it("renders name, position, status, contact actions, last served, blockouts and the dates strip", async () => {
-    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} />);
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts />);
     expect(host.textContent).toContain("Jordan Hale");
     expect(host.textContent).toContain("FOH");
     expect(host.textContent).toContain("Confirmed");
@@ -117,10 +118,21 @@ describe("Missio Sunday team roster", () => {
     expect(host.textContent).toContain("Blockouts unavailable");
     expect(host.textContent).toContain("Away that weekend");
     expect(host.querySelector("a[href='/missio/sundays/team/av?plan=plan-13']")).not.toBeNull();
-    expect(host.querySelector("a[href='/serve/missio/join?team=tech-team']")).not.toBeNull();
+    expect(host.querySelector("a[href='/serve/missio/join?team=tech']")).not.toBeNull();
     // lastServedAt null is hidden, not shown as a dash on Riley
     const riley = host.querySelector("[data-testid=roster-member-p2]") as HTMLElement;
     expect(riley.textContent).not.toContain("Last served");
+    await unmount();
+  });
+
+  it("hides contact details and tap actions when the contact gate is off", async () => {
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts={false} />);
+    expect(host.textContent).toContain("Jordan Hale");
+    expect(host.querySelector("a[href^='tel:']")).toBeNull();
+    expect(host.querySelector("a[href*='wa.me']")).toBeNull();
+    expect(host.querySelector("a[href^='mailto:']")).toBeNull();
+    expect(host.textContent).not.toContain("+27820000101");
+    expect(host.textContent).not.toContain("jordan.hale@example.com");
     await unmount();
   });
 
@@ -128,7 +140,7 @@ describe("Missio Sunday team roster", () => {
     const { host, unmount } = await render(
       <MissioSundayTeam
         enabled
-        roster={{ ...roster, team: { pcoTeamId: "host", name: "Host", hubTeamId: null, isPublic: false }, members: [] }}
+        roster={{ ...roster, team: { pcoTeamId: "host", name: "Host", hubTeamId: null, isPublic: false, publicKey: null }, members: [] }}
       />
     );
     expect(host.querySelector("a[href*='/serve/missio/join']")).toBeNull();

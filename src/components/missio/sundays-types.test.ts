@@ -6,13 +6,14 @@ import {
   formatSaHm,
   formatServiceTimes,
   groupMembersByStatus,
+  filledCount,
+  sundayTeamNotFound,
+  canViewMissioContacts,
   intlPhoneDigits,
   joinHref,
   mailtoHref,
-  planWithServiceTimes,
   publicTeamKey,
   resolvePreselectedTeamId,
-  resultWithServiceTimes,
   sundayStatusCopy,
   teamFillState,
   teamHref,
@@ -34,6 +35,7 @@ function team(over: Partial<PcoSundayTeam> = {}): PcoSundayTeam {
     declined: 0,
     stillNeeded: 0,
     slots: 0,
+    publicKey: null,
     ...over,
   };
 }
@@ -46,31 +48,36 @@ describe("teamFillState", () => {
     expect(teamFillState(team({ confirmed: 2, pending: 1, stillNeeded: 0, slots: 3 }))).toBe("pending");
     expect(teamFillState(team({ confirmed: 0, pending: 0, stillNeeded: 0, slots: 0 }))).toBe("empty");
   });
+
+  it("counts fill as confirmed of slots; declined is not filled", () => {
+    expect(filledCount(team({ confirmed: 1, pending: 1, declined: 2, stillNeeded: 1, slots: 3 }))).toBe(1);
+    expect(filledCount(team({ confirmed: 0, pending: 3, declined: 1, stillNeeded: 0, slots: 3 }))).toBe(0);
+  });
 });
 
 describe("publicTeamKey", () => {
-  it("uses the hub id when it is a known public form key", () => {
-    expect(publicTeamKey(team())).toBe("hospitality");
-    expect(publicTeamKey(team({ hubTeamId: "tech-team", name: "Audio/Visual" }))).toBe("tech-team");
-    expect(publicTeamKey(team({ hubTeamId: "kids-church", name: "Kids Ministry" }))).toBe("kids-church");
-    expect(publicTeamKey(team({ hubTeamId: "welcoming", name: "Ushers" }))).toBe("welcoming");
+  it("uses Backend's publicKey for the join link, with no name mapping", () => {
+    expect(publicTeamKey(team({ publicKey: "hospitality" }))).toBe("hospitality");
+    expect(publicTeamKey(team({ publicKey: "tech", hubTeamId: "tech-team", name: "Audio/Visual" }))).toBe("tech");
+    expect(publicTeamKey(team({ publicKey: "kids-church", hubTeamId: "kids-church", name: "Kids Ministry" }))).toBe("kids-church");
+    expect(publicTeamKey(team({ publicKey: "ushers", hubTeamId: "welcoming", name: "Ushers" }))).toBe("ushers");
+    expect(publicTeamKey(team({ publicKey: "setup", hubTeamId: "setup-and-set-down", name: "Setup/Teardown Team (Team 1)" }))).toBe("setup");
   });
 
-  it("maps from the PCO name when hubTeamId is missing, until Backend adds publicKey", () => {
-    expect(publicTeamKey(team({ hubTeamId: null, name: "Audio/Visual" }))).toBe("tech-team");
-    expect(publicTeamKey(team({ hubTeamId: null, name: "Setup/Teardown Team (Team 1)" }))).toBe("setup-and-set-down");
-    expect(publicTeamKey(team({ hubTeamId: null, name: "Ushers" }))).toBe("welcoming");
-    expect(publicTeamKey(team({ hubTeamId: null, name: "Kids Ministry" }))).toBe("kids-church");
+  it("does not invent a key from the team name when publicKey is missing", () => {
+    expect(publicTeamKey(team({ publicKey: null, hubTeamId: "tech-team", name: "Audio/Visual", isPublic: true }))).toBeNull();
+    expect(publicTeamKey(team({ publicKey: null, hubTeamId: null, name: "Ushers", isPublic: true }))).toBeNull();
   });
 
   it("returns null for invite-only teams even if they are short", () => {
-    expect(publicTeamKey(team({ name: "Worship Team", hubTeamId: null, isPublic: false }))).toBeNull();
-    expect(publicTeamKey(team({ name: "Service Leaders", hubTeamId: null, isPublic: false }))).toBeNull();
-    expect(publicTeamKey(team({ name: "Host", hubTeamId: null, isPublic: false }))).toBeNull();
+    expect(publicTeamKey(team({ name: "Worship Team", hubTeamId: null, isPublic: false, publicKey: null }))).toBeNull();
+    expect(publicTeamKey(team({ name: "Service Leaders", hubTeamId: null, isPublic: false, publicKey: null }))).toBeNull();
+    expect(publicTeamKey(team({ name: "Host", hubTeamId: null, isPublic: false, publicKey: null }))).toBeNull();
   });
 
   it("builds a join link with the public key preselected", () => {
-    expect(joinHref("tech-team")).toBe("/serve/missio/join?team=tech-team");
+    expect(joinHref("tech")).toBe("/serve/missio/join?team=tech");
+    expect(joinHref("ushers")).toBe("/serve/missio/join?team=ushers");
     expect(teamHref("7652627", "plan-1")).toBe("/missio/sundays/team/7652627?plan=plan-1");
   });
 });
@@ -78,8 +85,10 @@ describe("publicTeamKey", () => {
 describe("resolvePreselectedTeamId", () => {
   it("accepts a known id and the Ushers alias, and ignores anything else", () => {
     expect(resolvePreselectedTeamId("tech-team", SERVE_TEAMS)).toBe("tech-team");
+    expect(resolvePreselectedTeamId("tech", SERVE_TEAMS)).toBe("tech-team");
     expect(resolvePreselectedTeamId("ushers", SERVE_TEAMS)).toBe("welcoming");
     expect(resolvePreselectedTeamId("welcoming", SERVE_TEAMS)).toBe("welcoming");
+    expect(resolvePreselectedTeamId("setup", SERVE_TEAMS)).toBe("setup-and-set-down");
     expect(resolvePreselectedTeamId("worship", SERVE_TEAMS)).toBeNull();
     expect(resolvePreselectedTeamId("", SERVE_TEAMS)).toBeNull();
     expect(resolvePreselectedTeamId(undefined, SERVE_TEAMS)).toBeNull();
@@ -88,25 +97,49 @@ describe("resolvePreselectedTeamId", () => {
 });
 
 describe("phone and email link builders", () => {
-  it("normalises a leading 0 to the 27 country code and digits-only WhatsApp links", () => {
-    expect(intlPhoneDigits("082 000 0101")).toBe("27820000101");
-    expect(whatsappHref("082 000 0101")).toBe("https://wa.me/27820000101");
-    expect(telHref("082 000 0101")).toBe("tel:+27820000101");
+  it("builds tel: and wa.me only for a complete +E.164 number", () => {
+    expect(intlPhoneDigits("+27820000101")).toBe("27820000101");
+    expect(whatsappHref("+27820000101")).toBe("https://wa.me/27820000101");
+    expect(telHref("+27820000101")).toBe("tel:+27820000101");
   });
 
-  it("keeps an international number that is already in 27… form", () => {
-    expect(intlPhoneDigits("+27 82 000 0101")).toBe("27820000101");
-    expect(whatsappHref("+27 82 000 0101")).toBe("https://wa.me/27820000101");
-  });
-
-  it("returns null for empty or unusable values", () => {
-    expect(intlPhoneDigits(null)).toBeNull();
-    expect(intlPhoneDigits("abc")).toBeNull();
-    expect(whatsappHref("")).toBeNull();
+  it("never puts raw PCO text, a 0-local number, an extension, or a short number into an href", () => {
+    for (const value of ["javascript:alert(1)", "+27 82 123 4567 ext 2", "123", "082 000 0101", "abc", "ext. 12"]) {
+      expect(telHref(value)).toBeNull();
+      expect(whatsappHref(value)).toBeNull();
+      expect(intlPhoneDigits(value)).toBeNull();
+    }
     expect(telHref(null)).toBeNull();
+    expect(whatsappHref("")).toBeNull();
+  });
+
+  it("encodes mailto addresses, keeps @, and rejects ?, & or a comma", () => {
+    expect(mailtoHref("jamie.calder@example.com")).toBe("mailto:jamie.calder@example.com");
+    expect(mailtoHref("a+tag@example.com")).toBe("mailto:a%2Btag@example.com");
+    expect(mailtoHref("jamie.calder@example.com?cc=other@example.com")).toBeNull();
+    expect(mailtoHref("jamie.calder@example.com&subject=Hi")).toBeNull();
+    expect(mailtoHref("jamie.calder@example.com,other@example.com")).toBeNull();
     expect(mailtoHref(null)).toBeNull();
     expect(mailtoHref("not-an-email")).toBeNull();
-    expect(mailtoHref("jamie.calder@example.com")).toBe("mailto:jamie.calder@example.com");
+  });
+});
+
+describe("canViewMissioContacts and team-page 404", () => {
+  it("defaults to the same leader roles that can open the page", () => {
+    expect(canViewMissioContacts("pastor")).toBe(true);
+    expect(canViewMissioContacts("coach")).toBe(true);
+    expect(canViewMissioContacts("house_church_leader")).toBe(true);
+    expect(canViewMissioContacts(["volunteer", "pastor"])).toBe(true);
+    expect(canViewMissioContacts("volunteer")).toBe(false);
+    expect(canViewMissioContacts([])).toBe(false);
+    expect(canViewMissioContacts(null)).toBe(false);
+  });
+
+  it("404s the team page when the flag is off or the team is missing", () => {
+    expect(sundayTeamNotFound(false)).toBe(true);
+    expect(sundayTeamNotFound(true, "not_found")).toBe(true);
+    expect(sundayTeamNotFound(true, "ok")).toBe(false);
+    expect(sundayTeamNotFound(true, "unavailable")).toBe(false);
   });
 });
 
@@ -123,26 +156,9 @@ describe("plan times and status copy", () => {
     ).toBe("Rehearsal 18:00");
   });
 
-  it("fills missing serviceTimes on a loader plan so the UI never invents a clock", () => {
-    const plan = planWithServiceTimes({
-      id: "p1",
-      title: "Sunday",
-      seriesTitle: "BIG CHURCH DECEMBER",
-      dates: "December 6, 2026",
-      sortDate: "2026-12-06T07:00:00Z",
-    });
-    expect(plan?.serviceTimes).toEqual([]);
-    expect(formatServiceTimes(plan?.serviceTimes)).toBeNull();
-    const result = resultWithServiceTimes({
-      status: "ok",
-      serviceTypeId: "1846441",
-      plan: { id: "p1", title: null, seriesTitle: "BIG CHURCH DECEMBER", dates: "December 6, 2026", sortDate: "2026-12-06T07:00:00Z" },
-      teams: [],
-      unmatchedHubTeamIds: [],
-      fetchedAt: "2026-11-30T15:12:00Z",
-    });
-    expect(result.plan?.seriesTitle).toBe("BIG CHURCH DECEMBER");
-    expect(result.plan?.serviceTimes).toEqual([]);
+  it("does not invent a clock when the plan has no service times", () => {
+    expect(formatServiceTimes([])).toBeNull();
+    expect(formatServiceTimes(undefined)).toBeNull();
   });
 
   it("uses generic copy for every status and never echoes a server sentence", () => {
@@ -176,6 +192,7 @@ describe("groupMembersByStatus", () => {
       selectedPlan: { status, positions: [], declineReason: null },
       email: null,
       phone: null,
+      phoneE164: null,
       lastServedAt: null,
       blockouts: [],
       upcoming: [],

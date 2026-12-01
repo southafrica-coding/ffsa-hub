@@ -35,10 +35,13 @@ export function MissioSundayTeam({
   roster,
   enabled = PCO_SUNDAYS_ENABLED,
   accessDenied = false,
+  canViewContacts = false,
 }: {
   roster?: PcoSundayRoster | null;
   enabled?: boolean;
   accessDenied?: boolean;
+  /** Set from canViewMissioContacts on the server. When false, hide phone, email and contact actions. */
+  canViewContacts?: boolean;
 }) {
   if (accessDenied) {
     return (
@@ -185,7 +188,7 @@ export function MissioSundayTeam({
             </h2>
             <div className={styles.members}>
               {group.members.map((member) => (
-                <MemberCard key={member.pcoPersonId} member={member} />
+                <MemberCard key={member.pcoPersonId} member={member} canViewContacts={canViewContacts} />
               ))}
             </div>
           </section>
@@ -214,13 +217,14 @@ function pillClass(status: PcoRosterMemberStatus): string {
   return styles.pillInvite;
 }
 
-function MemberCard({ member }: { member: PcoRosterMember }) {
+function MemberCard({ member, canViewContacts }: { member: PcoRosterMember; canViewContacts: boolean }) {
   const status = member.selectedPlan.status;
   const positions = member.selectedPlan.positions.length > 0 ? member.selectedPlan.positions : member.positions;
   const lastServed = formatLastServed(member.lastServedAt);
-  const tel = telHref(member.phone);
-  const wa = whatsappHref(member.phone);
-  const mail = mailtoHref(member.email);
+  const tel = canViewContacts ? telHref(member.phone) : null;
+  const wa = canViewContacts ? whatsappHref(member.phone) : null;
+  const mail = canViewContacts ? mailtoHref(member.email) : null;
+  const rawPhone = canViewContacts && member.phone?.trim() && !tel ? member.phone.trim() : null;
 
   return (
     <article className={styles.member} data-testid={`roster-member-${member.pcoPersonId}`}>
@@ -261,6 +265,8 @@ function MemberCard({ member }: { member: PcoRosterMember }) {
             .join("; ")}
         </p>
       ) : null}
+
+      {rawPhone ? <p className={styles.memberMeta}>{rawPhone}</p> : null}
 
       {tel || wa || mail ? (
         <div className={styles.contacts}>

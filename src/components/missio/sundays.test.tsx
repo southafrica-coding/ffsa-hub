@@ -19,6 +19,7 @@ function team(over: Partial<PcoSundayTeam>): PcoSundayTeam {
     declined: 0,
     stillNeeded: 0,
     slots: 0,
+    publicKey: null,
     ...over,
   };
 }
@@ -42,14 +43,15 @@ const okResult: PcoSundayResult = {
       name: "Audio/Visual",
       hubTeamId: "tech-team",
       isPublic: true,
+      publicKey: "tech",
       confirmed: 1,
       pending: 1,
       stillNeeded: 1,
       slots: 3,
       positions: [
-        { name: "FOH", confirmed: 1, pending: 0, declined: 0, stillNeeded: 0 },
-        { name: "Livestream", confirmed: 0, pending: 0, declined: 0, stillNeeded: 1 },
-        { name: "Slides", confirmed: 0, pending: 1, declined: 0, stillNeeded: 0 },
+        { name: "FOH", confirmed: 1, pending: 0, declined: 0, stillNeeded: 0, slots: 1 },
+        { name: "Livestream", confirmed: 0, pending: 0, declined: 0, stillNeeded: 1, slots: 1 },
+        { name: "Slides", confirmed: 0, pending: 1, declined: 0, stillNeeded: 0, slots: 1 },
       ],
     }),
     team({
@@ -75,6 +77,7 @@ const okResult: PcoSundayResult = {
       name: "Kids Ministry",
       hubTeamId: "kids-church",
       isPublic: true,
+      publicKey: "kids-church",
       confirmed: 2,
       pending: 0,
       stillNeeded: 0,
@@ -85,6 +88,7 @@ const okResult: PcoSundayResult = {
       name: "Ushers",
       hubTeamId: "welcoming",
       isPublic: true,
+      publicKey: "ushers",
       confirmed: 0,
       pending: 0,
       stillNeeded: 2,
@@ -135,8 +139,8 @@ describe("Missio Sundays tab", () => {
   it("offers join links only on public teams, preselected, and never on Worship, Service Leaders or Host", async () => {
     const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
     const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
-    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=tech-team"))).toBe(true);
-    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=welcoming"))).toBe(true);
+    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=tech"))).toBe(true);
+    expect(hrefs.some((href) => href.includes("/serve/missio/join?team=ushers"))).toBe(true);
     expect(hrefs.some((href) => href.includes("/serve/missio/join?team=kids-church"))).toBe(true);
     const worship = host.querySelector("[data-testid=sundays-team-worship]") as HTMLElement;
     const hostTeam = host.querySelector("[data-testid=sundays-team-host]") as HTMLElement;

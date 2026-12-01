@@ -114,8 +114,8 @@ export function PublicJoinForm({
   preselectedTeamId?: string | null;
 }) {
   const startedAt = useMemo(() => Date.now(), []);
-  const teamsForPrefill = view.teams.length > 0 ? view.teams : SERVE_TEAMS;
-  const initialTeamId = resolvePreselectedTeamId(preselectedTeamId, teamsForPrefill);
+  // Never fall back to SERVE_TEAMS for ?team=: a team hidden in Form settings must not be preselectable when view.teams is empty or omits it.
+  const initialTeamId = resolvePreselectedTeamId(preselectedTeamId, view.teams);
   const [people, setPeople] = useState<JoinPersonInput[]>(() => [
     {
       role: "submitter",

@@ -52,6 +52,20 @@ describe("Public join form preselect and Ushers label", () => {
     await again.unmount();
   });
 
+  it("accepts Backend public keys tech and setup", async () => {
+    const tech = await render(
+      <PublicJoinForm view={view} token={null} endpoint="/api/serve/missio/join" preselectedTeamId="tech" />
+    );
+    expect([...tech.host.querySelectorAll("[aria-pressed=true]")].some((el) => el.textContent?.includes("Tech team"))).toBe(true);
+    await tech.unmount();
+
+    const setup = await render(
+      <PublicJoinForm view={view} token={null} endpoint="/api/serve/missio/join" preselectedTeamId="setup" />
+    );
+    expect([...setup.host.querySelectorAll("[aria-pressed=true]")].some((el) => el.textContent?.includes("Setup"))).toBe(true);
+    await setup.unmount();
+  });
+
   it("accepts the Ushers alias and stores the welcoming id", async () => {
     const { host, unmount } = await render(
       <PublicJoinForm view={view} token={null} endpoint="/api/serve/missio/join" preselectedTeamId="ushers" />
@@ -59,5 +73,31 @@ describe("Public join form preselect and Ushers label", () => {
     const pressed = host.querySelector("[aria-pressed=true]");
     expect(pressed?.textContent).toContain("Ushers");
     await unmount();
+  });
+
+  it("does not preselect a team hidden in Form settings, even through the SERVE_TEAMS fallback", async () => {
+    const empty = await render(
+      <PublicJoinForm
+        view={{ ...view, teams: [] }}
+        token={null}
+        endpoint="/api/serve/missio/join"
+        preselectedTeamId="ushers"
+      />
+    );
+    expect(empty.host.querySelector("[aria-pressed=true]")).toBeNull();
+    await empty.unmount();
+
+    const hidden = await render(
+      <PublicJoinForm
+        view={{ ...view, teams: SERVE_TEAMS.filter((team) => team.id === "hospitality") }}
+        token={null}
+        endpoint="/api/serve/missio/join"
+        preselectedTeamId="tech"
+      />
+    );
+    expect(hidden.host.querySelector("[aria-pressed=true]")).toBeNull();
+    expect(hidden.host.textContent).toContain("Hospitality");
+    expect(hidden.host.textContent).not.toContain("Tech team");
+    await hidden.unmount();
   });
 });

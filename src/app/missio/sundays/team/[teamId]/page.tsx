@@ -1,6 +1,9 @@
 import type { Metadata } from "next";
+import { notFound } from "next/navigation";
 import { MissioSundayTeam } from "@/components/missio/sundays-team";
-import { loadMissioSundayTeamRoster } from "@/components/missio/sundays-data";
+import { loadMissioSundayTeamRoster, MISSIO_SUNDAYS_ROLES } from "@/components/missio/sundays-data";
+import { canViewMissioContacts, sundayTeamNotFound } from "@/components/missio/sundays-types";
+import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 
 export const dynamic = "force-dynamic";
@@ -16,8 +19,11 @@ export default async function MissioSundayTeamPage({
   params: Promise<{ teamId: string }>;
   searchParams: Promise<{ plan?: string | string[] }>;
 }) {
-  if (!PCO_SUNDAYS_ENABLED) {
-    return <MissioSundayTeam enabled={false} />;
+  if (sundayTeamNotFound(PCO_SUNDAYS_ENABLED)) notFound();
+
+  const access = await requireOrgRole(MISSIO_SLUG, MISSIO_SUNDAYS_ROLES);
+  if ("response" in access) {
+    return <MissioSundayTeam enabled accessDenied canViewContacts={false} />;
   }
 
   const { teamId } = await params;
@@ -27,12 +33,16 @@ export default async function MissioSundayTeamPage({
   const result = await loadMissioSundayTeamRoster({ teamId, planId });
 
   if ("response" in result) {
-    const status = result.response.status;
-    if (status === 401 || status === 403) {
-      return <MissioSundayTeam enabled accessDenied />;
-    }
-    return <MissioSundayTeam enabled roster={null} />;
+    return <MissioSundayTeam enabled accessDenied canViewContacts={false} />;
   }
 
-  return <MissioSundayTeam enabled roster={result.roster} />;
+  if (sundayTeamNotFound(true, result.roster.status)) notFound();
+
+  return (
+    <MissioSundayTeam
+      enabled
+      roster={result.roster}
+      canViewContacts={canViewMissioContacts(access.roles)}
+    />
+  );
 }

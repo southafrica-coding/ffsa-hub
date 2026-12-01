@@ -1,120 +1,54 @@
 /**
- * Sundays UI types and pure helpers.
- *
- * These names and shapes match Hub Backend's contract in
- * `src/lib/missio/serve-join/pco-services.ts` and
- * GET /api/missio/sundays/teams/[teamId]/roster?plan=.
- * This mbox does not yet export the roster loader or `serviceTimes` on the
- * plan, so the UI owns this mirror. When Backend lands, swap the types and
- * `loadMissioSundayTeamRoster` to re-exports from pco-services.ts.
- *
- * Do not put real volunteer names, phones or emails in this file.
+ * Sundays UI helpers. Types are re-exported from Hub Backend's
+ * pco-services.ts and pco-roster.ts (server-only modules). This file stays
+ * client-safe: type-only imports, no server values.
  */
 
-import { isKnownServeTeamId, serveTeamLabel } from "@/lib/missio/serve-teams";
+import type {
+  PcoPublicTeamKey,
+  PcoServiceTime,
+  PcoSundayPlan,
+  PcoSundayPositionCounts,
+  PcoSundayResult,
+  PcoSundayStatus,
+  PcoSundayTeam,
+} from "@/lib/missio/serve-join/pco-services";
+import type {
+  PcoRosterBlockout,
+  PcoRosterMember,
+  PcoRosterStatus,
+  PcoSundayRoster,
+  PcoSundayRosterStatus,
+  RosterTeam,
+} from "@/lib/missio/serve-join/pco-roster";
+import { serveTeamLabel } from "@/lib/missio/serve-teams";
 
-/** Mirrors Backend's normalizePcoTeamName. Kept here so this file stays client-safe. */
-export function normalizePcoTeamName(value: string): string {
-  return value
-    .replace(/\s*\([^)]*\)\s*$/, "")
-    .trim()
-    .replace(/\s+/g, " ")
-    .toLowerCase();
-}
-
-export type PcoSundayServiceTime = {
-  kind: "service" | "rehearsal" | "other";
-  name: string | null;
-  startsAt: string;
-  endsAt: string | null;
+export type {
+  PcoPublicTeamKey,
+  PcoServiceTime,
+  PcoSundayPlan,
+  PcoSundayPositionCounts,
+  PcoSundayResult,
+  PcoSundayStatus,
+  PcoSundayTeam,
+  PcoRosterBlockout,
+  PcoRosterMember,
+  PcoRosterStatus,
+  PcoSundayRoster,
+  PcoSundayRosterStatus,
+  RosterTeam,
 };
 
-export type PcoSundayPlan = {
-  id: string;
-  title: string | null;
-  seriesTitle: string | null;
-  /** PCO's human date label, e.g. "December 6, 2026". */
-  dates: string | null;
-  /** ISO timestamp of the first service time. */
-  sortDate: string | null;
-  /** ISO UTC, already sorted. Missing on the current plan loader — treat as []. */
-  serviceTimes: Array<PcoSundayServiceTime>;
-};
-
-export type PcoSundayPositionCounts = {
-  name: string;
-  confirmed: number;
-  pending: number;
-  declined: number;
-  stillNeeded: number;
-};
-
-export type PcoSundayTeam = {
-  pcoTeamId: string;
-  name: string;
-  hubTeamId: string | null;
-  isPublic: boolean;
-  positions: PcoSundayPositionCounts[];
-  confirmed: number;
-  pending: number;
-  declined: number;
-  stillNeeded: number;
-  slots: number;
-};
-
-export type PcoSundayStatus =
-  | "ok"
-  | "disabled"
-  | "not_configured"
-  | "no_upcoming_plan"
-  | "unavailable"
-  | "not_found";
-
-export type PcoSundayResult = {
-  status: PcoSundayStatus;
-  serviceTypeId: string;
-  plan: PcoSundayPlan | null;
-  teams: PcoSundayTeam[];
-  unmatchedHubTeamIds: string[];
-  fetchedAt: string | null;
-};
-
-export type PcoRosterMemberStatus = "confirmed" | "pending" | "declined" | "not_scheduled";
-
-export type PcoRosterMember = {
-  pcoPersonId: string;
-  name: string;
-  positions: string[];
-  selectedPlan: {
-    status: PcoRosterMemberStatus;
-    positions: string[];
-    declineReason: string | null;
-  };
-  email: string | null;
-  phone: string | null;
-  /** Null means Backend has not provided a date (hide or show a dash). */
-  lastServedAt: string | null;
-  /** Null means couldn't load; [] means none. */
-  blockouts: Array<{ startsAt: string; endsAt: string; reason: string | null; repeats: boolean }> | null;
-  upcoming: Array<{ planId: string; sortDate: string; status: PcoRosterMemberStatus }>;
-};
-
-export type PcoSundayRoster = {
-  status: PcoSundayStatus;
-  team: { pcoTeamId: string; name: string; hubTeamId: string | null; isPublic: boolean } | null;
-  plan: PcoSundayPlan | null;
-  /** Next plans, up to 4, including the selected one. */
-  plans: PcoSundayPlan[];
-  members: PcoRosterMember[];
-  partial: boolean;
-  fetchedAt: string;
-};
+/** @deprecated Use PcoServiceTime. */
+export type PcoSundayServiceTime = PcoServiceTime;
+/** @deprecated Use PcoRosterStatus. */
+export type PcoRosterMemberStatus = PcoRosterStatus;
 
 export type TeamFillState = "full" | "short" | "unfilled" | "pending" | "empty";
 
-/** confirmed + pending of slots, matching the approved mockup's "2 of 3". */
-export function filledCount(team: Pick<PcoSundayTeam, "confirmed" | "pending">): number {
-  return team.confirmed + team.pending;
+/** confirmed of slots. Declined does not count as filled. */
+export function filledCount(team: Pick<PcoSundayTeam, "confirmed">): number {
+  return team.confirmed;
 }
 
 export function teamFillState(team: Pick<PcoSundayTeam, "confirmed" | "pending" | "stillNeeded" | "slots">): TeamFillState {
@@ -141,7 +75,7 @@ export function fillLabel(state: TeamFillState): string {
   }
 }
 
-export function memberStatusLabel(status: PcoRosterMemberStatus): string {
+export function memberStatusLabel(status: PcoRosterStatus): string {
   switch (status) {
     case "confirmed":
       return "Confirmed";
@@ -158,25 +92,10 @@ export function memberStatusLabel(status: PcoRosterMemberStatus): string {
 
 /**
  * Public form key for ?team= on /serve/missio/join.
- * Prefer hubTeamId when it is a known serve-team id. Until Backend adds a
- * publicKey field, fall back to a name map in this UI file.
+ * Uses Backend's publicKey field; no name mapping.
  */
-const NAME_TO_PUBLIC_KEY: Record<string, string> = {
-  "audio/visual": "tech-team",
-  hospitality: "hospitality",
-  intercession: "intercession",
-  ushers: "welcoming",
-  "kids ministry": "kids-church",
-  "kids church": "kids-church",
-  "setup/teardown team": "setup-and-set-down",
-  "setup and set down": "setup-and-set-down",
-};
-
-export function publicTeamKey(team: { hubTeamId: string | null; name: string; isPublic: boolean }): string | null {
-  if (!team.isPublic) return null;
-  if (team.hubTeamId && isKnownServeTeamId(team.hubTeamId)) return team.hubTeamId;
-  const mapped = NAME_TO_PUBLIC_KEY[normalizePcoTeamName(team.name)];
-  return mapped && isKnownServeTeamId(mapped) ? mapped : null;
+export function publicTeamKey(team: { publicKey?: PcoPublicTeamKey | null }): PcoPublicTeamKey | null {
+  return team.publicKey ?? null;
 }
 
 export function joinHref(publicKey: string): string {
@@ -189,35 +108,47 @@ export function teamHref(pcoTeamId: string, planId?: string | null): string {
 }
 
 /** Display title: Setup uses the public-form wording; everyone else uses the PCO name. */
-export function teamDisplayName(team: { name: string; hubTeamId: string | null }): string {
-  if (team.hubTeamId === "setup-and-set-down") return "Setup and set down";
+export function teamDisplayName(team: { name: string; hubTeamId: string | null; publicKey?: PcoPublicTeamKey | null }): string {
+  if (team.hubTeamId === "setup-and-set-down" || team.publicKey === "setup") return "Setup and set down";
   return team.name;
 }
 
-export function teamPublicSubtitle(team: { name: string; hubTeamId: string | null; isPublic: boolean }): string | null {
+/** Map a Backend publicKey or a stored serve-team id (or a short alias) to the form id. */
+const TEAM_QUERY_ALIASES: Record<string, string> = {
+  tech: "tech-team",
+  "tech-team": "tech-team",
+  hospitality: "hospitality",
+  intercession: "intercession",
+  ushers: "welcoming",
+  welcoming: "welcoming",
+  "kids-church": "kids-church",
+  "kids-ministry": "kids-church",
+  setup: "setup-and-set-down",
+  "setup-and-set-down": "setup-and-set-down",
+};
+
+export function formTeamIdFromPublicKey(key: string | null | undefined): string | null {
+  if (!key) return null;
+  return TEAM_QUERY_ALIASES[key.trim().toLowerCase()] ?? null;
+}
+
+export function teamPublicSubtitle(team: {
+  name: string;
+  hubTeamId: string | null;
+  isPublic: boolean;
+  publicKey?: PcoPublicTeamKey | null;
+}): string | null {
   if (!team.isPublic) return "Invite-only · not on the public form";
   const key = publicTeamKey(team);
   if (!key) return "Public team";
-  const formLabel = serveTeamLabel(key);
+  const formLabel = serveTeamLabel(formTeamIdFromPublicKey(key) ?? key);
   if (formLabel === teamDisplayName(team) || formLabel === team.name) return "Public team";
   return `Public form: ${formLabel}`;
 }
 
-const TEAM_QUERY_ALIASES: Record<string, string> = {
-  ushers: "welcoming",
-  welcoming: "welcoming",
-  "tech-team": "tech-team",
-  tech: "tech-team",
-  hospitality: "hospitality",
-  intercession: "intercession",
-  "kids-church": "kids-church",
-  "kids-ministry": "kids-church",
-  "setup-and-set-down": "setup-and-set-down",
-};
-
 /**
- * Resolve ?team= to a known public form id. Unknown values are ignored so
- * existing form behaviour is unchanged.
+ * Resolve ?team= to a known public form id. Accepts Backend publicKey values
+ * (tech, ushers, setup, …) and the stored ids. Unknown values are ignored.
  */
 export function resolvePreselectedTeamId(
   raw: string | null | undefined,
@@ -230,31 +161,67 @@ export function resolvePreselectedTeamId(
   return teams.some((team) => team.id === aliased) ? aliased : null;
 }
 
-/** Digits only, with a leading 0 rewritten as the SA country code 27. */
+/** Accept only a complete +E.164 value. Raw PCO text is never rewritten here. */
+const E164 = /^\+[1-9]\d{7,14}$/;
+
+export function parseE164(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return E164.test(trimmed) ? trimmed : null;
+}
+
+/** Digits only of a +E.164 number (no leading +). */
 export function intlPhoneDigits(phone: string | null | undefined): string | null {
-  if (!phone) return null;
-  const trimmed = phone.trim();
-  if (!trimmed) return null;
-  let digits = trimmed.replace(/\D/g, "");
-  if (!digits) return null;
-  if (digits.startsWith("0")) digits = `27${digits.slice(1)}`;
-  return digits || null;
+  const e164 = parseE164(phone);
+  return e164 ? e164.replace(/^\+/, "") : null;
 }
 
+/** tel: only when the value is already +E.164. Otherwise no href. */
 export function telHref(phone: string | null | undefined): string | null {
-  const digits = intlPhoneDigits(phone);
-  return digits ? `tel:+${digits}` : null;
+  const e164 = parseE164(phone);
+  return e164 ? `tel:${e164}` : null;
 }
 
+/** wa.me only when the value is already +E.164; digits without the +. */
 export function whatsappHref(phone: string | null | undefined): string | null {
   const digits = intlPhoneDigits(phone);
   return digits ? `https://wa.me/${digits}` : null;
 }
 
+/**
+ * mailto:${encodeURIComponent(local)}@${encodeURIComponent(domain)} so @ is
+ * kept. Addresses with ?, & or a comma are rejected so a PCO value can't
+ * inject cc/subject or extra recipients.
+ */
 export function mailtoHref(email: string | null | undefined): string | null {
   const value = email?.trim();
-  if (!value || !value.includes("@")) return null;
-  return `mailto:${value}`;
+  if (!value || !value.includes("@") || /[?&,]/.test(value)) return null;
+  const at = value.lastIndexOf("@");
+  if (at <= 0 || at === value.length - 1) return null;
+  const local = value.slice(0, at);
+  const domain = value.slice(at + 1);
+  if (!local || !domain) return null;
+  return `mailto:${encodeURIComponent(local)}@${encodeURIComponent(domain)}`;
+}
+
+/**
+ * Who may see volunteer phone and email on the Sundays roster, and the Call /
+ * WhatsApp / Email actions. Easy to change when Jack decides. Default is the
+ * same leader roles that can open the team page.
+ */
+export const MISSIO_CONTACT_ROLES = ["pastor", "coach", "house_church_leader"] as const;
+
+export function canViewMissioContacts(role: string | readonly string[] | null | undefined): boolean {
+  if (role == null) return false;
+  const roles = typeof role === "string" ? [role] : [...role];
+  return roles.some((item) => (MISSIO_CONTACT_ROLES as readonly string[]).includes(item));
+}
+
+/** The team page 404s when the flag is off or the team is missing. */
+export function sundayTeamNotFound(
+  enabled: boolean,
+  rosterStatus?: "not_found" | string | null
+): boolean {
+  return !enabled || rosterStatus === "not_found";
 }
 
 const MONTHS_LONG = [
@@ -352,7 +319,7 @@ export function formatSaHm(value: string | null | undefined): string {
   return `${hour}:${minute}`;
 }
 
-export function formatServiceTimes(times: readonly PcoSundayServiceTime[] | null | undefined): string | null {
+export function formatServiceTimes(times: readonly PcoServiceTime[] | null | undefined): string | null {
   if (!times?.length) return null;
   const services = times.filter((time) => time.kind === "service");
   const use = services.length > 0 ? services : [...times];
@@ -407,8 +374,10 @@ export function formatBlockout(
   return bits.join(" · ");
 }
 
-/** Generic copy for every PcoSundayStatus. Never include server text. */
-export function sundayStatusCopy(status: PcoSundayStatus): { title: string; body: string; body2?: string } {
+/** Generic copy for every board or roster status. Never include server text. */
+export function sundayStatusCopy(
+  status: PcoSundayStatus | PcoSundayRosterStatus
+): { title: string; body: string; body2?: string } {
   switch (status) {
     case "not_configured":
       return {
@@ -447,48 +416,7 @@ export function sundayStatusCopy(status: PcoSundayStatus): { title: string; body
   }
 }
 
-/** Normalise a plan from the current loader, which may omit serviceTimes. */
-export function planWithServiceTimes(plan: {
-  id: string;
-  title: string | null;
-  seriesTitle: string | null;
-  dates: string | null;
-  sortDate: string | null;
-  serviceTimes?: PcoSundayServiceTime[] | null;
-} | null): PcoSundayPlan | null {
-  if (!plan) return null;
-  return {
-    id: plan.id,
-    title: plan.title,
-    seriesTitle: plan.seriesTitle,
-    dates: plan.dates,
-    sortDate: plan.sortDate,
-    serviceTimes: Array.isArray(plan.serviceTimes) ? plan.serviceTimes : [],
-  };
-}
-
-export function resultWithServiceTimes(result: {
-  status: PcoSundayStatus | "disabled" | "not_configured" | "no_upcoming_plan" | "unavailable" | "ok";
-  serviceTypeId: string;
-  plan: {
-    id: string;
-    title: string | null;
-    seriesTitle: string | null;
-    dates: string | null;
-    sortDate: string | null;
-    serviceTimes?: PcoSundayServiceTime[] | null;
-  } | null;
-  teams: PcoSundayTeam[];
-  unmatchedHubTeamIds: string[];
-  fetchedAt: string | null;
-}): PcoSundayResult {
-  return {
-    ...result,
-    plan: planWithServiceTimes(result.plan),
-  };
-}
-
-export const ROSTER_MEMBER_STATUS_ORDER: PcoRosterMemberStatus[] = [
+export const ROSTER_MEMBER_STATUS_ORDER: PcoRosterStatus[] = [
   "confirmed",
   "pending",
   "declined",
@@ -497,7 +425,7 @@ export const ROSTER_MEMBER_STATUS_ORDER: PcoRosterMemberStatus[] = [
 
 export function groupMembersByStatus(
   members: readonly PcoRosterMember[]
-): Array<{ status: PcoRosterMemberStatus; members: PcoRosterMember[] }> {
+): Array<{ status: PcoRosterStatus; members: PcoRosterMember[] }> {
   return ROSTER_MEMBER_STATUS_ORDER.map((status) => ({
     status,
     members: members.filter((member) => member.selectedPlan.status === status),
