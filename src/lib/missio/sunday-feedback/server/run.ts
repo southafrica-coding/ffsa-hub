@@ -17,7 +17,7 @@ import { feedbackSunday, inStepWindow, inviteExpiresAt, serviceDateLabel } from 
 import { SundayFeedbackNotInstalledError, type InviteRow, type SundayFeedbackStore } from "./store";
 import { summaryCounts, type SummaryCounts } from "./summary";
 import { newSundayFeedbackToken, sundayFeedbackLink } from "./token";
-import type { PreparedSender, SundayFeedbackSender } from "./whatsapp";
+import { teamLabel, type PreparedSender, type SundayFeedbackSender } from "./whatsapp";
 
 /**
  * The three scheduled steps. Each is idempotent: running it twice (or two
@@ -109,7 +109,6 @@ async function gate(deps: RunDeps, step: "send" | "remind"): Promise<Gate> {
   return { ok: true, now, serviceDate, auth, env, sender: prepared.sender };
 }
 
-const teamLabel = (name: string | null | undefined) => name?.trim() || "your team";
 
 async function deliver(
   deps: RunDeps,

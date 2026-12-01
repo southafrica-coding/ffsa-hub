@@ -18,10 +18,12 @@ export function parseCelebrateFollowup(value: string | null | undefined): { name
   return { name: raw.slice(0, at).trim(), note: raw.slice(at + CELEBRATE_SEP.length).trim() };
 }
 
+/** Trims, then keeps at most `max` characters counted as code points (Postgres length()), never splitting an emoji. */
 export function clipText(value: string | null | undefined, max: number): string | null {
   const trimmed = value?.trim() ?? "";
   if (!trimmed) return null;
-  return trimmed.length > max ? trimmed.slice(0, max) : trimmed;
+  const chars = [...trimmed];
+  return chars.length > max ? chars.slice(0, max).join("") : trimmed;
 }
 
 export function asRating(value: unknown): number | null {

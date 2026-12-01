@@ -1,7 +1,12 @@
 import { execFileSync } from "node:child_process";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+import { DEFAULT_PCO_SUNDAYS_CONFIG } from "@/lib/missio/serve-join/pco-services";
 import { formatCelebrateFollowup } from "../format";
-import { codePoints, jsonBytes, pgJsonbTextBytes, teamAnswersWithinCap } from "../validate";
+import { codePoints, jsonBytes, pgJsonbTextBytes, teamAnswersWithinCap, validateSundayFeedback, emptyDraft } from "../validate";
+import { loadLastSundayRecipients } from "./recipients";
+import { PLAN_22, PLAN_29, pcoFake } from "./testing/pco-fake";
 
 /**
  * Real-Postgres checks against migrations 460 + 472, on a throwaway local
@@ -37,17 +42,17 @@ function invite(): { id: string; team: string; person: string } {
   const person = String(5000 + seq);
   const r = psql(`INSERT INTO public.missio_sunday_feedback_invites
     (org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, channel, status, token_hash, expires_at, sent_at)
-    VALUES ('${MISSIO}', '2026-11-29', '777', '${team}', '${person}', NULL, 'Lead', 'whatsapp', 'sent', '${seq.toString(16).padStart(64, "0")}', now() + interval '5 days', now() - interval '1 hour')
+    VALUES ('${MISSIO}', '2026-11-29', '${PLAN_29}', '${team}', '${person}', NULL, 'Lead', 'whatsapp', 'sent', '${seq.toString(16).padStart(64, "0")}', now() + interval '5 days', now() - interval '1 hour')
     RETURNING id;`);
   if (!r.ok) throw new Error(r.message);
   return { id: r.out.split("\n").at(-1)!, team, person };
 }
 
-function insertFeedback(teamAnswers: unknown, celebrate: string | null = null) {
+function insertFeedback(teamAnswers: unknown, celebrate: string | null = null, wentWell = "ok") {
   const inv = invite();
   return psql(`INSERT INTO public.missio_sunday_feedback
     (org_id, invite_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, rating, went_well, improve, issues, celebrate_followup, team_answers)
-    VALUES ('${MISSIO}', '${inv.id}', '2026-11-29', '777', '${inv.team}', '${inv.person}', NULL, 'Lead', 4, 'ok', 'ok', NULL,
+    VALUES ('${MISSIO}', '${inv.id}', '2026-11-29', '${PLAN_29}', '${inv.team}', '${inv.person}', NULL, 'Lead', 4, ${lit(wentWell)}, 'ok', NULL,
       ${celebrate === null ? "NULL" : lit(celebrate)}, ${lit(JSON.stringify(teamAnswers))}::jsonb);`);
 }
 
@@ -119,10 +124,10 @@ describe.skipIf(!PORT)("real Postgres (460 + 472)", () => {
     const h = (c: string) => c.repeat(64);
     const r = psql(`
       INSERT INTO public.missio_sunday_feedback_invites (org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, position, channel, status)
-        VALUES ('${MISSIO}', '2026-11-29', '778', '1', '42', 'Lead', 'whatsapp', 'pending')
+        VALUES ('${MISSIO}', '2026-11-29', '${PLAN_22}', '1', '42', 'Lead', 'whatsapp', 'pending')
         ON CONFLICT (org_id, pco_plan_id, pco_team_id, pco_person_id) DO NOTHING;
       INSERT INTO public.missio_sunday_feedback_invites (org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, position, channel, status)
-        VALUES ('${MISSIO}', '2026-11-29', '778', '1', '42', 'Lead', 'whatsapp', 'pending')
+        VALUES ('${MISSIO}', '2026-11-29', '${PLAN_22}', '1', '42', 'Lead', 'whatsapp', 'pending')
         ON CONFLICT (org_id, pco_plan_id, pco_team_id, pco_person_id) DO NOTHING;
       -- claimSend, revertSend, claimSend again
       UPDATE public.missio_sunday_feedback_invites SET status='sent', sent_at=now(), token_hash='${h("1")}', expires_at=now()+interval '5 days' WHERE pco_person_id='42' AND status='pending';
@@ -143,14 +148,44 @@ describe.skipIf(!PORT)("real Postgres (460 + 472)", () => {
       SELECT count(*) FROM public.missio_sunday_feedback_invites WHERE pco_person_id='42';
       -- cancel and expireStale on other invites
       INSERT INTO public.missio_sunday_feedback_invites (org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, channel, status, token_hash, expires_at, sent_at)
-        VALUES ('${MISSIO}', '2026-11-29', '778', '1', '43', 'whatsapp', 'sent', '${h("5")}', now()+interval '1 day', now()),
-               ('${MISSIO}', '2026-11-29', '778', '1', '44', 'whatsapp', 'sent', '${h("6")}', now()+interval '1 second', now()-interval '1 hour');
+        VALUES ('${MISSIO}', '2026-11-29', '${PLAN_22}', '1', '43', 'whatsapp', 'sent', '${h("5")}', now()+interval '1 day', now()),
+               ('${MISSIO}', '2026-11-29', '${PLAN_22}', '1', '44', 'whatsapp', 'sent', '${h("6")}', now()+interval '1 second', now()-interval '1 hour');
       UPDATE public.missio_sunday_feedback_invites SET status='cancelled', token_hash=NULL WHERE pco_person_id='43' AND status IN ('pending','sent','reminded');
       UPDATE public.missio_sunday_feedback_invites SET expires_at = sent_at + interval '1 minute' WHERE pco_person_id='44';
       UPDATE public.missio_sunday_feedback_invites SET status='expired' WHERE org_id='${MISSIO}' AND status IN ('sent','reminded') AND expires_at <= now();
-      SELECT string_agg(pco_person_id || ':' || status, ',' ORDER BY pco_person_id) FROM public.missio_sunday_feedback_invites WHERE pco_plan_id='778';
+      SELECT string_agg(pco_person_id || ':' || status, ',' ORDER BY pco_person_id) FROM public.missio_sunday_feedback_invites WHERE pco_plan_id='${PLAN_22}';
     `);
     expect(r.ok, r.ok ? "" : r.message).toBe(true);
     if (r.ok) expect(r.out.split("\n")).toEqual(["reminded", "submitted true true", "1", "42:submitted,43:cancelled,44:expired"]);
+  });
+
+  it("the invites a real run creates (numeric PCO ids from the fake plan) pass 472's CHECKs; a non-numeric plan id doesn't", async () => {
+    const found = await loadLastSundayRecipients("2026-11-29", DEFAULT_PCO_SUNDAYS_CONFIG, "Basic x", pcoFake().deps);
+    if (found.status !== "ok") throw new Error(found.status);
+    expect(found.planId).toBe(PLAN_29);
+    // Same row shape as store.ensureInvites (upsert, ignore duplicates).
+    const values = found.leads
+      .map((l) => `('${MISSIO}', '2026-11-29', ${lit(found.planId)}, ${lit(l.pcoTeamId)}, ${lit(l.pcoPersonId)}, ${l.hubTeamId ? lit(l.hubTeamId) : "NULL"}, ${lit(l.position ?? "")}, 'whatsapp', 'pending')`)
+      .join(",\n");
+    const sql = (rows: string) => `INSERT INTO public.missio_sunday_feedback_invites
+      (org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, channel, status)
+      VALUES ${rows} ON CONFLICT (org_id, pco_plan_id, pco_team_id, pco_person_id) DO NOTHING;
+      SELECT count(*) FROM public.missio_sunday_feedback_invites WHERE pco_plan_id = ${lit(found.planId)} AND service_date = '2026-11-29' AND pco_person_id ~ '^100[0-9]$';`;
+    expect(psql(sql(values))).toEqual({ ok: true, out: String(found.leads.length) });
+    expect(psql(sql(values))).toEqual({ ok: true, out: String(found.leads.length) }); // re-run: no duplicates
+    const bad = psql(sql(`('${MISSIO}', '2026-11-29', 'P29', '1', '1001', NULL, 'Lead', 'whatsapp', 'pending')`));
+    expect(bad).toMatchObject({ ok: false, code: "23514" });
+    if (!bad.ok) expect(bad.message).toContain("missio_sunday_feedback_invites_pco_plan_id_digits");
+  });
+
+  it("went_well: 2000 emoji (what the app now accepts) are stored, 2001 refused by the DB as by the app", () => {
+    const ok = "😀".repeat(2000);
+    const over = "😀".repeat(2001);
+    expect(validateSundayFeedback({ ...emptyDraft(), rating: 4, wentWell: ok, improve: "x" }, "tech-team").ok).toBe(true);
+    expect(validateSundayFeedback({ ...emptyDraft(), rating: 4, wentWell: over, improve: "x" }, "tech-team").ok).toBe(false);
+    expect(insertFeedback({}, null, ok).ok).toBe(true);
+    const refused = insertFeedback({}, null, over);
+    expect(refused).toMatchObject({ ok: false, code: "23514" });
+    if (!refused.ok) expect(refused.message).toContain('constraint "missio_sunday_feedback_went_well_len"');
   });
 });

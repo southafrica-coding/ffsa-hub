@@ -11,7 +11,7 @@ import {
   pickWhatsAppPhone,
   toWhatsAppE164,
 } from "./recipients";
-import { pcoFake } from "./testing/pco-fake";
+import { PLAN_22, PLAN_29, pcoFake } from "./testing/pco-fake";
 
 describe("isLeadPosition (last whole word is lead, leader or host; case-insensitive)", () => {
   it.each([
@@ -57,7 +57,8 @@ describe("loadLastSundayRecipients", () => {
     const found = await loadLastSundayRecipients("2026-11-29", DEFAULT_PCO_SUNDAYS_CONFIG, "Basic x", pco.deps);
     expect(found.status).toBe("ok");
     if (found.status !== "ok") return;
-    expect(found.planId).toBe("P29");
+    expect(found.planId).toBe(PLAN_29);
+    expect(found.leads.every((l) => /^[0-9]+$/.test(l.pcoTeamId) && /^[0-9]+$/.test(l.pcoPersonId))).toBe(true);
     const keys = found.leads.map((l) => `${l.pcoTeamId}:${l.pcoPersonId}`).sort();
     expect(keys).toEqual(["1:1001", "2:1002", "3:1003", "4:1004", "5:1005", "6:1006", "7:1007", "8:1008", "9:1001", "9:1009"].sort());
     expect(new Set(found.leads.map((l) => l.pcoTeamId)).size).toBe(9);
@@ -76,12 +77,12 @@ describe("loadLastSundayRecipients", () => {
     const plansUrl = new URL(pco.requests[0].url);
     expect(plansUrl.searchParams.get("filter")).toBe("past");
     expect(plansUrl.searchParams.get("order")).toBe("-sort_date");
-    expect(pco.requests.some((r) => r.url.includes("/plans/P29/team_members"))).toBe(true);
-    expect(pco.requests.some((r) => r.url.includes("/plans/P22/"))).toBe(false);
+    expect(pco.requests.some((r) => r.url.includes(`/plans/${PLAN_29}/team_members`))).toBe(true);
+    expect(pco.requests.some((r) => r.url.includes(`/plans/${PLAN_22}/`))).toBe(false);
   });
 
   it("no plan on that Sunday → no_plan (never falls back to an older plan)", async () => {
-    const pco = pcoFake({ plans: [["P22", "2026-11-22T07:30:00Z"]] });
+    const pco = pcoFake({ plans: [[PLAN_22, "2026-11-22T07:30:00Z"]] });
     expect(await loadLastSundayRecipients("2026-11-29", DEFAULT_PCO_SUNDAYS_CONFIG, "Basic x", pco.deps)).toEqual({
       status: "no_plan",
       serviceDate: "2026-11-29",
@@ -89,7 +90,7 @@ describe("loadLastSundayRecipients", () => {
   });
 
   it("a plan just after midnight UTC on Saturday is still Sunday in SAST", async () => {
-    const pco = pcoFake({ plans: [["P29", "2026-11-28T22:30:00Z"]] });
+    const pco = pcoFake({ plans: [[PLAN_29, "2026-11-28T22:30:00Z"]] });
     const found = await loadLastSundayRecipients("2026-11-29", DEFAULT_PCO_SUNDAYS_CONFIG, "Basic x", pco.deps);
     expect(found.status).toBe("ok");
   });
@@ -109,11 +110,38 @@ describe("live phone lookup", () => {
     expect(people.every((r) => r.method === "GET")).toBe(true);
   });
 
-  it("pickWhatsAppPhone / toWhatsAppE164", () => {
-    expect(toWhatsAppE164("082 123 4567")).toBe("+27821234567");
-    expect(toWhatsAppE164("27821234567")).toBe("+27821234567");
-    expect(toWhatsAppE164("+44 20 7946 0958")).toBe("+442079460958");
-    expect(toWhatsAppE164("12345")).toBeNull();
+  it("normalises with the Missio WhatsApp helper (thread keys use the same one)", async () => {
+    const { whatsAppE164 } = await import("@/lib/missio/whatsapp/phone");
+    const cases: Array<[string, string | null]> = [
+      ["+270821110002", "+27821110002"], // +27 with the local 0 kept
+      ["+27 (0)82 111 0002", "+27821110002"],
+      ["082 111 0002", "+27821110002"], // local 0…
+      ["0821110002", "+27821110002"],
+      [" 082  111\t0002 ", "+27821110002"], // spaces and tabs
+      ["82 111 0002", "+27821110002"], // nine digits, no 0
+      ["0027 82 111 0002", "+27821110002"],
+      ["27821110002", "+27821110002"],
+      ["+27 82 111 0002", "+27821110002"],
+      ["+44 20 7946 0958", "+442079460958"],
+      ["12345", null],
+      ["082 111 000", null],
+      ["call me", null],
+    ];
+    for (const [raw, want] of cases) {
+      expect(toWhatsAppE164(raw)).toBe(want);
+      expect(toWhatsAppE164(raw)).toBe(whatsAppE164(raw));
+    }
+  });
+
+  it("People phones in +270…, local and spaced forms come out as the thread's E.164", async () => {
+    const pco = pcoFake();
+    const contacts = await lookupLeadContacts(["1004", "1006", "1007"], "Basic x", pco.deps);
+    expect(contacts.get("1004")?.e164).toBe("+27821110004"); // "+270821110004"
+    expect(contacts.get("1006")?.e164).toBe("+27821110006"); // "+27 (0)82 111 0006"
+    expect(contacts.get("1007")?.e164).toBe("+27821110007"); // "82 111 0007"
+  });
+
+  it("pickWhatsAppPhone", () => {
     expect(pickWhatsAppPhone([])).toBeNull();
     expect(contactsFromPeople({}).size).toBe(0);
   });

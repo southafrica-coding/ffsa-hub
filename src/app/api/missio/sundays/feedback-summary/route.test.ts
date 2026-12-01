@@ -15,12 +15,22 @@ vi.mock("@/lib/missio/sunday-feedback/flags", () => ({ sundayFeedbackActive: () 
 import { GET } from "./route";
 
 const get = (q = "") => GET(new Request(`https://hub.test/api/missio/sundays/feedback-summary${q}`));
-const pastor = { user: { id: "u1" }, supabase: {} };
+/** The caller's Missio org_staff_roles; requireOrgRole is modelled like has_org_role. */
+let held: string[] = ["pastor"];
+function asHasOrgRole(_slug: string, wanted?: readonly string[]) {
+  const ok = wanted ? wanted.some((role) => held.includes(role)) : held.length > 0;
+  return Promise.resolve(
+    ok
+      ? { user: { id: "u1" }, orgId: "org-missio", roles: held, supabase: {} }
+      : { response: NextResponse.json({ error: "Not authorized" }, { status: 403 }) },
+  );
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
   flags.on = true;
-  access.requireOrgRole.mockResolvedValue(pastor);
+  held = ["pastor"];
+  access.requireOrgRole.mockImplementation(asHasOrgRole);
   grant.accountIsActive.mockResolvedValue(true);
 });
 
@@ -33,16 +43,33 @@ describe("GET /api/missio/sundays/feedback-summary", () => {
     expect(loader.loadSundayFeedbackSummary).not.toHaveBeenCalled();
   });
 
-  it("pastors only: the role check asks for pastor, and its refusal is returned as is", async () => {
-    access.requireOrgRole.mockResolvedValue({ response: NextResponse.json({ error: "no" }, { status: 403 }) });
-    expect((await get()).status).toBe(403);
-    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor"]);
-    expect(loader.loadSundayFeedbackSummary).not.toHaveBeenCalled();
+  it("asks has_org_role for pastor or admin (472 RLS and the debrief use the same pair)", async () => {
+    loader.loadSundayFeedbackSummary.mockResolvedValue({ status: "ok", summary: {} });
+    await get();
+    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin"]);
   });
 
-  it("an inactive account is refused", async () => {
+  it.each([
+    [["pastor"], 200],
+    [["admin"], 200],
+    [["pastor", "team_leader"], 200],
+    [["team_leader"], 403],
+    [["coach"], 403],
+    [["house_church_leader"], 403],
+    [[], 403],
+  ])("roles %j → %i", async (roles, status) => {
+    held = roles;
+    loader.loadSundayFeedbackSummary.mockResolvedValue({ status: "ok", summary: { serviceDate: "2026-11-29" } });
+    expect((await get()).status).toBe(status);
+    expect(loader.loadSundayFeedbackSummary).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+  });
+
+  it("an inactive pastor or admin is refused", async () => {
     grant.accountIsActive.mockResolvedValue(false);
-    expect((await get()).status).toBe(403);
+    for (const roles of [["pastor"], ["admin"]]) {
+      held = roles;
+      expect((await get()).status).toBe(403);
+    }
     expect(loader.loadSundayFeedbackSummary).not.toHaveBeenCalled();
   });
 

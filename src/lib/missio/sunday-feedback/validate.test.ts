@@ -165,3 +165,46 @@ describe("celebrate field and NUL characters", () => {
     expect(result.fieldErrors.wentWell).toBe(FIELD_ERROR.wentWell);
   });
 });
+
+describe("text limits count characters like Postgres length() (code points)", () => {
+  const E = "😀"; // 1 code point, 2 UTF-16 units, 4 UTF-8 bytes
+  const at = (n: number) => E.repeat(n);
+
+  it.each([
+    ["wentWell", 2000],
+    ["improve", 2000],
+    ["issues", 2000],
+    ["personNote", 2000],
+    ["personName", 200],
+  ] as const)("%s: %i emoji pass, one more is refused", (field, max) => {
+    const ok = validateSundayFeedback(draft({ [field]: at(max) }), "tech-team");
+    expect(ok.ok, JSON.stringify(ok.fieldErrors)).toBe(true);
+    expect(at(max).length).toBe(max * 2); // would have failed a UTF-16 .length rule
+    const over = validateSundayFeedback(draft({ [field]: at(max + 1) }), "tech-team");
+    expect(over.ok).toBe(false);
+    expect(Object.keys(over.fieldErrors)).toContain(field);
+  });
+
+  it("stored values are whole: an emoji is never split", () => {
+    const ok = validateSundayFeedback(draft({ wentWell: "a" + at(1999), improve: at(2000), issues: at(2000) }), "tech-team");
+    expect(ok.ok).toBe(true);
+    for (const value of [ok.payload!.wentWell, ok.payload!.improve, ok.payload!.issues!]) {
+      expect([...value].length).toBe(2000);
+      expect(value).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+    }
+  });
+
+  it("team text answers: 2000 emoji pass, 2001 refused", () => {
+    const ok = validateSundayFeedback(draft({ teamAnswers: { equipment: at(2000) } }), "tech-team");
+    expect(ok.ok, JSON.stringify(ok.fieldErrors)).toBe(true);
+    expect(ok.payload!.teamAnswers.equipment).toBe(at(2000));
+    const over = validateSundayFeedback(draft({ teamAnswers: { equipment: at(2001) } }), "tech-team");
+    expect(over.ok).toBe(false);
+    expect(over.fieldErrors["team.equipment"]).toBeDefined();
+  });
+
+  it("mixed: 1999 ASCII + 1 emoji is 2000 characters (passes); + 2 emoji is 2001 (refused)", () => {
+    expect(validateSundayFeedback(draft({ improve: "x".repeat(1999) + E }), "tech-team").ok).toBe(true);
+    expect(validateSundayFeedback(draft({ improve: "x".repeat(1999) + E + E }), "tech-team").ok).toBe(false);
+  });
+});

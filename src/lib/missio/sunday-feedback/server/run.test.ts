@@ -7,7 +7,7 @@ import { hashSundayFeedbackToken } from "../hash";
 import { inviteIsOpen } from "../load";
 import { runSundayFeedbackRemind, runSundayFeedbackSend, runSundayFeedbackSummary, type RunDeps } from "./run";
 import { memoryStore, type MemoryStore } from "./testing/memory-store";
-import { PCO_ENV, pcoFake, type PcoFakeOptions } from "./testing/pco-fake";
+import { PCO_ENV, PLAN_22, PLAN_29, pcoFake, type PcoFakeOptions } from "./testing/pco-fake";
 import { senderFake } from "./testing/sender-fake";
 
 const ON = { feedbackEnabled: true, pcoSundaysEnabled: true };
@@ -94,6 +94,7 @@ describe("Monday send", () => {
     });
     expect(t.store.invites).toHaveLength(10);
     expect(new Set(t.store.invites.map((i) => i.pco_team_id)).size).toBe(9);
+    expect(t.store.invites.every((i) => i.pco_plan_id === PLAN_29)).toBe(true);
     expect(t.wa.sends.map((s) => s.to).sort()).toEqual([...LEAD_PHONES, "+27821110001"].sort());
     expect(t.wa.sends.every((s) => s.kind === "send")).toBe(true);
     const av = t.wa.sends.find((s) => s.message.teamName === "Audio/Visual")!;
@@ -176,6 +177,24 @@ describe("Monday send", () => {
     expect(t.store.invites.find((i) => i.pco_person_id === "1006")!.status).toBe("cancelled");
   });
 
+  it("a STOP on the thread matches even when PCO has the number as +270… or +27 (0)…", async () => {
+    // PCO: 1004 "+270821110004", 1006 "+27 (0)82 111 0006"; the threads are keyed +27821110004 / +27821110006.
+    const t = setup({ sender: { optedOut: ["+27821110004", "+27821110006"] } });
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result.counts).toMatchObject({ optedOut: 2, sent: 6 });
+    expect(t.wa.sends.some((s) => s.to.startsWith("+270") || s.to.includes(" "))).toBe(false);
+    for (const id of ["1004", "1006"]) expect(t.store.invites.find((i) => i.pco_person_id === id)!.status).toBe("cancelled");
+  });
+
+  it("a non-numeric PCO plan id fails 472's digits CHECK, so nothing is sent", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const t = setup({ pco: { plans: [["P29", "2026-11-29T07:30:00Z"]] } });
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result.status).not.toBe("done");
+    expect(t.store.invites).toEqual([]);
+    expect(t.wa.sends).toEqual([]);
+  });
+
   it("if the opt-out check fails, it doesn't send and leaves the invite for the next run", async () => {
     const t = setup({ sender: { unknown: ["+27821110006"] } });
     const result = await runSundayFeedbackSend(t.deps);
@@ -184,7 +203,7 @@ describe("Monday send", () => {
   });
 
   it("no plan on last Sunday → nothing written or sent", async () => {
-    const t = setup({ pco: { plans: [["P22", "2026-11-22T07:30:00Z"]] } });
+    const t = setup({ pco: { plans: [[PLAN_22, "2026-11-22T07:30:00Z"]] } });
     expect(await runSundayFeedbackSend(t.deps)).toEqual({ status: "no_plan", serviceDate: "2026-11-29", counts: null });
     expect(t.store.invites).toEqual([]);
     expect(t.wa.sends).toEqual([]);

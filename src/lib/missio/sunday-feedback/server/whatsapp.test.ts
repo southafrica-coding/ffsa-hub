@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 vi.mock("@/lib/missio/whatsapp/server", () => ({ approvedTemplates: vi.fn() }));
-import { templateView, type TemplateView } from "@/lib/missio/whatsapp/rules";
-import { SUNDAY_FEEDBACK_TEMPLATES, liveSundayFeedbackSender, templateValues } from "./whatsapp";
+import { fillTemplate, templateValuesProblem, templateView, type TemplateView } from "@/lib/missio/whatsapp/rules";
+import { SUNDAY_FEEDBACK_TEMPLATES, SUNDAY_FEEDBACK_TEMPLATE_BODIES, UNKNOWN_TEAM_LABEL, liveSundayFeedbackSender, teamLabel, templateValues } from "./whatsapp";
 
 const CONFIG = { accessToken: "wa-secret", phoneNumberId: "PNID", wabaId: "WABA" };
 const BODY =
@@ -85,23 +85,78 @@ describe("liveSundayFeedbackSender", () => {
 
   it("optOutState reads the thread: out after STOP, unknown (don't send) when the read fails", async () => {
     const findThread = vi.fn(async (_org: string, e164: string) =>
-      e164 === "+1" ? ({ opted_out_at: "2026-11-01T00:00:00Z" } as never) : e164 === "+2" ? ({ opted_out_at: null } as never) : null,
+      e164 === "+27821110001" ? ({ opted_out_at: "2026-11-01T00:00:00Z" } as never) : e164 === "+27821110002" ? ({ opted_out_at: null } as never) : null,
     );
     const s = liveSundayFeedbackSender({ store: { findThread }, config: CONFIG });
-    expect(await s.optOutState("org", "+1")).toBe("out");
-    expect(await s.optOutState("org", "+2")).toBe("in");
-    expect(await s.optOutState("org", "+3")).toBe("in");
+    expect(await s.optOutState("org", "+27821110001")).toBe("out");
+    expect(await s.optOutState("org", "+27821110002")).toBe("in");
+    expect(await s.optOutState("org", "+27821110003")).toBe("in");
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     const broken = liveSundayFeedbackSender({ store: { findThread: vi.fn(async () => { throw new Error("db down +27821110001"); }) }, config: CONFIG });
     expect(await broken.optOutState("org", "+27821110001")).toBe("unknown");
   });
 
-  it("templateValues flattens and trims values; the link is passed whole", () => {
+  it("optOutState keys the thread lookup with whatsAppE164, so +270…, local 0… and spaced numbers find the STOP", async () => {
+    const findThread = vi.fn(async (_org: string, e164: string) => (e164 === "+27821110001" ? ({ opted_out_at: "2026-11-01T00:00:00Z" } as never) : null));
+    const s = liveSundayFeedbackSender({ store: { findThread }, config: CONFIG });
+    for (const typed of ["+270821110001", "082 111 0001", "0821110001", " +27 82 111 0001 ", "82 111 0001"]) {
+      expect(await s.optOutState("org", typed)).toBe("out");
+    }
+    expect(new Set(findThread.mock.calls.map(([, e164]) => e164))).toEqual(new Set(["+27821110001"]));
+    // A number that can't be keyed can't be checked: don't send.
+    expect(await s.optOutState("org", "12345")).toBe("unknown");
+  });
+
+  it("sends to the normalised number; an unusable number is never sent", async () => {
+    const g = graph();
+    const s = liveSundayFeedbackSender({ store: { findThread: vi.fn() }, config: CONFIG, loadTemplates: async () => ({ ok: true, templates: [view()] }), fetcher: g.fetcher });
+    const prepared = await s.prepare("send");
+    if (!prepared.ok) throw new Error("not ready");
+    for (const typed of ["+270821110001", "082 111 0001", "+27 82 111 0001"]) {
+      expect(await prepared.sender.send(typed, MESSAGE)).toEqual({ ok: true });
+    }
+    expect(g.calls.map((c) => (c.body as { to: string }).to)).toEqual(["+27821110001", "+27821110001", "+27821110001"]);
+    expect(await prepared.sender.send("12345", MESSAGE)).toEqual({ ok: false, reason: "invalid_values", code: null });
+    expect(g.calls).toHaveLength(3);
+  });
+
+  it("templateValues flattens and trims values, never splits an emoji, and passes the link whole", () => {
     expect(templateValues({ ...MESSAGE, firstName: "  Thandi\n\tM  ", teamName: "" })).toEqual({
       "body:1": "Thandi M",
-      "body:2": "-",
+      "body:2": UNKNOWN_TEAM_LABEL,
       "body:3": "Sunday 29 November",
       "body:4": MESSAGE.link,
+    });
+    const long = templateValues({ ...MESSAGE, firstName: "a".repeat(59) + "😀😀" })["body:1"];
+    expect([...long]).toHaveLength(60);
+    expect(long.endsWith("😀")).toBe(true);
+  });
+
+  describe("template copy", () => {
+    const fill = (kind: "send" | "remind", teamName: string | null) => {
+      const v = templateView({ name: SUNDAY_FEEDBACK_TEMPLATES[kind].name, language: "en", status: "APPROVED", category: "UTILITY", components: [{ type: "BODY", text: SUNDAY_FEEDBACK_TEMPLATE_BODIES[kind] }] })!;
+      const values = templateValues({ ...MESSAGE, teamName: teamLabel(teamName) });
+      expect(templateValuesProblem(v, values)).toBeNull();
+      expect(v.blockedReason).toBeNull();
+      return fillTemplate(v, values);
+    };
+
+    it.each(["send", "remind"] as const)("%s reads right with a team name and without one", (kind) => {
+      const known = fill(kind, "Audio/Visual");
+      const unknown = fill(kind, null);
+      expect(known).toContain("Audio/Visual");
+      expect(unknown).toContain("your team");
+      for (const text of [known, unknown]) {
+        expect(text).not.toMatch(/\byour your\b/i);
+        expect(text).not.toMatch(/\bthe your\b/i);
+        expect(text).not.toContain("{{");
+        expect(text).toContain(MESSAGE.link);
+      }
+    });
+
+    it("the reminder: 'how Audio/Visual went' / 'how your team went'", () => {
+      expect(fill("remind", "Audio/Visual")).toContain("how Audio/Visual went on Sunday 29 November");
+      expect(fill("remind", "  ")).toContain("how your team went on Sunday 29 November");
     });
   });
 });

@@ -7,6 +7,10 @@ import { PcoRateLimiter, type Clock, type PcoServicesDeps } from "@/lib/missio/s
  * GET throws, so a test fails if code ever tries to write to PCO.
  */
 
+/** Numeric, like real PCO ids, so 472's digits CHECKs hold. */
+export const PLAN_29 = "81234529";
+export const PLAN_22 = "81234522";
+
 export const TEAMS = [
   { id: "1", name: "Audio/Visual" },
   { id: "2", name: "Setup/Teardown Team" },
@@ -50,16 +54,17 @@ export const PEOPLE: Record<string, { first: string; last: string; phones: Phone
   "1001": { first: "Thandi", last: "Mokoena", phones: [{ number: "011 555 0000", location: "Home", primary: true }, { e164: "+27821110001", location: "Mobile" }] },
   "1002": { first: "Pieter", last: "Botha", phones: [{ number: "082 111 0002", location: "Mobile", primary: true }] },
   "1003": { first: "Ayanda", last: "Dlamini", phones: [] },
-  "1004": { first: "Grace", last: "Naidoo", phones: [{ e164: "+27821110004", location: "Mobile", primary: true }] },
+  "1004": { first: "Grace", last: "Naidoo", phones: [{ number: "+270821110004", location: "Mobile", primary: true }] },
   "1005": { first: "Sipho", last: "Khumalo", phones: [{ e164: "+27821110005", location: "Mobile", primary: true }] },
-  "1006": { first: "Lerato", last: "Molefe", phones: [{ e164: "+27821110006", location: "Mobile", primary: true }] },
-  "1007": { first: "Johan", last: "Smit", phones: [{ e164: "+27821110007", location: "Mobile", primary: true }] },
+  // Typed the way people do: +27 with the local 0 kept, and nine digits with no 0.
+  "1006": { first: "Lerato", last: "Molefe", phones: [{ number: "+27 (0)82 111 0006", location: "Mobile", primary: true }] },
+  "1007": { first: "Johan", last: "Smit", phones: [{ number: "82 111 0007", location: "Mobile", primary: true }] },
   "1008": { first: "Nomsa", last: "Zulu", phones: [{ e164: "+27821110008", location: "Mobile", primary: true }] },
   "1009": { first: "Ruth", last: "Adams", phones: [{ e164: "+27821110009", location: "Mobile", primary: true, blocked: true }] },
 };
 
 export type PcoFakeOptions = {
-  /** Past plans as [id, sort_date]. Default: 29 Nov (P29) then 22 Nov (P22). */
+  /** Past plans as [id, sort_date]. Default: 29 Nov (PLAN_29) then 22 Nov (PLAN_22). */
   plans?: Array<[string, string]>;
   members?: Member[];
   failPeople?: boolean;
@@ -69,8 +74,8 @@ export type PcoFakeOptions = {
 export function pcoFake(options: PcoFakeOptions = {}) {
   const requests: Array<{ method: string; url: string }> = [];
   const plans = options.plans ?? [
-    ["P29", "2026-11-29T07:30:00Z"],
-    ["P22", "2026-11-22T07:30:00Z"],
+    [PLAN_29, "2026-11-29T07:30:00Z"],
+    [PLAN_22, "2026-11-22T07:30:00Z"],
   ];
   const members = options.members ?? MEMBERS;
   const json = (body: unknown, status = 200) =>
@@ -88,7 +93,7 @@ export function pcoFake(options: PcoFakeOptions = {}) {
     }
     const tm = /\/service_types\/1846441\/plans\/([^/]+)\/team_members$/.exec(u.pathname);
     if (tm) {
-      const rows = tm[1] === "P29" ? members : [{ person: "9999", team: "1", position: "Lead", status: "C" as const }];
+      const rows = tm[1] === PLAN_29 ? members : [{ person: "9999", team: "1", position: "Lead", status: "C" as const }];
       return json({
         data: rows.map((m, i) => ({
           type: "PlanPerson",

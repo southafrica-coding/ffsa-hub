@@ -1,4 +1,5 @@
 import "server-only";
+import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
 import {
   PCO_PEOPLE,
   PCO_SERVICES,
@@ -169,14 +170,13 @@ export type LeadContact = { e164: string | null; firstName: string | null; name:
 
 const PEOPLE_BATCH = 100;
 
-/** E.164 for WhatsApp: PCO's e164, or a South African 0XXXXXXXXX / 27XXXXXXXXX. */
+/**
+ * The Missio WhatsApp normaliser (whatsapp/phone.whatsAppE164), the same one
+ * thread keys use, so the opt-out lookup and the Graph `to` match WhatsApp's
+ * form (+270… → +27…, 0027…, 082…, 82…).
+ */
 export function toWhatsAppE164(value: string | null): string | null {
-  if (!value) return null;
-  const digits = value.replace(/[\s().-]/g, "");
-  if (/^\+[1-9]\d{7,14}$/.test(digits)) return digits;
-  if (/^0\d{9}$/.test(digits)) return `+27${digits.slice(1)}`;
-  if (/^27\d{9}$/.test(digits)) return `+${digits}`;
-  return null;
+  return whatsAppE164(value);
 }
 
 function phoneOf(row: Resource): string | null {

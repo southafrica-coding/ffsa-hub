@@ -7,6 +7,7 @@ import {
   teamCopy,
 } from "./teams";
 
+/** Text limits are in characters as Postgres length() counts them: Unicode code points, not UTF-16 units. */
 export const TEXT_MAX = 2000;
 export const NAME_MAX = 200;
 /** 472 CHECK octet_length(team_answers::text) <= 16384. */
@@ -156,20 +157,20 @@ export function validateSundayFeedback(
 
   const wentWell = clipText(draft.wentWell, TEXT_MAX);
   if (!wentWell) fieldErrors.wentWell = FIELD_ERROR.wentWell;
-  else if ((draft.wentWell ?? "").trim().length > TEXT_MAX) fieldErrors.wentWell = FIELD_ERROR.issues;
+  else if (codePoints((draft.wentWell ?? "").trim()) > TEXT_MAX) fieldErrors.wentWell = FIELD_ERROR.issues;
 
   const improve = clipText(draft.improve, TEXT_MAX);
   if (!improve) fieldErrors.improve = FIELD_ERROR.improve;
-  else if ((draft.improve ?? "").trim().length > TEXT_MAX) fieldErrors.improve = FIELD_ERROR.issues;
+  else if (codePoints((draft.improve ?? "").trim()) > TEXT_MAX) fieldErrors.improve = FIELD_ERROR.issues;
 
   const issuesRaw = draft.issues?.trim() ?? "";
-  if (issuesRaw.length > TEXT_MAX) fieldErrors.issues = FIELD_ERROR.issues;
+  if (codePoints(issuesRaw) > TEXT_MAX) fieldErrors.issues = FIELD_ERROR.issues;
   const issues = issuesRaw ? issuesRaw : null;
 
   const personName = draft.personName?.trim() ?? "";
-  if (personName.length > NAME_MAX) fieldErrors.personName = FIELD_ERROR.personName;
+  if (codePoints(personName) > NAME_MAX) fieldErrors.personName = FIELD_ERROR.personName;
   const personNote = draft.personNote?.trim() ?? "";
-  if (personNote.length > TEXT_MAX) fieldErrors.personNote = FIELD_ERROR.personNote;
+  if (codePoints(personNote) > TEXT_MAX) fieldErrors.personNote = FIELD_ERROR.personNote;
 
   const celebrateFollowup = formatCelebrateFollowup(personName, personNote);
   if (celebrateFollowup && codePoints(celebrateFollowup) > TEXT_MAX && !fieldErrors.personName && !fieldErrors.personNote) {
@@ -181,7 +182,7 @@ export function validateSundayFeedback(
   if (kind) {
     for (const field of fields) {
       const value = draft.teamAnswers[field.key];
-      if (field.kind === "text" && typeof value === "string" && value.trim().length > TEXT_MAX) {
+      if (field.kind === "text" && typeof value === "string" && codePoints(value.trim()) > TEXT_MAX) {
         fieldErrors[`team.${field.key}`] = FIELD_ERROR.issues;
       }
     }

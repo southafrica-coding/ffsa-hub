@@ -55,6 +55,17 @@ export function memoryStore(options: { orgId?: string | null } = {}): MemoryStor
 
     async ensureInvites(rows: readonly NewInvite[]) {
       store.calls.push("ensureInvites");
+      // 472's column CHECKs (digits ids, lengths): one bad row fails the whole upsert, as in Postgres.
+      const digits = (v: string) => /^[0-9]{1,20}$/.test(v);
+      for (const r of rows) {
+        if (!digits(r.pcoPlanId) || !digits(r.pcoTeamId) || !digits(r.pcoPersonId)) {
+          throw new Error("23514 missio_sunday_feedback_invites_pco_*_id_digits");
+        }
+        const len = (v: string) => [...v].length;
+        if ((r.position != null && (len(r.position) < 1 || len(r.position) > 200)) || (r.hubTeamId != null && len(r.hubTeamId) > 80)) {
+          throw new Error("23514 missio_sunday_feedback_invites length");
+        }
+      }
       const now = new Date().toISOString();
       for (const r of rows) {
         const exists = store.invites.some(

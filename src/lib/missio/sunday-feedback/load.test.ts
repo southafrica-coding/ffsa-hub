@@ -3,6 +3,8 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+const admin = vi.hoisted(() => ({ createAdminClient: vi.fn(() => ({ from: () => { throw new Error("service-role client used"); } })) }));
+vi.mock("@/lib/supabase/admin", () => admin);
 import { hashSundayFeedbackToken } from "./hash";
 import { inviteIsOpen, isInviteExpired, loadLastSundayDebrief, loadSundayFeedbackForm, lookupPcoTeamName } from "./load";
 import type { MissioSundayFeedbackInviteRow } from "@/lib/missio/db-types";
@@ -207,5 +209,31 @@ describe("loadLastSundayDebrief", () => {
     for (const call of db.calls.filter((c) => c.table === "missio_pco_team_map")) {
       expect(call.filters.map(([, col]) => col)).toEqual(["pco_team_id"]);
     }
+  });
+
+  it("reads only through the signed-in user's client it is given (RLS applies); never the service role", async () => {
+    admin.createAdminClient.mockClear();
+    const userClient = dbStub({ missio_sunday_feedback_invites: { data: [{ ...invite, status: "sent" }], error: null }, missio_sunday_feedback: { data: [], error: null } });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never });
+    expect(view.teams).toHaveLength(1);
+    expect(userClient.calls.map((c) => c.table)).toContain("missio_sunday_feedback_invites");
+    expect(admin.createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("what RLS hides stays hidden: an empty user-client read is an empty debrief", async () => {
+    // A team leader's client: 472 RLS returns no rows.
+    const leaderClient = dbStub({ missio_sunday_feedback_invites: { data: [], error: null } });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: leaderClient as never });
+    expect(view.teams).toEqual([]);
+    expect(admin.createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it("no client → empty view, with no service-role fallback", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    admin.createAdminClient.mockClear();
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29" } as never);
+    expect(view).toEqual({ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] });
+    expect(admin.createAdminClient).not.toHaveBeenCalled();
+    vi.restoreAllMocks();
   });
 });
