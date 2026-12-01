@@ -1,0 +1,316 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
+import { DEFAULT_PCO_SUNDAYS_CONFIG } from "@/lib/missio/serve-join/pco-services";
+import { hashSundayFeedbackToken } from "../hash";
+import { inviteIsOpen } from "../load";
+import { runSundayFeedbackRemind, runSundayFeedbackSend, runSundayFeedbackSummary, type RunDeps } from "./run";
+import { memoryStore, type MemoryStore } from "./testing/memory-store";
+import { PCO_ENV, pcoFake, type PcoFakeOptions } from "./testing/pco-fake";
+import { senderFake } from "./testing/sender-fake";
+
+const ON = { feedbackEnabled: true, pcoSundaysEnabled: true };
+const MON_0800 = new Date("2026-11-30T06:00:00Z");
+const TUE_1800 = new Date("2026-12-01T16:00:00Z");
+const WED_0800 = new Date("2026-12-02T06:00:00Z");
+
+let logs: string[] = [];
+beforeEach(() => {
+  logs = [];
+  for (const level of ["log", "info", "warn", "error"] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logs.push(args.map(String).join(" ")));
+  }
+});
+afterEach(() => vi.restoreAllMocks());
+
+function setup(
+  opts: {
+    now?: Date;
+    flags?: RunDeps["flags"];
+    env?: Record<string, string>;
+    sender?: Parameters<typeof senderFake>[0];
+    pco?: PcoFakeOptions;
+    store?: MemoryStore;
+    config?: typeof DEFAULT_PCO_SUNDAYS_CONFIG | null;
+  } = {},
+) {
+  const store = opts.store ?? memoryStore();
+  const wa = senderFake(opts.sender);
+  const pco = pcoFake(opts.pco);
+  let clock = opts.now ?? MON_0800;
+  const deps: RunDeps = {
+    store,
+    sender: wa.sender,
+    loadConfig: vi.fn(async () => (opts.config === undefined ? DEFAULT_PCO_SUNDAYS_CONFIG : opts.config)),
+    pco: pco.deps,
+    env: opts.env ?? PCO_ENV,
+    now: () => clock,
+    flags: opts.flags ?? ON,
+  };
+  return {
+    store,
+    wa,
+    pco,
+    deps,
+    setNow(next: Date) {
+      clock = next;
+    },
+  };
+}
+
+/** The raw token from a sent link. */
+const tokenOf = (link: string) => link.split("/").at(-1)!;
+
+const LEAD_PHONES = ["+27821110001", "+27821110002", "+27821110004", "+27821110005", "+27821110006", "+27821110007", "+27821110008"];
+
+describe("flags", () => {
+  it.each([
+    ["both off (as shipped)", {}],
+    ["feedback on, PCO Sundays off", { feedbackEnabled: true, pcoSundaysEnabled: false }],
+    ["feedback off, PCO Sundays on", { feedbackEnabled: false, pcoSundaysEnabled: true }],
+  ])("%s: every step is a no-op with no reads, writes, PCO or WhatsApp calls", async (_label, flags) => {
+    const t = setup({ flags });
+    expect(await runSundayFeedbackSend(t.deps)).toEqual({ status: "off", serviceDate: null, counts: null });
+    t.setNow(TUE_1800);
+    expect(await runSundayFeedbackRemind(t.deps)).toMatchObject({ status: "off" });
+    t.setNow(WED_0800);
+    expect(await runSundayFeedbackSummary(t.deps)).toMatchObject({ status: "off" });
+    expect(t.store.calls).toEqual([]);
+    expect(t.pco.requests).toEqual([]);
+    expect(t.wa.prepared).toEqual([]);
+    expect(t.deps.loadConfig).not.toHaveBeenCalled();
+  });
+});
+
+describe("Monday send", () => {
+  it("sends one personal link to each confirmed lead with a WhatsApp number, on all nine teams", async () => {
+    const t = setup();
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result).toEqual({
+      status: "done",
+      serviceDate: "2026-11-29",
+      counts: { due: 10, sent: 8, alreadyDone: 0, noPhone: 2, optedOut: 0, optOutUnknown: 0, failed: 0, raced: 0 },
+    });
+    expect(t.store.invites).toHaveLength(10);
+    expect(new Set(t.store.invites.map((i) => i.pco_team_id)).size).toBe(9);
+    expect(t.wa.sends.map((s) => s.to).sort()).toEqual([...LEAD_PHONES, "+27821110001"].sort());
+    expect(t.wa.sends.every((s) => s.kind === "send")).toBe(true);
+    const av = t.wa.sends.find((s) => s.message.teamName === "Audio/Visual")!;
+    expect(av.message).toMatchObject({ firstName: "Thandi", dateLabel: "Sunday 29 November" });
+    expect(av.message.link).toMatch(/^https:\/\/hub\.test\/missio\/sunday-feedback\/[A-Za-z0-9_-]{43}$/);
+  });
+
+  it("stores only the SHA-256 of each token, never the raw token, a phone or a name", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    const stored = JSON.stringify(t.store.invites);
+    for (const send of t.wa.sends) {
+      const raw = tokenOf(send.message.link);
+      expect(stored).not.toContain(raw);
+      const invite = t.store.invites.find((i) => i.token_hash === hashSundayFeedbackToken(raw));
+      expect(invite).toBeDefined();
+      expect(invite!.status).toBe("sent");
+      expect(invite!.expires_at).toBe("2026-12-05T21:59:59.000Z");
+      expect(inviteIsOpen(invite!, hashSundayFeedbackToken(raw), MON_0800)).toBe(true);
+    }
+    expect(stored).not.toMatch(/\+27|082 |Thandi|Mokoena/);
+    // Leads without a number stay pending with no token.
+    const pending = t.store.invites.filter((i) => i.status === "pending");
+    expect(pending.map((i) => i.pco_person_id).sort()).toEqual(["1003", "1009"]);
+    expect(pending.every((i) => i.token_hash === null)).toBe(true);
+  });
+
+  it("never logs phones, names, person ids or tokens", async () => {
+    const t = setup();
+    t.wa.failFor(["+27821110004"]);
+    await runSundayFeedbackSend(t.deps);
+    const all = logs.join("\n");
+    expect(all).not.toMatch(/\+27|Grace|Naidoo|1004/);
+    for (const send of t.wa.sends) expect(all).not.toContain(tokenOf(send.message.link));
+  });
+
+  it("only GETs Planning Center, and reads phones live each run", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    expect(t.pco.requests.every((r) => r.method === "GET")).toBe(true);
+    expect(t.pco.requests.filter((r) => r.url.includes("/people/v2/people"))).toHaveLength(1);
+  });
+
+  it("is idempotent: a second run sends nothing new", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    const first = t.wa.sends.length;
+    const again = await runSundayFeedbackSend(t.deps);
+    expect(t.wa.sends).toHaveLength(first);
+    expect(again.counts).toMatchObject({ sent: 0, alreadyDone: 8, noPhone: 2 });
+    expect(t.store.invites).toHaveLength(10);
+  });
+
+  it("two runs at once still message each lead once", async () => {
+    const t = setup();
+    const [a, b] = await Promise.all([runSundayFeedbackSend(t.deps), runSundayFeedbackSend(t.deps)]);
+    expect(t.wa.sends).toHaveLength(8);
+    expect(new Set(t.wa.sends.map((s) => `${s.to}:${s.message.teamName}`)).size).toBe(8);
+    expect((a.counts?.sent ?? 0) + (b.counts?.sent ?? 0)).toBe(8);
+  });
+
+  it("a failed WhatsApp send is undone and retried on the next run", async () => {
+    const t = setup();
+    t.wa.failFor(["+27821110004"]);
+    const first = await runSundayFeedbackSend(t.deps);
+    expect(first.counts).toMatchObject({ sent: 7, failed: 1 });
+    const kids = t.store.invites.find((i) => i.pco_person_id === "1004")!;
+    expect(kids).toMatchObject({ status: "pending", token_hash: null, sent_at: null, expires_at: null });
+    t.wa.failFor([]);
+    const second = await runSundayFeedbackSend(t.deps);
+    expect(second.counts).toMatchObject({ sent: 1, failed: 0 });
+    expect(t.wa.sends.filter((s) => s.to === "+27821110004")).toHaveLength(1);
+  });
+
+  it("anyone who sent STOP is never messaged and their invite is cancelled", async () => {
+    const t = setup({ sender: { optedOut: ["+27821110006"] } });
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result.counts).toMatchObject({ optedOut: 1, sent: 7 });
+    expect(t.wa.sends.some((s) => s.to === "+27821110006")).toBe(false);
+    expect(t.store.invites.find((i) => i.pco_person_id === "1006")!.status).toBe("cancelled");
+  });
+
+  it("if the opt-out check fails, it doesn't send and leaves the invite for the next run", async () => {
+    const t = setup({ sender: { unknown: ["+27821110006"] } });
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result.counts).toMatchObject({ optOutUnknown: 1, sent: 7 });
+    expect(t.store.invites.find((i) => i.pco_person_id === "1006")!.status).toBe("pending");
+  });
+
+  it("no plan on last Sunday → nothing written or sent", async () => {
+    const t = setup({ pco: { plans: [["P22", "2026-11-22T07:30:00Z"]] } });
+    expect(await runSundayFeedbackSend(t.deps)).toEqual({ status: "no_plan", serviceDate: "2026-11-29", counts: null });
+    expect(t.store.invites).toEqual([]);
+    expect(t.wa.sends).toEqual([]);
+  });
+
+  it("refuses outside its window, on previews, without PCO credentials or an approved template", async () => {
+    const sunday = setup({ now: new Date("2026-12-06T08:00:00Z") });
+    expect((await runSundayFeedbackSend(sunday.deps)).status).toBe("not_time");
+    const preview = setup({ env: { ...PCO_ENV, VERCEL_ENV: "preview" } });
+    expect((await runSundayFeedbackSend(preview.deps)).status).toBe("preview");
+    const noPco = setup({ env: {} });
+    expect((await runSundayFeedbackSend(noPco.deps)).status).toBe("not_configured");
+    const noTemplate = setup({ sender: { ready: "template_unavailable" } });
+    expect((await runSundayFeedbackSend(noTemplate.deps)).status).toBe("template_unavailable");
+    const noWa = setup({ sender: { ready: false } });
+    expect((await runSundayFeedbackSend(noWa.deps)).status).toBe("not_ready");
+    for (const t of [sunday, preview, noPco, noTemplate, noWa]) {
+      expect(t.store.invites).toEqual([]);
+      expect(t.pco.requests).toEqual([]);
+      expect(t.wa.sends).toEqual([]);
+    }
+  });
+
+  it("PCO down or no config → unavailable, nothing sent", async () => {
+    const down = setup({ pco: { failAll: true } });
+    expect((await runSundayFeedbackSend(down.deps)).status).toBe("unavailable");
+    const noConfig = setup({ config: null });
+    expect((await runSundayFeedbackSend(noConfig.deps)).status).toBe("unavailable");
+    expect(down.wa.sends).toEqual([]);
+    expect(noConfig.wa.sends).toEqual([]);
+  });
+
+  it("someone taken off the plan after Monday's invite isn't sent a pending link later", async () => {
+    const t = setup({ sender: { unknown: ["+27821110006"] } });
+    await runSundayFeedbackSend(t.deps); // 1006 stays pending
+    const withoutLerato = (await import("./testing/pco-fake")).MEMBERS.filter((m) => m.person !== "1006");
+    const t2 = setup({ store: t.store, pco: { members: withoutLerato } });
+    const again = await runSundayFeedbackSend(t2.deps);
+    expect(again.counts?.sent).toBe(0);
+    expect(t2.wa.sends).toEqual([]);
+  });
+});
+
+describe("Tuesday reminder", () => {
+  async function afterMonday() {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    const mondayLinks = new Map(t.wa.sends.map((s) => [s.to + s.message.teamName, tokenOf(s.message.link)]));
+    t.wa.sends.length = 0;
+    t.setNow(TUE_1800);
+    return { t, mondayLinks };
+  }
+
+  it("reminds only leads who were sent a link and haven't replied, with a fresh token", async () => {
+    const { t, mondayLinks } = await afterMonday();
+    const replied = t.store.invites.find((i) => i.pco_person_id === "1002")!;
+    Object.assign(replied, { status: "submitted", submitted_at: "2026-11-30T09:00:00.000Z" });
+    const result = await runSundayFeedbackRemind(t.deps);
+    expect(result.counts).toMatchObject({ due: 7, sent: 7, failed: 0 });
+    expect(t.wa.sends.every((s) => s.kind === "remind")).toBe(true);
+    expect(t.wa.sends.some((s) => s.to === "+27821110002")).toBe(false);
+    expect(t.wa.sends.some((s) => s.message.teamName === "Audio/Visual")).toBe(true);
+    for (const send of t.wa.sends) {
+      const fresh = tokenOf(send.message.link);
+      const old = mondayLinks.get(send.to + send.message.teamName)!;
+      expect(fresh).not.toBe(old);
+      const invite = t.store.invites.find((i) => i.token_hash === hashSundayFeedbackToken(fresh))!;
+      expect(invite.status).toBe("reminded");
+      expect(invite.expires_at).toBe("2026-12-05T21:59:59.000Z");
+      // The Monday link stops working once the reminder has gone.
+      expect(inviteIsOpen(invite, hashSundayFeedbackToken(old), TUE_1800)).toBe(false);
+      expect(inviteIsOpen(invite, hashSundayFeedbackToken(fresh), TUE_1800)).toBe(true);
+    }
+  });
+
+  it("is idempotent: a second reminder run sends nothing", async () => {
+    const { t } = await afterMonday();
+    await runSundayFeedbackRemind(t.deps);
+    const count = t.wa.sends.length;
+    const again = await runSundayFeedbackRemind(t.deps);
+    expect(t.wa.sends).toHaveLength(count);
+    expect(again.counts).toMatchObject({ due: 0, sent: 0 });
+  });
+
+  it("a failed reminder restores the Monday link", async () => {
+    const { t, mondayLinks } = await afterMonday();
+    t.wa.failFor(["+27821110005"]);
+    const result = await runSundayFeedbackRemind(t.deps);
+    expect(result.counts).toMatchObject({ failed: 1 });
+    const invite = t.store.invites.find((i) => i.pco_person_id === "1005")!;
+    expect(invite).toMatchObject({ status: "sent", reminded_at: null });
+    const monday = mondayLinks.get("+27821110005Intercession")!;
+    expect(invite.token_hash).toBe(hashSundayFeedbackToken(monday));
+  });
+
+  it("doesn't run before Tuesday 18:00 SAST", async () => {
+    const { t } = await afterMonday();
+    t.setNow(new Date("2026-12-01T15:59:00Z"));
+    expect((await runSundayFeedbackRemind(t.deps)).status).toBe("not_time");
+    expect(t.wa.sends).toEqual([]);
+  });
+});
+
+describe("Wednesday summary step", () => {
+  it("reports counts only and sends nothing", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    Object.assign(t.store.invites.find((i) => i.pco_person_id === "1002")!, {
+      status: "submitted",
+      submitted_at: "2026-11-30T09:00:00.000Z",
+    });
+    t.wa.sends.length = 0;
+    t.setNow(WED_0800);
+    const result = await runSundayFeedbackSummary(t.deps);
+    expect(result).toEqual({
+      status: "done",
+      serviceDate: "2026-11-29",
+      counts: { teams: 9, invited: 10, submitted: 1, missing: 9 },
+    });
+    expect(t.wa.sends).toEqual([]);
+    expect(JSON.stringify(result)).not.toMatch(/\+27|Thandi|100\d/);
+  });
+
+  it("doesn't run before Wednesday 08:00 SAST", async () => {
+    const t = setup({ now: TUE_1800 });
+    expect((await runSundayFeedbackSummary(t.deps)).status).toBe("not_time");
+    expect(t.store.calls).toEqual([]);
+  });
+});
