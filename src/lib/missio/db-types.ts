@@ -370,8 +370,9 @@ export type MissioSundayFeedbackInviteStatus =
 
 /**
  * Team-specific answers. CHECK jsonb_typeof = 'object', default {}.
+ * Also CHECK octet_length(team_answers::text) <= 16384.
  * The tech-team mockup uses av_quality (1–5) and equipment; other
- * teams may use other keys. Unconstrained beyond being an object.
+ * teams may use other keys.
  */
 export type MissioSundayFeedbackTeamAnswers = Record<string, unknown>;
 

@@ -43,6 +43,14 @@
 -- Jack OK'd this as a draft that stays off (1 Dec 2026
 -- 15:21 SAST, via FFSAHUB Lead).
 --
+-- team_answers size: named CHECK
+-- missio_sunday_feedback_team_answers_size uses the immutable
+-- expression octet_length(team_answers::text) <= 16384 (16 KiB
+-- of the canonical jsonb text). pg_column_size() is STABLE
+-- (storage / toast), so it cannot appear in a CHECK.
+-- DROP/ADD after CREATE TABLE so a re-apply over 52d99d6d
+-- adds the cap (CREATE TABLE IF NOT EXISTS would not).
+--
 -- Access model
 --   * anon / PUBLIC: no table privileges and no policies.
 --     Adds no functions, so 457 (anon reaches only the 8
@@ -55,6 +63,9 @@
 --     arm and no team_leader / coach / house_church_leader
 --     read. Writes go through service_role in the token
 --     route (same as 339 / 426).
+--   * RLS is ENABLE + FORCE on both tables (same as 426 /
+--     428). The table owner is subject to the policies.
+--     service_role keeps BYPASSRLS and can still write.
 --   * service_role (BYPASSRLS): ALL.
 --
 -- Rollback: supabase/rollbacks/472_missio_sunday_feedback.sql
@@ -210,9 +221,13 @@ CREATE TABLE IF NOT EXISTS public.missio_sunday_feedback (
                       CONSTRAINT missio_sunday_feedback_celebrate_followup_len
                       CHECK (celebrate_followup IS NULL OR length(celebrate_followup) BETWEEN 1 AND 2000),
   -- Team-specific questions (e.g. tech: av_quality, equipment).
+  -- Size cap is added below (DROP/ADD) so a re-apply over
+  -- 52d99d6d upgrades; listed here so a fresh CREATE has it too.
   team_answers        jsonb NOT NULL DEFAULT '{}'::jsonb
                       CONSTRAINT missio_sunday_feedback_team_answers_object
-                      CHECK (jsonb_typeof(team_answers) = 'object'),
+                      CHECK (jsonb_typeof(team_answers) = 'object')
+                      CONSTRAINT missio_sunday_feedback_team_answers_size
+                      CHECK (octet_length(team_answers::text) <= 16384),
   submitted_at        timestamptz NOT NULL DEFAULT now(),
   created_at          timestamptz NOT NULL DEFAULT now(),
   updated_at          timestamptz NOT NULL DEFAULT now(),
@@ -241,7 +256,7 @@ COMMENT ON COLUMN public.missio_sunday_feedback.issues IS
 COMMENT ON COLUMN public.missio_sunday_feedback.celebrate_followup IS
   'Optional “anyone to celebrate or follow up” free text (mockup: name + short note, app-formatted). Not a contact record.';
 COMMENT ON COLUMN public.missio_sunday_feedback.team_answers IS
-  'Team-specific answers as a JSON object. The tech-team mockup uses av_quality (1–5) and equipment. Other teams may use other keys. CHECK jsonb_typeof = object.';
+  'Team-specific answers as a JSON object. The tech-team mockup uses av_quality (1–5) and equipment. Other teams may use other keys. CHECK jsonb_typeof = object, and octet_length(team_answers::text) <= 16384.';
 COMMENT ON COLUMN public.missio_sunday_feedback.hub_team_id IS
   'Serve-form slug, or NULL for a PCO-only / unmapped team. Copied from the invite; not a foreign key.';
 COMMENT ON COLUMN public.missio_sunday_feedback.pco_person_id IS
@@ -252,12 +267,23 @@ CREATE TRIGGER set_updated_at
   BEFORE UPDATE ON public.missio_sunday_feedback
   FOR EACH ROW EXECUTE FUNCTION public.handle_updated_at();
 
+-- DROP/ADD so a re-apply over 52d99d6d (which had only the
+-- object CHECK) adds the 16 KiB cap. Fresh CREATE already
+-- has both; this replaces that one in place.
+ALTER TABLE public.missio_sunday_feedback
+  DROP CONSTRAINT IF EXISTS missio_sunday_feedback_team_answers_size;
+ALTER TABLE public.missio_sunday_feedback
+  ADD CONSTRAINT missio_sunday_feedback_team_answers_size
+  CHECK (octet_length(team_answers::text) <= 16384);
+
 -- ────────────────────────────────────────────────────────────
 -- 3. RLS + grants
 -- ────────────────────────────────────────────────────────────
 
 ALTER TABLE public.missio_sunday_feedback_invites ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.missio_sunday_feedback_invites FORCE ROW LEVEL SECURITY;
 ALTER TABLE public.missio_sunday_feedback         ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.missio_sunday_feedback         FORCE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS "Missio pastors and admins read Sunday feedback invites"
   ON public.missio_sunday_feedback_invites;
@@ -295,7 +321,7 @@ COMMIT;
 -- ============================================================
 -- Validation (run after applying; read-only)
 -- ------------------------------------------------------------
---   SELECT relname, relrowsecurity
+--   SELECT relname, relrowsecurity, relforcerowsecurity
 --     FROM pg_class
 --     WHERE relname IN ('missio_sunday_feedback','missio_sunday_feedback_invites');
 --   -- anon has no table privilege on either; a team_leader,
