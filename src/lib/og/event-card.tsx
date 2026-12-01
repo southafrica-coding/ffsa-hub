@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { readBundledAsset } from "@/lib/og/asset-cache";
+import { logOgAssetFailed, readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import {
@@ -88,7 +88,8 @@ async function loadBundledMark(
       height: Math.round(info.height / 2),
       isLight: await logoIsLight(raw),
     };
-  } catch {
+  } catch (err) {
+    logOgAssetFailed(file, err);
     return null;
   }
 }

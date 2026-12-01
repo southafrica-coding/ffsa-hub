@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { readBundledAsset } from "@/lib/og/asset-cache";
+import { logOgAssetFailed, readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import { OG_SIZE } from "./defaults";
@@ -62,7 +62,8 @@ async function loadMark() {
       width: Math.round(info.width / 2),
       height: Math.round(info.height / 2),
     };
-  } catch {
+  } catch (err) {
+    logOgAssetFailed(WORDMARK, err);
     return null;
   }
 }

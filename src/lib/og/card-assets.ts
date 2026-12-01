@@ -1,4 +1,4 @@
-import { readBundledAsset } from "@/lib/og/asset-cache";
+import { logOgAssetFailed, readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import { SHARP_LIMIT_INPUT_PIXELS } from "@/lib/og/safe-logo";
@@ -79,7 +79,8 @@ export async function loadFfsaWordmark(
       width: Math.round(info.width / 2),
       height: displayHeight,
     };
-  } catch {
+  } catch (err) {
+    logOgAssetFailed(path.join(BRAND_DIR, file), err);
     return null;
   }
 }
@@ -116,7 +117,8 @@ export async function loadFfxGraphicPane(
     const raw = await readBundledAsset(FFX_GRAPHIC_PATH);
     if (!raw) return null;
     return await rasterDataUri(raw, width, height, "centre");
-  } catch {
+  } catch (err) {
+    logOgAssetFailed(FFX_GRAPHIC_PATH, err);
     return null;
   }
 }
