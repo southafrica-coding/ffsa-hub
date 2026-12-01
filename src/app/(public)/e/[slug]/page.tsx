@@ -10,6 +10,7 @@ import { MissioStorefront } from "./missio-storefront";
 import { resolveBuyerFields } from "@/lib/ticketing/buyer-fields";
 import { PublicFormNotice } from "@/components/public-form-shell";
 import { formatEventDateRange } from "@/lib/events/og";
+import { heroOgImages, readHeroImageUrl } from "@/lib/og/hero-image-url";
 import {
   sanitizeEventDescription,
   eventDescriptionToPlainText,
@@ -52,7 +53,7 @@ function resolveEventBrand(event: {
   if (slug.includes("preachers") || title.includes("preachers")) return "preachers";
   if (slug.includes("wild-ones") || slug.includes("wild ones") || title.includes("wild ones"))
     return "wild_ones";
-  if (slug.includes("missio") || title.includes("missio")) return "missio";
+  if (slug.includes("missio") || slug.includes("misso") || title.includes("missio")) return "missio";
   return "ff";
 }
 
@@ -71,6 +72,18 @@ export async function generateMetadata({
   const { data: event } = await getEventBySlug(supabase, slug);
 
   if (!event || !event.ticketing_enabled || event.status !== "published") {
+    if (event?.status === "cancelled") {
+      const title = `${event.title} has been cancelled`;
+      const description =
+        event.cancellation_message?.trim() ||
+        "This event is no longer going ahead.";
+      return {
+        title,
+        description,
+        openGraph: { title, description, type: "website" },
+        twitter: { card: "summary_large_image", title, description },
+      };
+    }
     return { title: "Event not available" };
   }
 
@@ -85,6 +98,13 @@ export async function generateMetadata({
     dateLine ||
     event.title;
 
+  // hero_image_url is not on the generated Event row type yet (and may
+  // not exist in the database). When present it is written only as an
+  // og:image / twitter:image URL — never fetched server-side. The
+  // sibling typographic opengraph-image.tsx is the fallback card.
+  const hero = readHeroImageUrl(event);
+  const images = hero ? [...heroOgImages(hero, event.title)] : undefined;
+
   return {
     title: event.title,
     description,
@@ -92,11 +112,13 @@ export async function generateMetadata({
       title: event.title,
       description,
       type: "website",
+      ...(images ? { images } : {}),
     },
     twitter: {
       card: "summary_large_image",
       title: event.title,
       description,
+      ...(images ? { images } : {}),
     },
   };
 }

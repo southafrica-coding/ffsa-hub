@@ -37,4 +37,32 @@ describe("publicSiteUrl", () => {
     vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://app.example");
     expect(publicSiteUrl()).toBe("https://app.example");
   });
+
+  it("ignores a malformed or non-https env and falls back to https://www.ffsahub.com", () => {
+    vi.stubEnv("NODE_ENV", "test");
+    for (const bad of [
+      "not a url",
+      "://broken",
+      "javascript:alert(1)",
+      "ftp://files.example",
+      "http://localhost:3000",
+      "http://127.0.0.1:3000",
+    ]) {
+      vi.stubEnv("NEXT_PUBLIC_SITE_URL", bad);
+      vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+      expect(publicSiteUrl(), bad).toBe("https://www.ffsahub.com");
+      expect(absoluteDefaultOgImageUrl().toLowerCase()).not.toContain("localhost");
+    }
+    // A bad SITE_URL must not block a valid APP_URL.
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "not a url");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "https://preview.example");
+    expect(publicSiteUrl()).toBe("https://preview.example");
+  });
+
+  it("allows http only in development", () => {
+    vi.stubEnv("NODE_ENV", "development");
+    vi.stubEnv("NEXT_PUBLIC_SITE_URL", "http://localhost:3000");
+    vi.stubEnv("NEXT_PUBLIC_APP_URL", "");
+    expect(publicSiteUrl()).toBe("http://localhost:3000");
+  });
 });
