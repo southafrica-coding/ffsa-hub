@@ -25,9 +25,15 @@
 -- src/lib/missio/serve-teams.ts (same text column as 460),
 -- not a UUID. There is no missio_teams table on this base
 -- (origin/feat/missio-sundays-pco 442963d0, #791).
+-- team_name (text NOT NULL) is the PCO team display name
+-- so the debrief can show it without pastors reading the
+-- 460 team map. CHECK char_length(btrim(team_name))
+-- BETWEEN 1 AND 120. A re-apply over 431570b9 must
+-- rollback first: CREATE TABLE IF NOT EXISTS will not
+-- add the column.
 --
 -- People are referenced by pco_person_id only. No phone,
--- email or name columns. celebrate_followup is free-text
+-- email or person-name columns. celebrate_followup is free-text
 -- form content (the mockup has a name + a short note); it
 -- is not a contact record.
 --
@@ -64,8 +70,12 @@
 --     read. Writes go through service_role in the token
 --     route (same as 339 / 426).
 --   * RLS is ENABLE + FORCE on both tables (same as 426 /
---     428). The table owner is subject to the policies.
---     service_role keeps BYPASSRLS and can still write.
+--     428). FORCE applies to the table owner only when that
+--     role does not have BYPASSRLS. On prod, postgres (the
+--     table owner) and service_role have BYPASSRLS, so
+--     service_role writes bypass RLS. FORCE is consistency
+--     and defence-in-depth with 426/428, not a limit on
+--     those roles.
 --   * service_role (BYPASSRLS): ALL.
 --
 -- Rollback: supabase/rollbacks/472_missio_sunday_feedback.sql
@@ -100,6 +110,11 @@ CREATE TABLE IF NOT EXISTS public.missio_sunday_feedback_invites (
   hub_team_id      text NULL
                    CONSTRAINT missio_sunday_feedback_invites_hub_team_id_len
                    CHECK (hub_team_id IS NULL OR length(hub_team_id) BETWEEN 1 AND 80),
+  -- PCO team display name, so the debrief can show it without
+  -- pastors reading missio_pco_team_map (460).
+  team_name        text NOT NULL
+                   CONSTRAINT missio_sunday_feedback_invites_team_name_len
+                   CHECK (char_length(btrim(team_name)) BETWEEN 1 AND 120),
   position         text NULL
                    CONSTRAINT missio_sunday_feedback_invites_position_len
                    CHECK (position IS NULL OR length(position) BETWEEN 1 AND 200),
@@ -160,9 +175,11 @@ CREATE INDEX IF NOT EXISTS missio_sunday_feedback_invites_org_status_idx
   ON public.missio_sunday_feedback_invites (org_id, status, service_date);
 
 COMMENT ON TABLE public.missio_sunday_feedback_invites IS
-  'Invites for the Missio Sunday team-lead feedback form (472). One row per org + PCO plan + team + person; rotate the token in place. Stores the SHA-256 hash, never the raw token. No phone, email or name columns. Pastors and org admins read; the service role writes.';
+  'Invites for the Missio Sunday team-lead feedback form (472). One row per org + PCO plan + team + person; rotate the token in place. Stores the SHA-256 hash, never the raw token. No phone, email or person-name columns. team_name is the PCO team display name. Pastors and org admins read; the service role writes.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.hub_team_id IS
   'Serve-form slug (tech-team, setup-and-set-down, …), or NULL for a PCO-only / unmapped team. Not a foreign key: serve-teams is a TypeScript module, not a table.';
+COMMENT ON COLUMN public.missio_sunday_feedback_invites.team_name IS
+  'Planning Center team display name, so the debrief can show it without reading missio_pco_team_map. CHECK char_length(btrim(team_name)) BETWEEN 1 AND 120.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.pco_person_id IS
   'Planning Center person id (digits only). The only person reference; no name, phone or email is stored.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.token_hash IS
