@@ -12,8 +12,8 @@ import { senderFake } from "./testing/sender-fake";
 
 const ON = { feedbackEnabled: true, pcoSundaysEnabled: true };
 const MON_0800 = new Date("2026-11-30T06:00:00Z");
-const TUE_1800 = new Date("2026-12-01T16:00:00Z");
-const WED_0800 = new Date("2026-12-02T06:00:00Z");
+const MON_1800 = new Date("2026-11-30T16:00:00Z");
+const TUE_0800 = new Date("2026-12-01T06:00:00Z");
 
 let logs: string[] = [];
 beforeEach(() => {
@@ -72,9 +72,9 @@ describe("flags", () => {
   ])("%s: every step is a no-op with no reads, writes, PCO or WhatsApp calls", async (_label, flags) => {
     const t = setup({ flags });
     expect(await runSundayFeedbackSend(t.deps)).toEqual({ status: "off", serviceDate: null, counts: null });
-    t.setNow(TUE_1800);
+    t.setNow(MON_1800);
     expect(await runSundayFeedbackRemind(t.deps)).toMatchObject({ status: "off" });
-    t.setNow(WED_0800);
+    t.setNow(TUE_0800);
     expect(await runSundayFeedbackSummary(t.deps)).toMatchObject({ status: "off" });
     expect(t.store.calls).toEqual([]);
     expect(t.pco.requests).toEqual([]);
@@ -316,20 +316,20 @@ describe("team_name on every invite insert (472 @ d4da6f84)", () => {
     const t = setup();
     await runSundayFeedbackSend(t.deps);
     t.wa.sends.length = 0;
-    const renamed = setup({ store: t.store, now: TUE_1800, pco: { teamNames: { "8": "Leaders (renamed)" } } });
+    const renamed = setup({ store: t.store, now: MON_1800, pco: { teamNames: { "8": "Leaders (renamed)" } } });
     await runSundayFeedbackRemind(renamed.deps);
     expect(renamed.wa.sends.find((s) => s.to === "+27821110008")!.message.teamName).toBe("Service Leaders");
     expect(renamed.pco.requests.some((r) => r.url.includes("/teams"))).toBe(false);
   });
 });
 
-describe("Tuesday reminder", () => {
+describe("Monday 18:00 reminder", () => {
   async function afterMonday() {
     const t = setup();
     await runSundayFeedbackSend(t.deps);
     const mondayLinks = new Map(t.wa.sends.map((s) => [s.to + s.message.teamName, tokenOf(s.message.link)]));
     t.wa.sends.length = 0;
-    t.setNow(TUE_1800);
+    t.setNow(MON_1800);
     return { t, mondayLinks };
   }
 
@@ -350,8 +350,8 @@ describe("Tuesday reminder", () => {
       expect(invite.status).toBe("reminded");
       expect(invite.expires_at).toBe("2026-12-05T21:59:59.000Z");
       // The Monday link stops working once the reminder has gone.
-      expect(inviteIsOpen(invite, hashSundayFeedbackToken(old), TUE_1800)).toBe(false);
-      expect(inviteIsOpen(invite, hashSundayFeedbackToken(fresh), TUE_1800)).toBe(true);
+      expect(inviteIsOpen(invite, hashSundayFeedbackToken(old), MON_1800)).toBe(false);
+      expect(inviteIsOpen(invite, hashSundayFeedbackToken(fresh), MON_1800)).toBe(true);
     }
   });
 
@@ -375,15 +375,61 @@ describe("Tuesday reminder", () => {
     expect(invite.token_hash).toBe(hashSundayFeedbackToken(monday));
   });
 
-  it("doesn't run before Tuesday 18:00 SAST", async () => {
+  it("only runs Mon 18:00 – Tue 07:59 SAST: not before 18:00, not once the summary time has come, not at the old Tue 18:00", async () => {
     const { t } = await afterMonday();
-    t.setNow(new Date("2026-12-01T15:59:00Z"));
-    expect((await runSundayFeedbackRemind(t.deps)).status).toBe("not_time");
+    for (const iso of ["2026-11-30T15:59:00Z", "2026-12-01T06:00:00Z", "2026-12-01T16:00:00Z", "2026-12-02T16:00:00Z"]) {
+      t.setNow(new Date(iso));
+      expect((await runSundayFeedbackRemind(t.deps)).status, iso).toBe("not_time");
+    }
     expect(t.wa.sends).toEqual([]);
+    t.setNow(new Date("2026-12-01T05:59:00Z")); // Tue 07:59: a late cron still works
+    expect((await runSundayFeedbackRemind(t.deps)).status).toBe("done");
+    expect(t.wa.sends).toHaveLength(8);
+  });
+
+  it("the same Monday: only invites for last Sunday that are still 'sent'; submitted, cancelled, expired and older Sundays are skipped", async () => {
+    const { t } = await afterMonday();
+    const by = (person: string) => t.store.invites.find((i) => i.pco_person_id === person)!;
+    Object.assign(by("1001"), { status: "submitted", submitted_at: "2026-11-30T09:00:00.000Z" });
+    Object.assign(by("1002"), { status: "cancelled" });
+    Object.assign(by("1004"), { status: "expired" });
+    // An invite from the Sunday before (e.g. a stuck 'sent' row): never reminded.
+    await t.store.ensureInvites([
+      { orgId: t.store.invites[0]!.org_id, serviceDate: "2026-11-22", pcoPlanId: PLAN_22, pcoTeamId: "1", pcoPersonId: "4001", hubTeamId: null, teamName: "Old", position: "Lead" },
+    ]);
+    Object.assign(t.store.invites.find((i) => i.pco_person_id === "4001")!, { status: "sent", token_hash: "f".repeat(64), expires_at: "2026-12-05T21:59:59.000Z", sent_at: "2026-11-23T06:00:00.000Z" });
+    const result = await runSundayFeedbackRemind(t.deps);
+    expect(result.serviceDate).toBe("2026-11-29");
+    expect(result.counts).toMatchObject({ due: 7 - 2, sent: 7 - 2, failed: 0 });
+    const reminded = new Set(t.wa.sends.map((s) => s.to));
+    expect(t.wa.sends.some((x) => x.to === "+27821110001" && x.message.teamName === "Audio/Visual")).toBe(false); // submitted (her Host invite is still due)
+    expect(t.wa.sends.some((x) => x.to === "+27821110001" && x.message.teamName === "Host")).toBe(true);
+    expect(reminded.has("+27821110002")).toBe(false); // cancelled
+    expect(reminded.has("+27821110004")).toBe(false); // expired
+    expect(by("4001").status).toBe("sent"); // last week's untouched
+    expect(by("4001").token_hash).toBe("f".repeat(64));
+  });
+
+  it("skips a link that went out less than 2 hours ago (a retried Monday send is not chased at once)", async () => {
+    const t = setup();
+    t.wa.failFor(["+27821110004"]);
+    await runSundayFeedbackSend(t.deps); // 08:00: one failure, left pending
+    t.wa.failFor([]);
+    t.setNow(new Date("2026-11-30T15:30:00Z")); // Mon 17:30: the retry
+    await runSundayFeedbackSend(t.deps);
+    expect(t.store.invites.find((i) => i.pco_person_id === "1004")).toMatchObject({ status: "sent", sent_at: "2026-11-30T15:30:00.000Z" });
+    t.wa.sends.length = 0;
+    t.setNow(MON_1800); // 30 minutes later
+    const result = await runSundayFeedbackRemind(t.deps);
+    expect(result.counts).toMatchObject({ due: 7, sent: 7 });
+    expect(t.wa.sends.some((s) => s.to === "+27821110004")).toBe(false);
+    expect(t.store.invites.find((i) => i.pco_person_id === "1004")!.status).toBe("sent");
+    // ...but a link sent at 08:00 is 10 hours old by 18:00 and is reminded.
+    expect(t.wa.sends.some((s) => s.to === "+27821110001")).toBe(true);
   });
 });
 
-describe("Wednesday summary step", () => {
+describe("Tuesday 08:00 summary step", () => {
   it("reports counts only and sends nothing", async () => {
     const t = setup();
     await runSundayFeedbackSend(t.deps);
@@ -392,7 +438,7 @@ describe("Wednesday summary step", () => {
       submitted_at: "2026-11-30T09:00:00.000Z",
     });
     t.wa.sends.length = 0;
-    t.setNow(WED_0800);
+    t.setNow(TUE_0800);
     const result = await runSundayFeedbackSummary(t.deps);
     expect(result).toEqual({
       status: "done",
@@ -403,9 +449,39 @@ describe("Wednesday summary step", () => {
     expect(JSON.stringify(result)).not.toMatch(/\+27|Thandi|100\d/);
   });
 
-  it("doesn't run before Wednesday 08:00 SAST", async () => {
-    const t = setup({ now: TUE_1800 });
-    expect((await runSundayFeedbackSummary(t.deps)).status).toBe("not_time");
-    expect(t.store.calls).toEqual([]);
+  it("doesn't run before Tuesday 08:00 SAST (Mon 18:00 and Tue 07:59 are too early)", async () => {
+    for (const iso of ["2026-11-30T16:00:00Z", "2026-12-01T05:59:00Z"]) {
+      const t = setup({ now: new Date(iso) });
+      expect((await runSundayFeedbackSummary(t.deps)).status, iso).toBe("not_time");
+      expect(t.store.calls).toEqual([]);
+    }
+  });
+
+  it("a whole week: Mon 08:00 send, Mon 18:00 reminder, Tue 08:00 summary on the same Sunday's invites", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps); // Mon 06:00 UTC
+    expect(t.wa.sends.map((s) => s.kind)).toEqual(Array(8).fill("send"));
+    // Someone replies during the day; last week's row must not leak into this summary.
+    Object.assign(t.store.invites.find((i) => i.pco_person_id === "1001")!, { status: "submitted", submitted_at: "2026-11-30T12:00:00.000Z" });
+    await t.store.ensureInvites([
+      { orgId: t.store.invites[0]!.org_id, serviceDate: "2026-11-22", pcoPlanId: PLAN_22, pcoTeamId: "1", pcoPersonId: "4001", hubTeamId: null, teamName: "Old", position: "Lead" },
+    ]);
+    t.wa.sends.length = 0;
+    t.setNow(MON_1800); // 16:00 UTC
+    const remind = await runSundayFeedbackRemind(t.deps);
+    expect(remind).toMatchObject({ status: "done", serviceDate: "2026-11-29" });
+    expect(t.wa.sends.every((s) => s.kind === "remind")).toBe(true);
+    expect(t.wa.sends.some((s) => s.to === "+27821110001" && s.message.teamName === "Audio/Visual")).toBe(false);
+    // A second run in the window sends nothing.
+    t.setNow(new Date("2026-12-01T05:00:00Z"));
+    const sentBefore = t.wa.sends.length;
+    expect((await runSundayFeedbackRemind(t.deps)).counts).toMatchObject({ due: 0, sent: 0 });
+    expect(t.wa.sends).toHaveLength(sentBefore);
+    // Tuesday 06:00 UTC: the summary covers that Sunday's invites (reminded ones included), not last week's.
+    t.setNow(TUE_0800);
+    const summary = await runSundayFeedbackSummary(t.deps);
+    expect(summary).toMatchObject({ status: "done", serviceDate: "2026-11-29" });
+    expect(summary.counts).toEqual({ teams: 9, invited: 10, submitted: 1, missing: 9 });
+    expect(t.wa.sends).toHaveLength(sentBefore); // the summary sends nothing
   });
 });

@@ -8,7 +8,7 @@ import { loadSundayFeedbackSummary } from "@/lib/missio/sunday-feedback/server/s
 
 // GET /api/missio/sundays/feedback-summary[?date=YYYY-MM-DD]
 //
-// The Wednesday pastors' summary: per team, every submitted note and everyone
+// The pastors' summary (ready Tuesday 08:00 SAST): per team, every submitted note and everyone
 // still missing, with lead names read live from Planning Center (not stored).
 // The date defaults to the Sunday this week's feedback is about and must be a
 // Sunday. Who: active Missio pastors and org admins (has_org_role with the

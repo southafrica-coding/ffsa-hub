@@ -2,15 +2,21 @@
  * Missio Sunday feedback schedule, in Africa/Johannesburg (SAST, UTC+2, no DST).
  *
  *   Mon 08:00  send      each confirmed lead gets a personal link
- *   Tue 18:00  remind    anyone who hasn't replied gets a fresh link
- *   Wed 08:00  summary   one pastors' summary, listing anyone still missing
+ *   Mon 18:00  remind    anyone who hasn't replied gets a fresh link
+ *   Tue 08:00  summary   one pastors' summary, listing anyone still missing
  *
- * The cron routes are NOT in vercel.json. Each step also checks its own
- * window here, so a manual or late call on the wrong day does nothing:
- *   send     Mon 08:00 – Tue 17:59
- *   remind   Tue 18:00 – Wed 23:59
- *   summary  Wed 08:00 – Sat 23:59
- * Links expire on the Saturday after the service at 23:59:59 SAST.
+ * The cron routes are in vercel.json (UTC expressions below). Each step also
+ * checks its own window here, so a manual or late call on the wrong day does
+ * nothing:
+ *   send     Mon 08:00 – Tue 07:59  (a retry may run until the summary)
+ *   remind   Mon 18:00 – Tue 07:59  (never after the summary has run)
+ *   summary  Tue 08:00 – Sat 23:59
+ * All three steps work on the same Sunday: feedbackSunday() is the Sunday
+ * before today in SAST, which is the day before on Monday and two days
+ * before on Tuesday. Links expire on the Saturday after the service at
+ * 23:59:59 SAST. A reminder skips anyone sent a link in the last
+ * REMIND_MIN_GAP_MS, so a retried Monday send isn't followed by an
+ * immediate reminder.
  */
 
 export const SUNDAY_FEEDBACK_TZ = "Africa/Johannesburg";
@@ -19,12 +25,15 @@ const SAST_OFFSET_HOURS = 2;
 
 export type SundayFeedbackStep = "send" | "remind" | "summary";
 
-/** UTC cron expressions for vercel.json later (Jack's go-live step, not in this PR). */
+/** UTC cron expressions, as in vercel.json (SAST is UTC+2): Mon 08:00, Mon 18:00, Tue 08:00. */
 export const SUNDAY_FEEDBACK_CRON_SCHEDULES: Readonly<Record<SundayFeedbackStep, string>> = {
   send: "0 6 * * 1",
-  remind: "0 16 * * 2",
-  summary: "0 6 * * 3",
+  remind: "0 16 * * 1",
+  summary: "0 6 * * 2",
 };
+
+/** A reminder skips invites whose link went out less than this long ago. */
+export const REMIND_MIN_GAP_MS = 2 * 60 * 60 * 1000;
 
 export type SastParts = { date: string; weekday: number; hour: number };
 
@@ -67,9 +76,9 @@ export function feedbackSunday(now: Date): string {
 /** Whether `step` may run at `now`. See the windows above. */
 export function inStepWindow(step: SundayFeedbackStep, now: Date): boolean {
   const { weekday, hour } = sastParts(now);
-  if (step === "send") return (weekday === 1 && hour >= 8) || (weekday === 2 && hour < 18);
-  if (step === "remind") return (weekday === 2 && hour >= 18) || weekday === 3;
-  return (weekday === 3 && hour >= 8) || weekday === 4 || weekday === 5 || weekday === 6;
+  if (step === "send") return (weekday === 1 && hour >= 8) || (weekday === 2 && hour < 8);
+  if (step === "remind") return (weekday === 1 && hour >= 18) || (weekday === 2 && hour < 8);
+  return (weekday === 2 && hour >= 8) || weekday === 3 || weekday === 4 || weekday === 5 || weekday === 6;
 }
 
 /** Saturday 23:59:59 SAST after the service date, as an ISO UTC string. */

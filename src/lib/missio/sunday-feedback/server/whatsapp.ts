@@ -43,7 +43,7 @@ export const SUNDAY_FEEDBACK_TEMPLATE_BODIES: Record<SundayFeedbackTemplateKind,
     "Your personal link: {{4}}\n\n" +
     "The link is just for you and works once, until Saturday night. If we send a reminder, use the newest link.",
   remind:
-    "Hi {{1}}, a quick reminder: the pastors would love to hear how {{2}} went on {{3}}. They read these on Wednesday.\n\n" +
+    "Hi {{1}}, a quick reminder: the pastors would love to hear how {{2}} went on {{3}}. They read these on Tuesday morning.\n\n" +
     "Here's a fresh link (your earlier one no longer works): {{4}}\n\n" +
     "It works once, until Saturday night.",
 };

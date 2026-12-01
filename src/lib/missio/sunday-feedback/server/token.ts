@@ -8,7 +8,7 @@ import { hashSundayFeedbackToken } from "../hash";
  *   - only the SHA-256 hex is stored; the raw token goes into the WhatsApp
  *     link once and is never written down or logged
  *   - a reminder rotates the token in place, so the Monday link stops
- *     working once Tuesday's has gone out
+ *     working once the reminder's has gone out
  */
 
 export const SUNDAY_FEEDBACK_TOKEN_BYTES = 32;

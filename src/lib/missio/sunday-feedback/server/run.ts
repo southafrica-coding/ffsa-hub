@@ -13,7 +13,7 @@ import {
   lookupLeadContacts,
   type LeadContact,
 } from "./recipients";
-import { feedbackSunday, inStepWindow, inviteExpiresAt, serviceDateLabel } from "./schedule";
+import { REMIND_MIN_GAP_MS, feedbackSunday, inStepWindow, inviteExpiresAt, serviceDateLabel } from "./schedule";
 import { SundayFeedbackNotInstalledError, type InviteRow, type SundayFeedbackStore } from "./store";
 import { summaryCounts, type SummaryCounts } from "./summary";
 import { newSundayFeedbackToken, sundayFeedbackLink } from "./token";
@@ -225,7 +225,12 @@ export async function runSundayFeedbackSend(deps: RunDeps): Promise<SendRunResul
   }
 }
 
-/** Tuesday 18:00 SAST: a fresh link to every lead who was sent one and hasn't replied. */
+/**
+ * Monday 18:00 SAST: a fresh link to every lead who was sent one for last
+ * Sunday and hasn't replied (status "sent" only: submitted, reminded, expired
+ * and cancelled invites are skipped, and so is anyone whose link went out in
+ * the last REMIND_MIN_GAP_MS, e.g. a retried Monday send).
+ */
 export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunResult> {
   const g = await gate(deps, "remind");
   if (!g.ok) return g.result;
@@ -234,7 +239,14 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
     if (!orgId) return early("no_org", g.serviceDate);
     await deps.store.expireStale(orgId, g.now.toISOString());
     const invites = await deps.store.listInvites(orgId, g.serviceDate);
-    const due = invites.filter((invite) => invite.status === "sent" && invite.token_hash && invite.expires_at);
+    const recent = g.now.getTime() - REMIND_MIN_GAP_MS;
+    const due = invites.filter(
+      (invite) =>
+        invite.status === "sent" &&
+        invite.token_hash &&
+        invite.expires_at &&
+        !(invite.sent_at && Date.parse(invite.sent_at) > recent)
+    );
     const counts = zero();
     counts.due = due.length;
     counts.alreadyDone = invites.length - due.length;
@@ -254,7 +266,7 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
         orgId,
         invite,
         contacts.get(invite.pco_person_id),
-        // The name stored at send time (team_name), so Monday and Tuesday match.
+        // The name stored at send time (team_name), so the invite and the reminder match.
         storedTeamName(invite.team_name),
         counts,
         // Same expiry: a reminder doesn't extend the link's life.
@@ -269,7 +281,7 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
 }
 
 /**
- * Wednesday 08:00 SAST: the pastors' summary is ready. Sends nothing (no Slack,
+ * Tuesday 08:00 SAST: the pastors' summary is ready. Sends nothing (no Slack,
  * no WhatsApp): pastors read it on the Hub through
  * GET /api/missio/sunday-feedback-summary. This step only reports counts, so
  * the cron log shows whether anyone is still missing.
