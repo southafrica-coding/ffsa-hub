@@ -55,8 +55,14 @@ export default async function ReferencePage({
     );
   }
 
-  const app = refRequest.application_responses as any;
-  const slot = refRequest.reference_slots as any;
+  type RefApplication = {
+    program_id?: string | null;
+    applicant_info?: { first_name?: string | null; last_name?: string | null } | null;
+    programs?: { name?: string | null } | null;
+  };
+  type RefSlot = { label?: string | null; description?: string | null };
+  const app = refRequest.application_responses as RefApplication | null;
+  const slot = refRequest.reference_slots as RefSlot | null;
 
   const applicantName = app?.applicant_info
     ? [app.applicant_info.first_name, app.applicant_info.last_name].filter(Boolean).join(" ") || "the applicant"

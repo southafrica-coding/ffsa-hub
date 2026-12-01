@@ -32,12 +32,32 @@ export const DEFAULT_OG_IMAGE = {
  *  would be uncrawlable whenever SITE_URL / APP_URL is unset. */
 export const CANONICAL_SITE_ORIGIN = "https://www.ffsahub.com";
 
+/** Accept a configured site URL only if it parses as a real http(s)
+ *  origin. https is always allowed; http is allowed only in
+ *  development (local `next dev`). Anything else — a typo, a missing
+ *  scheme, javascript:, etc. — is ignored so metadataBase cannot become
+ *  an uncrawlable or unsafe value. */
+function originFromEnv(raw: string | undefined): string | null {
+  const value = raw?.trim();
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    const https = url.protocol === "https:";
+    const httpDev =
+      url.protocol === "http:" && process.env.NODE_ENV === "development";
+    if (!https && !httpDev) return null;
+    return value.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 export function publicSiteUrl(): string {
-  const raw =
-    process.env.NEXT_PUBLIC_SITE_URL ||
-    process.env.NEXT_PUBLIC_APP_URL ||
-    CANONICAL_SITE_ORIGIN;
-  return raw.replace(/\/+$/, "");
+  return (
+    originFromEnv(process.env.NEXT_PUBLIC_SITE_URL) ||
+    originFromEnv(process.env.NEXT_PUBLIC_APP_URL) ||
+    CANONICAL_SITE_ORIGIN
+  );
 }
 
 /** Absolute URL for the default card, resolved against publicSiteUrl(). */

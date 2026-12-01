@@ -106,14 +106,14 @@ export default async function ThanksPage({
               <p className="page-eyebrow">Confirmed</p>
               <h1 className="page-title">Your tickets are on their way</h1>
               <p className="text-sm text-foreground/80 normal-case tracking-normal pt-2">
-                We've emailed your tickets (with QR codes for the door) to{" "}
+                We&apos;ve emailed your tickets (with QR codes for the door) to{" "}
                 <span className="font-semibold text-foreground">
                   {buyerEmail}
                 </span>
                 .
               </p>
               <p className="text-xs text-muted-foreground normal-case tracking-normal pt-2">
-                Can't see it? Check your spam folder, or reply to the email to
+                Can&apos;t see it? Check your spam folder, or reply to the email to
                 reach us.
               </p>
             </>
@@ -151,7 +151,7 @@ export default async function ThanksPage({
               <p className="page-eyebrow">Processing</p>
               <h1 className="page-title">Payment is processing</h1>
               <p className="text-sm text-foreground/80 normal-case tracking-normal pt-2">
-                We're confirming your payment with {providerLabel}. Your
+                We&apos;re confirming your payment with {providerLabel}. Your
                 tickets will arrive in your inbox shortly.
               </p>
             </>
