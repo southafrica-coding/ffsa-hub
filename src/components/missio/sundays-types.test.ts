@@ -97,7 +97,7 @@ describe("resolvePreselectedTeamId", () => {
 });
 
 describe("phone and email link builders", () => {
-  it("builds tel: and wa.me only for a complete +E.164 number", () => {
+  it("builds tel: and wa.me only from a complete +E.164 phoneE164 value", () => {
     expect(intlPhoneDigits("+27820000101")).toBe("27820000101");
     expect(whatsappHref("+27820000101")).toBe("https://wa.me/27820000101");
     expect(telHref("+27820000101")).toBe("tel:+27820000101");

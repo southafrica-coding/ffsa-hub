@@ -221,10 +221,10 @@ function MemberCard({ member, canViewContacts }: { member: PcoRosterMember; canV
   const status = member.selectedPlan.status;
   const positions = member.selectedPlan.positions.length > 0 ? member.selectedPlan.positions : member.positions;
   const lastServed = formatLastServed(member.lastServedAt);
-  const tel = canViewContacts ? telHref(member.phone) : null;
-  const wa = canViewContacts ? whatsappHref(member.phone) : null;
+  const tel = canViewContacts ? telHref(member.phoneE164) : null;
+  const wa = canViewContacts ? whatsappHref(member.phoneE164) : null;
   const mail = canViewContacts ? mailtoHref(member.email) : null;
-  const rawPhone = canViewContacts && member.phone?.trim() && !tel ? member.phone.trim() : null;
+  const rawPhone = canViewContacts && !tel && !wa ? member.phone?.trim() || null : null;
 
   return (
     <article className={styles.member} data-testid={`roster-member-${member.pcoPersonId}`}>

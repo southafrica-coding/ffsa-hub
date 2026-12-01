@@ -169,21 +169,22 @@ export function parseE164(value: string | null | undefined): string | null {
   return E164.test(trimmed) ? trimmed : null;
 }
 
-/** Digits only of a +E.164 number (no leading +). */
-export function intlPhoneDigits(phone: string | null | undefined): string | null {
-  const e164 = parseE164(phone);
+/**
+ * Link builders take Backend's phoneE164 only (never the display `phone`).
+ * The +E.164 regex is defence in depth: a non-matching value yields no href.
+ */
+export function intlPhoneDigits(phoneE164: string | null | undefined): string | null {
+  const e164 = parseE164(phoneE164);
   return e164 ? e164.replace(/^\+/, "") : null;
 }
 
-/** tel: only when the value is already +E.164. Otherwise no href. */
-export function telHref(phone: string | null | undefined): string | null {
-  const e164 = parseE164(phone);
+export function telHref(phoneE164: string | null | undefined): string | null {
+  const e164 = parseE164(phoneE164);
   return e164 ? `tel:${e164}` : null;
 }
 
-/** wa.me only when the value is already +E.164; digits without the +. */
-export function whatsappHref(phone: string | null | undefined): string | null {
-  const digits = intlPhoneDigits(phone);
+export function whatsappHref(phoneE164: string | null | undefined): string | null {
+  const digits = intlPhoneDigits(phoneE164);
   return digits ? `https://wa.me/${digits}` : null;
 }
 

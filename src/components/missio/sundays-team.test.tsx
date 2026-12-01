@@ -57,7 +57,8 @@ const roster: PcoSundayRoster = {
       pcoPersonId: "p1",
       name: "Jordan Hale",
       selectedPlan: { status: "confirmed", positions: ["FOH"], declineReason: null },
-      phone: "+27820000101",
+      phone: "082 000 0101",
+      phoneE164: "+27820000101",
       email: "jordan.hale@example.com",
       lastServedAt: "2026-11-22T08:00:00Z",
       blockouts: [],
@@ -132,7 +133,28 @@ describe("Missio Sunday team roster", () => {
     expect(host.querySelector("a[href*='wa.me']")).toBeNull();
     expect(host.querySelector("a[href^='mailto:']")).toBeNull();
     expect(host.textContent).not.toContain("+27820000101");
+    expect(host.textContent).not.toContain("082 000 0101");
     expect(host.textContent).not.toContain("jordan.hale@example.com");
+    await unmount();
+  });
+
+  it("never builds links from the display phone when phoneE164 is null", async () => {
+    const displayOnly = {
+      ...roster,
+      members: [
+        member({
+          pcoPersonId: "p-display",
+          name: "Alex Pine",
+          phone: "+27820000999",
+          phoneE164: null,
+        }),
+      ],
+    };
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={displayOnly} canViewContacts />);
+    const card = host.querySelector("[data-testid=roster-member-p-display]") as HTMLElement;
+    expect(card.textContent).toContain("+27820000999");
+    expect(card.querySelector("a[href^='tel:']")).toBeNull();
+    expect(card.querySelector("a[href*='wa.me']")).toBeNull();
     await unmount();
   });
 
