@@ -86,6 +86,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/cron", // Vercel Cron endpoints — authenticated by CRON_SECRET bearer token in the route handler, not session cookies
     "/api/slack", // inbound Slack events (Q&A bot) — authenticated by Slack signing-secret HMAC in the route handler, not session cookies
     "/api/webhooks/missio/whatsapp", // Meta's WhatsApp webhook for the Missio number — verify token (GET) and X-Hub-Signature-256 HMAC (POST) in the route handler. Only this path: every other /api/missio route keeps its session check
+    "/api/webhooks/pco/missio", // Planning Center webhooks for the Missio scheduling request — X-PCO-Webhooks-Authenticity HMAC in the route handler. Only this path
   ];
   // Match on whole path SEGMENTS, not raw prefixes. A bare startsWith()
   // let "/e" (public ticket storefront) swallow "/events" and "/f"

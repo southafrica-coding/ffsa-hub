@@ -20,6 +20,8 @@ type WebhookMessage = {
   type?: string;
   text?: { body?: string };
   button?: { text?: string };
+  /** Set on a reply to one of our messages: the wamid replied to. */
+  context?: { id?: string };
   interactive?: {
     type?: string;
     button_reply?: { id?: string; title?: string };
@@ -161,6 +163,11 @@ export async function handleWebhook(
           optChange: opt,
           // Before this message: did START / YES just lift an opt-out?
           wasOptedOut: Boolean(thread.opted_out_at),
+          // A template quick-reply tap names the template message it answers
+          // (the Missio scheduling request, pco-notify). Only set when present.
+          ...(message.type === "button" && typeof message.context?.id === "string" && message.context.id.length <= 200
+            ? { contextWamid: message.context.id }
+            : {}),
         });
       }
 

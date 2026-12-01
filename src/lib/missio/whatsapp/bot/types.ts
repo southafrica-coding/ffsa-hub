@@ -23,6 +23,8 @@ export type BotJob = {
   optChange: OptChange | null;
   /** The thread was opted out before this message (so a START / YES just lifted it). */
   wasOptedOut: boolean;
+  /** For a template quick-reply tap: the wamid of the template it answers. */
+  contextWamid?: string;
 };
 
 /** What the menu sends, before the phone number is added. */

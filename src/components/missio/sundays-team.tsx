@@ -3,6 +3,8 @@ import { Calendar } from "lucide-react";
 import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 import content from "./content.module.css";
 import { ShareJoinLink } from "./sundays-actions";
+import { SundaysNotifyBoard } from "./sundays-notify-board";
+import { notifyNameSources, type NotifyBoard } from "./sundays-notify-types";
 import {
   formatBlockout,
   formatLastServed,
@@ -36,12 +38,15 @@ export function MissioSundayTeam({
   enabled = PCO_SUNDAYS_ENABLED,
   accessDenied = false,
   canViewContacts = false,
+  notify,
 }: {
   roster?: PcoSundayRoster | null;
   enabled?: boolean;
   accessDenied?: boolean;
   /** Set from canViewMissioContacts on the server. When false, hide phone, email and contact actions. */
   canViewContacts?: boolean;
+  /** Optional preloaded notify board. Omit to fetch client-side. Pass null in tests to skip the fetch. */
+  notify?: NotifyBoard | null;
 }) {
   if (accessDenied) {
     return (
@@ -178,21 +183,35 @@ export function MissioSundayTeam({
         </p>
       )}
 
+      {plan?.id ? (
+        <SundaysNotifyBoard
+          planId={plan.id}
+          pcoTeamId={team.pcoTeamId}
+          members={notifyNameSources(roster.members)}
+          data={notify}
+        />
+      ) : null}
+
       {groups.length === 0 ? (
         <p className={styles.notice}>No one is on this team for this Sunday.</p>
       ) : (
-        groups.map((group) => (
-          <section key={group.status} aria-labelledby={`roster-${group.status}`}>
-            <h2 className={styles.groupTitle} id={`roster-${group.status}`}>
-              {memberStatusLabel(group.status)}
-            </h2>
-            <div className={styles.members}>
-              {group.members.map((member) => (
-                <MemberCard key={member.pcoPersonId} member={member} canViewContacts={canViewContacts} />
-              ))}
-            </div>
-          </section>
-        ))
+        <section aria-labelledby="sundays-roster-title">
+          <h2 className={styles.rosterHeading} id="sundays-roster-title">
+            Roster
+          </h2>
+          {groups.map((group) => (
+            <section key={group.status} aria-labelledby={`roster-${group.status}`}>
+              <h3 className={styles.groupTitle} id={`roster-${group.status}`}>
+                {memberStatusLabel(group.status)}
+              </h3>
+              <div className={styles.members}>
+                {group.members.map((member) => (
+                  <MemberCard key={member.pcoPersonId} member={member} canViewContacts={canViewContacts} />
+                ))}
+              </div>
+            </section>
+          ))}
+        </section>
       )}
     </div>
   );

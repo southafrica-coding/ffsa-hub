@@ -3,6 +3,8 @@ import { Calendar } from "lucide-react";
 import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 import content from "./content.module.css";
 import { ShareJoinLink } from "./sundays-actions";
+import { SundaysNotifySummary } from "./sundays-notify-summary";
+import type { NotifyBoard } from "./sundays-notify-types";
 import {
   filledCount,
   fillLabel,
@@ -33,6 +35,7 @@ export function MissioSundays({
   enabled = PCO_SUNDAYS_ENABLED,
   viewer,
   canOpenRoster = false,
+  notify,
 }: {
   result?: PcoSundayResult | null;
   enabled?: boolean;
@@ -40,11 +43,13 @@ export function MissioSundays({
   viewer?: SundayTeamsViewer | null;
   /** Pastor and team_leader may open the roster; coaches and house church leaders may not. */
   canOpenRoster?: boolean;
+  /** Optional preloaded notify board. Omit to fetch client-side. Pass null in tests to skip the fetch. */
+  notify?: NotifyBoard | null;
 }) {
   if (!enabled) return <LegacyEmpty />;
   if (!result || result.status === "disabled") return <LegacyEmpty />;
   if (result.status === "ok" && result.plan) {
-    return <SundaysBoard result={result} viewer={viewer} canOpenRoster={canOpenRoster} />;
+    return <SundaysBoard result={result} viewer={viewer} canOpenRoster={canOpenRoster} notify={notify} />;
   }
   return <SundayStatusState status={result.status} fetchedAt={result.fetchedAt} />;
 }
@@ -138,10 +143,12 @@ function SundaysBoard({
   result,
   viewer,
   canOpenRoster,
+  notify,
 }: {
   result: PcoSundayResult;
   viewer?: SundayTeamsViewer | null;
   canOpenRoster: boolean;
+  notify?: NotifyBoard | null;
 }) {
   const plan = result.plan!;
   const heading = plan.seriesTitle?.trim() || plan.title?.trim() || "Missio Sunday";
@@ -182,6 +189,10 @@ function SundaysBoard({
       </div>
 
       {shortPublic.length > 0 ? <NeedsPeople teams={shortPublic} /> : null}
+
+      {plan.id ? (
+        <SundaysNotifySummary planId={plan.id} teams={teams} data={notify} canOpenRoster={canOpenRoster} />
+      ) : null}
 
       <div className={styles.sectionHead}>
         <h2>Teams</h2>

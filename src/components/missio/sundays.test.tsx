@@ -126,7 +126,7 @@ describe("Missio Sundays tab", () => {
   });
 
   it("renders the plan title and service time from Planning Center, with no invented clock", async () => {
-    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster />);
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster notify={null} />);
     expect(host.textContent).toContain("BIG CHURCH DECEMBER");
     expect(host.textContent).toContain("09:00");
     expect(host.textContent).toContain("From Planning Center");
@@ -143,6 +143,7 @@ describe("Missio Sundays tab", () => {
         result={okResult}
         viewer={{ roles: ["team_leader"], ledTeamIds: ["not-used"] }}
         canOpenRoster
+        notify={null}
       />
     );
     expect(host.textContent).toContain("Kids Ministry");
@@ -156,7 +157,7 @@ describe("Missio Sundays tab", () => {
   it("shows counts to a coach or house church leader but does not link to the roster page", async () => {
     for (const role of ["coach", "house_church_leader"] as const) {
       const { host, unmount } = await render(
-        <MissioSundays enabled result={okResult} viewer={{ roles: [role] }} canOpenRoster={false} />
+        <MissioSundays enabled result={okResult} viewer={{ roles: [role] }} canOpenRoster={false} notify={null} />
       );
       expect(host.textContent).toContain("Kids Ministry");
       expect(host.textContent).toContain("Ushers");
@@ -171,7 +172,7 @@ describe("Missio Sundays tab", () => {
   });
 
   it("offers join links only on public teams, preselected, and never on Worship, Service Leaders or Host", async () => {
-    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster />);
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster notify={null} />);
     const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
     expect(hrefs.some((href) => href.includes("/serve/missio/join?team=tech"))).toBe(true);
     expect(hrefs.some((href) => href.includes("/serve/missio/join?team=ushers"))).toBe(true);
