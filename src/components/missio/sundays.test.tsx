@@ -213,4 +213,55 @@ describe("Missio Sundays tab", () => {
       await unmount();
     }
   });
+
+  const debrief = {
+    serviceDate: "2026-11-29",
+    serviceDateLabel: "Sunday 29 November",
+    teams: [
+      {
+        key: "tech-team",
+        label: "Audio/Visual",
+        kind: "tech-team" as const,
+        notes: [
+          {
+            inviteId: "i1",
+            position: "Lead",
+            state: "submitted" as const,
+            rating: 4,
+            wentWell: "Tight set.",
+            improve: "Start on time.",
+            issues: null,
+            celebrateFollowup: "Lerato — Played beautifully",
+            teamAnswers: { av_quality: 5 },
+          },
+        ],
+      },
+    ],
+  };
+
+  it("shows the Last Sunday debrief when it is passed, including on the empty state", async () => {
+    const on = await render(<MissioSundays enabled result={okResult} debrief={debrief} />);
+    expect(on.host.querySelector("[data-testid=sunday-feedback-debrief]")?.textContent).toContain("Tight set.");
+    expect(on.host.textContent).toContain("Last Sunday");
+    await on.unmount();
+
+    const empty = await render(<MissioSundays enabled={false} debrief={debrief} />);
+    expect(empty.host.querySelector("[data-testid=sunday-feedback-debrief]")).toBeTruthy();
+    expect(empty.host.textContent).toContain("Sundays aren’t linked yet");
+    await empty.unmount();
+  });
+
+  it("hides the debrief when it is not passed (team leaders and flag off)", async () => {
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
+    expect(host.querySelector("[data-testid=sunday-feedback-debrief]")).toBeNull();
+    await unmount();
+  });
+
+  it("shows the empty debrief copy when no notes were requested", async () => {
+    const { host, unmount } = await render(
+      <MissioSundays enabled result={okResult} debrief={{ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] }} />,
+    );
+    expect(host.textContent).toContain("No notes were requested for last Sunday.");
+    await unmount();
+  });
 });
