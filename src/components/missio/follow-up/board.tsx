@@ -14,6 +14,7 @@ import { followUpClient, type FollowUpClient } from "./client";
 import { AddHouseDialog } from "./add-house";
 import { PlaceDialog } from "../placements/place-dialog";
 import { TimelineSheet } from "./timeline-sheet";
+import { JoinFieldsList } from "./join-fields";
 import {
   STAGE_LABEL,
   STAGES,
@@ -667,7 +668,7 @@ function EmptyStage({ stage }: { stage: FollowUpStage }) {
   );
 }
 
-function PersonCard({
+export function PersonCard({
   person,
   canWrite,
   onOpen,
@@ -705,6 +706,7 @@ function PersonCard({
             {person.displayName}
           </button>
           {meta ? <p className={styles.meta}>{meta}</p> : null}
+          <JoinFieldsList person={person} compact />
         </div>
       </div>
       <div className={styles.badges}>
@@ -909,3 +911,4 @@ function ChatIcon() {
     </Svg>
   );
 }
+

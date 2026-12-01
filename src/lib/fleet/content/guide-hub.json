@@ -194,7 +194,7 @@
             "Monthly check ({monthly} points): the weekly points plus the slower once-a-month points. It replaces the weekly check on the vehicle’s first inspection day of the month.",
             "Workshop report ({workshop} points): what only a mechanic can check. It starts with the workshop’s 25-point check, in the same order and wording as Motech’s sheet: for each line, tap OK if it’s ticked as Checked, Monitor or Fix now if it’s ticked as Attention needed (N/A if it doesn’t apply, like spark plugs on a diesel), and type the sheet’s note in the box next to it. Mark the rest OK does the lines that are fine in one tap. Then fill in any points under “If the workshop checked them”, put anything else on the report (like “see diagnostic”) in What the workshop recommends, and attach the report.",
             "Mark each point OK, Monitor (keep an eye on it, book it soon) or Fix now (fix before the vehicle is used again). For Monitor and Fix now, write what you saw and add a photo.",
-            "Every check also has Photos and documents at the end: add a photo, a receipt, a report or a PDF that belongs with the check. They’re kept with the inspection and listed on its page.",
+            "Every check also has Photos and documents at the end: add a photo, a receipt, a report or a PDF that belongs with the check. They’re kept with the inspection and listed on its page. If a receipt, report or photo turns up after the inspection is saved, open the inspection and tap Add photo or document: photos go with its other photos and PDFs with its documents, marked with the day they were added. Nothing already on the inspection changes.",
             "On a vehicle’s Condition tab the points are grouped in sections that fold up. Sections with a Fix now or Monitor point start open, and each one shows how many of its points are fix now, monitor, OK or not checked. Tap any point to log a result for it without doing a whole inspection: OK, Monitor, Fix now or N/A, the date, who checked it, a note and photos (a measured point, like tread depth, works out the result from the number). The point keeps that result until the next inspection checks it, and the log stays in the vehicle’s History. It doesn’t count as the weekly or monthly check.",
             "Once a Fix now or Monitor point has been fixed, open the vehicle’s Condition tab and tap Mark as fixed next to it: enter the date it was fixed, who fixed it (a person or the workshop) and what was done. The point goes back to OK from that date, and the Condition tab shows who fixed it and what it was before. The fix is also kept for good in the vehicle’s History, even after the next inspection checks that point again.",
             "A half-done inspection is saved as a draft as you go, until you save or discard it. Continue it from the vehicle’s page."
@@ -229,7 +229,11 @@
             "A booked workshop visit blocks the vehicle from the day it goes in to the day it’s back: nobody can book it, be given it, or have a request with it approved for those days, and the booking calendar counts it as taken. A visit that has to go in over a booking that’s already approved shows as a clash.",
             "A booking that clashes with a workshop visit, or starts within 7 days after one, is listed under Clashes and heads-ups, below the calendar. Nothing is sent by itself: Move puts the booking on a similar free vehicle and tells the person who booked; Let them know sends them a message about the visit (Slack, or email if they’re not on Slack), with the similar vehicles that are free or the day it’s back. It shows on the booking’s page too.",
             "For a heads-up (a booking starting within 7 days after a visit), Let them know tells them the vehicle should be back in time.",
-            "The first free 48 hours is the first two weekdays in a row with no booking or workshop visit.",
+            "The first free 48 hours is the first two working days in a row with no booking or workshop visit. Public holidays and the holiday break don’t count: workshops are closed then.",
+            "When FFSA is closed (Schedule → When FFSA is closed): public holidays are built in, and the holiday break is set there each year (this year Fri 11 Dec to Sun 10 Jan). On closed days there are no routine checks and no 07:00 inspection reminder. A check that falls on a public holiday moves to the next working day that week; in the break there’s no check, and the first check after it is the monthly one. Booking a workshop visit on a closed day asks first. Bookings themselves go ahead as normal.",
+            "In the break, the person who booked and the Vehicle Coordinator both get a message on the day a vehicle goes out and the day it comes back: one of them does the pre-rental or post-rental inspection. The coordinator’s own Returned message waits for the first working day. Before the break, Today lists the pre-rental inspections for vehicles leaving during it; after it, the post-rental inspections for anything that came back.",
+            "A vehicle marked For sale can still be booked, but only for the next 10 days: every day of the booking has to be within 10 days of today.",
+            "Every booking message ends with “Questions? Write to …”, and emails reply to that address. It’s set under Schedule → When FFSA is closed.",
             "Move: when a booking clashes with a workshop visit, Move puts it on a similar vehicle that’s free for the whole booking. The person who booked gets a Slack message and an email straight away: “Please be aware your vehicle has been changed from … to …”, with their booking details and a link to it in the Hub. It shows on the booking’s page too. If they can’t be reached, Fleet tells you, so you can let them know yourself."
           ]
         },
@@ -243,7 +247,7 @@
             "In for a repair, or broken down, while it’s booked: on the vehicle’s page tap In for a repair or Broken down. Today and the booking board then list every booking on it that’s under way or starts in the next 10 days. Where a vehicle of the same class (van for a van, car for a car) is free for the rest of the booking, Move it there: the team keeps that one. Where none is free, Put on hold (the booking waits until the vehicle’s back; usual for a repair) or Cancel: vehicle broke down (usual for a breakdown). When the vehicle’s back, tap Back in service, then Resume booking for anything on hold. Each button tells the person who booked.",
             "When you collect a vehicle, check each job on the invoice before you drive away, and attach the invoice and photos.",
             "Issue list for workshop (on the vehicle’s page) makes a list of everything marked Monitor or Fix now, to send to the workshop.",
-            "Download report (on the vehicle’s page) makes a PDF of everything done to the vehicle between two dates: workshop visits (services and repairs, with what was done and what it cost), inspections and what they found, fixes, bookings and km readings, with a summary and the issues still open. It starts from 1 Dec 2026 by default.",
+            "Download report (on the vehicle’s page) makes a PDF of everything done to the vehicle between two dates: workshop visits (services and repairs, with what was done and what it cost), inspections and what they found, fixes, results logged on single points, bookings and km readings, with a summary and the issues still open. It starts from 1 Dec 2026 by default.",
             "Nothing in a vehicle’s history is erased. Deleting an inspection, a workshop visit or a km reading hides it from the Hub, but it stays in the database for good, with who deleted it and when."
           ]
         },
@@ -401,7 +405,7 @@
     ],
     [
       "2026-11-24",
-      "International teams: after an International Team booking, its vehicles are held for 3 working days after the due-back day (not counting weekends or South African public holidays), for the post-rental inspection and a full valet wash. Nobody can book them for those days, even once the booking is completed. The Vehicle Coordinator is reminded to book the valet, and can release the hold on the booking with a note."
+      "International teams: after an International Team booking, its vehicles are held for 3 working days after the due-back day (not counting weekends, South African public holidays or the holiday break), for the post-rental inspection and a full valet wash. Nobody can book them for those days, even once the booking is completed. The Vehicle Coordinator is reminded to book the valet, and can release the hold on the booking with a note."
     ],
     [
       "2026-11-24",
@@ -430,6 +434,14 @@
     [
       "2026-11-30",
       "Condition tab: the sections fold up (the ones with Fix now or Monitor points start open), and you can tap any point to log a result for it (OK, Monitor, Fix now or N/A, with the date, who checked it, a note and photos) without doing a whole inspection. Logged results are kept in the vehicle’s History."
+    ],
+    [
+      "2026-12-01",
+      "When FFSA is closed: public holidays and the holiday break (set under Schedule) now mean no routine checks, no 07:00 inspection reminder and no workshop visits without a warning; your Returned message waits for the next working day. In the break, the person who booked and you both hear when a vehicle goes out or comes back. An international team’s hold counts working days only but doesn’t stop another team booking during the break. Vehicles for sale can only be booked for the next 10 days. Booking messages now end with a contact email."
+    ],
+    [
+      "2026-12-01",
+      "Add photos or documents to an inspection after it’s saved, from the inspection’s page. The vehicle report now lists results logged on single points too."
     ]
   ]
 }

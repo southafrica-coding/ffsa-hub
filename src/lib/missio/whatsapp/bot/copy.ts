@@ -8,6 +8,10 @@
 // WhatsApp limits (checked by interactiveProblem in messages.ts and the
 // tests): body ≤ 1024, button title ≤ 20, list button ≤ 20, list row
 // title ≤ 24, row description ≤ 72, ≤ 3 buttons, ≤ 10 list rows.
+//
+// The join talk-through's words are in join-copy.ts.
+
+import { JOIN_STATUS_LINE } from "./join-copy";
 
 export const WELCOME =
   "Hi, it’s Missio. Thanks for writing — we’re glad you’re here.\n\n" +
@@ -161,6 +165,7 @@ export const STATUS_LINE: Record<string, string> = {
   "serve:note": "Bot is waiting for an optional note",
   "onramp:name": "Bot is asking for their name",
   "onramp:sent": "Bot has sent a serve form link",
+  ...JOIN_STATUS_LINE,
 };
 
 /** The slim line above an open thread: who has the chat, and what the bot is waiting for. */

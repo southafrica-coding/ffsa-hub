@@ -299,3 +299,59 @@ export function ReminderSettings({ initial }: { initial: { email: boolean; slack
     </div>
   );
 }
+
+/** When FFSA is closed, and the contact email in booking messages (Gideon, 1 Dec 2026). */
+export function ClosedAndContactSettings({ initial, contact }: { initial: { from: string; to: string; label?: string }[]; contact: string }) {
+  const router = useRouter();
+  const [rows, setRows] = useState(initial.map((c) => ({ from: c.from, to: c.to, label: c.label || "Holiday break" })));
+  const [email, setEmail] = useState(contact);
+  const [busy, setBusy] = useState(false);
+  const set = (i: number, k: "from" | "to" | "label", v: string) => setRows((r) => r.map((x, j) => (j === i ? { ...x, [k]: v } : x)));
+  async function save() {
+    setBusy(true);
+    try {
+      await fleetFetch("/api/vehicles/fleet/settings", { method: "PATCH", body: { closures: rows.filter((r) => r.from || r.to), contactEmail: email.trim() } });
+      toast.success("Saved.");
+      router.refresh();
+    } catch (e) {
+      toast.error((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const field = "min-h-11 w-full min-w-0 border border-rule-strong bg-white px-3 py-2 text-[15px] focus:border-ink focus:outline-none";
+  return (
+    <div className="space-y-4">
+      <div className="space-y-3">
+        {rows.map((r, i) => (
+          <div key={i} className="grid grid-cols-2 gap-2 border-b border-rule pb-3 sm:grid-cols-[1fr_1fr_2fr_auto] sm:items-end">
+            <label className="grid gap-1">
+              <span className="mono-label">First day closed</span>
+              <input type="date" className={field} value={r.from} onChange={(e) => set(i, "from", e.target.value)} />
+            </label>
+            <label className="grid gap-1">
+              <span className="mono-label">Last day closed</span>
+              <input type="date" className={field} value={r.to} min={r.from || undefined} onChange={(e) => set(i, "to", e.target.value)} />
+            </label>
+            <label className="col-span-2 grid gap-1 sm:col-span-1">
+              <span className="mono-label">Name</span>
+              <input className={field} value={r.label} maxLength={60} onChange={(e) => set(i, "label", e.target.value)} />
+            </label>
+            <ActionButton className="col-span-2 sm:col-span-1" onClick={() => setRows((x) => x.filter((_, j) => j !== i))}>
+              Remove
+            </ActionButton>
+          </div>
+        ))}
+        <ActionButton onClick={() => setRows((x) => [...x, { from: "", to: "", label: "Holiday break" }])}>Add a closed period</ActionButton>
+      </div>
+      <label className="grid max-w-md gap-1">
+        <span className="mono-label">Contact email in booking messages</span>
+        <input type="email" className={field} value={email} onChange={(e) => setEmail(e.target.value)} />
+        <span className="text-[12px] text-[#55524A]">Every booking message ends with “Questions? Write to …”, and emails reply to it.</span>
+      </label>
+      <ActionButton tone="solid" onClick={save} disabled={busy}>
+        {busy ? "Saving…" : "Save"}
+      </ActionButton>
+    </div>
+  );
+}

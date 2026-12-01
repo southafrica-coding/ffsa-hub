@@ -3,14 +3,15 @@
 // /api/public/hire-helper. Dates carry over from the storefront.
 
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import Link from "next/link";
 import { readRange, sastToday } from "@/lib/equipment/dates";
 import { HelperForm } from "./helper-form";
 
-export const metadata: Metadata = {
-  title: "What do I need? · Hire · Fire & Fragrance",
-  description: "Answer a few questions about your event and our team will tell you what sound gear you need.",
-};
+export const metadata: Metadata = shareMetadata(
+  "What do I need? · Hire · Fire & Fragrance",
+  "Answer a few questions about your event and our team will tell you what sound gear you need.",
+);
 
 export default async function HelperPage({
   searchParams,

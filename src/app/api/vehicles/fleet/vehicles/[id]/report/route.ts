@@ -2,9 +2,9 @@ import { NextResponse } from "next/server";
 import { bad, fleetAuth, isIsoDate, isUuid } from "@/lib/fleet/api";
 import { loadFleet } from "@/lib/fleet/load";
 import { inspectionFromRow } from "@/lib/fleet/inspection";
-import { buildVehicleReport, reportFileName, type ReportFix, type ReportVisit } from "@/lib/fleet/report";
+import { buildVehicleReport, reportFileName, type ReportFix, type ReportLog, type ReportVisit } from "@/lib/fleet/report";
 import { renderVehicleReportPdf } from "@/lib/fleet/report-pdf";
-import { getFleetFixes, getFleetInspections, getFleetOdometerReadings } from "@/services/fleet";
+import { getFleetFixes, getFleetInspections, getFleetOdometerReadings, getFleetPointLogs } from "@/services/fleet";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -31,14 +31,17 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const row: any = vehicleRows.find((r) => r.id === id);
   const details: any = row && (Array.isArray(row.details) ? row.details[0] : row.details);
 
-  const [insp, odo, fixes] = await Promise.all([
+  const [insp, odo, fixes, logs] = await Promise.all([
     getFleetInspections(auth.supabase, { vehicleId: id }),
     getFleetOdometerReadings(auth.supabase, id),
     getFleetFixes(auth.supabase, id, { from, to }),
+    getFleetPointLogs(auth.supabase, id),
   ]);
   for (const r of [insp, odo]) if (r.error) return NextResponse.json({ error: r.error.message }, { status: 500 });
   // Fixes (358): until that migration is applied, the report just has none.
   if (fixes.error) console.error("[fleet report] fixes", fixes.error.message);
+  // Logged results (444): the same.
+  if (logs.error) console.error("[fleet report] point logs", logs.error.message);
 
   const report = buildVehicleReport({
     vehicle: { name: v.name, reg: v.reg, make: v.make, model: v.model, year: v.year, colour: v.colour, vin: details?.vin || null },
@@ -49,6 +52,18 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     fixes: fixes.error
       ? []
       : ((fixes.data ?? []) as any[]).map((r): ReportFix => ({ date: r.fixed_on, point: r.point, by: r.fixed_by, work: r.work, was: r.was || {} })),
+    logs: logs.error
+      ? []
+      : ((logs.data ?? []) as any[]).map((r): ReportLog => ({
+          date: r.checked_on,
+          itemId: r.item_id,
+          point: r.point,
+          result: r.result,
+          value: r.value == null ? null : Number(r.value),
+          note: r.note || "",
+          by: r.checked_by,
+          was: r.was || {},
+        })),
     readings: ((odo.data ?? []) as any[]).map((r) => ({ date: r.date, km: Number(r.km), note: r.note || "" })),
     trips: F.trips.filter((t) => t.vehicleId === id),
     condition: v.condition,

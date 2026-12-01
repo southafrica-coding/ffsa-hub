@@ -3,6 +3,8 @@
 // licence re-check and tell the requester the same way (Slack DM + email).
 
 import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import { forSaleBlocked, forSaleError, todaySA } from "@/lib/vehicles/for-sale";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { dateRangeLabel } from "@/lib/bookings/dates";
 import {
@@ -165,11 +167,15 @@ export async function assignVehiclesChecked(
   booking: { id: string; checkout_date: string; return_date: string; purpose?: string | null; hold_released_at?: string | null },
   vehicleIds: string[]
 ): Promise<{ ok: true } | { ok: false; error: string }> {
-  const overlapping = await getOverlappingAssignments(admin, booking.checkout_date, blockEnd(booking), booking.id);
+  const closures = await loadClosures(admin);
+  const overlapping = await getOverlappingAssignments(admin, booking.checkout_date, blockEnd(booking, closures), booking.id, closures);
   const unavailable = new Set(overlapping.map((a) => a.vehicle_id));
   if (vehicleIds.some((v) => unavailable.has(v))) {
     return { ok: false, error: "One or more of those vehicles is already booked, in the workshop, or held after an international team for those dates." };
   }
+  // A vehicle for sale can't be booked past the next 10 days (Gideon, 1 Dec 2026).
+  const forSale = (await forSaleBlocked(admin, booking.return_date)).filter((v) => vehicleIds.includes(v.id));
+  if (forSale.length) return { ok: false, error: forSaleError(forSale.map((v) => v.name), todaySA()) };
   const { error } = await setBookingVehicles(admin, booking.id, vehicleIds);
   return error ? { ok: false, error: error.message } : { ok: true };
 }

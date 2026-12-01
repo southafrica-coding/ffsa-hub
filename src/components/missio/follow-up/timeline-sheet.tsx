@@ -9,6 +9,7 @@ import { missioPortalClass } from "../portal";
 import { entryText, formatWhen, newestFirst, STAGE_LABEL, STAGES } from "./format";
 import type { FollowUpClient } from "./client";
 import type { FollowUpItem, FollowUpStage, PersonRef, TimelineEntry } from "./types";
+import { JoinFieldsList } from "./join-fields";
 import styles from "./follow-up.module.css";
 
 export function TimelineSheet({
@@ -98,6 +99,7 @@ export function TimelineSheet({
       >
         <SheetTitle className={styles.sheetTitle}>{person.displayName}</SheetTitle>
         <SheetDescription className={styles.muted}>What happened</SheetDescription>
+        <JoinFieldsList person={person} />
         {canWrite ? (
           <div className={styles.sheetControls}>
             <label>

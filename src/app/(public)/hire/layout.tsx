@@ -2,15 +2,22 @@
 // Only listed products ever reach these pages — RLS sees to that.
 
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 import { Suspense } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { HIRE_CSS } from "@/lib/equipment/hire-theme";
 import { listCategories, type EquipmentCategory } from "@/services/equipment";
 import { StoreHeader, StoreTabBar } from "./_components/store-chrome";
 
+const title = "Hire · Fire & Fragrance";
+const description =
+  "Sound, screens and stage gear to hire from Fire & Fragrance South Africa. Pick your dates and see what's free.";
+
 export const metadata: Metadata = {
-  title: "Hire · Fire & Fragrance",
-  description: "Sound, screens and stage gear to hire from Fire & Fragrance South Africa. Pick your dates and see what's free.",
+  title,
+  description,
+  openGraph: { title, description, images: [DEFAULT_OG_IMAGE] },
+  twitter: { card: "summary_large_image", title, description, images: [DEFAULT_OG_IMAGE] },
 };
 
 export default async function HireLayout({ children }: { children: React.ReactNode }) {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MissioApiError } from "../api";
 import { createFollowUpClient, followUpApi } from "./client";
-import type { FollowUpItem, TimelineEntry } from "./types";
+import { EMPTY_JOIN_FIELDS, type FollowUpItem, type TimelineEntry } from "./types";
 
 /** Shaped like the follow-up contract: contact rows hide phone and email, connect cards keep only the phone. */
 const contactItem = {
@@ -16,6 +16,7 @@ const contactItem = {
   visitType: "regular",
   wantsHouseChurch: true,
   wantsPrayer: null,
+  ...EMPTY_JOIN_FIELDS,
   stage: "contacted",
   assignedLeader: {
     contactId: "contact-chris",
@@ -41,6 +42,7 @@ const cardItem = {
   visitType: "first_time",
   wantsHouseChurch: true,
   wantsPrayer: true,
+  ...EMPTY_JOIN_FIELDS,
   stage: "new",
   assignedLeader: null,
   submittedAt: "2026-11-16T08:30:00.000Z",
@@ -116,6 +118,7 @@ describe("follow-up fetchers", () => {
       visitType: "first_time",
       wantsHouseChurch: true,
       wantsPrayer: true,
+      ...EMPTY_JOIN_FIELDS,
       stage: "contacted",
       assignedLeader: null,
       submittedAt: cardItem.submittedAt,

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -11,7 +12,11 @@ import type { StoreOrder } from "@/lib/store/types";
 import { getOrder } from "@/services/store";
 import { EftProofForm, PendingRefresh } from "./thanks-client";
 
-export const metadata: Metadata = { title: "Thank you", robots: { index: false } };
+export const metadata: Metadata = shareMetadata(
+  "Thank you",
+  "Thank you for your Fire & Fragrance Store order.",
+  { robots: { index: false } },
+);
 export const dynamic = "force-dynamic";
 
 // /store/thanks?order=<uuid>&t=<token> — after PayFast returns, or after an

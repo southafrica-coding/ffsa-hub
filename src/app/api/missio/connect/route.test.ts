@@ -166,7 +166,7 @@ vi.mock("@/lib/rate-limit", async () => {
 });
 
 const { POST } = await import("./route");
-const { CONNECT_GLOBAL_LIMIT } = await import("@/lib/missio/connect");
+const { CONNECT_GLOBAL_LIMIT, MISSIO_CONNECT_CONSENT_VERSION } = await import("@/lib/missio/connect");
 
 function reset() {
   state.tableError = null;
@@ -202,7 +202,17 @@ const valid = {
   phone: "0821234567",
   email: "Jane@Example.com",
   visitType: "first_time",
+  area: "Grimbeek Park",
   wantsHouseChurch: true,
+  knowsSomeone: false,
+  knowsSomeoneNames: null,
+  ageRange: "25_34",
+  lifeStage: "university",
+  lifeStageOther: null,
+  heardAbout: "friend_family",
+  heardAboutOther: null,
+  baptized: true,
+  baptismInterest: null,
   wantsPrayer: true,
   prayerRequest: "Please pray",
   notes: "Came with a friend",
@@ -238,6 +248,18 @@ describe("POST /api/missio/connect", () => {
       notes: "Came with a friend",
       campus: "potch",
       source: "qr",
+      area: "Grimbeek Park",
+      knows_someone: false,
+      knows_someone_names: null,
+      age_range: "25_34",
+      life_stage: "university",
+      life_stage_other: null,
+      heard_about: "friend_family",
+      heard_about_other: null,
+      baptized: true,
+      baptism_interest: null,
+      consent_version: MISSIO_CONNECT_CONSENT_VERSION,
+      whatsapp_opt_in: true,
       matched_contact_id: null,
       match_status: "pending_confirm",
       suggested_contact_id: JANE,
@@ -246,6 +268,10 @@ describe("POST /api/missio/connect", () => {
     expect(rows[0].matched_at).toBeUndefined();
     expect(rows[0].rate_key_hash).toBe(connectRateKeyHash("203.0.113.8"));
     expect(rows[0].rate_key_hash).not.toBe("203.0.113.8");
+    expect(rows[0].consent_version).toBe("missio-connect-2026-12");
+    expect(rows[0].whatsapp_opt_in).toBe(true);
+    expect(typeof rows[0].data_consent_at).toBe("string");
+    expect(Number.isNaN(Date.parse(String(rows[0].data_consent_at)))).toBe(false);
     const inserted = (state.writes.find((write) => write.table === "connect_responses")?.payload as Row[])[0];
     expect(inserted.phone).toBe("0821234567");
     expect(inserted).not.toHaveProperty("phone_e164");
@@ -316,6 +342,11 @@ describe("POST /api/missio/connect", () => {
         phone: "Check this field and try again.",
         email: "Check this field and try again.",
         visitType: "Check this field and try again.",
+        area: "Check this field and try again.",
+        ageRange: "Check this field and try again.",
+        lifeStage: "Check this field and try again.",
+        heardAbout: "Check this field and try again.",
+        baptized: "Check this field and try again.",
         prayerRequest: "Check this field and try again.",
         notes: "Check this field and try again.",
       },
@@ -508,4 +539,184 @@ describe("POST /api/missio/connect", () => {
     expect(JSON.stringify(state.tables.connect_responses)).not.toContain("203.0.113.30");
     expect(state.tables.connect_responses).toHaveLength(0);
   });
+
+  it("lets only the server set consent columns on a web submit, and ignores client values including a manual source", async () => {
+    const res = await POST(
+      card({
+        ...valid,
+        consent_version: "forged",
+        data_consent_at: "2000-01-01T00:00:00.000Z",
+        whatsapp_opt_in: false,
+        source: "manual",
+      })
+    );
+    expect(res.status).toBe(201);
+    const row = state.tables.connect_responses[0];
+    expect(row.source).toBe("qr");
+    expect(row.consent_version).toBe("missio-connect-2026-12");
+    expect(row.whatsapp_opt_in).toBe(true);
+    expect(typeof row.data_consent_at).toBe("string");
+    expect(String(row.data_consent_at)).not.toContain("2000-01-01");
+    const inserted = (state.writes.find((write) => write.table === "connect_responses")?.payload as Row[])[0];
+    expect(inserted.source).toBe("qr");
+    expect(inserted.consent_version).toBe(MISSIO_CONNECT_CONSENT_VERSION);
+    expect(inserted.whatsapp_opt_in).toBe(true);
+    expect(inserted.data_consent_at).not.toBe("2000-01-01T00:00:00.000Z");
+    // This public route is the only writer of those columns. A pastor-created
+    // manual card is not created here and must leave them unset.
+    expect(inserted).not.toMatchObject({ source: "manual" });
+  });
+
+  it("requires join fields and the dependent answers when their parent is set", async () => {
+    const missing = await POST(
+      card({
+        name: "Jane Doe",
+        phone: "0821234567",
+        visitType: "first_time",
+        wantsHouseChurch: true,
+      })
+    );
+    expect(missing.status).toBe(400);
+    const missingBody = await missing.json();
+    expect(missingBody.code).toBe("invalid_input");
+    expect(missingBody.fieldErrors.area).toBe("Check this field and try again.");
+    expect(missingBody.fieldErrors.ageRange).toBe("Check this field and try again.");
+    expect(missingBody.fieldErrors.lifeStage).toBe("Check this field and try again.");
+    expect(missingBody.fieldErrors.heardAbout).toBe("Check this field and try again.");
+    expect(missingBody.fieldErrors.baptized).toBe("Check this field and try again.");
+    expect(state.tables.connect_responses).toHaveLength(0);
+
+    const incomplete = await POST(
+      card({
+        ...valid,
+        knowsSomeone: true,
+        knowsSomeoneNames: "  ",
+        lifeStage: "other",
+        lifeStageOther: "",
+        heardAbout: "other",
+        heardAboutOther: null,
+        baptized: false,
+        baptismInterest: null,
+      })
+    );
+    expect(incomplete.status).toBe(400);
+    const incompleteBody = await incomplete.json();
+    expect(incompleteBody.fieldErrors).toMatchObject({
+      knowsSomeoneNames: "Check this field and try again.",
+      lifeStageOther: "Check this field and try again.",
+      heardAboutOther: "Check this field and try again.",
+      baptismInterest: "Check this field and try again.",
+    });
+    expect(state.tables.connect_responses).toHaveLength(0);
+  });
+
+  it("clears dependent columns when the parent answer no longer allows them", async () => {
+    const res = await POST(
+      card({
+        ...valid,
+        knowsSomeone: false,
+        knowsSomeoneNames: "Thabo should not be stored",
+        lifeStage: "working",
+        lifeStageOther: "Gap year",
+        heardAbout: "social",
+        heardAboutOther: "A poster",
+        baptized: true,
+        baptismInterest: "yes",
+      })
+    );
+    expect(res.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      knows_someone: false,
+      knows_someone_names: null,
+      life_stage: "working",
+      life_stage_other: null,
+      heard_about: "social",
+      heard_about_other: null,
+      baptized: true,
+      baptism_interest: null,
+      source: "qr",
+      consent_version: "missio-connect-2026-12",
+      whatsapp_opt_in: true,
+    });
+  });
+
+  it("stores dependents when the parent answer allows them", async () => {
+    const res = await POST(
+      card({
+        ...valid,
+        knowsSomeone: true,
+        knowsSomeoneNames: "Thabo, North house",
+        lifeStage: "other",
+        lifeStageOther: "Gap year",
+        heardAbout: "other",
+        heardAboutOther: "A poster",
+        baptized: false,
+        baptismInterest: "maybe",
+      })
+    );
+    expect(res.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      knows_someone: true,
+      knows_someone_names: "Thabo, North house",
+      life_stage: "other",
+      life_stage_other: "Gap year",
+      heard_about: "other",
+      heard_about_other: "A poster",
+      baptized: false,
+      baptism_interest: "maybe",
+    });
+  });
+
+  it("derives wants_prayer from prayer text and ignores a client wantsPrayer flag", async () => {
+    const noText = await POST(card({ ...valid, wantsPrayer: true, prayerRequest: undefined }));
+    expect(noText.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      wants_prayer: false,
+      prayer_request: null,
+    });
+
+    reset();
+    const blank = await POST(card({ ...valid, wantsPrayer: true, prayerRequest: "   " }));
+    expect(blank.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      wants_prayer: false,
+      prayer_request: null,
+    });
+
+    reset();
+    const flaggedFalse = await POST(card({ ...valid, wantsPrayer: false, prayerRequest: "Please pray" }));
+    expect(flaggedFalse.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      wants_prayer: true,
+      prayer_request: "Please pray",
+    });
+
+    reset();
+    const omitted = await POST(
+      card({
+        name: valid.name,
+        phone: valid.phone,
+        email: valid.email,
+        visitType: valid.visitType,
+        area: valid.area,
+        wantsHouseChurch: valid.wantsHouseChurch,
+        knowsSomeone: valid.knowsSomeone,
+        knowsSomeoneNames: valid.knowsSomeoneNames,
+        ageRange: valid.ageRange,
+        lifeStage: valid.lifeStage,
+        lifeStageOther: valid.lifeStageOther,
+        heardAbout: valid.heardAbout,
+        heardAboutOther: valid.heardAboutOther,
+        baptized: valid.baptized,
+        baptismInterest: valid.baptismInterest,
+        prayerRequest: "Please pray",
+      })
+    );
+    expect(omitted.status).toBe(201);
+    expect(state.tables.connect_responses[0]).toMatchObject({
+      wants_prayer: true,
+      prayer_request: "Please pray",
+    });
+  });
+
 });

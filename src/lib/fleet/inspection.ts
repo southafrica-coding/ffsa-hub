@@ -59,6 +59,8 @@ export interface DocFile {
   id: string;
   name?: string;
   type?: string;
+  /** Added after the inspection was saved (Gideon, 1 Dec 2026): the date. */
+  added?: string;
 }
 
 export interface Draft {
@@ -166,7 +168,7 @@ export function loadDraft(raw: unknown, vehicleId: string): Draft | null {
     docs: Array.isArray(d.docs)
       ? d.docs
           .filter((f: any) => f && typeof f.id === "string" && FILE_ID.test(f.id))
-          .map((f: any) => ({ id: f.id, name: str(f.name, 200), type: str(f.type, 100) }))
+          .map((f: any) => ({ id: f.id, name: str(f.name, 200), type: str(f.type, 100), ...(typeof f.added === "string" && /^\d{4}-\d{2}-\d{2}$/.test(f.added) ? { added: f.added } : {}) }))
       : [],
     summary: str(d.summary),
     open: d.open && typeof d.open === "object" ? Object.fromEntries(Object.entries(d.open).map(([k, x]) => [k, !!x])) : {},

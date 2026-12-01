@@ -5,16 +5,17 @@
 // the dates, or arriving from an item page, keeps them.
 
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { createClient } from "@/lib/supabase/server";
 import { rangeLabel, readRange, sastToday } from "@/lib/equipment/dates";
 import { itemTitle, loadStore } from "@/lib/equipment/storefront";
 import { listProducts, type EquipmentProduct } from "@/services/equipment";
 import { PickList, type PickItem } from "./pick-list";
 
-export const metadata: Metadata = {
-  title: "Pick your gear · Hire · Fire & Fragrance",
-  description: "Choose the sound gear you need from what's free on your dates and send the list to our team.",
-};
+export const metadata: Metadata = shareMetadata(
+  "Pick your gear · Hire · Fire & Fragrance",
+  "Choose the sound gear you need from what's free on your dates and send the list to our team.",
+);
 
 /** "speaker-12:2,sm58:4" → { "speaker-12": 2, "sm58": 4 } */
 function readPicks(raw: string | string[] | undefined): Record<string, number> {

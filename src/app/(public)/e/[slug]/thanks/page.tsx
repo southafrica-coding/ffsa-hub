@@ -1,20 +1,18 @@
-import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
 // into, so pulling the applicant's or recipient's name in here would
 // leak them to everyone in the room.
-export const metadata: Metadata = {
-  title: "Order confirmed",
-  description: "Your ticket order is confirmed. Your tickets are on their way by email.",
-  openGraph: {
-    title: "Order confirmed",
-    description: "Your ticket order is confirmed. Your tickets are on their way by email.",
-    type: "website",
+export const metadata = shareMetadata(
+  "Order confirmed",
+  "Your ticket order is confirmed. Your tickets are on their way by email.",
+  {
+    openGraph: { type: "website" },
+    // Personal link — never index it.
+    robots: { index: false, follow: false },
   },
-  // Personal link — never index it.
-  robots: { index: false, follow: false },
-};
+);
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { Card, CardContent } from "@/components/ui/card";
@@ -108,14 +106,14 @@ export default async function ThanksPage({
               <p className="page-eyebrow">Confirmed</p>
               <h1 className="page-title">Your tickets are on their way</h1>
               <p className="text-sm text-foreground/80 normal-case tracking-normal pt-2">
-                We've emailed your tickets (with QR codes for the door) to{" "}
+                We&apos;ve emailed your tickets (with QR codes for the door) to{" "}
                 <span className="font-semibold text-foreground">
                   {buyerEmail}
                 </span>
                 .
               </p>
               <p className="text-xs text-muted-foreground normal-case tracking-normal pt-2">
-                Can't see it? Check your spam folder, or reply to the email to
+                Can&apos;t see it? Check your spam folder, or reply to the email to
                 reach us.
               </p>
             </>
@@ -153,7 +151,7 @@ export default async function ThanksPage({
               <p className="page-eyebrow">Processing</p>
               <h1 className="page-title">Payment is processing</h1>
               <p className="text-sm text-foreground/80 normal-case tracking-normal pt-2">
-                We're confirming your payment with {providerLabel}. Your
+                We&apos;re confirming your payment with {providerLabel}. Your
                 tickets will arrive in your inbox shortly.
               </p>
             </>

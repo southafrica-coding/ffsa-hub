@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { PublicCalendar } from "@/components/missio/calendar/calendar";
 import { missioBody, missioDisplay, missioMono } from "@/components/missio/fonts";
@@ -14,11 +15,10 @@ import type { CSSProperties } from "react";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Calendar · Missio" },
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = missioPrivateShareMetadata(
+  "Calendar · Missio",
+  "Your Missio calendar.",
+);
 
 const skin = missioSkinVars() as CSSProperties;
 

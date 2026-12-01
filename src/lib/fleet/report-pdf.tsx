@@ -45,6 +45,7 @@ export function VehicleReportDocument({ r }: { r: VehicleReport }) {
     ["Workshop visits", String(sm.workshop)],
     ["Inspections", String(sm.inspections)],
     ["Fixes", String(sm.fixes)],
+    ["Logged results", String(sm.logged)],
     ["Bookings", String(sm.bookings)],
   ];
   return (

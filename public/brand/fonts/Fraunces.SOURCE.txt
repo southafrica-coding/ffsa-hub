@@ -1,0 +1,5 @@
+Basic Latin + typographic punctuation instance of Fraunces (SIL Open Font License 1.1).
+Source: official variable font Fraunces[opsz,wght,SOFT,WONK].ttf (the same file used in the
+approved link-preview mockups), from the Fraunces project at
+github.com/undercasetype/Fraunces and google/fonts (ofl/fraunces).
+Instance: wght=560, opsz=144, SOFT=0, WONK=1 (the Missio display weight).

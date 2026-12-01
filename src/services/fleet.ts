@@ -114,6 +114,12 @@ export async function getFleetVisits(
   return notHidden(query);
 }
 
+/** One workshop visit's row, or null (hidden visits too). */
+export async function getFleetVisit(supabase: Client, id: string) {
+  const res = await supabase.from("fleet_workshop_visits").select("*").eq("id", id).maybeSingle();
+  return res.data?.deleted_at ? { ...res, data: null } : res;
+}
+
 export async function insertFleetVisit(supabase: Client, row: Record<string, unknown>) {
   return supabase.from("fleet_workshop_visits").insert(row).select().single();
 }
@@ -147,6 +153,11 @@ export async function getFleetInspections(supabase: Client, opts?: { vehicleId?:
   if (opts?.vehicleId) query = query.eq("vehicle_id", opts.vehicleId);
   if (opts?.limit) query = query.limit(opts.limit);
   return notHidden(query);
+}
+
+/** Photos and documents added to an inspection after it was saved: its docs and extra lists, nothing else. */
+export async function updateFleetInspectionFiles(supabase: Client, id: string, files: { docs: unknown[]; extra: string[] }) {
+  return supabase.from("fleet_inspections").update({ docs: files.docs, extra: files.extra }).eq("id", id).is("deleted_at", null).select("id").maybeSingle();
 }
 
 export async function getFleetInspection(supabase: Client, id: string) {

@@ -8,7 +8,7 @@ import type { HouseSummary } from "../house-churches/types";
 import { cleanup, render, setValue, settle } from "../house-churches/test-render";
 import type { FollowUpClient } from "./client";
 import { FollowUpBoard, resetMatchReviewSession } from "./board";
-import type { FollowUpItem, FollowUpStage } from "./types";
+import { EMPTY_JOIN_FIELDS, type FollowUpItem, type FollowUpStage } from "./types";
 
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
@@ -43,6 +43,7 @@ const lerato: FollowUpItem = {
   visitType: "first_time",
   wantsHouseChurch: true,
   wantsPrayer: true,
+  ...EMPTY_JOIN_FIELDS,
   stage: "new",
   assignedLeader: null,
   submittedAt: "2026-11-16T08:30:00.000Z",
@@ -62,6 +63,7 @@ const sipho: FollowUpItem = {
   visitType: "been_a_while",
   wantsHouseChurch: false,
   wantsPrayer: false,
+  ...EMPTY_JOIN_FIELDS,
   stage: "new",
   assignedLeader: { contactId: "contact-chris", displayName: "Chris Naidoo", firstName: "Chris", lastName: "Naidoo" },
   submittedAt: "2026-11-12T06:00:00.000Z",
@@ -542,6 +544,65 @@ describe("follow-up board", () => {
     act(() => ([...host.querySelectorAll("button")].find((item) => item.textContent === "Next card") as HTMLButtonElement).click());
     expect(host.textContent).toContain("Ayesha Patel");
   });
+  it("shows area and knows-someone on the card, the full list in the detail, and hides them when they are empty", async () => {
+    const filled: FollowUpItem = {
+      ...lerato,
+      area: "Grimbeek Park",
+      knowsSomeone: true,
+      knowsSomeoneNames: "Thabo, North house",
+      ageRange: "25_34",
+      lifeStage: "university",
+      lifeStageOther: null,
+      heardAbout: "friend_family",
+      heardAboutOther: null,
+      baptized: false,
+      baptismInterest: "maybe",
+    };
+    const empty: FollowUpItem = { ...sipho, key: "r_empty", source: "connect_response", connectResponseId: "response-empty", displayName: "Ayesha Patel" };
+    const host = mount(
+      <FollowUpBoard
+        client={client({
+          list: async (query) => ({ people: query.stage === "new" ? [filled, empty] : [], canWrite: true }),
+        })}
+      />
+    );
+    await settle();
+    const cards = [...host.querySelectorAll("[data-testid=follow-up-card]")];
+    const filledCard = cards.find((card) => card.textContent?.includes("Lerato Mokoena")) as HTMLElement;
+    const emptyCard = cards.find((card) => card.textContent?.includes("Ayesha Patel")) as HTMLElement;
+    const filledFacts = filledCard.querySelector("[data-testid=follow-up-join-fields]");
+    expect(filledFacts?.textContent).toContain("Grimbeek Park");
+    expect(filledFacts?.textContent).toContain("Thabo, North house");
+    expect(filledFacts?.textContent).not.toContain("25–34");
+    expect(filledFacts?.textContent).not.toContain("University Student");
+    expect(filledFacts?.textContent).not.toContain("Friend or Family");
+    expect(filledFacts?.textContent).not.toContain("Not baptised");
+    expect(filledFacts?.textContent).not.toContain("Maybe");
+    expect(filledFacts?.textContent).not.toContain("Age");
+    expect(filledFacts?.textContent).not.toContain("Life stage");
+    expect(filledFacts?.textContent).not.toContain("How they heard");
+    expect(filledFacts?.textContent).not.toContain("Baptism");
+    expect(emptyCard.querySelector("[data-testid=follow-up-join-fields]")).toBeNull();
+    expect(filledFacts?.querySelector("input, select, textarea, button")).toBeNull();
+
+    act(() => (filledCard.querySelector("#follow-up-open-r_response-1") as HTMLButtonElement).click());
+    await settle();
+    const sheet = document.body.querySelector("[data-testid=follow-up-timeline]") as HTMLElement;
+    const detail = sheet.querySelector("[data-testid=follow-up-join-fields]");
+    expect(detail?.textContent).toContain("Area");
+    expect(detail?.textContent).toContain("Grimbeek Park");
+    expect(detail?.textContent).toContain("Knows someone");
+    expect(detail?.textContent).toContain("Age");
+    expect(detail?.textContent).toContain("25–34");
+    expect(detail?.textContent).toContain("Life stage");
+    expect(detail?.textContent).toContain("University Student");
+    expect(detail?.textContent).toContain("How they heard");
+    expect(detail?.textContent).toContain("Friend or Family");
+    expect(detail?.textContent).toContain("Baptism");
+    expect(detail?.textContent).toContain("Not baptised");
+    expect(detail?.textContent).toContain("Maybe");
+  });
+
 });
 
 function client(overrides: Partial<FollowUpClient> = {}): FollowUpClient {

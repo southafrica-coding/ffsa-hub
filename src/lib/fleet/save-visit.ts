@@ -6,7 +6,7 @@ import { getFleetVisits, insertFleetVisit, updateFleetVehicleDetails, updateFlee
 import { isIsoDate, isUuid, logTime, type FleetAuth } from "./api";
 import { loadFleet } from "./load";
 import { vehiclePatchToColumns, visitFromRow } from "./mapping";
-import { RECORD_KINDS, todayInSA, visitClashes, visitClashText, visitError, visitUntil, visitVehiclePatch, type VisitInput } from "./rules";
+import { RECORD_KINDS, todayInSA, visitClashes, visitClashText, visitClosedDays, visitClosedText, visitError, visitUntil, visitVehiclePatch, type VisitInput } from "./rules";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const str = (v: unknown, max = 2000) => (typeof v === "string" ? v.trim().slice(0, max) : "");
@@ -63,7 +63,12 @@ export async function saveVisit(auth: Extract<FleetAuth, { ok: true }>, id: stri
 
   // A booked visit that clashes with a trip is saved only when the user confirmed.
   const hits = visitClashes(F, vehicleId, input);
-  if (hits.length && !b.force) return NextResponse.json({ clash: visitClashText(hits) }, { status: 409 });
+  // A booked visit on a public holiday or in the break: workshops are closed (Gideon, 1 Dec 2026).
+  const closed = visitClosedDays(F, input);
+  if ((hits.length || closed.length) && !b.force) {
+    const text = [hits.length ? visitClashText(hits).replace(/ Book it anyway\?.*$/, "") : "", closed.length ? visitClosedText(closed) : ""].filter(Boolean).join(" ");
+    return NextResponse.json({ clash: closed.length ? text : visitClashText(hits) }, { status: 409 });
+  }
 
   const work = status === "done" && Array.isArray(b.work)
     ? b.work

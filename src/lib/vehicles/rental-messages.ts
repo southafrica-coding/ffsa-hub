@@ -6,15 +6,23 @@
 //   • pickup-driver  — pick-up day, to each driver: checks before you drive, driving in SA
 //   • return-before  — 07:00 the day before it's due back: a reminder, and Return early
 //   • return-day     — 07:00 the day it's due back: what to do before you hand it back
+//   • break-pickup   — in the holiday break, pick-up day, to the person who booked (the
+//                      host) and the Vehicle Coordinator: the pre-rental inspection
+//   • break-return   — in the holiday break, due-back day, to the same two: the post-rental
+//                      inspection (Gideon, 1 Dec 2026: "both of us need to be informed")
+//
+// Every message ends with the contact email (Gideon, 1 Dec 2026), and emails reply to it.
 //
 // Pure: each returns a subject and blocks; toSlack / toEmailHtml render them. The
 // scheduler (rental-schedule.ts) decides who gets what, when.
 
 import { renderEmailShell, escapeHtml } from "@/lib/email/shell";
 
-export type RentalMessageKind = "pickup-point" | "pickup-driver" | "return-before" | "return-day";
+export type RentalMessageKind = "pickup-point" | "pickup-driver" | "return-before" | "return-day" | "break-pickup" | "break-return";
 
 export interface RentalVehicle {
+  /** The vehicle's id, for Fleet links (break-* messages). */
+  id?: string;
   name: string;
   reg?: string | null;
   fuel?: "diesel" | "petrol" | string | null;
@@ -35,6 +43,15 @@ export interface RentalContext {
   drivers?: { name: string; reached: boolean }[];
   /** Hub users get a Return early button; email-only drivers get the coordinator's number. */
   canReturnEarly?: boolean;
+  /** Where to write with questions (Fleet settings; gideon@ffsouthafrica.com for now). */
+  contactEmail?: string;
+  /** In the holiday break: its name and last day, and the host's name (break-* messages). */
+  closure?: { label: string; to: string };
+  hostName?: string;
+  /** Fleet inspection links, one per vehicle (break-* messages). */
+  inspectLinks?: { name: string; url: string }[];
+  /** International team: the full valet after it's back. */
+  valet?: boolean;
 }
 
 /** *bold* as in Slack; `ul` is a bullet list; `ol` numbered; `h` a section heading. */
@@ -110,6 +127,8 @@ const afterTripBlocks = (c: RentalContext): Block[] => [
   },
 ];
 
+const contactBlock = (c: RentalContext): Block[] => (c.contactEmail ? [{ p: `Questions? Write to *${c.contactEmail}*.` }] : []);
+
 // ── The messages ───────────────────────────────────────────
 
 /** Pick-up day, to each driver: the checks before driving, and driving in South Africa. */
@@ -165,6 +184,7 @@ export function pickupDriverMessage(c: RentalContext): RentalMessage {
       ...emergencyBlocks(c),
       { h: "RETURNING THE VEHICLE" },
       { p: `${returnRule(c)} You’ll get a reminder the day before, and the return checks that morning.` },
+      ...contactBlock(c),
       { p: "Safe travels, and thank you! 🙏\nFFSA Fleet" },
     ],
     action: { label: "Booking details", url: c.bookingUrl },
@@ -205,7 +225,8 @@ export function pickupPointMessage(c: RentalContext): RentalMessage {
       { h: "RETURNING IT" },
       { p: `${returnRule(c)} The day before, you’ll get a reminder, with the option to return it earlier.` },
       { p: "Driver instructions (the same as the drivers received):" },
-      ...pickupDriverMessage(c).blocks.slice(3, -1),
+      ...pickupDriverMessage({ ...c, contactEmail: undefined }).blocks.slice(3, -1),
+      ...contactBlock(c),
       { p: "Thank you! 🙏\nFFSA Fleet" },
     ],
     action: { label: "Booking details", url: c.bookingUrl },
@@ -229,6 +250,7 @@ export function returnBeforeMessage(c: RentalContext): RentalMessage {
           ? `If you can bring ${it(c)} back earlier, tap *Return early* and choose the day. The Vehicle Coordinator will confirm.`
           : `If you can bring ${it(c)} back earlier, contact the Vehicle Coordinator: ${coordinatorLine(c)}`,
       },
+      ...contactBlock(c),
       { p: "Thank you! 🙏\nFFSA Fleet" },
     ],
     action: c.canReturnEarly ? { label: "Return early", url: `${c.bookingUrl}?return-early=1`, id: "return-early" } : { label: "Booking details", url: c.bookingUrl },
@@ -246,7 +268,62 @@ export function returnDayMessage(c: RentalContext): RentalMessage {
       { p: `${vehiclesLine(c)} for *${c.bookingName}* ${one(c) ? "is" : "are"} due back *today, before 12:00*.` },
       ...afterTripBlocks(c),
       { p: `Then hand the keys to the Vehicle Coordinator. If you can’t make 12:00, let them know as soon as possible: ${coordinatorLine(c)}` },
+      ...contactBlock(c),
       { p: "Thank you for looking after it! 🙏\nFFSA Fleet" },
+    ],
+    action: { label: "Booking details", url: c.bookingUrl },
+  };
+}
+
+const breakIntro = (c: RentalContext) =>
+  `FFSA is closed for the ${(c.closure?.label || "holiday break").toLowerCase()} until *${fmtLong(c.closure?.to || c.dueBack)}*, so nobody from the office is there to do the inspection.`;
+const whoDoesIt = (c: RentalContext) =>
+  `It’s for whoever hands ${theVehicle(c)} over: *${c.hostName || "the host"}* (who booked) or *${c.coordinator.name}*. Please agree between you who does it.`;
+const inspectList = (c: RentalContext, kind: "pre-rental" | "post-rental"): Block[] =>
+  c.inspectLinks?.length
+    ? [{ p: `In Fleet (for people with Fleet access), the ${kind} inspection for each vehicle:` }, { ul: c.inspectLinks.map((l) => `${l.name}: ${l.url}`) }]
+    : [];
+const noFleet = (c: RentalContext): Block => ({
+  p: `No Fleet access? Walk all the way round ${theVehicle(c)} with the drivers and photograph every side, the inside, the km reading and the fuel gauge, and any damage close up. Send the photos to ${c.coordinator.name} (${c.coordinator.phone}).`,
+});
+
+/** In the holiday break, pick-up day: the pre-rental inspection, to the host and the coordinator. */
+export function breakPickupMessage(c: RentalContext): RentalMessage {
+  return {
+    kind: "break-pickup",
+    subject: `Holiday break: pre-rental inspection today for ${c.vehicles.map((v) => v.name).join(" and ")} (${c.bookingName})`,
+    preview: `Going out today during the break. The pre-rental inspection still needs doing.`,
+    blocks: [
+      { p: `Hi ${c.firstName} 👋` },
+      { p: `${vehiclesLine(c)} for *${c.bookingName}* ${one(c) ? "goes" : "go"} out today. ${breakIntro(c)}` },
+      { h: "BEFORE IT GOES OUT" },
+      { p: `The *pre-rental inspection* still needs doing before anyone drives off, especially if ${one(c) ? "it was" : "they were"} only just returned by another team. ${whoDoesIt(c)}` },
+      ...inspectList(c, "pre-rental"),
+      noFleet(c),
+      ...contactBlock(c),
+      { p: "Thank you! 🙏\nFFSA Fleet" },
+    ],
+    action: { label: "Booking details", url: c.bookingUrl },
+  };
+}
+
+/** In the holiday break, due-back day: the post-rental inspection, to the host and the coordinator. */
+export function breakReturnMessage(c: RentalContext): RentalMessage {
+  return {
+    kind: "break-return",
+    subject: `Holiday break: post-rental inspection when ${c.vehicles.map((v) => v.name).join(" and ")} ${one(c) ? "is" : "are"} back (${c.bookingName})`,
+    preview: `Due back today during the break. The post-rental inspection still needs doing.`,
+    blocks: [
+      { p: `Hi ${c.firstName} 👋` },
+      { p: `${vehiclesLine(c)} for *${c.bookingName}* ${one(c) ? "is" : "are"} due back today. ${breakIntro(c)}` },
+      { h: "WHEN IT’S BACK" },
+      {
+        p: `The *post-rental inspection* still needs doing as soon as ${one(c) ? "it’s" : "they’re"} back, before another team takes ${it(c)}. ${whoDoesIt(c)}${c.valet ? " It was an international team, so book a full valet wash too." : ""}`,
+      },
+      ...inspectList(c, "post-rental"),
+      noFleet(c),
+      ...contactBlock(c),
+      { p: "Thank you! 🙏\nFFSA Fleet" },
     ],
     action: { label: "Booking details", url: c.bookingUrl },
   };
@@ -262,6 +339,10 @@ export function rentalMessage(kind: RentalMessageKind, c: RentalContext): Rental
       return returnBeforeMessage(c);
     case "return-day":
       return returnDayMessage(c);
+    case "break-pickup":
+      return breakPickupMessage(c);
+    case "break-return":
+      return breakReturnMessage(c);
   }
 }
 
@@ -300,6 +381,8 @@ export function toEmailHtml(m: RentalMessage, siteUrl: string): string {
     "pickup-driver": "Pick-up today",
     "return-before": "Due back tomorrow",
     "return-day": "Due back today",
+    "break-pickup": "Holiday break",
+    "break-return": "Holiday break",
   };
   return renderEmailShell({
     title: m.subject,

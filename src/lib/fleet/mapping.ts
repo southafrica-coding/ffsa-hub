@@ -2,6 +2,7 @@
 // One place for every column name, so a rule never reads a snake_case column and
 // nothing is renamed without a mapping (vehicles-module/CLAUDE.md, "Don'ts").
 
+import { parseClosures } from "@/lib/vehicles/closures";
 import type {
   Checklist,
   FleetData,
@@ -257,5 +258,7 @@ export function fleetDataFromRows(input: {
     notify: { ...s.notify, coordName: input.coordinator?.name || "", coordPhone: input.coordinator?.phone || "" },
     providers: (input.providers || []).map((p) => ({ name: p.name })),
     timelog: (input.timelog || []).map(timeLogFromRow),
+    // Public holidays and the holiday break (470): routine checks, workshop gaps and the 07:00 reminder skip them.
+    closed: { closures: parseClosures(input.settings?.closures) },
   };
 }

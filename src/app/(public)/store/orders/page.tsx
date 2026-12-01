@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { StatusPill } from "@/components/ffsa";
@@ -11,7 +12,10 @@ import type { FulfilmentStatus, StoreCode, StoreOrder, StoreOrderItem } from "@/
 import { listBuyerOrders, listCodesForItems } from "@/services/store";
 import { AccountTabs } from "../_components/account-tabs";
 
-export const metadata: Metadata = { title: "Orders" };
+export const metadata: Metadata = shareMetadata(
+  "Orders",
+  "Your Fire & Fragrance Store orders.",
+);
 export const dynamic = "force-dynamic";
 
 type OrderRow = StoreOrder & {

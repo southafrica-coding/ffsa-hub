@@ -1,5 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import { forSaleBlocked, forSaleError, todaySA } from "@/lib/vehicles/for-sale";
 import { driverEmail } from "@/lib/vehicles/return-day";
 import { refreshVehicleRequestAlerts } from "@/lib/vehicles/slack-alerts";
 import { createClient } from "@/lib/supabase/server";
@@ -229,18 +231,29 @@ export async function PATCH(
     effCheckout !== booking.checkout_date || effReturn !== booking.return_date || effPurpose !== booking.purpose;
   const toCheck = vehicleIds ?? (windowChanged ? assignedIds : []);
   if (toCheck.length > 0) {
+    const admin = createAdminClient();
+    const closures = await loadClosures(admin);
     const overlapping = await getOverlappingAssignments(
-      createAdminClient(),
+      admin,
       effCheckout,
-      // An International Team booking needs its vehicles through its hold too.
-      blockEnd({
-        purpose: effPurpose,
-        return_date: effReturn,
-        hold_released_at: (booking as { hold_released_at?: string | null }).hold_released_at,
-      }),
-      id
+      // An International Team booking needs its vehicles through its hold too (not in the holiday break).
+      blockEnd(
+        {
+          purpose: effPurpose,
+          return_date: effReturn,
+          hold_released_at: (booking as { hold_released_at?: string | null }).hold_released_at,
+        },
+        closures
+      ),
+      id,
+      closures
     );
     const unavailable = new Set(overlapping.map((a) => a.vehicle_id));
+    // A vehicle for sale can't be booked past the next 10 days (Gideon, 1 Dec 2026).
+    const forSale = (await forSaleBlocked(admin, effReturn)).filter((v) => toCheck.includes(v.id));
+    if (forSale.length > 0) {
+      return NextResponse.json({ error: forSaleError(forSale.map((v) => v.name), todaySA()), clashingVehicleIds: forSale.map((v) => v.id), blocked: true }, { status: 409 });
+    }
     const clash = toCheck.filter((vid) => unavailable.has(vid));
     if (clash.length > 0) {
       return NextResponse.json(

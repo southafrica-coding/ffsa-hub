@@ -4,7 +4,7 @@ import { FLIP_DURATION_S, FLIP_FADE_S, FLIP_GAIN, FLIP_OFFSET_S, createFlipSound
 // A fake Web Audio graph: enough of AudioContext, AudioBufferSourceNode and
 // GainNode to see what the engine starts, when, and with what envelope.
 
-const CLIP = { duration: 1.1, length: 24255 } as unknown as AudioBuffer;
+const CLIP = { duration: 0.26, length: 5733 } as unknown as AudioBuffer;
 
 type FakeParam = { value: number; events: [string, number, number][] };
 function param(value: number) {
@@ -123,19 +123,20 @@ describe("store reader flip sound", () => {
     expect(fake.flips()[0].start).toHaveBeenCalledWith(fake.c.currentTime, FLIP_OFFSET_S, FLIP_DURATION_S);
   });
 
-  it("plays a 250–400 ms slice with a 40–80 ms fade-out", async () => {
+  it("plays a short soft rustle (under 300 ms) at low volume, with a 40–80 ms fade-out", async () => {
     const e = await ready();
     e.play();
     const [when, offset, duration] = (fake.flips()[0].start as ReturnType<typeof vi.fn>).mock.calls[0];
     expect(when).toBe(fake.c.currentTime);
-    expect(offset).toBeGreaterThan(0.7);
-    expect(offset).toBeLessThan(0.768); // just before the paper snap
-    expect(duration).toBeGreaterThanOrEqual(0.25);
-    expect(duration).toBeLessThanOrEqual(0.4);
-    // at the pitch used, the slice still lasts 250–400 ms
+    expect(offset).toBe(0);
+    expect(duration).toBe(FLIP_DURATION_S);
+    expect(duration).toBeLessThanOrEqual(0.3);
+    expect(FLIP_GAIN).toBeGreaterThanOrEqual(0.15);
+    expect(FLIP_GAIN).toBeLessThanOrEqual(0.25);
+    // at the pitch used, the slice still lasts under 300 ms
     const rate = (fake.flips()[0].playbackRate as FakeParam).value;
-    expect(duration / rate).toBeGreaterThanOrEqual(0.25);
-    expect(duration / rate).toBeLessThanOrEqual(0.4);
+    expect(duration / rate).toBeLessThanOrEqual(0.3);
+    expect(duration / rate).toBeGreaterThanOrEqual(0.2);
 
     expect(FLIP_FADE_S).toBeGreaterThanOrEqual(0.04);
     expect(FLIP_FADE_S).toBeLessThanOrEqual(0.08);
@@ -206,6 +207,34 @@ describe("store reader flip sound", () => {
     expect(e.liveVoices).toBe(1);
     for (const s of flips.slice(0, -1)) expect(s.stop).toHaveBeenCalledTimes(1);
     expect(flips[flips.length - 1].stop).not.toHaveBeenCalled();
+  });
+
+  it("reuses one fallback element, at low volume, and restarts it on a flurry", () => {
+    const el = {
+      volume: 1,
+      currentTime: 0,
+      play: vi.fn(() => Promise.resolve()),
+      pause: vi.fn(),
+    };
+    let made = 0;
+    const e = createFlipSound({
+      createContext: () => null,
+      createFallback: () => {
+        made += 1;
+        return el as unknown as HTMLAudioElement;
+      },
+      fetch: () => Promise.resolve({ arrayBuffer: () => Promise.resolve(new ArrayBuffer(8)) }),
+    });
+    e.unlock(); // no Web Audio → fallback is created
+    e.play();
+    e.play();
+    e.play();
+    expect(made).toBe(1);
+    expect(el.volume).toBe(FLIP_GAIN);
+    expect(el.currentTime).toBe(FLIP_OFFSET_S);
+    expect(el.play).toHaveBeenCalledTimes(3);
+    e.dispose();
+    expect(el.pause).toHaveBeenCalled();
   });
 
   it("is silent (and doesn't throw) before the clip is decoded or without audio", async () => {

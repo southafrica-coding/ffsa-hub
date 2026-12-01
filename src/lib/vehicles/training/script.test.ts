@@ -1,3 +1,4 @@
+import { DEFAULT_CONTACT_EMAIL } from "../contact-default";
 import { describe, expect, it } from "vitest";
 import { NOTES, scriptSteps, isCoordinator } from "./script";
 
@@ -32,6 +33,7 @@ describe("the Training page's script", () => {
   it("uses made-up people only", () => {
     const text = JSON.stringify(steps);
     expect(text).not.toMatch(/\+27\s?76/); // no real phone numbers
-    for (const m of text.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) ?? []) expect(m).toMatch(/@example\.org$|@ffsahub\.com$|@ffsa/);
+    // Made-up people, plus the one real address every booking message ends with (contact-default.ts).
+    for (const m of text.match(/[\w.+-]+@[\w-]+\.[\w.]+/g) ?? []) if (m !== DEFAULT_CONTACT_EMAIL) expect(m).toMatch(/@example\.org$|@ffsahub\.com$|@ffsa/);
   });
 });

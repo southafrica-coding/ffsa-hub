@@ -26,6 +26,10 @@ const base = (over: Partial<ReportInput> = {}): ReportInput => ({
     { id: "v4", vehicleId: "k", status: "done", kind: "Service", date: "2027-01-03", provider: "Motech", cost: 9999, work: [] },
   ] as never,
   fixes: [{ date: "2026-12-10", point: "Ball joints and control arms", by: "Motech", work: "Replaced the bushes.", was: { s: "fix", d: "2026-12-02", n: "Bushes worn" } }],
+  logs: [
+    { date: "2026-12-12", itemId: "m25-wipers", point: "Wiper blades and horn", result: "ok", value: null, note: "New blades fitted", by: "Gideon", was: { s: "mon", d: "2026-12-02", n: "Wipers worn" } },
+    { date: "2027-01-05", itemId: "m25-wipers", point: "Wiper blades and horn", result: "ok", value: null, note: "", by: "x", was: {} },
+  ],
   readings: [{ date: "2026-12-15", km: 314900 }, { date: "2027-02-01", km: 320000 }],
   trips: [{ id: "b1:k", vehicleId: "k", from: "2026-11-28", to: "2026-12-03", label: "HULC", source: "hub", who: "Jane Doe" }],
   condition: { "m25-aircon": { s: "fix", d: "2026-12-02", n: "A/C not working", t: "Heater and aircon working" }, "m25-wipers": { s: "mon", d: "2026-12-02", n: "Wipers worn", t: "Wiper blades and horn" }, "m25-oil": { s: "ok" } },
@@ -44,6 +48,7 @@ describe("buildVehicleReport", () => {
       "2026-12-05 workshop Service · Motech",
       "2026-12-10 workshop Mechanical repair · Motech",
       "2026-12-10 fixed Fixed: Ball joints and control arms",
+      "2026-12-12 logged Logged: Wiper blades and horn",
       "2026-12-15 km 314 900 km",
       "2026-12-28 workshop Tyres · Tiger Wheel",
     ]);
@@ -68,7 +73,14 @@ describe("buildVehicleReport", () => {
   });
 
   it("sums up the period: km, spend and counts", () => {
-    expect(r.summary).toEqual({ kmStart: 314100, kmEnd: 314900, kmDriven: 800, spend: 6500, workshop: 3, inspections: 1, fixes: 1, bookings: 1 });
+    expect(r.summary).toEqual({ kmStart: 314100, kmEnd: 314900, kmDriven: 800, spend: 6500, workshop: 3, inspections: 1, fixes: 1, logged: 1, bookings: 1 });
+  });
+
+  it("lists results logged on one point in the period, with who and what they replaced", () => {
+    const l = r.entries.filter((e) => e.kind === "logged");
+    expect(l).toEqual([
+      { date: "2026-12-12", kind: "logged", title: "Logged: Wiper blades and horn", lines: ["OK, checked by Gideon: New blades fitted", "Was Monitor (02 Dec 2026): Wipers worn"], cost: null },
+    ]);
   });
 
   it("lists the issues still open now, Fix now first", () => {

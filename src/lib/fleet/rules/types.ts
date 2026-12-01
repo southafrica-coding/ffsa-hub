@@ -159,6 +159,8 @@ export interface Notify {
   coordPhone?: string;
   email?: string;
   slack?: boolean;
+  /** Where people write with questions about a booking (Gideon, 1 Dec 2026). Not read by the rules. */
+  contactEmail?: string;
 }
 
 export interface TimeLogEntry {
@@ -176,6 +178,12 @@ export interface TimeLogEntry {
  */
 export interface FleetData {
   today: ISODate;
+  /**
+   * When FFSA is closed (Gideon, 1 Dec 2026): public holidays always, plus the holiday
+   * break from settings. Set by the Hub's loader only; without it every weekday is open
+   * (the reference app, which knows no holidays). See rules/closed.ts.
+   */
+  closed?: { closures: { from: ISODate; to: ISODate; label?: string }[] } | null;
   vehicles: FleetVehicle[];
   trips: Trip[];
   /** All workshop visits; the rules use the booked ones as `S.bookings`. */

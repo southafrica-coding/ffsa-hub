@@ -1,6 +1,14 @@
 import type { PersonRef } from "../house-churches/types";
+import type {
+  ConnectAgeRange,
+  ConnectBaptismInterest,
+  ConnectHeardAbout,
+  ConnectLifeStage,
+} from "@/lib/missio/connect-join-fields";
+import { EMPTY_JOIN_FIELDS } from "@/lib/missio/connect-join-fields";
 
 export type { PersonRef };
+export { EMPTY_JOIN_FIELDS };
 
 export type VisitType = "first_time" | "been_a_while" | "regular";
 
@@ -20,6 +28,16 @@ export interface FollowUpItem {
   visitType: VisitType | null;
   wantsHouseChurch: boolean | null;
   wantsPrayer: boolean | null;
+  area: string | null;
+  knowsSomeone: boolean | null;
+  knowsSomeoneNames: string | null;
+  ageRange: ConnectAgeRange | null;
+  lifeStage: ConnectLifeStage | null;
+  lifeStageOther: string | null;
+  heardAbout: ConnectHeardAbout | null;
+  heardAboutOther: string | null;
+  baptized: boolean | null;
+  baptismInterest: ConnectBaptismInterest | null;
   stage: FollowUpStage;
   assignedLeader: PersonRef | null;
   submittedAt: string | null;

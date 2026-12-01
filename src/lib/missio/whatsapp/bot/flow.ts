@@ -50,6 +50,7 @@ import {
   withHumanFirst,
 } from "./messages";
 import type { ServeFormQuestions } from "@/lib/missio/serve-form-config";
+import { isJoinKeyword, isJoinStep, joinStep, startJoin, type JoinAnswers } from "./join-flow";
 import { splitName } from "@/lib/missio/serve-join/labels";
 import { TIME_LABELS } from "@/lib/missio/serve-join/schema";
 import type { BotHandoffReason, BotMessage, ServeTeam, SessionData, SessionFlow, Team } from "./types";
@@ -89,6 +90,13 @@ export type FlowInput = {
   name: string | null;
   /** When true, “I’m new” and “I want to serve” open the serve-join form on-ramp. Default off. */
   onrampEnabled?: boolean;
+  /**
+   * isMissioWaJoinEnabled() / joinEnabled. When true, “I’m new here”, “Find a house church”
+   * and the keywords JOIN / HOUSE CHURCH / NEW open the join talk-through
+   * (join-flow.ts). “I’m new here” then never opens the serve on-ramp, even
+   * with onrampEnabled. Default off: routing is unchanged.
+   */
+  joinEnabled?: boolean;
   /** Visible form questions; defaults to every optional question on. */
   questions?: ServeFormQuestions;
   houses?: readonly ServeHouseChoice[];
@@ -107,6 +115,8 @@ export type FlowDecision = {
   note?: string;
   /** Issue a personal /serve/missio/join link and replace {{JOIN_URL}} in replies. */
   issueJoinLink?: { name: string };
+  /** Join talk-through: they agreed at consent. Write the connect card row, then send. */
+  joinResponse?: JoinAnswers;
 };
 
 const HUMAN_WORDS = new Set(["talk to a person", "a person", "person", "pastor", "a pastor", "talk to a pastor", "human", "talk to someone"]);
@@ -456,27 +466,54 @@ export function decide(input: FlowInput): FlowDecision {
   if (isMenuRequest(input)) return welcome();
 
   const onramp = Boolean(input.onrampEnabled);
+  const join = Boolean(input.joinEnabled);
+  // With the join flag on, “I’m new here” and “Find a house church” are the
+  // join talk-through, never the serve on-ramp or a pastor hand-off.
+  const go = (choice: MenuId): FlowDecision =>
+    join && (choice === "new" || choice === "house") ? startJoin("menu") : choose(choice, input.teams, onramp, input.name);
   const session = input.session;
+  const midJoin = join && session?.flow === "menu" && isJoinStep(session.step);
+  // Keywords only when they are not already mid-flow: no session, resting, or at the main menu.
+  const keywordOpen = join && !midJoin && (!session || session.flow === "rest" || session.flow === "menu") && isJoinKeyword(input);
+  if (keywordOpen) return startJoin("keyword");
+
   if (!session) {
     // A first message: a recognised choice goes straight there; anything else gets the welcome.
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams, onramp, input.name) : welcome();
+    return choice ? go(choice) : welcome();
   }
 
   if (session.flow === "rest") {
     // A tap on an old menu still works; anything else waits for a pastor or "menu".
     const choice = input.inbound.replyId ? mainChoice(input) : null;
-    return choice ? choose(choice, input.teams, onramp, input.name) : { replies: [], session: null };
+    return choice ? go(choice) : { replies: [], session: null };
+  }
+
+  if (midJoin) {
+    // A tap on the main menu (an older message) changes course; typed words are answers.
+    if (input.inbound.replyId && MAIN_MENU.some((r) => r.id === input.inbound.replyId)) return go(input.inbound.replyId as MenuId);
+    return joinStep(session, input);
   }
 
   if (session.flow === "menu") {
     const choice = mainChoice(input);
-    return choice ? choose(choice, input.teams, onramp, input.name) : miss(session, input);
+    return choice ? go(choice) : miss(session, input);
+  }
+
+  // The join flag flipped on while an old serve on-ramp “I’m new” session
+  // was open. A menu choice (tapped or typed) goes there; at the name step
+  // the typed name carries over into the join talk-through; after the link
+  // was sent, the talk-through starts again cleanly. Never the serve link.
+  if (join && session.flow === "onramp" && session.data.onrampKind === "new") {
+    const choice = mainChoice(input);
+    if (choice) return go(choice);
+    if (session.step === "name") return joinStep({ flow: "menu", step: "join_name", data: { join: { origin: "menu" } }, failures: 0 }, input);
+    return startJoin("menu");
   }
 
   // Mid-serve or mid-on-ramp, a tap on the main menu (an older message) changes course.
   if (input.inbound.replyId && MAIN_MENU.some((r) => r.id === input.inbound.replyId)) {
-    return choose(input.inbound.replyId as MenuId, input.teams, onramp, input.name);
+    return go(input.inbound.replyId as MenuId);
   }
   if (session.flow === "onramp") return onrampStep(session, input);
   return serveStep(session, input);

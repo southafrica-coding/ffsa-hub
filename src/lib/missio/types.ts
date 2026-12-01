@@ -3,6 +3,13 @@
  * Campus codes stay as stored ('potch', 'jhb'); display names belong in the UI.
  */
 
+import type {
+  ConnectAgeRange,
+  ConnectBaptismInterest,
+  ConnectHeardAbout,
+  ConnectLifeStage,
+} from "./db-types";
+
 export type MissioCampus = "potch" | "jhb";
 
 export type MissioStatus = "visitor" | "active" | "inactive";
@@ -313,6 +320,16 @@ export type FollowupPerson = {
   visitType: ConnectVisitType | null;
   wantsHouseChurch: boolean | null;
   wantsPrayer: boolean | null;
+  area: string | null;
+  knowsSomeone: boolean | null;
+  knowsSomeoneNames: string | null;
+  ageRange: ConnectAgeRange | null;
+  lifeStage: ConnectLifeStage | null;
+  lifeStageOther: string | null;
+  heardAbout: ConnectHeardAbout | null;
+  heardAboutOther: string | null;
+  baptized: boolean | null;
+  baptismInterest: ConnectBaptismInterest | null;
   stage: FollowupStage;
   assignedLeader: PersonRef | null;
   submittedAt: string | null;

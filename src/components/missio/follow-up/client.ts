@@ -1,5 +1,12 @@
 import { capRetryAfterSeconds, MissioApiError } from "../api";
 import type { PersonRef } from "../house-churches/types";
+import {
+  asAgeRange,
+  asBaptismInterest,
+  asHeardAbout,
+  asLifeStage,
+  EMPTY_JOIN_FIELDS,
+} from "@/lib/missio/connect-join-fields";
 import type {
   FollowUpItem,
   FollowUpListResponse,
@@ -105,6 +112,16 @@ export function followUpItem(value: unknown): FollowUpItem {
     visitType: visit,
     wantsHouseChurch: boolOrNull(row.wantsHouseChurch),
     wantsPrayer: boolOrNull(row.wantsPrayer),
+    area: stringOrNull(row.area) ?? EMPTY_JOIN_FIELDS.area,
+    knowsSomeone: boolOrNull(row.knowsSomeone),
+    knowsSomeoneNames: stringOrNull(row.knowsSomeoneNames),
+    ageRange: asAgeRange(row.ageRange),
+    lifeStage: asLifeStage(row.lifeStage),
+    lifeStageOther: stringOrNull(row.lifeStageOther),
+    heardAbout: asHeardAbout(row.heardAbout),
+    heardAboutOther: stringOrNull(row.heardAboutOther),
+    baptized: boolOrNull(row.baptized),
+    baptismInterest: asBaptismInterest(row.baptismInterest),
     stage,
     assignedLeader: row.assignedLeader == null ? null : personRef(row.assignedLeader),
     submittedAt: stringOrNull(row.submittedAt),

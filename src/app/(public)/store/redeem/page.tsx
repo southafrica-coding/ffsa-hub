@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { createClient } from "@/lib/supabase/server";
 import { getBuyer } from "@/lib/store/access";
 import { RedeemForm } from "./redeem-form";
 
-export const metadata: Metadata = { title: "Redeem a code" };
+export const metadata: Metadata = shareMetadata(
+  "Redeem a code",
+  "Redeem a code for the Fire & Fragrance Store.",
+);
 export const dynamic = "force-dynamic";
 
 export default async function RedeemPage({ searchParams }: { searchParams: Promise<{ code?: string }> }) {

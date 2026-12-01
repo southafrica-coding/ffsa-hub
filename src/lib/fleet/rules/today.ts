@@ -7,6 +7,7 @@ import { EST_MIN, SEV_RANK, typeOf } from "./constants";
 import { addDays, fmtDay, fmtMins, fmtRange, weekStartOf } from "./format";
 import { dueKind, kmAlerts, kmPlan } from "./km";
 import { weekly } from "./schedule";
+import { breakOn, isOpen, nextOpen } from "./closed";
 import type { FleetData, FleetVehicle, ISODate, Sev } from "./types";
 
 export type TaskAction =
@@ -55,8 +56,17 @@ export function todayTasks(F: FleetData): { tasks: Task[]; later: LaterItem[] } 
         tasks.push({ o: 0, sev: "warn", v, title: "Pre-rental inspection", sub: `Leaves today: ${tripName(t)}, back ${fmtDay(t.to)}`, mins: avgMins(F, "pre"), action: { kind: "start", type: "pre" } });
       else if (t.from === t1 || t.from === t2)
         later.push({ v, d: t.from, text: `Leaves ${t.from === t1 ? "tomorrow" : fmtDay(t.from)} (${tripName(t)}, back ${fmtDay(t.to)}): pre-rental inspection before it goes` });
-      if (t.to <= today && t.to >= weekAgo && !(v.lastPost && (v.lastPost.date || "") >= t.to))
+      // Back during the break or on a holiday (Gideon, 1 Dec 2026): the 7 days start on the first working day after.
+      if (t.to <= today && nextOpen(F, t.to) >= weekAgo && !(v.lastPost && (v.lastPost.date || "") >= t.to))
         tasks.push({ o: 1, sev: "warn", v, title: "Post-rental inspection", sub: `Back from ${tripName(t)} on ${fmtDay(t.to)}: check for damage, km and fuel`, mins: avgMins(F, "post"), action: { kind: "start", type: "post" } });
+    }
+    // Leaving during the break (Gideon, 1 Dec 2026): do the pre-rental inspection in the last week before it.
+    if (F.closed && isOpen(F, today)) {
+      for (const t of tripsOf(F, v.id)) {
+        const br = breakOn(F, t.from);
+        if (!br || t.from <= today || br.from > addDays(today, 7) || (v.lastInspection?.type === "pre" && (v.lastInspection.date || "") >= addDays(br.from, -7))) continue;
+        tasks.push({ o: 0, sev: "warn", v, title: "Pre-rental inspection before the break", sub: `Leaves ${fmtDay(t.from)} during the ${br.label?.toLowerCase() || "holiday break"} (${tripName(t)}, back ${fmtDay(t.to)})`, mins: avgMins(F, "pre"), action: { kind: "start", type: "pre" } });
+      }
     }
     for (const w of ws.filter((x) => x.vehicleId === v.id)) {
       if (w.from === today && v.status !== "In workshop")

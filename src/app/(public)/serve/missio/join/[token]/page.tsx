@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { JoinStatus, PublicJoinForm } from "@/components/missio/serve-join/public-form";
 import { serveJoinLimit } from "@/lib/missio/serve-join/limit";
@@ -7,12 +8,10 @@ import { JOIN_TOKEN_PATTERN, hashJoinToken } from "@/lib/missio/serve-join/token
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Serve · Missio" },
-  description: "Tell us how you can serve at Missio.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = missioPrivateShareMetadata(
+  "Serve · Missio",
+  "Tell us how you can serve at Missio.",
+);
 
 function teamFromSearch(searchParams: { team?: string | string[] }): string | null {
   const raw = searchParams.team;

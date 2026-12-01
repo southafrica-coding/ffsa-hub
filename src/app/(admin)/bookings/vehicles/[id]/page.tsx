@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { HOLD_PURPOSE, holdDays } from "@/lib/vehicles/hold";
 import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { redirect, notFound } from "next/navigation";
@@ -160,15 +161,11 @@ export default async function VehicleBookingDetail({
   if (!booking) notFound();
   const b = booking as VehicleBookingWithRefs;
 
+  const closures = await loadClosures();
   const [vehiclesRes, overlapping, inspectionsRes, filesRes, paymentsRes, agreementsRes] =
     await Promise.all([
       getVehicles(supabase, { activeOnly: true }),
-      getOverlappingAssignments(
-        createAdminClient(),
-        b.checkout_date,
-        blockEnd(b),
-        b.id
-      ),
+      getOverlappingAssignments(createAdminClient(), b.checkout_date, blockEnd(b, closures), b.id, closures),
       getInspectionsForBooking(supabase, b.id),
       getInspectionFiles(supabase, b.id),
       getVehiclePaymentsForBooking(supabase, b.id),
@@ -388,7 +385,7 @@ export default async function VehicleBookingDetail({
           rb?.purpose === HOLD_PURPOSE
             ? {
                 days: (() => {
-                  const h = holdDays({ purpose: rb.purpose, return_date: rb.return_date });
+                  const h = holdDays({ purpose: rb.purpose, return_date: rb.return_date }, closures);
                   return h ? { from: fmtLong(h.from), to: fmtLong(h.to) } : null;
                 })(),
                 released: rb.hold_released_at

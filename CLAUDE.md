@@ -256,6 +256,7 @@ Supabase runs in the cloud (no local Postgres). Migrations are applied via the S
 Fleet is the FFSA Fleet app rebuilt in the Hub, under Bookings → Vehicles → Fleet. The plan is `vehicles-module/HUB-PLAN.md`; the spec is `vehicles-module/docs/SPEC.md`; `vehicles-module/app/ffsa-fleet.html` is the reference for flow, rules and text.
 
 - **Every change to Fleet updates its Guide and What's new.** Change the Guide text in `src/lib/fleet/content/guide-hub.json` to match, and add a dated line to What's new. A Fleet change isn't done until the Guide matches it.
+- **Keep Ask updated as Fleet grows** (Gideon, 30 Nov 2026). Fleet Ask (`src/lib/fleet/ask/`) is built and OFF until `FLEET_ASK_ENABLED=true` is set in Vercel (it also needs `ANTHROPIC_API_KEY`). In the same PR as any Fleet change: a new field or rule the co-ordinator would ask about goes into `snapshot.ts`; a new thing the co-ordinator can change gets a tool in `tools.ts` and its route in `requests.ts`, or a line in `NOT_IN_ASK` (`ask.test.ts`) saying why not. That test fails on any new Fleet route nobody has decided about. Ask only proposes: the user taps to save, and it never deletes. Its Guide page is written when it's switched on (the Guide is finalised near the end).
 - **Rules don't change silently.** `src/lib/fleet/rules/` is SPEC section 6, ported line by line and checked against the reference app by `parity.test.ts`. If a rule looks wrong, ask Gideon; don't "fix" it.
 - **Messages are off.** Fleet sends no email or Slack unless `FLEET_MESSAGES_ENABLED=1` (live site only). Don't switch it on, or add another sender, until Gideon has reviewed the messages. The exceptions are Move and Let them know on the Calendar, and Put on hold, Resume booking and Cancel: vehicle broke down for a vehicle out of action: when the co-ordinator taps them, they tell the person who booked through the Hub's own booking notice (`notifyVehicleRequester`, "changed" / "message"), as the booking page does (Gideon and Jack, 19 Nov 2026). Nothing is sent without a tap.
 - **No bookings from the old app.** The Fleet app's trips and rentals are never imported; bookings are uploaded separately.
@@ -276,6 +277,65 @@ Visa applications for international students, linked to school applications. Mig
 - **Passport data:** passport numbers stay on `users` / `household_members` (RLS "own row + admins", never widened; staff read them only through the visa API after a scoped `visas.*` check) and are never copied into visa tables, URLs, emails, logs or `visa_case_events.detail`. Files live in the private `visa-documents` bucket at `<case id>/<document id>.<ext>` (enforced by a CHECK), downloaded only through a checked route that logs the download and signs a short-lived URL.
 - **Letters (366):** legal writes each letter as a template in the Hub (Visas → Letter templates); every save is a new version, used only once published, and a published version never changes. The Hub fills in the student's details from `src/lib/visas/letters.ts`; nobody edits the wording of a single letter. The student checks the details before legal signs. Legal signs and stamps by hand and uploads the scan: no digital signatures. An issued letter keeps `{{passport_number}}` as a token; the PDF route fills it in for legal and the student only (`visa_letter_passport`), never school leaders. `visa_text_has_passport` refuses the number (any case, spaces ignored) in a letter's text, its inputs, the student's "something's wrong" note and legal's withdraw note, because leaders can read those notes. A correction is a re-issue, which replaces the old letter.
 - **The repo is public:** no real student data, letters or names in code, seeds, tests or fixtures. Document types and letter wording are draft until legal confirms them, and legal edits them in the Hub, not in migrations.
+
+## Legal → Documents — standing rules
+
+FFSA's legal and compliance papers plus the legal officer's own papers, with
+expiry tracking, applications and reminders. Plan: `docs/legal-documents.md`.
+Migrations 445–450 (drafts: do not apply until Jack says so). The menu calls it
+**Legal papers**. Checks: `supabase/tests/legal_documents.sql` — run it after any
+change to 445–450.
+
+- **The wall is a named list, not a role.** Only people on `legal_access` get in.
+  Never add `is_admin()`, `has_permission()` or a role to a `legal_*` policy, and
+  never read `legal_*` tables with `createAdminClient()` for a page — the legal
+  officer is a super admin, so a role rule would open her papers to every admin.
+  The one service-role reader is the 07:00 cron (`/api/cron/legal-reminders`),
+  which emails titles and dates to the owner only.
+- **The seed adds only the owner (Coreen).** Jack decides who else is added, one
+  row at a time (review, 30 Nov 2026). Don't add rows in a migration.
+- **The page lives at `/legal-documents`, never under `/legal/`** — `/legal` is a public
+  route in `src/middleware.ts` (the privacy page), so anything below it skips the
+  sign-in check. The menu entry is in `ACCESS_LIST_MODULES` (`src/config/modules.ts`):
+  only the list shows it, whatever the role.
+- **Files** go in the private `legal-documents` bucket at `<folder id>/<file id>.<ext>`
+  (CHECK in 445). Read the `legal_files` row as the user first, then sign the URL.
+- **What is read from a scan is a suggestion** (`extracted_fields`, each with
+  `confirmed`). Nothing is copied onto a document until a person ticks it and
+  presses Apply (`/api/legal/files/[id]/apply`). Claude reads a copy of the scan
+  only after the file row was read and marked pending *as the user*; never send
+  a scan for reading through the service role alone.
+- **The event log stores column names, never values**, so it can't become a second
+  copy of reference numbers.
+- **RLS is forced** on every `legal_*` table. The definer helpers read `legal_access`
+  as the tables' owner, so the owner must bypass RLS (Supabase's `postgres` does);
+  446 stops if it doesn't.
+- **Links stay inside one folder** (trigger in 449): a scan, application or draft
+  points only at things in its own folder, and a document can't move while
+  something links to it.
+- **The reminder email is OFF until Gideon and Jack activate it.** It sends only
+  with `LEGAL_REMINDERS_ACTIVE=1` on production. Never turn it on, or make it
+  default on, without their word.
+- **Colour scale:** green 90 · yellow 60 · orange 30 · red 7 days (applications:
+  21 / 14 / 7 / 2 before lodge-by). Expired papers: Mon/Wed/Fri. Quiet days list
+  the next 5. Defined once in `src/lib/legal/reminders.ts`.
+- **The legal helper only drafts.** Its tools (`src/lib/legal/helper/tools.ts`) read and
+  save/update drafts, through the user's client. Never give it a tool that approves,
+  sends, deletes or edits a document. Only the owner approves, in the Drafts tab; the
+  trigger in migration 449 enforces it — don't move that rule into the app. Don't log
+  the helper's conversation to `ai_assistant_queries` (admins can read it).
+- **Background tasks run as the person who asked** (`after()` in their own request,
+  their Supabase client) — never with the service role. A task can't start tasks.
+  **A task belongs to whoever started it**: only they stop, re-run or remove it.
+  The spending guard (2 working, 15 starts a day) and the chat cap (60 questions a
+  day) are enforced in the database (450: guard trigger, advisory lock, a start log
+  nobody can edit); `task-state.ts` only explains a refusal early. Keep both
+  numbers in step, and don't change them unless Gideon says.
+- **Voice uses the browser only** (Web Speech API). Adding a cloud speech service is a
+  new provider, key and cost: ask Gideon first.
+- **No Google Calendar** for now. Reminders are the 07:00 email and the dashboard
+  card; the dashboard's one yellow band stays staff approvals. Reminder rules live in
+  `src/lib/legal/reminders.ts` and are shared by the email, its preview and the card.
 
 ---
 

@@ -21,6 +21,8 @@ import { postTracked, section, context, openButton, type Message, type Block } f
 import { fmtLong } from "./rental-messages";
 import { rentalMessagesOn } from "./rental-schedule";
 import { HOLD_PURPOSE, holdDays } from "./hold";
+import { loadClosures } from "./closures-load";
+import type { Closure } from "./closures";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -54,6 +56,8 @@ export interface ReturnBooking {
   hold_release_note?: string | null;
   vehicles: { id: string; name: string; reg: string | null }[];
   drivers: string[];
+  /** The holiday break, for the hold's last day (closures.ts). */
+  closures?: Closure[];
 }
 export interface PostRentalState {
   vehicles: { id: string; name: string; reg: string | null; inspectionId: string | null }[];
@@ -65,7 +69,7 @@ const time = (iso: string) =>
 /** After an International Team: the full valet wash, and how long the vehicles are held. */
 export function valetLine(b: ReturnBooking): string | null {
   if (b.purpose !== HOLD_PURPOSE) return null;
-  const held = holdDays(b);
+  const held = holdDays(b, b.closures || []);
   return held
     ? `🧽 *International team: book a full valet wash as soon as it’s back.* The vehicles are held until ${fmtLong(held.to)} for the valet and the post-rental inspection.`
     : `🧽 *International team: book a full valet wash as soon as it’s back.* (The hold after this booking was released.)`;
@@ -90,6 +94,7 @@ export async function loadReturnBooking(admin: Client, bookingId: string): Promi
       .map((v) => ({ id: v.id, name: v.name, reg: v.registration_plate ?? null })),
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     drivers: ((b.vehicle_booking_drivers ?? []) as any[]).map((d) => d.name),
+    closures: await loadClosures(admin),
   } as ReturnBooking;
 }
 

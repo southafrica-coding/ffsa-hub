@@ -148,6 +148,15 @@ export async function handleWebhook(
           continue;
         }
         await store.bumpThread(thread.id, { messageId: saved.id, direction: "in", at, preview: previewOf(content.body), optChange: opt });
+        if (opt === "opt_out" && store.clearConnectWhatsAppOptIn) {
+          // STOP also clears the connect cards' whatsapp_opt_in. Best effort:
+          // the thread opt-out above already stops every send. Never log the number.
+          try {
+            await store.clearConnectWhatsAppOptIn(missio, e164);
+          } catch (error) {
+            console.error("[missio-whatsapp] connect opt-in clear failed", error instanceof Error ? error.message.slice(0, 120) : "error");
+          }
+        }
         outcome.inbound += 1;
         outcome.jobs.push({
           orgId: missio,

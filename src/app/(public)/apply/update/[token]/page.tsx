@@ -1,12 +1,12 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { UpdateApplicationClient } from "./update-application-form";
 
-export const metadata: Metadata = {
-  title: "Update your application",
-  description: "Update the answers on your application.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = shareMetadata(
+  "Update your application",
+  "Update the answers on your application.",
+  { robots: { index: false, follow: false }, referrer: "no-referrer" },
+);
 
 export default async function UpdateApplicationPage({
   params,

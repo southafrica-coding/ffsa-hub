@@ -14,6 +14,17 @@ export interface ReportFix {
   work: string;
   was: { s?: string; d?: string; n?: string };
 }
+/** A result logged on one point from the Condition tab (fleet_point_logs, 444). */
+export interface ReportLog {
+  date: ISODate;
+  itemId: string;
+  point: string;
+  result: string;
+  value: number | null;
+  note: string;
+  by: string;
+  was: { s?: string; d?: string; n?: string };
+}
 export interface ReportKm {
   date: ISODate;
   km: number;
@@ -28,6 +39,8 @@ export interface ReportInput {
   inspections: Inspection[];
   visits: ReportVisit[];
   fixes: ReportFix[];
+  /** Results logged on one point (Gideon, 1 Dec 2026: "add the logged results"). */
+  logs?: ReportLog[];
   readings: ReportKm[];
   trips: Trip[];
   /** The vehicle's condition now, for the issues still open. */
@@ -36,7 +49,7 @@ export interface ReportInput {
   today: ISODate;
 }
 
-export type EntryKind = "workshop" | "inspection" | "fixed" | "booking" | "km";
+export type EntryKind = "workshop" | "inspection" | "fixed" | "logged" | "booking" | "km";
 export interface ReportEntry {
   date: ISODate;
   kind: EntryKind;
@@ -51,12 +64,12 @@ export interface VehicleReport {
   vehicleLine: string;
   period: string;
   generated: string;
-  summary: { kmStart: number | null; kmEnd: number | null; kmDriven: number | null; spend: number; workshop: number; inspections: number; fixes: number; bookings: number };
+  summary: { kmStart: number | null; kmEnd: number | null; kmDriven: number | null; spend: number; workshop: number; inspections: number; fixes: number; logged: number; bookings: number };
   open: { point: string; state: string; note: string; since: string }[];
   entries: ReportEntry[];
 }
 
-export const KIND_LABEL: Record<EntryKind, string> = { workshop: "Workshop", inspection: "Inspection", fixed: "Fixed", booking: "Booking", km: "Km reading" };
+export const KIND_LABEL: Record<EntryKind, string> = { workshop: "Workshop", inspection: "Inspection", fixed: "Fixed", logged: "Logged", booking: "Booking", km: "Km reading" };
 
 export const fmtRand = (n: number) => new Intl.NumberFormat("en-ZA", { style: "currency", currency: "ZAR" }).format(n);
 const inRange = (d: string | null | undefined, from: ISODate, to: ISODate) => !!d && d >= from && d <= to;
@@ -105,6 +118,14 @@ export function buildVehicleReport(x: ReportInput): VehicleReport {
     entries.push({ date: f.date, kind: "fixed", title: `Fixed: ${f.point}`, lines, cost: null });
   }
 
+  for (const l of x.logs || []) {
+    if (!inRange(l.date, from, to)) continue;
+    const unit = (ix[l.itemId]?.m as { u?: string } | undefined)?.u || "";
+    const lines = [`${STATUS[l.result] || l.result}${l.value != null ? ` (${l.value}${unit ? " " + unit : ""})` : ""}, checked by ${l.by}${l.note ? `: ${l.note}` : ""}`];
+    if (l.was.s) lines.push(`Was ${STATUS[l.was.s] || l.was.s}${l.was.d ? ` (${fmtDate(l.was.d)})` : ""}${l.was.n ? `: ${l.was.n}` : ""}`);
+    entries.push({ date: l.date, kind: "logged", title: `Logged: ${l.point}`, lines, cost: null });
+  }
+
   for (const t of x.trips) {
     if (!(t.from <= to && t.to >= from)) continue;
     entries.push({ date: t.from < from ? from : t.from, kind: "booking", title: `Booking: ${t.label || "Trip"}`, lines: [[`${fmtDate(t.from)} – ${fmtDate(t.to)}`, t.who || ""].filter(Boolean).join(" · ")], cost: null });
@@ -115,7 +136,7 @@ export function buildVehicleReport(x: ReportInput): VehicleReport {
     entries.push({ date: k.date, kind: "km", title: fmtKm(k.km), lines: k.note ? [k.note] : [], cost: null });
   }
 
-  const order: Record<EntryKind, number> = { workshop: 0, inspection: 1, fixed: 2, booking: 3, km: 4 };
+  const order: Record<EntryKind, number> = { workshop: 0, inspection: 1, fixed: 2, logged: 3, booking: 4, km: 5 };
   entries.sort((a, b) => a.date.localeCompare(b.date) || order[a.kind] - order[b.kind]);
 
   // Km over the period: every reading, inspection and visit with a km in it.
@@ -148,6 +169,7 @@ export function buildVehicleReport(x: ReportInput): VehicleReport {
       workshop: entries.filter((e) => e.kind === "workshop").length,
       inspections: entries.filter((e) => e.kind === "inspection").length,
       fixes: entries.filter((e) => e.kind === "fixed").length,
+      logged: entries.filter((e) => e.kind === "logged").length,
       bookings: entries.filter((e) => e.kind === "booking").length,
     },
     open,

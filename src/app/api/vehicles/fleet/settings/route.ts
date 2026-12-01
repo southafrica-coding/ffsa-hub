@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { bad, fleetAuth, isIsoDate, readJson } from "@/lib/fleet/api";
-import { updateFleetSettings } from "@/services/fleet";
+import { getFleetSettings, updateFleetSettings } from "@/services/fleet";
+import { parseClosures } from "@/lib/vehicles/closures";
+
+const isEmail = (s: unknown): s is string => typeof s === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s.trim()) && s.trim().length <= 200;
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -50,8 +53,26 @@ export async function PATCH(request: Request) {
     if (!Array.isArray(b.weeklyOnly) || !b.weeklyOnly.every(isIsoDate)) return bad("Weekly-only weeks must be dates.");
     patch.weekly_only = b.weeklyOnly;
   }
-  if ("notify" in b) {
-    patch.notify = { email: !!b.notify?.email, slack: !!b.notify?.slack };
+  // The reminder switches and the contact email share notify: keep what isn't being changed.
+  if ("notify" in b || "contactEmail" in b) {
+    const { data: cur } = await getFleetSettings(auth.supabase);
+    const next: Record<string, unknown> = { ...((cur as any)?.notify || {}) };
+    if ("notify" in b) {
+      next.email = !!b.notify?.email;
+      next.slack = !!b.notify?.slack;
+    }
+    if ("contactEmail" in b) {
+      if (!isEmail(b.contactEmail)) return bad("Enter the contact email, e.g. name@ffsouthafrica.com.");
+      next.contactEmail = String(b.contactEmail).trim();
+    }
+    patch.notify = next;
+  }
+  // When FFSA is closed (the holiday break): [{from, to, label}] (migration 470).
+  if ("closures" in b) {
+    if (!Array.isArray(b.closures) || b.closures.length > 12) return bad("Up to 12 closed periods.");
+    const list = parseClosures(b.closures);
+    if (list.length !== b.closures.length) return bad("Each closed period needs a first and last day, the last on or after the first.");
+    patch.closures = list.sort((x, y) => x.from.localeCompare(y.from));
   }
   if (!Object.keys(patch).length) return bad("Nothing to change");
   patch.updated_by = auth.user.id;

@@ -6,11 +6,24 @@ import { fieldError, invalidInput, mapMissioDbError } from "@/lib/missio/db-erro
 import { connectRateKeyHash } from "@/lib/missio/match-token";
 import { connectCardLink, type ConnectMatch } from "@/lib/missio/pending-match";
 import { MISSIO_SLUG } from "@/lib/missio/access";
+import {
+  AGE_RANGE_VALUES,
+  BAPTISM_INTEREST_VALUES,
+  HEARD_ABOUT_VALUES,
+  LIFE_STAGE_VALUES,
+  MISSIO_CONNECT_CONSENT_VERSION,
+  clearedJoinDependents,
+} from "@/lib/missio/connect-join-fields";
 import type { ConnectVisitType } from "@/lib/missio/types";
 
 // Public QR connect card. No session. Inserts with the service role because
 // migration 332 grants anon nothing and limits authenticated inserts to
 // source = 'manual'. This path only writes source 'qr'.
+//
+// Consent columns (data_consent_at, consent_version missio-connect-2026-12,
+// whatsapp_opt_in) are set here on a web Send only. Client values are ignored.
+// Pastor-created manual cards are not written by this function and must leave
+// those columns unset.
 //
 // A match sets matched_contact_id only for a contact who already has a
 // Missio org_people row. An FFSA-wide contact is left unmatched.
@@ -35,6 +48,8 @@ export const CONNECT_GLOBAL_LIMIT = 200;
 const DEDUPE_MS = 10 * 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
 const DEFAULT_CAMPUS = "potch";
+
+export { MISSIO_CONNECT_CONSENT_VERSION };
 
 const RATE_LIMITED = {
   error: "Too many attempts. Try again shortly.",
@@ -127,19 +142,53 @@ const emptyToUndefined = (value: unknown) => {
   return value;
 };
 
+const nullableString = z.preprocess(emptyToUndefined, z.string().trim().max(200).nullable().optional());
+const nullableBool = z.preprocess((value) => {
+  if (value == null || value === "") return null;
+  return value;
+}, z.boolean().nullable().optional());
+
 const bodySchema = z.object({
   name: z.string().trim().min(2).max(80),
   // Same function the phone_e164 trigger copies (normalizePhoneE164, default ZA).
   phone: z.string().trim().min(1).max(40).refine((value) => normalizePhoneE164(value) != null),
   email: z.preprocess(emptyToUndefined, z.string().trim().max(320).optional()),
   visitType: z.enum(VISIT),
+  area: z.string().trim().min(1).max(200),
   wantsHouseChurch: z.boolean(),
+  knowsSomeone: nullableBool,
+  knowsSomeoneNames: nullableString,
+  ageRange: z.enum(AGE_RANGE_VALUES),
+  lifeStage: z.enum(LIFE_STAGE_VALUES),
+  lifeStageOther: nullableString,
+  heardAbout: z.enum(HEARD_ABOUT_VALUES),
+  heardAboutOther: nullableString,
+  baptized: z.boolean(),
+  baptismInterest: z.preprocess(emptyToUndefined, z.enum(BAPTISM_INTEREST_VALUES).nullable().optional()),
   wantsPrayer: z.preprocess(emptyToUndefined, z.boolean().optional()),
   prayerRequest: z.preprocess(emptyToUndefined, z.string().trim().max(1000).optional()),
   notes: z.preprocess(emptyToUndefined, z.string().trim().max(1000).optional()),
 });
 
-const CONNECT_FIELDS = new Set(["name", "phone", "email", "visitType", "prayerRequest", "notes"]);
+const CONNECT_FIELDS = new Set([
+  "name",
+  "phone",
+  "email",
+  "visitType",
+  "area",
+  "wantsHouseChurch",
+  "knowsSomeone",
+  "knowsSomeoneNames",
+  "ageRange",
+  "lifeStage",
+  "lifeStageOther",
+  "heardAbout",
+  "heardAboutOther",
+  "baptized",
+  "baptismInterest",
+  "prayerRequest",
+  "notes",
+]);
 
 function fieldErrorsFrom(error: z.ZodError): Record<string, string> {
   const out: Record<string, string> = {};
@@ -317,6 +366,24 @@ export async function submitConnectCard(args: { body: unknown; ip: string }): Pr
     email = normalizeEmail(parsed.data.email);
   }
 
+  const join = clearedJoinDependents({
+    area: collapse(parsed.data.area),
+    knowsSomeone: parsed.data.knowsSomeone ?? null,
+    knowsSomeoneNames: parsed.data.knowsSomeoneNames?.trim() || null,
+    ageRange: parsed.data.ageRange,
+    lifeStage: parsed.data.lifeStage,
+    lifeStageOther: parsed.data.lifeStageOther?.trim() || null,
+    heardAbout: parsed.data.heardAbout,
+    heardAboutOther: parsed.data.heardAboutOther?.trim() || null,
+    baptized: parsed.data.baptized,
+    baptismInterest: parsed.data.baptismInterest ?? null,
+  });
+  if (join.knowsSomeone === true && !join.knowsSomeoneNames) Object.assign(fieldErrors, fieldError("knowsSomeoneNames"));
+  if (join.lifeStage === "other" && !join.lifeStageOther) Object.assign(fieldErrors, fieldError("lifeStageOther"));
+  if (join.heardAbout === "other" && !join.heardAboutOther) Object.assign(fieldErrors, fieldError("heardAboutOther"));
+  if (join.baptized === false && !join.baptismInterest) Object.assign(fieldErrors, fieldError("baptismInterest"));
+  if (Object.keys(fieldErrors).length > 0) return invalid(fieldErrors);
+
   const limited = await limitConnect(args.ip);
   if (limited) return limited;
 
@@ -354,13 +421,27 @@ export async function submitConnectCard(args: { body: unknown; ip: string }): Pr
     email: parsed.data.email?.trim() || null,
     visit_type: parsed.data.visitType as ConnectVisitType,
     wants_house_church: parsed.data.wantsHouseChurch,
-    wants_prayer: parsed.data.wantsPrayer ?? false,
+    // Derived from the typed request only. Ignore a client wantsPrayer flag.
+    wants_prayer: Boolean(parsed.data.prayerRequest?.trim()),
     prayer_request: parsed.data.prayerRequest?.trim() || null,
     notes: parsed.data.notes?.trim() || null,
     campus: DEFAULT_CAMPUS,
     source: "qr",
     rate_key_hash: rateKey,
     matched_by: null,
+    area: join.area,
+    knows_someone: join.knowsSomeone,
+    knows_someone_names: join.knowsSomeoneNames,
+    age_range: join.ageRange,
+    life_stage: join.lifeStage,
+    life_stage_other: join.lifeStageOther,
+    heard_about: join.heardAbout,
+    heard_about_other: join.heardAboutOther,
+    baptized: join.baptized,
+    baptism_interest: join.baptismInterest,
+    data_consent_at: new Date().toISOString(),
+    consent_version: MISSIO_CONNECT_CONSENT_VERSION,
+    whatsapp_opt_in: true,
     ...connectCardLink(match),
   };
   const inserted = await insertConnectCard(admin.client, row);

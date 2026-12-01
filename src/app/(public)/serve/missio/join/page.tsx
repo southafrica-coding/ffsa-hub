@@ -1,15 +1,11 @@
 import type { Metadata } from "next";
+import { joinShareMetadata } from "@/lib/og/missio-share";
 import { JoinStatus, PublicJoinForm } from "@/components/missio/serve-join/public-form";
 import { adminClient, loadJoinForm } from "@/lib/missio/serve-join/service";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Serve · Missio" },
-  description: "Tell us how you can serve at Missio.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = joinShareMetadata();
 
 function teamFromSearch(searchParams: { team?: string | string[] }): string | null {
   const raw = searchParams.team;

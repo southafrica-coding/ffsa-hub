@@ -587,9 +587,14 @@
 /* Person card (.fuc) */
 .cardTop {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 10px;
   min-width: 0;
+}
+
+/* Sit beside the name, not mid-card, when compact join facts are present. */
+.cardTop .avatar {
+  margin-top: 4px;
 }
 
 .cardText {
@@ -1119,4 +1124,52 @@
   position: sticky;
   bottom: 0;
   z-index: 1;
+}
+
+
+/* Join-form answers from the linked connect_responses row (471). */
+.facts,
+.sheetFacts {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0 0;
+  min-width: 0;
+}
+
+.sheetFacts {
+  margin: 12px 0 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--rule, #ddd7c8);
+  border-bottom: 1px solid var(--rule, #ddd7c8);
+}
+
+.fact {
+  display: grid;
+  grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr);
+  gap: 8px 12px;
+  margin: 0;
+  min-width: 0;
+}
+
+.facts .fact {
+  grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr);
+}
+
+.factLabel,
+.factValue {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.factLabel {
+  font-weight: 600;
+  color: var(--ink-2, #5b574d);
+}
+
+.factValue {
+  color: var(--ink, #1c1b17);
+  min-width: 0;
 }

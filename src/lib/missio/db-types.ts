@@ -220,8 +220,10 @@ export type MissioMemberStatusRow = {
  * Connect card and follow-up funnel.
  *
  * Shapes follow migration 332 (PR 614, head 252a067d4a0a0fd923c2ef4cb106ca5d307dda19),
- * stacked on 331 at c587e497. That migration is not applied here. Do not add
- * these tables to src/types/database.ts by hand.
+ * stacked on 331 at c587e497, plus the 471 join-form columns and source
+ * value whatsapp. 471 is not applied here. Do not add these tables to
+ * src/types/database.ts by hand (Missio 331–332 types live in this file;
+ * supabase gen types is not used for them).
  *
  * RLS is has_org_role('missio', ARRAY['pastor']) plus the missio org id.
  * is_admin(), has_role(), and has_any_role() are not consulted. An FFSA admin
@@ -264,7 +266,32 @@ export type MissioMemberStatusRow = {
 
 export type ConnectVisitType = "first_time" | "been_a_while" | "regular";
 
-export type ConnectSource = "qr" | "manual" | "pco";
+export type ConnectSource = "qr" | "manual" | "pco" | "whatsapp";
+
+export type ConnectAgeRange =
+  | "under_18"
+  | "18_24"
+  | "25_34"
+  | "35_44"
+  | "45_54"
+  | "55_64"
+  | "65_plus";
+
+export type ConnectLifeStage =
+  | "high_school"
+  | "university"
+  | "working"
+  | "retired"
+  | "other";
+
+export type ConnectHeardAbout =
+  | "friend_family"
+  | "social"
+  | "google"
+  | "walked_past"
+  | "other";
+
+export type ConnectBaptismInterest = "yes" | "maybe" | "no";
 
 export type FollowupStage = "new" | "contacted" | "visited_house" | "joined";
 
@@ -298,6 +325,27 @@ export type ConnectResponseRow = {
   source: ConnectSource;
   /** HMAC of an IP or device id. Never a raw IP. */
   rate_key_hash: string | null;
+  /** Free-text area or city. Required on new public submits (app). */
+  area: string | null;
+  /** Null if skipped. */
+  knows_someone: boolean | null;
+  /** Only when knows_someone is true. */
+  knows_someone_names: string | null;
+  age_range: ConnectAgeRange | null;
+  life_stage: ConnectLifeStage | null;
+  /** Only when life_stage is other. */
+  life_stage_other: string | null;
+  heard_about: ConnectHeardAbout | null;
+  /** Only when heard_about is other. */
+  heard_about_other: string | null;
+  /** Column spelling is American; UI copy uses baptised. */
+  baptized: boolean | null;
+  /** Only when baptized is false. */
+  baptism_interest: ConnectBaptismInterest | null;
+  data_consent_at: string | null;
+  /** First version: missio-connect-2026-12. */
+  consent_version: string | null;
+  whatsapp_opt_in: boolean | null;
   created_at: string;
   updated_at: string;
 };

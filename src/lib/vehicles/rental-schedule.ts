@@ -8,6 +8,14 @@
 //                               Vehicle Coordinator's "due back today" Slack message
 //                               with the Returned button.
 //
+// Public holidays and the holiday break (Gideon, 1 Dec 2026; closures.ts): messages to
+// the person who booked and the drivers go as normal. The coordinator's "due back today"
+// message waits: on a closed day it isn't sent, and the next open day sends it for every
+// booking due back since (not yet returned). During the break, the pick-up and due-back
+// days also send break-pickup / break-return to the person who booked (the host) AND the
+// coordinator, because one of them has to do the inspection. Every message carries the
+// contact email (Fleet settings), and emails reply to it.
+//
 // Drivers on the Hub get Slack and email; drivers who aren't get email (if the booking
 // has one for them). The person who booked gets Slack and email. Someone who is both
 // the person who booked and a driver gets one message, the point person's (it includes
@@ -28,6 +36,9 @@ import {
   type RentalVehicle,
 } from "./rental-messages";
 import { lastDayFrom } from "./return-day";
+import { closedReason, closureOn, type Closure } from "./closures";
+import { loadClosures } from "./closures-load";
+import { loadContactEmail } from "./contact";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -37,6 +48,7 @@ export type RentalPhase = "pickup" | "return";
 export interface RentalBooking {
   id: string;
   booking_name: string;
+  purpose?: string | null;
   status: string;
   checkout_date: string;
   return_date: string;
@@ -62,7 +74,7 @@ export interface RentalRecipient {
   email: string | null;
   userId: string | null;
   slackUserId: string | null;
-  role: "point" | "driver";
+  role: "point" | "driver" | "coordinator";
 }
 export interface RentalSend {
   bookingId: string;
@@ -135,34 +147,55 @@ const reachable = (b: RentalBooking, users: Map<string, RentalUser>) =>
     return { name: d.name, reached: !!(u?.email || u?.slackUserId || d.email) };
   });
 
+/** The due-back days whose coordinator message goes out today: none on a closed day; on an
+ *  open day, today and every closed day since the last open one. Weekends aren't closed. */
+export function coordinatorDueBackDays(today: string, closures: Closure[] = []): string[] {
+  if (closedReason(today, closures)) return [];
+  const days = [today];
+  for (let d = addDays(today, -1), i = 0; i < 60 && closedReason(d, closures); d = addDays(d, -1), i++) days.push(d);
+  return days;
+}
+
 export function planRentalSends(opts: {
   today: string;
   phase: RentalPhase;
   bookings: RentalBooking[];
   users: Map<string, RentalUser>;
-  coordinator: { name: string; phone: string };
+  coordinator: { name: string; phone: string; userId?: string | null };
+  closures?: Closure[];
+  contactEmail?: string;
 }): RentalPlan {
   const { today, phase, users } = opts;
+  const closures = opts.closures || [];
   const tomorrow = addDays(today, 1);
   const sends: RentalSend[] = [];
   const dueBack: RentalBooking[] = [];
+  const brk = closureOn(today, closures);
+  const notifyDays = new Set(coordinatorDueBackDays(today, closures));
+  const coord = opts.coordinator.userId ? users.get(opts.coordinator.userId) : undefined;
 
   for (const b of opts.bookings) {
     if (b.status !== "approved") continue;
-    const kinds: { kind: RentalMessageKind; forDate: string; who: "point" | "driver" | "all" }[] = [];
+    const kinds: { kind: RentalMessageKind; forDate: string; who: "point" | "driver" | "all" | "host+coordinator" }[] = [];
     if (phase === "pickup" && b.checkout_date === today) {
       kinds.push({ kind: "pickup-point", forDate: today, who: "point" }, { kind: "pickup-driver", forDate: today, who: "driver" });
+      if (brk) kinds.push({ kind: "break-pickup", forDate: today, who: "host+coordinator" });
     }
     if (phase === "return") {
       if (b.return_date === tomorrow && b.checkout_date !== today && !b.returned_at) kinds.push({ kind: "return-before", forDate: b.return_date, who: "all" });
       if (b.return_date === today && !b.returned_at) {
         kinds.push({ kind: "return-day", forDate: today, who: "all" });
-        dueBack.push(b);
+        if (brk) kinds.push({ kind: "break-return", forDate: today, who: "host+coordinator" });
       }
+      if (notifyDays.has(b.return_date) && !b.returned_at) dueBack.push(b);
     }
     if (!kinds.length) continue;
 
     const recipients = rentalRecipients(b, users);
+    const point = recipients.find((r) => r.role === "point");
+    const coordinatorRecipient: RentalRecipient | null = coord
+      ? { key: coord.id, name: coord.name, firstName: coord.firstName || firstName(coord.name), email: coord.email, userId: coord.id, slackUserId: coord.slackUserId, role: "coordinator" }
+      : null;
     const base = {
       bookingName: b.booking_name,
       vehicles: b.vehicles,
@@ -170,13 +203,25 @@ export function planRentalSends(opts: {
       lastDay: lastDayFrom(b.return_date),
       dueBack: b.return_date,
       bookingUrl: bookingLink(b.id),
-      coordinator: opts.coordinator,
+      coordinator: { name: opts.coordinator.name, phone: opts.coordinator.phone },
+      contactEmail: opts.contactEmail,
+      closure: brk ? { label: brk.label || "Holiday break", to: brk.to } : undefined,
+      hostName: point?.name || b.requester_name || undefined,
+      valet: b.purpose === "international_team",
     };
     for (const k of kinds) {
-      for (const r of recipients) {
-        if (k.who !== "all" && k.who !== r.role) continue;
+      const list =
+        k.who === "host+coordinator"
+          ? [point, coordinatorRecipient].filter((r, i, a): r is RentalRecipient => !!r && a.findIndex((x) => x?.key === r.key) === i)
+          : recipients;
+      for (const r of list) {
+        if (k.who !== "all" && k.who !== "host+coordinator" && k.who !== r.role) continue;
         const ctx: RentalContext = {
           ...base,
+          inspectLinks:
+            k.kind === "break-pickup" || k.kind === "break-return"
+              ? b.vehicles.filter((v) => v.id).map((v) => ({ name: v.name, url: `${SITE}/bookings/vehicles/fleet/${v.id}/inspect?type=${k.kind === "break-pickup" ? "pre" : "post"}&booking=${b.id}` }))
+              : undefined,
           firstName: r.firstName,
           drivers: r.role === "point" ? reachable(b, users) : undefined,
           canReturnEarly: !!r.userId,
@@ -190,21 +235,23 @@ export function planRentalSends(opts: {
 
 // ── Loading ────────────────────────────────────────────────
 
-export async function loadRentalBookings(admin: Client, today: string): Promise<RentalBooking[]> {
+export async function loadRentalBookings(admin: Client, today: string, extraReturnDays: string[] = []): Promise<RentalBooking[]> {
   const tomorrow = addDays(today, 1);
+  const returnDays = Array.from(new Set([today, tomorrow, ...extraReturnDays]));
   const { data, error } = await admin
     .from("vehicle_bookings")
     .select(
-      "id, booking_name, status, checkout_date, return_date, returned_at, requested_by, requester_name, requester_email, " +
-        "vehicle_booking_assignments(vehicles(name, registration_plate, fuel_type)), vehicle_booking_drivers(name, email, user_id)"
+      "id, booking_name, purpose, status, checkout_date, return_date, returned_at, requested_by, requester_name, requester_email, " +
+        "vehicle_booking_assignments(vehicles(id, name, registration_plate, fuel_type)), vehicle_booking_drivers(name, email, user_id)"
     )
     .eq("status", "approved")
-    .or(`checkout_date.eq.${today},return_date.eq.${today},return_date.eq.${tomorrow}`);
+    .or([`checkout_date.eq.${today}`, ...returnDays.map((d) => `return_date.eq.${d}`)].join(","));
   if (error) throw new Error(error.message);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   return ((data ?? []) as any[]).map((b) => ({
     id: b.id,
     booking_name: b.booking_name,
+    purpose: b.purpose ?? null,
     status: b.status,
     checkout_date: b.checkout_date,
     return_date: b.return_date,
@@ -213,7 +260,7 @@ export async function loadRentalBookings(admin: Client, today: string): Promise<
     requester_name: b.requester_name,
     requester_email: b.requester_email,
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    vehicles: (b.vehicle_booking_assignments ?? []).map((a: any) => a.vehicles).filter(Boolean).map((v: any) => ({ name: v.name, reg: v.registration_plate, fuel: v.fuel_type })),
+    vehicles: (b.vehicle_booking_assignments ?? []).map((a: any) => a.vehicles).filter(Boolean).map((v: any) => ({ id: v.id, name: v.name, reg: v.registration_plate, fuel: v.fuel_type })),
     drivers: b.vehicle_booking_drivers ?? [],
   }));
 }
@@ -300,7 +347,8 @@ export async function sendRental(admin: Client, s: RentalSend): Promise<RentalSe
         category: `vehicle_rental_${s.kind}`,
         sourceType: "vehicle_booking",
         sourceId: s.bookingId,
-        reason: s.to.role === "point" ? "They booked this vehicle" : "They're a driver on this vehicle booking",
+        reason: s.to.role === "point" ? "They booked this vehicle" : s.to.role === "coordinator" ? "They're the Vehicle Coordinator" : "They're a driver on this vehicle booking",
+        replyTo: s.ctx.contactEmail || null,
       }).catch(() => null);
       result.email = !!sent?.ok;
     }
@@ -352,10 +400,14 @@ export async function runRentalMessages(
   admin: Client,
   opts: { today: string; phase: RentalPhase; notifyDueBack?: (bookingId: string) => Promise<void> }
 ): Promise<{ sent: RentalSendResult[]; dueBack: string[] }> {
-  const bookings = await loadRentalBookings(admin, opts.today);
-  const users = await loadRentalUsers(admin, bookings.flatMap((b) => [b.requested_by, ...b.drivers.map((d) => d.user_id)]).filter(Boolean) as string[]);
+  const [closures, contactEmail] = await Promise.all([loadClosures(admin), loadContactEmail(admin)]);
+  const bookings = await loadRentalBookings(admin, opts.today, opts.phase === "return" ? coordinatorDueBackDays(opts.today, closures) : []);
   const coordinator = await rentalCoordinator(admin);
-  const plan = planRentalSends({ today: opts.today, phase: opts.phase, bookings, users, coordinator });
+  const users = await loadRentalUsers(
+    admin,
+    [...bookings.flatMap((b) => [b.requested_by, ...b.drivers.map((d) => d.user_id)]), coordinator.userId].filter(Boolean) as string[]
+  );
+  const plan = planRentalSends({ today: opts.today, phase: opts.phase, bookings, users, coordinator, closures, contactEmail });
   const sent: RentalSendResult[] = [];
   for (const s of plan.sends) sent.push(await sendRental(admin, s));
   if (opts.notifyDueBack) for (const b of plan.dueBack) await opts.notifyDueBack(b.id).catch((e) => console.error("[vehicles/rental] due-back", e));

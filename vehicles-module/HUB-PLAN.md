@@ -103,7 +103,7 @@ At this point Fleet matches the Fleet app. **Check against SPEC 10 on the test p
 
 **PR 6 – Print**: in-car guide, full manual and Guide as PDFs with `@react-pdf/renderer`.
 
-**PR 7 – Ask** (optional): as in the contract table above.
+**PR 7 – Ask** (optional): as in the contract table above. **Built 30 Nov 2026, off** (Gideon: keep it updated as Fleet is built, switch it on when ready). `src/lib/fleet/ask/` and `/api/vehicles/fleet/ask`; the Ask button shows on every Fleet screen once `FLEET_ASK_ENABLED=true` (and `ANTHROPIC_API_KEY`) is set. 15 tools: the reference app's 14, with add_trip as check_booking (bookings are made in Rent a Vehicle) and mark_fixed added. Changes come back as cards the user taps; the page sends them to Fleet's own routes. Claude Opus 5.5 (`FLEET_ASK_MODEL` to change), low effort, server-side fallback; 30 questions per 10 minutes and a 24 h token budget (`FLEET_ASK_DAILY_TOKENS`), logged with the Hub assistant.
 
 `CLAUDE-CODE-PROMPTS.md` Steps 2–6 were written for the embed approach. Once Jack agrees, rewrite them to match PRs 1–7.
 

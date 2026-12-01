@@ -34,6 +34,7 @@ vi.mock("@/lib/fleet/report", async (orig) => {
 vi.mock("@/services/fleet", () => ({
   getFleetInspections: async () => ({ data: [], error: null }),
   getFleetOdometerReadings: async () => ({ data: [{ date: "2026-12-15", km: "314900", note: null }], error: null }),
+  getFleetPointLogs: async () => ({ data: null, error: { message: "relation fleet_point_logs does not exist" } }),
   getFleetFixes: async () => (fixesFail ? { data: null, error: { message: "relation fleet_fixes does not exist" } } : { data: [{ fixed_on: "2026-12-10", point: "Brakes", fixed_by: "Motech", work: "New pads", was: null }], error: null }),
 }));
 

@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { createHash } from "node:crypto";
 import { LeaderSteps, PlacementStatus } from "@/components/missio/placements/public";
@@ -7,11 +8,10 @@ import { leaderPage, placementAdmin, TOKEN_PATTERN } from "@/lib/missio/placemen
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Welcome someone · Missio" },
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = missioPrivateShareMetadata(
+  "Welcome someone · Missio",
+  "Welcome someone new at Missio.",
+);
 
 export default async function Page({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;

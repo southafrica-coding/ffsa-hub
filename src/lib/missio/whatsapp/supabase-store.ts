@@ -9,6 +9,7 @@ import { visibleServeTeams } from "@/lib/missio/serve-form-config";
 
 import { MISSIO_SLUG } from "@/lib/missio/access";
 import type { BotStore, SessionRow, Team } from "./bot/types";
+import { toJoinInsert } from "./bot/join-flow";
 import type { Leader } from "./bot/templates";
 import { whatsAppE164 } from "./phone";
 import { furthestStatus, statusesThatCanBecome, type OutboundStatus } from "./rules";
@@ -29,6 +30,7 @@ const STATUS_EVENTS = "missio_whatsapp_status_events";
 const SESSIONS = "missio_whatsapp_bot_sessions";
 const OUTBOX = "missio_whatsapp_bot_outbox";
 const INTERESTS = "missio_serving_interests";
+const CONNECT_RESPONSES = "connect_responses";
 
 /** Postgres unique violation: the row was already there. */
 const isDuplicate = (error: { code?: string } | null | undefined) => error?.code === "23505";
@@ -293,10 +295,22 @@ export function supabaseWhatsAppStore(admin: Client): WhatsAppStore & BotStore {
     },
 
     async closeSession(threadId, reason) {
+      const closed = { closed_at: new Date().toISOString(), closed_reason: reason };
+      // A join session's answers (name, email, age, baptism, prayer…) are
+      // wiped on every close; only flow, step and the reason remain.
       check(
         await admin
           .from(SESSIONS)
-          .update({ closed_at: new Date().toISOString(), closed_reason: reason })
+          .update({ ...closed, data: {} })
+          .eq("thread_id", threadId)
+          .is("closed_at", null)
+          .like("step", "join_%"),
+        "bot session close (join)"
+      );
+      check(
+        await admin
+          .from(SESSIONS)
+          .update(closed)
           .eq("thread_id", threadId)
           .is("closed_at", null),
         "bot session close"
@@ -370,6 +384,43 @@ export function supabaseWhatsAppStore(admin: Client): WhatsAppStore & BotStore {
         "serving interest insert"
       ) as { id: string };
       return { id: row.id };
+    },
+
+    async insertJoinResponse(input) {
+      // connect_responses only. phone_e164 and match_status are set by the
+      // 332 triggers; the attach trigger opens the follow-up at stage new.
+      // Never a placement, a house membership or a preferred house.
+      const inserted = check(
+        await admin.from(CONNECT_RESPONSES).insert(toJoinInsert(input)).select("id").single(),
+        "join connect insert"
+      ) as { id: string };
+      return { id: inserted.id };
+    },
+
+    async joinResponseSince(org, e164, since) {
+      const rows = check(
+        await admin
+          .from(CONNECT_RESPONSES)
+          .select("id")
+          .eq("org_id", org)
+          .eq("phone_e164", e164)
+          .eq("source", "whatsapp")
+          .gte("data_consent_at", since)
+          .limit(1),
+        "join connect lookup"
+      ) as Array<{ id: string }> | null;
+      return (rows ?? []).length > 0;
+    },
+
+    async clearConnectWhatsAppOptIn(org, e164) {
+      // Service role. Only rows that are opted in; nothing else changes.
+      const result = await admin
+        .from(CONNECT_RESPONSES)
+        .update({ whatsapp_opt_in: false })
+        .eq("org_id", org)
+        .eq("phone_e164", e164)
+        .eq("whatsapp_opt_in", true);
+      if (result?.error) throw new Error(`[missio-whatsapp] connect opt-in clear failed: ${result.error.code ?? "db error"}`);
     },
 
     async setServingInterestNote(id, note) {

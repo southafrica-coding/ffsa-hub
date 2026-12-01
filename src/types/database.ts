@@ -1844,6 +1844,7 @@ export type Database = {
           is_public: boolean
           location: string | null
           logo_url: string | null
+          hero_image_url: string | null
           max_capacity: number | null
           public_slug: string | null
           registration_required: boolean
@@ -1876,6 +1877,7 @@ export type Database = {
           is_public?: boolean
           location?: string | null
           logo_url?: string | null
+          hero_image_url?: string | null
           max_capacity?: number | null
           public_slug?: string | null
           registration_required?: boolean
@@ -1908,6 +1910,7 @@ export type Database = {
           is_public?: boolean
           location?: string | null
           logo_url?: string | null
+          hero_image_url?: string | null
           max_capacity?: number | null
           public_slug?: string | null
           registration_required?: boolean

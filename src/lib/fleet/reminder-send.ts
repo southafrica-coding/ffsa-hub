@@ -14,7 +14,7 @@ import { sendTransactional } from "@/lib/email/send-transactional";
 import * as slack from "@/lib/slack/client";
 import { isBotConfigured } from "@/lib/slack/bots";
 import { loadFleet, type Coordinator } from "./load";
-import { REMINDER_SECTIONS, buildReminder, todayInSA, type FleetData, type ISODate, type Reminder } from "./rules";
+import { REMINDER_SECTIONS, buildReminder, closedOn, todayInSA, type FleetData, type ISODate, type Reminder } from "./rules";
 import { buildFleetDigest, fleetBookingParts, fleetDigestCount, fleetVehicleParts } from "./digest";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -151,8 +151,8 @@ export interface ReminderRun {
   url: string;
   coordinators: Coordinator[];
   notify: { email: boolean; slack: boolean };
-  /** What happened: preview only, nothing to say, already sent today, no one to send to, or sent. */
-  outcome: "preview" | "empty" | "already-sent" | "no-coordinator" | "sent";
+  /** What happened: preview only, closed today (public holiday or the break), nothing to say, already sent today, no one to send to, or sent. */
+  outcome: "preview" | "closed" | "empty" | "already-sent" | "no-coordinator" | "sent";
   results?: RecipientResult[];
 }
 
@@ -172,6 +172,8 @@ export async function runFleetReminder(
   const notify = { email: n.email !== false, slack: n.slack !== false };
   const base = { date, F, reminder, url, coordinators, notify };
 
+  // No inspection messages on a public holiday or in the holiday break (Gideon, 1 Dec 2026).
+  if (closedOn(F, date)) return { ...base, outcome: "closed" };
   if (reminder.empty) return { ...base, outcome: "empty" };
   if (!opts.send) return { ...base, outcome: "preview" };
   if (!coordinators.length) return { ...base, outcome: "no-coordinator" };
@@ -222,7 +224,7 @@ export async function fleetDigestPart(
 ): Promise<FleetDigestPart> {
   const send = canSendFleetReminder(opts.env);
   const run = await runFleetReminder(admin, { date: opts.date, send, deps: opts.deps });
-  const on = send && run.notify.slack && run.F.vehicles.length > 0;
+  const on = send && run.outcome !== "closed" && run.notify.slack && run.F.vehicles.length > 0;
   const b = on ? fleetDigestBlocks(run) : { bookingParts: [], fleetParts: [], items: 0 };
   return {
     outcome: run.outcome,

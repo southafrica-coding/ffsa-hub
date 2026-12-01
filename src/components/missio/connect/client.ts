@@ -5,7 +5,25 @@ export const connectApi = {
   submit: "/api/missio/connect",
 } as const;
 
-const FIELD_KEYS: ConnectField[] = ["name", "phone", "email", "visitType", "notes", "prayerRequest"];
+const FIELD_KEYS: ConnectField[] = [
+  "name",
+  "phone",
+  "email",
+  "visitType",
+  "area",
+  "wantsHouseChurch",
+  "knowsSomeone",
+  "knowsSomeoneNames",
+  "ageRange",
+  "lifeStage",
+  "lifeStageOther",
+  "heardAbout",
+  "heardAboutOther",
+  "baptized",
+  "baptismInterest",
+  "notes",
+  "prayerRequest",
+];
 
 export class ConnectSubmitError extends MissioApiError {
   readonly fieldErrors: ConnectFieldErrors;

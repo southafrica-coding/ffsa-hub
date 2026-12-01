@@ -5,9 +5,15 @@
 import type { Metadata } from "next";
 import { StoreHeader } from "./_components/store-header";
 
+const title = "Store · Fire & Fragrance";
+const description =
+  "Reviews, books and merch from Fire & Fragrance South Africa. Read in your browser, or collect print and merch at the base.";
+
 export const metadata: Metadata = {
-  title: { default: "Store · Fire & Fragrance", template: "%s · Fire & Fragrance Store" },
-  description: "Reviews, books and merch from Fire & Fragrance South Africa. Read in your browser, or collect print and merch at the base.",
+  title: { default: title, template: "%s · Fire & Fragrance Store" },
+  description,
+  openGraph: { title, description },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 export default function StoreLayout({ children }: { children: React.ReactNode }) {

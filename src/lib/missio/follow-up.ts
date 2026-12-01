@@ -6,6 +6,12 @@ import { membershipIsCurrent } from "@/lib/missio/house-church-import";
 import { isUuid, resolveHouseScope, toPersonRef } from "@/lib/missio/house-churches";
 import { createPerson } from "@/lib/missio/people";
 import { pendingSuggestion, suggestedContactLabel } from "@/lib/missio/pending-match";
+import {
+  asAgeRange,
+  asBaptismInterest,
+  asHeardAbout,
+  asLifeStage,
+} from "@/lib/missio/connect-join-fields";
 import type {
   ConnectVisitType,
   FollowupListResponse,
@@ -52,7 +58,7 @@ const FOLLOWUP_COLUMNS =
 const FOLLOWUP_WRITE_COLUMNS =
   "id, org_id, contact_id, connect_response_id, stage, assigned_leader_contact_id, assigned_user_id, created_at, updated_at";
 const CARD_COLUMNS =
-  "id, org_id, name, phone, email, visit_type, wants_house_church, wants_prayer, submitted_at, matched_contact_id, matched_by, match_status, suggested_contact_id, campus";
+  "id, org_id, name, phone, email, visit_type, wants_house_church, wants_prayer, area, knows_someone, knows_someone_names, age_range, life_stage, life_stage_other, heard_about, heard_about_other, baptized, baptism_interest, submitted_at, matched_contact_id, matched_by, match_status, suggested_contact_id, campus";
 const HISTORY_COLUMNS = "id, followup_id, from_stage, to_stage, changed_by, changed_at, notes, kind, connect_response_id";
 
 /**
@@ -105,6 +111,16 @@ type CardRow = {
   visit_type: string | null;
   wants_house_church: boolean | null;
   wants_prayer: boolean | null;
+  area?: string | null;
+  knows_someone?: boolean | null;
+  knows_someone_names?: string | null;
+  age_range?: string | null;
+  life_stage?: string | null;
+  life_stage_other?: string | null;
+  heard_about?: string | null;
+  heard_about_other?: string | null;
+  baptized?: boolean | null;
+  baptism_interest?: string | null;
   submitted_at: string | null;
   matched_contact_id: string | null;
   matched_by?: string | null;
@@ -266,6 +282,16 @@ function toPerson(args: {
     visitType: asVisit(args.card?.visit_type),
     wantsHouseChurch: args.wantsHouseChurch,
     wantsPrayer: args.card?.wants_prayer ?? null,
+    area: blank(args.card?.area),
+    knowsSomeone: typeof args.card?.knows_someone === "boolean" ? args.card.knows_someone : null,
+    knowsSomeoneNames: blank(args.card?.knows_someone_names),
+    ageRange: asAgeRange(args.card?.age_range),
+    lifeStage: asLifeStage(args.card?.life_stage),
+    lifeStageOther: blank(args.card?.life_stage_other),
+    heardAbout: asHeardAbout(args.card?.heard_about),
+    heardAboutOther: blank(args.card?.heard_about_other),
+    baptized: typeof args.card?.baptized === "boolean" ? args.card.baptized : null,
+    baptismInterest: asBaptismInterest(args.card?.baptism_interest),
     stage,
     assignedLeader: args.leader,
     submittedAt: args.submittedAt,

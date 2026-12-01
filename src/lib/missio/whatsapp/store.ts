@@ -137,6 +137,12 @@ export interface WhatsAppStore {
   acceptOutbound(messageId: string, wamid: string): Promise<MessageRow>;
   failOutbound(messageId: string, error: { code: number | null; title: string }): Promise<MessageRow>;
   recordStatus(input: StatusInput): Promise<void>;
+  /**
+   * STOP: set whatsapp_opt_in false on this number's connect cards that
+   * have it true (service role). Matches on phone_e164, the way the connect
+   * card dedupe does. Optional so older fakes still type-check.
+   */
+  clearConnectWhatsAppOptIn?(orgId: string, e164: string): Promise<void>;
 }
 
 /** Postgres / PostgREST "that table isn't there". */

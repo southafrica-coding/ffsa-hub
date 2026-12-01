@@ -8,6 +8,7 @@ import { getFleetInspection } from "@/services/fleet";
 import { Facts, FLEET, Plate, fileUrl, vehicleHref } from "../../_components/ui";
 import { STATE_TONE, Thumbs } from "../../[vehicleId]/inspect/point";
 import { InspectionActions } from "./inspection-actions";
+import { AddInspectionFiles } from "./add-files";
 
 // /bookings/vehicles/fleet/inspections/[id] — one inspection (the Fleet app's
 // inspDetailView): odometer, fuel, inspector, points checked, time taken, walk-around
@@ -138,6 +139,7 @@ export default async function InspectionPage({ params }: { params: Promise<{ id:
                 <a href={fileUrl(f.id)} target="_blank" rel="noopener noreferrer" className="break-all text-[14px] underline">
                   {(f.type || "").startsWith("image/") ? `Photo: ${f.name || "image"}` : f.name || "Document"}
                 </a>
+                {f.added && <span className="ml-2 text-[13px] text-[#55524A]">added {fmtDate(f.added)}</span>}
               </li>
             ))}
           </ul>
@@ -195,6 +197,19 @@ export default async function InspectionPage({ params }: { params: Promise<{ id:
           </div>
           <div className="px-5 py-4 md:px-8">
             <Thumbs ids={ins.extra} caption="Extra photo" />
+          </div>
+        </section>
+      )}
+
+      {/* Files that turned up after the inspection was saved (Gideon, 1 Dec 2026). */}
+      {access.canManage && (
+        <section className="border-b border-rule">
+          <div className="section-bar">
+            <span className="section-bar-title">Add photos or documents</span>
+          </div>
+          <div className="space-y-2 px-5 py-4 md:px-8">
+            <p className="text-[14px] text-[#55524A]">A receipt, a report or a photo that came later. Photos go with the other photos, PDFs with the documents. Nothing already here changes.</p>
+            <AddInspectionFiles inspectionId={id} />
           </div>
         </section>
       )}

@@ -4,6 +4,7 @@
 // thread, outbox unique on (wamid, purpose, seq)). Fake data only — never a
 // real number.
 
+import { toJoinInsert, type JoinResponseRow } from "../bot/join-flow";
 import type { BotMessage, BotStore, ServingInterestRow, SessionRow, Team } from "../bot/types";
 import { furthestStatus, statusesThatCanBecome, type OutboundStatus } from "../rules";
 import type { MessageRow, StatusInput, ThreadRow, WhatsAppStore } from "../store";
@@ -36,6 +37,20 @@ export type MemoryStore = WhatsAppStore &
     teamsError: boolean;
     /** contact id → first name. */
     contactNames: Map<string, string>;
+    /** connect_responses written by the join talk-through. */
+    connectResponses: Array<Omit<JoinResponseRow, "source" | "whatsapp_opt_in"> & { id: string; phone_e164: string; source: string; whatsapp_opt_in: boolean | null }>;
+    /** Calls to clearConnectWhatsAppOptIn (org, e164). Set clearOptInError to make it fail. */
+    optInClears: Array<{ orgId: string; e164: string }>;
+    clearOptInError: boolean;
+    /** Make the next saveSession throw (once). */
+    failNextSaveSession: boolean;
+    /** missio_followups, as 332's attach trigger opens them for an unmatched card. */
+    followups: Array<{ id: string; org_id: string; connect_response_id: string; contact_id: null; stage: "new" }>;
+    /** Tables the join path must never touch. Stays empty. */
+    placements: unknown[];
+    houseChurchMembers: unknown[];
+    /** Make insertJoinResponse fail. */
+    joinInsertError: boolean;
   };
 
 let counter = 0;
@@ -50,7 +65,12 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
   const outbox: OutboxRow[] = [];
   const interests: ServingInterestRow[] = [];
   const contactNames = new Map<string, string>();
-  const state = { teams: [] as Team[], teamsError: false };
+  const connectResponses: MemoryStore["connectResponses"] = [];
+  const followups: MemoryStore["followups"] = [];
+  const placements: unknown[] = [];
+  const houseChurchMembers: unknown[] = [];
+  const optInClears: Array<{ orgId: string; e164: string }> = [];
+  const state = { teams: [] as Team[], teamsError: false, joinInsertError: false, clearOptInError: false, failNextSaveSession: false };
 
   const findThread = async (org: string, e164: string) => threads.find((t) => t.org_id === org && t.phone_e164 === e164) ?? null;
 
@@ -75,6 +95,29 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
     outbox,
     interests,
     contactNames,
+    connectResponses,
+    followups,
+    placements,
+    houseChurchMembers,
+    optInClears,
+    get failNextSaveSession() {
+      return state.failNextSaveSession;
+    },
+    set failNextSaveSession(value: boolean) {
+      state.failNextSaveSession = value;
+    },
+    get clearOptInError() {
+      return state.clearOptInError;
+    },
+    set clearOptInError(value: boolean) {
+      state.clearOptInError = value;
+    },
+    get joinInsertError() {
+      return state.joinInsertError;
+    },
+    set joinInsertError(value: boolean) {
+      state.joinInsertError = value;
+    },
     get teams() {
       return state.teams;
     },
@@ -255,6 +298,10 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
       return open(threadId);
     },
     async saveSession(input) {
+      if (state.failNextSaveSession) {
+        state.failNextSaveSession = false;
+        throw new Error("[missio-whatsapp] bot session update failed: db error");
+      }
       const now = new Date().toISOString();
       const existing = open(input.threadId);
       if (existing) {
@@ -281,6 +328,7 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
       if (existing) {
         existing.closed_at = new Date().toISOString();
         existing.closed_reason = reason;
+        if (existing.step.startsWith("join_")) existing.data = {};
       }
     },
     async setBotMode(threadId, input) {
@@ -325,6 +373,27 @@ export function memoryStore(orgId: string | null = "org-missio"): MemoryStore {
     },
     async contactFirstName(contactId) {
       return contactNames.get(contactId) ?? null;
+    },
+    async joinResponseSince(org, e164, since) {
+      return connectResponses.some((c) => c.org_id === org && c.phone_e164 === e164 && c.source === "whatsapp" && (c.data_consent_at ?? "") >= since);
+    },
+    async clearConnectWhatsAppOptIn(org, e164) {
+      optInClears.push({ orgId: org, e164 });
+      if (state.clearOptInError) throw new Error("[missio-whatsapp] connect opt-in clear failed: db error");
+      for (const card of connectResponses) {
+        if (card.org_id === org && card.phone_e164 === e164 && card.whatsapp_opt_in === true) card.whatsapp_opt_in = false;
+      }
+    },
+    async insertJoinResponse(input) {
+      if (state.joinInsertError) throw new Error("[missio-whatsapp] join connect insert failed: db error");
+      const row = toJoinInsert(input);
+      const id = nextId("connect");
+      connectResponses.push({ ...row, id, phone_e164: row.phone });
+      // 332 attach trigger: an unmatched card opens a follow-up at stage new
+      // (or attaches to an open one for the same number).
+      const open = followups.find((f) => f.org_id === row.org_id && connectResponses.some((c) => c.id === f.connect_response_id && c.phone_e164 === row.phone));
+      if (!open) followups.push({ id: nextId("followup"), org_id: row.org_id, connect_response_id: id, contact_id: null, stage: "new" });
+      return { id };
     },
   };
 }

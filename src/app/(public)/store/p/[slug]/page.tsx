@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { storeProductShareMetadata } from "@/lib/store-share/product-share";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
@@ -24,7 +25,7 @@ async function load(slug: string) {
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const loaded = await load((await params).slug);
-  return loaded ? { title: loaded.product.title, description: loaded.product.subtitle ?? undefined } : {};
+  return storeProductShareMetadata(loaded?.product ?? null);
 }
 
 function whatYouGet(p: StoreProduct): string[] {
