@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { defaultOgCard } from "@/lib/og/default-card";
+import { jpegResponse, toOgJpeg } from "@/lib/og/og-jpeg";
 import { coverBytesForPublishedProduct } from "@/lib/og/cover-bytes";
 import { storeProductOgCard } from "@/lib/og/store-card";
 import type { StoreClient } from "@/lib/store/db";
@@ -52,7 +53,10 @@ export async function storeProductShareCard(
   admin?: StoreClient
 ) {
   const listing = publicStoreListing(product);
-  if (listing.kind === "hidden") return defaultOgCard();
+  if (listing.kind === "hidden") {
+    const { body } = await toOgJpeg(await (await defaultOgCard()).arrayBuffer());
+    return jpegResponse(body);
+  }
   const cover = admin
     ? await coverBytesForPublishedProduct(admin, listing.product)
     : null;

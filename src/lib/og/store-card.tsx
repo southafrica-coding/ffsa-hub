@@ -163,7 +163,13 @@ export async function storeIndexOgCard(): Promise<ImageResponse> {
   });
 }
 
-/** Product card. Photo-led JPEG when a cover is available; typographic PNG otherwise. */
+/** Declared and served type for /store/p/[slug]/opengraph-image.
+ *  Cover, typographic fallback, and hidden/default paths all JPEG so
+ *  Next's static `contentType` matches the response. */
+export const STORE_PRODUCT_OG_CONTENT_TYPE = "image/jpeg";
+
+/** Product card. Always JPEG (cover or typographic fallback) so the
+ *  declared og:image:type matches what is served. */
 export async function storeProductOgCard(opts: {
   title: string;
   meta?: string;
@@ -174,7 +180,6 @@ export async function storeProductOgCard(opts: {
     ? await rasterDataUri(opts.cover.bytes, PANE_WIDTH, OG_SIZE.height, "north")
     : null;
   const res = await renderStoreProductCard({ title: opts.title, meta, cover });
-  if (!cover) return res;
   const { body } = await toOgJpeg(await res.arrayBuffer());
   return jpegResponse(body);
 }

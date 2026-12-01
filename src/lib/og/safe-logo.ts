@@ -224,7 +224,11 @@ export async function fetchAllowedStorageObject(
       if (controller.signal.aborted) fail();
       else controller.signal.addEventListener("abort", fail, { once: true });
     });
-    const res = await Promise.race([fetchPromise, aborted]);
+    const raced = Promise.race([fetchPromise, aborted]);
+    // Swallow the loser so a late AbortError is not an unhandled rejection.
+    void fetchPromise.catch(() => {});
+    void aborted.catch(() => {});
+    const res = await raced;
     if (res.status >= 300 && res.status < 400) return null;
     if (!res.ok || res.status !== 200) return null;
 

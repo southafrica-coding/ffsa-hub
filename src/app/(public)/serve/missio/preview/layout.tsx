@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
-import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
+import { missioPreviewShareMetadata } from "@/lib/og/missio-share";
 
-export const metadata: Metadata = missioPrivateShareMetadata(
+export const metadata: Metadata = missioPreviewShareMetadata(
   "Missio",
   "This preview is not a public page.",
 );

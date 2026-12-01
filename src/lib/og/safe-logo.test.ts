@@ -261,6 +261,34 @@ describe("fetchAllowedStorageObject", () => {
     expect(Date.now() - started).toBeLessThan(1500);
   });
 
+  it("a hung fetch past the timeout falls back with no unhandled rejection", async () => {
+    const rejections: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      rejections.push(reason);
+    };
+    process.on("unhandledRejection", onUnhandled);
+    try {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: string, init?: RequestInit) =>
+          new Promise((_resolve, reject) => {
+            const fail = () =>
+              reject(new DOMException("The operation was aborted.", "AbortError"));
+            if (init?.signal?.aborted) fail();
+            else init?.signal?.addEventListener("abort", fail, { once: true });
+          })
+        )
+      );
+      expect(
+        await fetchAllowedStorageObject(STORAGE, { timeoutMs: 40 })
+      ).toBeNull();
+      await new Promise((r) => setTimeout(r, 80));
+      expect(rejections).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
+  });
+
   it("aborts a slow-drip body within the timeout", async () => {
     vi.stubGlobal(
       "fetch",
