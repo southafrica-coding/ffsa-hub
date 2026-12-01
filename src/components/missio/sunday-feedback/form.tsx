@@ -60,8 +60,13 @@ export function rateLimitedCopy(header: string | null, now = Date.now()): string
 }
 
 
-/** Same pattern as Backend storedTeamName's fallback. Defined here so the client never imports server/team-name.ts. */
-const PCO_TEAM_ID_FALLBACK = /^PCO team [0-9]{1,20}$/;
+/**
+ * Same pattern as Backend's unexported `FALLBACK` in server/team-name.ts.
+ * Kept as a copy because that module is server-lane and does not export the
+ * regex from a client-safe file. form.test.tsx asserts this stays in
+ * lockstep with Backend's source.
+ */
+export const PCO_TEAM_ID_FALLBACK = /^PCO team [0-9]{1,20}$/;
 
 /** Label shown to a lead. Never "PCO team <id>"; use the generic "team" instead. */
 export function publicTeamLabel(value: string | null | undefined, fallback = "team"): string {

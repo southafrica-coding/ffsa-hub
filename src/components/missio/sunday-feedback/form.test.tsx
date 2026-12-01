@@ -2,8 +2,11 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { emptyDraft, NAME_MAX, TEXT_MAX } from "@/lib/missio/sunday-feedback/validate";
-import { invitePreview, rateLimitedCopy, SundayFeedbackForm } from "./form";
+import { fallbackTeamName, storedTeamName } from "@/lib/missio/sunday-feedback/server/team-name";
+import { invitePreview, PCO_TEAM_ID_FALLBACK, rateLimitedCopy, SundayFeedbackForm } from "./form";
 import { SUNDAY_FEEDBACK_TEAM_KINDS, teamCopy } from "@/lib/missio/sunday-feedback/teams";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -168,6 +171,27 @@ describe("SundayFeedbackForm", () => {
     expect(thanks.host.textContent).toContain("the team");
     expect(thanks.host.textContent).not.toContain("PCO team");
     await thanks.unmount();
+  });
+
+
+  it("keeps the copied PCO-team guard equal to Backend's unexported FALLBACK pattern", () => {
+    // server/team-name.ts does not export FALLBACK, and is not a client-safe module,
+    // so the form keeps a copy. This test is the only place we read Backend's source.
+    const src = readFileSync(path.join(process.cwd(), "src/lib/missio/sunday-feedback/server/team-name.ts"), "utf8");
+    const match = src.match(/const FALLBACK = \/((?:\\.|[^/])+)\/([a-z]*)/);
+    expect(match).not.toBeNull();
+    const backend = new RegExp(match![1], match![2]);
+    expect(PCO_TEAM_ID_FALLBACK.source).toBe(backend.source);
+    expect(PCO_TEAM_ID_FALLBACK.flags).toBe(backend.flags);
+
+    for (const id of ["1", "200", "211", "9".repeat(20)]) {
+      const stored = fallbackTeamName(id);
+      expect(PCO_TEAM_ID_FALLBACK.test(stored)).toBe(true);
+      expect(storedTeamName(stored)).toBeNull();
+    }
+    expect(PCO_TEAM_ID_FALLBACK.test(fallbackTeamName("1".repeat(21)))).toBe(false);
+    expect(PCO_TEAM_ID_FALLBACK.test("Audio/Visual")).toBe(false);
+    expect(storedTeamName("Audio/Visual")).toBe("Audio/Visual");
   });
 
 });

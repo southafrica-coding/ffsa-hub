@@ -126,12 +126,13 @@
   min-width: 0;
 }
 
-.note:first-of-type {
+/* teamHead is also a div, so :first-of-type never matched the first note. */
+.teamHead + .note {
   margin-top: 8px;
 }
 
 .position {
-  margin: 0 0 6px;
+  margin: 0 0 8px;
   font-size: 13px;
   font-weight: 600;
   color: var(--ink-3, #6e685b);
