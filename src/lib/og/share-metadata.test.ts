@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_OG_IMAGE } from "./defaults";
 import { shareMetadata } from "./share-metadata";
@@ -29,5 +31,28 @@ describe("shareMetadata", () => {
     expect(meta.openGraph?.title).toBe("Connect · Missio");
     expect(meta.openGraph?.images).toEqual([DEFAULT_OG_IMAGE]);
     expect(meta.robots).toEqual({ index: false, follow: false });
+  });
+});
+
+const TWITTER_TITLE_PAGES = [
+  "src/app/(public)/legal/consent/page.tsx",
+  "src/app/(public)/apply/status/[token]/page.tsx",
+  "src/app/(public)/e/[slug]/thanks/page.tsx",
+  "src/app/(public)/legal/delete-account/page.tsx",
+  "src/app/(public)/legal/ticket-terms/page.tsx",
+  "src/app/(public)/preferences/page.tsx",
+  "src/app/(public)/reference/[token]/page.tsx",
+  "src/app/(public)/schedule/[token]/page.tsx",
+  "src/app/(public)/subscribe/[slug]/page.tsx",
+  "src/app/(public)/unsubscribe/page.tsx",
+];
+
+describe("pages that used to inherit the root Twitter title", () => {
+  it("all ten go through shareMetadata so Twitter title matches Open Graph", () => {
+    const root = process.cwd();
+    for (const rel of TWITTER_TITLE_PAGES) {
+      const text = readFileSync(path.join(root, rel), "utf8");
+      expect(text, rel).toContain("shareMetadata(");
+    }
   });
 });

@@ -1,5 +1,4 @@
-import type { Metadata } from "next";
-import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   PublicFormNotice,
@@ -11,16 +10,11 @@ import { SubscribeForm } from "./subscribe-form";
 // Public sign-up page for one label. Unlike /preferences this link carries no
 // token and names nobody — it's meant to be shared, forwarded, and pasted, so
 // it is safe to index and safe to hand around.
-export const metadata: Metadata = {
-  title: "Get our updates",
-  description: "Sign up for news from Fire & Fragrance South Africa.",
-  openGraph: {
-    title: "Get our updates",
-    description: "Sign up for news from Fire & Fragrance South Africa.",
-    type: "website",
-    images: [DEFAULT_OG_IMAGE],
-  },
-};
+export const metadata = shareMetadata(
+  "Get our updates",
+  "Sign up for news from Fire & Fragrance South Africa.",
+  { openGraph: { type: "website" } },
+);
 
 export const dynamic = "force-dynamic";
 

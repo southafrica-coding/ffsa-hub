@@ -1,17 +1,13 @@
-import type { Metadata } from "next";
-import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this page IS and names nobody.
-export const metadata: Metadata = {
-  title: "Delete your account",
-  description: "How to ask Fire & Fragrance South Africa to delete your FFSA Hub account, and what we keep.",
-  openGraph: {
-    title: "Delete your account",
-    description: "How to ask Fire & Fragrance South Africa to delete your FFSA Hub account, and what we keep.",
-    type: "website",
-    images: [DEFAULT_OG_IMAGE],
+export const metadata = shareMetadata(
+  "Delete your account",
+  "How to ask Fire & Fragrance South Africa to delete your FFSA Hub account, and what we keep.",
+  {
+    openGraph: { type: "website" },
   },
-};
+);
 
 import Link from "next/link";
 import { DELETION_DAYS, RECORDS_WE_KEEP, WHAT_WE_DELETE } from "@/lib/account-deletion/config";

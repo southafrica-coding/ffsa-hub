@@ -58,7 +58,10 @@ function metadataImages(file: string): string[] {
   const found: string[] = [];
   // images: "/path" or images: ["/path", ...] or images: [{ url: "/path" }]
   // or images: [DEFAULT_OG_IMAGE] — the crawlable default card.
-  if (/images\s*:\s*\[\s*DEFAULT_OG_IMAGE\s*\]/.test(text)) {
+  if (
+    /images\s*:\s*\[\s*DEFAULT_OG_IMAGE\s*\]/.test(text) ||
+    /shareMetadata\s*\(/.test(text)
+  ) {
     found.push("/brand/og-default.png");
   }
   const block = /images\s*:\s*(\[[^\]]*\]|"[^"]+"|'[^']+')/g;

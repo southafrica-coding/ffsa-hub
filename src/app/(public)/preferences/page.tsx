@@ -1,22 +1,18 @@
-import type { Metadata } from "next";
-import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
 // into, so pulling the applicant's or recipient's name in here would
 // leak them to everyone in the room.
-export const metadata: Metadata = {
-  title: "Email preferences",
-  description: "Choose what Fire & Fragrance South Africa sends you.",
-  openGraph: {
-    title: "Email preferences",
-    description: "Choose what Fire & Fragrance South Africa sends you.",
-    type: "website",
-    images: [DEFAULT_OG_IMAGE],
+export const metadata = shareMetadata(
+  "Email preferences",
+  "Choose what Fire & Fragrance South Africa sends you.",
+  {
+    openGraph: { type: "website" },
+    // Personal link — never index it.
+    robots: { index: false, follow: false },
   },
-  // Personal link — never index it.
-  robots: { index: false, follow: false },
-};
+);
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyPrefsToken } from "@/lib/tokens/unsubscribe";

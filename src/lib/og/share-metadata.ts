@@ -8,7 +8,10 @@ type ShareOptions = Omit<Metadata, "title" | "description" | "openGraph" | "twit
    *  this helper already sets the default 1200×630 card. A closer
    *  `opengraph-image.tsx` (events, forms) should set its own metadata
    *  and not use this helper, or the default file would replace it. */
-  openGraph?: Omit<NonNullable<Metadata["openGraph"]>, "title" | "description" | "images">;
+  // `Metadata["openGraph"]` is a union; Omit would drop `type`.
+  openGraph?: Omit<NonNullable<Metadata["openGraph"]>, "title" | "description" | "images"> & {
+    type?: "website";
+  };
   twitter?: Omit<NonNullable<Metadata["twitter"]>, "title" | "description" | "images" | "card">;
 };
 

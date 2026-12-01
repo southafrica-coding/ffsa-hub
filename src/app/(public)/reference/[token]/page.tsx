@@ -1,22 +1,18 @@
-import type { Metadata } from "next";
-import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
 // into, so pulling the applicant's or recipient's name in here would
 // leak them to everyone in the room.
-export const metadata: Metadata = {
-  title: "Reference request",
-  description: "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
-  openGraph: {
-    title: "Reference request",
-    description: "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
-    type: "website",
-    images: [DEFAULT_OG_IMAGE],
+export const metadata = shareMetadata(
+  "Reference request",
+  "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
+  {
+    openGraph: { type: "website" },
+    // Personal link — never index it.
+    robots: { index: false, follow: false },
   },
-  // Personal link — never index it.
-  robots: { index: false, follow: false },
-};
+);
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import {

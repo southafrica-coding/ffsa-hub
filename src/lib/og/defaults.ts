@@ -27,3 +27,21 @@ export const DEFAULT_OG_IMAGE = {
   alt: "Fire & Fragrance South Africa",
 } as const;
 
+/** Canonical public origin. Email and link helpers already fall back
+ *  here; metadataBase must not fall back to localhost, or og:image
+ *  would be uncrawlable whenever SITE_URL / APP_URL is unset. */
+export const CANONICAL_SITE_ORIGIN = "https://www.ffsahub.com";
+
+export function publicSiteUrl(): string {
+  const raw =
+    process.env.NEXT_PUBLIC_SITE_URL ||
+    process.env.NEXT_PUBLIC_APP_URL ||
+    CANONICAL_SITE_ORIGIN;
+  return raw.replace(/\/+$/, "");
+}
+
+/** Absolute URL for the default card, resolved against publicSiteUrl(). */
+export function absoluteDefaultOgImageUrl(): string {
+  return new URL(DEFAULT_OG_IMAGE.url, `${publicSiteUrl()}/`).href;
+}
+
