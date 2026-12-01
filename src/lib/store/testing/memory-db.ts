@@ -17,6 +17,8 @@ export function createMemoryDb(
   opts: {
     rpc?: Record<string, (args: Record<string, unknown>, db: Record<string, Row[]>) => unknown>;
     unique?: Record<string, string[][]>;
+    /** Tables that aren't there (PostgREST PGRST205), e.g. an unapplied migration. */
+    missingTables?: string[];
     /** Row triggers, run after each matching row is written (see storeTriggers). */
     triggers?: {
       afterUpdate?: Record<string, (before: Row, after: Row, db: Record<string, Row[]>) => void>;
@@ -87,6 +89,9 @@ export function createMemoryDb(
 
     function run() {
       log.push({ table, action });
+      if (opts.missingTables?.includes(table)) {
+        return { data: null, error: { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` } };
+      }
       const match = (r: Row) => filters.every((f) => f(r));
       let out: Row[] = [];
       if (action === "select") {

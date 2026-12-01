@@ -4,7 +4,11 @@ import { clientIp, getRateLimiter } from "@/lib/rate-limit";
 import { sendStoreEmail } from "@/lib/store/emails";
 import { resendPurchases } from "@/lib/store/resend-purchases";
 import { makeBuyerSignInLink } from "@/lib/store/sign-in";
-import { listPaidOrdersByEmail } from "@/services/store";
+import { isEntitlementActive } from "@/lib/store/entitlements";
+import { emailPdfPath } from "@/lib/store/signing";
+import { appUrl } from "@/lib/store/flags";
+import type { StoreEntitlement } from "@/lib/store/types";
+import { listEntitlementsFor, listPaidOrdersByEmail } from "@/services/store";
 import { NO_STORE, readJson } from "../_shared";
 
 // POST /api/store/resend-purchases — public, neutral, rate-limited.
@@ -18,7 +22,20 @@ export async function POST(request: Request) {
         const { data } = await listPaidOrdersByEmail(admin, email);
         return (data ?? []).map((o: { reference: string; store_order_items: [] }) => ({ reference: o.reference, items: o.store_order_items ?? [] }));
       },
-      makeSignInLink: (email) => makeBuyerSignInLink(email),
+      listPdfProductIds: async (email) => {
+        const { data } = await listEntitlementsFor(admin, { userId: null, email });
+        return ((data ?? []) as StoreEntitlement[])
+          .filter((e) => e.includes_pdf && isEntitlementActive(e))
+          .map((e) => e.product_id);
+      },
+      listReadableProductIds: async (email) => {
+        const { data } = await listEntitlementsFor(admin, { userId: null, email });
+        return ((data ?? []) as StoreEntitlement[])
+          .filter((e) => isEntitlementActive(e))
+          .map((e) => e.product_id);
+      },
+      makePdfLink: (productId, email, title) => ({ title, url: `${appUrl()}${emailPdfPath({ productId, email })}` }),
+      makeSignInLink: (email, next) => makeBuyerSignInLink(email, next),
       send: sendStoreEmail,
     },
     { email: body?.email, ip: clientIp(request) }

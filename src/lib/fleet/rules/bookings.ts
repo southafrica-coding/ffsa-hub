@@ -2,6 +2,7 @@
 // Reference: tripsOf, tripOn, effStatus, wsEvents, freeOn, suggestGap, busy, alternatives,
 // clashList in vehicles-module/app/ffsa-fleet.html. Ported line by line.
 
+import { isOpen } from "./closed";
 import { addDays, daysBetween, fmtDay, fmtRange, has, isoWeekday } from "./format";
 import type { FleetData, FleetVehicle, ISODate, Sev, Trip, WorkshopVisit } from "./types";
 import { B2B_KIND, NOT_IN_USE } from "./constants";
@@ -85,7 +86,8 @@ export function suggestGap(F: FleetData, vid: string, opts: { from?: ISODate; ig
   let d = opts.from && opts.from > F.today ? opts.from : addDays(F.today, 1);
   for (let i = 0; i < 120; i++, d = addDays(d, 1)) {
     const d2 = addDays(d, 1);
-    if (isoWeekday(d) > 5 || isoWeekday(d2) > 5) continue;
+    // Weekdays, and (Gideon, 1 Dec 2026) not public holidays or the break: workshops are closed then.
+    if (isoWeekday(d) > 5 || isoWeekday(d2) > 5 || !isOpen(F, d) || !isOpen(F, d2)) continue;
     if (freeOn(F, vid, d, opts.ignore) && freeOn(F, vid, d2, opts.ignore)) return { from: d, to: d2 };
   }
   return null;

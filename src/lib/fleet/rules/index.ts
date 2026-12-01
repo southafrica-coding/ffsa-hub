@@ -16,3 +16,4 @@ export * from "./today";
 export * from "./reminder";
 export * from "./visits";
 export * from "./notices";
+export * from "./closed";

@@ -6,6 +6,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { seedFleetData, withVehicle } from "@/lib/fleet/testing/seed";
 import { itemsFor, type FleetData } from "@/lib/fleet/rules";
 import { newDraft, tickDraft } from "@/lib/fleet/inspection";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const TODAY = "2026-11-17";
 const H12 = "00000000-0000-0000-0000-000000000002";

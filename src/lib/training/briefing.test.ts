@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery } from "@/lib/testing/fake-supabase";
 import type { TodayPayload } from "@/lib/mobile/training-today";
 import { briefingMessage, sendTrainingBriefing, todayForUser } from "@/lib/training/briefing";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const week = (open: number): TodayPayload => ({
   weekOf: "2026-11-23",

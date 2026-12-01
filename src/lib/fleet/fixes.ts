@@ -50,12 +50,13 @@ export function fixEntry(
   };
 }
 
-/** After an inspection is deleted: the rebuilt condition, with each fix kept where it's at
- *  least as new as what the remaining inspections say (a later check still wins). */
+/** After an inspection is deleted: the rebuilt condition, with each fix (and each result
+ *  logged on one point, 30 Nov 2026) kept where it's at least as new as what the remaining
+ *  inspections say (a later check still wins). */
 export function keepFixes(rebuilt: Record<string, ConditionEntry>, before: Record<string, ConditionEntry> | null | undefined): Record<string, ConditionEntry> {
   const out = { ...rebuilt };
   for (const [id, e] of Object.entries(before || {})) {
-    if (!e || !e.f) continue;
+    if (!e || !(e.f || e.l)) continue;
     const r = out[id];
     if (!r || (r.d || "") <= (e.d || "")) out[id] = e;
   }

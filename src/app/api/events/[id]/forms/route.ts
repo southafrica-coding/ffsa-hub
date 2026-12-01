@@ -33,7 +33,7 @@ export async function POST(
   const { data: event } = await getEventById(supabase, eventId);
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
-  const slug = await generateUniqueFormSlug(supabase, body.name);
+  const slug = await generateUniqueFormSlug(body.name);
 
   const { data, error } = await createForm(supabase, {
     slug,

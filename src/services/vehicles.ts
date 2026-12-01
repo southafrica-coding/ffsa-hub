@@ -4,6 +4,7 @@
 // `Client = any` pattern and hand-written row types (mirrors services/bookings.ts).
 
 import { blocksWindow, holdLookback, HOLD_STATUSES, type HoldFields } from "@/lib/vehicles/hold";
+import type { Closure } from "@/lib/vehicles/closures";
 import { getRoleDerivedPermissionRows } from "@/services/permissions";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -316,22 +317,49 @@ export async function deleteVehicleBooking(supabase: Client, id: string) {
 
 // ── Assignments (booking ↔ vehicle) ────────────────────────
 
-/** Replace a booking's assigned vehicles with the given set. */
+/** Replace a booking's assigned vehicles with the given set. New ones are added first and
+ *  the old ones removed only after that worked, so a refused add (migration 470's
+ *  "for sale" check, say) never leaves the booking without its vehicles. */
 export async function setBookingVehicles(
   supabase: Client,
   bookingId: string,
   vehicleIds: string[]
 ) {
-  await supabase
+  const { data: cur, error: readErr } = await supabase
     .from("vehicle_booking_assignments")
-    .delete()
+    .select("vehicle_id")
     .eq("vehicle_booking_id", bookingId);
-  if (vehicleIds.length === 0) return { error: null };
-  const rows = vehicleIds.map((vehicle_id) => ({
-    vehicle_booking_id: bookingId,
-    vehicle_id,
-  }));
-  return supabase.from("vehicle_booking_assignments").insert(rows);
+  if (readErr) return { error: readErr };
+  const have = new Set(((cur ?? []) as { vehicle_id: string }[]).map((r) => r.vehicle_id));
+  const want = new Set(vehicleIds);
+  const add = [...want].filter((v) => !have.has(v));
+  const remove = [...have].filter((v) => !want.has(v));
+  if (add.length) {
+    const { error } = await supabase
+      .from("vehicle_booking_assignments")
+      .insert(add.map((vehicle_id) => ({ vehicle_booking_id: bookingId, vehicle_id })));
+    if (error) return { error };
+  }
+  if (remove.length) {
+    const { error } = await supabase
+      .from("vehicle_booking_assignments")
+      .delete()
+      .eq("vehicle_booking_id", bookingId)
+      .in("vehicle_id", remove);
+    if (error) return { error };
+  }
+  return { error: null };
+}
+
+/** Active vehicles marked "For sale" in Fleet (migration 470's rule). Needs an ADMIN client. */
+export async function getForSaleVehicles(admin: Client) {
+  const res = await admin.from("fleet_vehicle_details").select("vehicle_id, vehicles(id, name, status)").eq("fleet_status", "For sale");
+  if (res.error) return { data: null, error: res.error };
+  const rows = ((res.data ?? []) as { vehicle_id: string; vehicles: { id: string; name: string; status: string } | { id: string; name: string; status: string }[] | null }[])
+    .map((r) => (Array.isArray(r.vehicles) ? r.vehicles[0] : r.vehicles))
+    .filter((v): v is { id: string; name: string; status: string } => !!v && v.status === "active")
+    .map((v) => ({ id: v.id, name: v.name }));
+  return { data: rows, error: null };
 }
 
 export type WorkshopBlock = { id: string; vehicle_id: string; date: string; until: string | null; kind: string | null; provider: string | null };
@@ -371,7 +399,9 @@ export async function getOverlappingAssignments(
   supabase: Client,
   from: string,
   to: string,
-  excludeBookingId?: string
+  excludeBookingId?: string,
+  /** The holiday break (lib/vehicles/closures-load.ts): a hold doesn't block in it. */
+  closures: Closure[] = []
 ): Promise<{ vehicle_id: string; vehicle_booking_id: string }[]> {
   // An International Team booking keeps its vehicles for 3 working days after the
   // due-back day (lib/vehicles/hold.ts), so look back far enough to catch its hold.
@@ -385,7 +415,7 @@ export async function getOverlappingAssignments(
     .gte("return_date", holdLookback(from));
 
   let ids: string[] = ((bk ?? []) as (HoldFields & { id: string; status: string; checkout_date: string })[])
-    .filter((b) => blocksWindow(b, from, to))
+    .filter((b) => blocksWindow(b, from, to, closures))
     .map((b) => b.id);
   if (excludeBookingId) ids = ids.filter((id) => id !== excludeBookingId);
 

@@ -1,3 +1,4 @@
+import { gradeToPoints } from "@/lib/schools/grade-points";
 import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
 import {
   REFERENCE_REQUEST_COLUMN_LIST,
@@ -13,6 +14,9 @@ import {
   copyApplicationAssigneeToEnrollment,
   type StaffAssignment,
 } from "@/lib/schools/staff-assignment-sync";
+
+// Re-exported for server callers; client code imports lib/schools/grade-points.
+export { gradeToPoints };
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -259,10 +263,66 @@ export async function updateEnrollmentStatus(
   completedAt?: string | null
 ) {
   const data: Record<string, unknown> = { status };
-  if (status === "graduated" || status === "completed") {
+  if (
+    status === "graduated" ||
+    status === "completed" ||
+    status === "decided_to_leave" ||
+    status === "did_not_graduate"
+  ) {
     data.completed_at = completedAt ?? new Date().toISOString();
   }
   return supabase.from("enrollments").update(data).eq("id", id).select().single();
+}
+
+export type WrapUpSchoolResult =
+  | { ok: true; updated: number; completedAt: string }
+  | { ok: false; status: 400 | 409 | 500; error: string };
+
+/**
+ * Record outcomes for every student who arrived, and stamp the school as
+ * wrapped up, in one transaction (migration 430 wrap_up_school RPC).
+ * Call with the service-role client after the manage-program gate has passed.
+ */
+export async function wrapUpSchool(
+  supabase: Client,
+  input: {
+    programId: string;
+    outcomes: Array<{ id: string; status: string }>;
+    completedAt: string;
+    wrappedUpBy: string;
+  }
+): Promise<WrapUpSchoolResult> {
+  const { data, error } = await supabase.rpc("wrap_up_school", {
+    p_program_id: input.programId,
+    p_outcomes: input.outcomes,
+    p_completed_at: input.completedAt,
+    p_wrapped_up_by: input.wrappedUpBy,
+  });
+  if (error) {
+    const msg = String(error.message ?? "");
+    if (msg.includes("already_wrapped_up")) {
+      return { ok: false, status: 409, error: "This school has already been wrapped up." };
+    }
+    if (msg.includes("school_has_not_ended")) {
+      return { ok: false, status: 400, error: "This school has not ended yet." };
+    }
+    if (
+      msg.includes("invalid_outcomes") ||
+      msg.includes("invalid_status") ||
+      msg.includes("outcomes_must_cover_arrived") ||
+      msg.includes("invalid_enrollment") ||
+      msg.includes("program_not_found")
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Outcomes must include every student who arrived, and only those students.",
+      };
+    }
+    return { ok: false, status: 500, error: msg || "Failed to wrap up this school." };
+  }
+  const updated = typeof data?.updated === "number" ? data.updated : input.outcomes.length;
+  return { ok: true, updated, completedAt: input.completedAt };
 }
 
 /**
@@ -573,18 +633,6 @@ export async function bulkUpsertGrades(supabase: Client, grades: Array<{
 // ────────────────────────────────────────────────────────────
 // GPA CALCULATION (client-side helper)
 // ────────────────────────────────────────────────────────────
-
-const GRADE_POINTS: Record<string, number> = {
-  "A": 4.0, "A-": 3.7,
-  "B+": 3.3, "B": 3.0, "B-": 2.7,
-  "C+": 2.3, "C": 2.0, "C-": 1.7,
-  "D+": 1.3, "D": 1.0, "D-": 0.7,
-  "F": 0.0,
-};
-
-export function gradeToPoints(grade: string): number | null {
-  return GRADE_POINTS[grade] ?? null;
-}
 
 export function calculateGPA(
   grades: Array<{ letter_grade: string | null; credit_hours: number }>

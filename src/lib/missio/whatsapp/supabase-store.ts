@@ -1,3 +1,5 @@
+import { loadServeFormConfig } from "@/lib/missio/serve-form-config-server";
+import { visibleServeTeams } from "@/lib/missio/serve-form-config";
 // ────────────────────────────────────────────────────────────
 // Missio WhatsApp — the store on Supabase (service role)
 // ────────────────────────────────────────────────────────────
@@ -374,6 +376,18 @@ export function supabaseWhatsAppStore(admin: Client): WhatsAppStore & BotStore {
       check(await admin.from(INTERESTS).update({ note: note.slice(0, 1000) }).eq("id", id), "serving interest note");
     },
 
+
+    async serveFormTeams(org) {
+      const loaded = await loadServeFormConfig(admin, org);
+      if (!loaded.ok) throw new Error("serve form teams");
+      return visibleServeTeams(loaded.body.config)
+        .filter((team) => team.id && team.label.trim())
+        .map((team) => ({
+          id: team.id,
+          name: team.label.trim(),
+          ...(team.description?.trim() ? { description: team.description.trim() } : {}),
+        }));
+    },
     async liveTeams(org) {
       const rows = check(await admin.from("missio_teams").select("id, name").eq("org_id", org).order("name"), "teams read") as Team[] | null;
       return rows ?? [];

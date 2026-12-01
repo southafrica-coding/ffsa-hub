@@ -47,7 +47,7 @@ export async function POST(request: Request) {
   if (!fields.ok) return refusal(fields);
 
   // Availability over the requested window (live bookings only).
-  const { unavailableIds, requestedIds, clashing } = await findVehicleClashes(
+  const { unavailableIds, requestedIds, clashing, forSaleError } = await findVehicleClashes(
     createAdminClient(),
     fields.checkout,
     fields.ret,
@@ -66,7 +66,7 @@ export async function POST(request: Request) {
 
   if (clashing.length > 0) {
     return NextResponse.json(
-      { error: CLASH_ERROR, clashingVehicleIds: clashing, blocked: true },
+      { error: forSaleError || CLASH_ERROR, clashingVehicleIds: clashing, blocked: true },
       { status: 409 }
     );
   }

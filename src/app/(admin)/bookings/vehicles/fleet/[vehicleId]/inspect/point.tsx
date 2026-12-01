@@ -184,7 +184,7 @@ export function UploadButton({
 const ATT_LABEL: Record<string, string> = { damage: "Damage", repair: "Recent repair", issue: "Known problem", fix: "Fix now", mon: "Monitor" };
 export const attLabel = (k: string) => ATT_LABEL[k] || "Note";
 
-const BTN_ON: Record<string, string> = {
+export const BTN_ON: Record<string, string> = {
   ok: "border-grass bg-grass text-white",
   mon: "border-amber-border bg-amber-border text-ink",
   fix: "border-destructive bg-destructive text-white",

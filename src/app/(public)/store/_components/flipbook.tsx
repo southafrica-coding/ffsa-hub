@@ -517,12 +517,13 @@ export function Flipbook({
             data-sound-toggle
             onClick={sound.toggle}
             aria-pressed={sound.on}
-            aria-label={sound.on ? "Mute sound" : sound.hasMusic ? "Play music and page sounds" : "Turn on page sounds"}
-            title={sound.on ? "Mute" : "Sound on"}
+            aria-label={sound.hasMusic && sound.musicState === "blocked" && sound.on ? "Play music" : sound.on ? "Mute sound" : sound.hasMusic ? "Play music and page sounds" : "Turn on page sounds"}
+            title={sound.hasMusic && sound.musicState === "blocked" && sound.on ? "Tap to play music" : sound.on ? "Mute" : "Sound on"}
+            data-music-state={sound.hasMusic ? sound.musicState : undefined}
             className="inline-flex min-h-11 min-w-11 items-center justify-center gap-1.5 text-ink"
           >
             {sound.on ? <Volume2 className="h-4 w-4" /> : <VolumeX className="h-4 w-4" />}
-            <span className="hidden sm:inline">{sound.hasMusic ? "Music" : "Sound"}</span>
+            <span className="hidden sm:inline">{sound.hasMusic ? (sound.musicState === "blocked" && sound.on ? "Play music" : sound.musicState === "error" ? "Music unavailable" : "Music") : "Sound"}</span>
           </button>
         </span>
       </div>

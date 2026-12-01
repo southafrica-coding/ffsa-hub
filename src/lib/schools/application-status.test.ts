@@ -12,11 +12,15 @@ describe("application status changes", () => {
     expect(storedStatusError("nope")).toBeTruthy();
     expect(storedStatusError("submitted")).toBeNull();
     expect(storedStatusError("waiting_for_references")).toBeNull();
+    expect(storedStatusError("changes_requested")).toBeNull();
+    expect(storedStatusError("resubmitted")).toBeNull();
   });
 
   it("blocks moving an accepted applicant back to an earlier stage unless confirm is set", () => {
     expect(isBeforeAcceptance("submitted")).toBe(true);
     expect(isBeforeAcceptance("references_received")).toBe(true);
+    expect(isBeforeAcceptance("changes_requested")).toBe(true);
+    expect(isBeforeAcceptance("resubmitted")).toBe(true);
     expect(isBeforeAcceptance("rejected")).toBe(false);
     expect(acceptedRegressNeedsConfirm("accepted", "submitted", false)).toBe(true);
     expect(acceptedRegressNeedsConfirm("accepted", "interview_scheduled", false)).toBe(true);

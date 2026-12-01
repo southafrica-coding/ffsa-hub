@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery } from "@/lib/testing/fake-supabase";
 import { careSlackText, notifyNeedsCare } from "@/lib/training/care-notify";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 // Needs care goes to the school's leaders and everyone walking with the
 // student, never to the author or the student, never with note text, and

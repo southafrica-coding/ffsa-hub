@@ -122,6 +122,21 @@ export const PROGRAM_EMAIL_TYPES: ProgramEmailType[] = [
       "We appreciate your patience and will keep you updated on any changes. In the meantime, feel free to reach out if you have any questions.",
   },
   {
+    key: "application_changes_requested",
+    label: "Changes requested",
+    description:
+      "Sent when you send an application back and ask the applicant to change some details. A note, the Update my application button, and the link expiry are added automatically, below whatever you write here.",
+    audience: "applicant",
+    mergeFields: APPLICANT_FIELDS,
+    defaultSubject: "Please update your {{program_name}} application",
+    defaultEyebrow: "Update needed",
+    defaultHeading: "Please update your application",
+    defaultBody:
+      "Hi {{first_name}},\n\n" +
+      "We've looked at your application to {{program_name}} and need a couple of details changed before the team can keep reviewing it.\n\n" +
+      "Use the button below to update your application. You don't need a Hub account.",
+  },
+  {
     key: "interview_scheduled",
     label: "Interview scheduled",
     description:

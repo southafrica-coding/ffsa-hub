@@ -1,6 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
 import { getFleetAccess } from "@/services/fleet";
 import { getVehicleAccess } from "@/services/vehicles";
+import { fleetAskEnabled } from "@/lib/fleet/ask/enabled";
+import { AskPanel } from "./_components/ask-panel";
 import { FleetNav } from "./_components/fleet-nav";
 import { LiveRefresh } from "./_components/live-refresh";
 
@@ -26,6 +28,8 @@ export default async function FleetLayout({ children }: { children: React.ReactN
         <>
           <FleetNav calendar={canBoard} />
           <LiveRefresh />
+          {/* Fleet Ask: built, and off until FLEET_ASK_ENABLED=true (src/lib/fleet/ask/enabled.ts). */}
+          {fleetAskEnabled() && <AskPanel />}
         </>
       )}
       {children}

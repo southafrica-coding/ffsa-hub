@@ -34,6 +34,40 @@ const watch = { vehicleId: v.id, watch: v.watch || [], rows: attentionRows(F.che
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const html = (el: (p: any) => React.ReactElement, props: Record<string, unknown>) => renderToStaticMarkup(createElement(el, props));
 
+describe("Condition tab: folding sections and Log a result (30 Nov 2026)", () => {
+  const view = conditionView(F.checklist, v, "all");
+  it("only sections with Fix now or Monitor start open, each with its counts", () => {
+    const withIssue = view.sections.filter((s) => s.open);
+    expect(withIssue.map((s) => s.rows.some((r) => r.id === "ext-front"))).toEqual([true]);
+    expect(withIssue[0].counts.fix).toBe(1);
+    const out = html(ConditionTab, { vehicleId: v.id, vehicleName: v.name, view, f: "all", today: TUE, canWrite: true });
+    expect((out.match(/<details/g) || []).length).toBe(view.sections.length);
+    expect((out.match(/<details open/g) || []).length).toBe(1);
+    expect(out).toContain("1 fix now");
+    expect(out).toContain("Tap a point to log a result");
+    expect(out).toContain('aria-label="Log a result: ');
+  });
+  it("with a filter on, every section shown starts open; viewers get no Log button", () => {
+    const issues = conditionView(F.checklist, v, "issues");
+    expect(issues.sections.every((s) => s.open)).toBe(true);
+    const out = html(ConditionTab, { vehicleId: v.id, view: issues, f: "issues", today: TUE });
+    expect(out).not.toContain("Log a result");
+    expect(out).not.toContain("Tap a point");
+  });
+  it("a logged result says who and when, and History lists it", () => {
+    const loggedV = { ...v, condition: { "ext-front": { s: "ok", d: "2026-11-16", n: "Polished out", l: { by: "Gideon", recordedAt: "", was: { s: "fix", d: "2026-11-10" } } } } };
+    const out = html(ConditionTab, { vehicleId: v.id, view: conditionView(F.checklist, loggedV as never, "ok"), f: "ok", today: TUE, canWrite: true });
+    expect(out).toContain("Logged 16 Nov 2026 by Gideon");
+    const hist = html(HistoryTab, {
+      items: historyItems([], [], [], [], [{ id: "l1", date: "2026-11-16", point: "Front", result: "ok", value: null, note: "Polished out", photos: [], by: "Gideon", was: { s: "fix", d: "2026-11-10", n: "Chip" }, createdAt: "" }]),
+      ctx,
+      canWrite: true,
+    });
+    expect(hist).toContain("Logged: Front");
+    expect(hist).toContain("Was Fix now (10 Nov 2026): Chip");
+  });
+});
+
 describe("vehicle page tabs render", () => {
   it("Overview: to do, the booked visit with Record the outcome, key dates, details and notes", () => {
     const out = html(OverviewTab, {

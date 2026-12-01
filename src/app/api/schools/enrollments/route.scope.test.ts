@@ -175,3 +175,45 @@ describe("scoped managers on their own enrollment", () => {
     }
   );
 });
+
+function arrivalStaff() {
+  state.user = createFakeSupabase({
+    user: { id: "u" },
+    resolve: (q: FakeQuery) => {
+      if (q.table === "users") return { data: { is_active: true } };
+      return { data: [] };
+    },
+  }).client;
+}
+
+describe("PUT outcome statuses", () => {
+  beforeEach(() => {
+    state.error = false;
+    state.rows = [
+      { id: "own", program_id: A, removed_at: null },
+      { id: "other", program_id: B, removed_at: null },
+    ];
+    updateEnrollmentStatus.mockClear();
+  });
+
+  it.each(["graduated", "decided_to_leave", "did_not_graduate"] as const)(
+    "lets a scoped leader set %s in their program only",
+    async (status) => {
+      persona("role");
+      expect((await PUT(req("PUT", { id: "own", status }))).status).toBe(200);
+      expect((await PUT(req("PUT", { id: "other", status }))).status).toBe(403);
+    }
+  );
+
+  it("lets arrival staff mark waiting or arrived, but not wrap-up outcomes", async () => {
+    arrivalStaff();
+    expect((await PUT(req("PUT", { id: "own", status: "arrived" }))).status).toBe(200);
+    expect((await PUT(req("PUT", { id: "own", status: "waiting_for_arrival" }))).status).toBe(200);
+    updateEnrollmentStatus.mockClear();
+    expect((await PUT(req("PUT", { id: "own", status: "graduated" }))).status).toBe(403);
+    expect((await PUT(req("PUT", { id: "own", status: "did_not_graduate" }))).status).toBe(403);
+    expect((await PUT(req("PUT", { id: "own", status: "decided_to_leave" }))).status).toBe(403);
+    expect((await PUT(req("PUT", { id: "own", status: "dismissed" }))).status).toBe(403);
+    expect(updateEnrollmentStatus).not.toHaveBeenCalled();
+  });
+});

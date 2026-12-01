@@ -71,9 +71,17 @@ export async function PUT(request: Request) {
 
   // Dismissing switches the student's Hub login off, so it needs the same
   // schools-admin / program-leader rights as removing from the roster.
-  // Waiting/Arrived stay open to anyone who can work the Arrival tab.
+  // Recording a wrap-up outcome (graduated / left / didn't graduate) uses
+  // that same gate. Waiting/Arrived stay open to anyone who can work the
+  // Arrival tab.
   // Every enrollment in the batch has to be in a program this person manages.
-  if (status === "dismissed") {
+  if (
+    status === "dismissed" ||
+    status === "graduated" ||
+    status === "completed" ||
+    status === "decided_to_leave" ||
+    status === "did_not_graduate"
+  ) {
     const denied = await denyUnlessEnrollmentPrograms(supabase, user.id, ids);
     if (denied) return denied;
   }

@@ -157,6 +157,23 @@ describe("fleetDigestPart: one Slack message, not two (Jack, 18 Nov 2026)", () =
     expect(part.items).toBeGreaterThanOrEqual(2);
   });
 
+  it("on a public holiday or in the holiday break: no email and nothing in the digest (Gideon, 1 Dec 2026)", async () => {
+    const BREAK = [{ from: "2026-12-11", to: "2027-01-10", label: "Holiday break" }];
+    for (const date of ["2026-12-16", "2026-12-21"]) {
+      data = { ...seedFleetData(date), closed: { closures: BREAK } };
+      const admin = fakeAdmin();
+      const { sent, deps } = fakeDeps();
+      const part = await fleetDigestPart(admin, { date, deps, env: live });
+      expect(part.outcome).toBe("closed");
+      expect(part.fleetParts).toEqual([]);
+      expect(part.bookingParts).toEqual([]);
+      expect(sent).toEqual([]);
+      expect(admin.log).toEqual([]);
+    }
+    data = { ...seedFleetData("2027-01-11"), closed: { closures: BREAK } };
+    expect((await runFleetReminder(fakeAdmin(), { date: "2027-01-11", send: false })).outcome).not.toBe("closed"); // first day back
+  });
+
   it("switched off or anywhere else: sends nothing and adds nothing to the digest", async () => {
     for (const env of [{}, { VERCEL_ENV: "production" }, { VERCEL_ENV: "preview", FLEET_MESSAGES_ENABLED: "1" }] as unknown as NodeJS.ProcessEnv[]) {
       const admin = fakeAdmin();

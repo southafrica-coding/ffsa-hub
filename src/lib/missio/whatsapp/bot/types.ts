@@ -31,7 +31,7 @@ export type BotMessage =
   | { kind: "buttons"; body: string; buttons: Array<{ id: string; title: string }> }
   | { kind: "list"; body: string; button: string; rows: Array<{ id: string; title: string; description?: string }> };
 
-export type SessionFlow = "menu" | "serve" | "rest";
+export type SessionFlow = "menu" | "serve" | "rest" | "onramp";
 export type SessionCloseReason = "done" | "cancelled" | "handed_off" | "expired" | "opted_out" | "paused";
 
 export type ServeTeam = { id: string | null; name: string };
@@ -44,6 +44,24 @@ export type SessionData = {
   experience?: Experience;
   /** The serving interest written at the thank-you, so a note lands on it. */
   interestId?: string;
+  /** Serve-join on-ramp: "I’m new" or "I want to serve". */
+  onrampKind?: "new" | "serve";
+  onrampName?: string;
+  /** First name collected or already known, for the Volunteers write. */
+  serveName?: string;
+  lastName?: string;
+  email?: string;
+  emailSkipped?: boolean;
+  lastNameSkipped?: boolean;
+  inHouseChurch?: boolean;
+  houseId?: string;
+  campus?: "potch" | "jhb";
+  timeIds?: string[];
+  dataConsent?: boolean;
+  whatsappOptIn?: boolean;
+  photoConsent?: boolean;
+  /** missio_serve_submissions id written for this session. */
+  signupId?: string;
 };
 
 export type SessionRow = {
@@ -79,7 +97,7 @@ export type ServingInterestRow = ServingInterestInput & {
   createdAt: string;
 };
 
-export type Team = { id: string; name: string };
+export type Team = { id: string; name: string; description?: string };
 
 /** The bot's own writes (service role). Implemented by supabase-store.ts and testing/memory-store.ts. */
 export interface BotStore {
@@ -112,6 +130,8 @@ export interface BotStore {
   setServingInterestNote(id: string, note: string): Promise<void>;
   /** missio_teams for the org, alphabetical. Throws on a read error (the caller falls back). */
   liveTeams(orgId: string): Promise<Team[]>;
+  /** Visible Form settings teams for the org. Throws on a read error (the caller uses defaults). */
+  serveFormTeams(orgId: string): Promise<Team[]>;
   /** The linked person's first (or preferred) name, for "Thank you, Kea". */
   contactFirstName(contactId: string): Promise<string | null>;
 }

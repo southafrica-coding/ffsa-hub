@@ -45,7 +45,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "access_mode must be public or logged_in" }, { status: 400 });
   }
 
-  const slug = await generateUniqueFormSlug(supabase, name);
+  const slug = await generateUniqueFormSlug(name);
 
   // kind and access_mode are migration 390 columns, not yet in the
   // generated types.

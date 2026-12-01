@@ -4,6 +4,9 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Masthead } from "@/components/ffsa";
+import { SendBackSheet } from "@/components/schools/send-back-sheet";
+import { useSendBack } from "@/components/schools/use-send-back";
+import { cn } from "@/lib/utils/cn";
 import {
   INTERVIEW_OUTCOME_LABEL,
   INTERVIEW_OUTCOMES,
@@ -36,9 +39,11 @@ function serverStamp(rows: StaffApplicant[]) {
 }
 
 export function StaffApplicants({
+  programId,
   programName,
   applicants: initialApplicants,
 }: {
+  programId: string;
   programName: string;
   applicants: StaffApplicant[];
 }) {
@@ -53,7 +58,7 @@ export function StaffApplicants({
   }
 
   return (
-    <div className="ffsa-screen">
+    <div className="ffsa-screen" data-program-id={programId}>
       <Masthead context="Training · Your applicants" title={programName} />
       <div className="px-5 py-6 md:px-8 md:py-7">
         <p className="mb-6 max-w-2xl text-[13px] text-[color:var(--text-secondary)]">
@@ -68,8 +73,14 @@ export function StaffApplicants({
               <li key={applicant.id} className="border border-ink bg-white">
                 <ApplicantReview
                   applicant={applicant}
+                  programName={programName}
                   onSaved={(next) =>
                     setApplicants((rows) => rows.map((row) => (row.id === next.id ? next : row)))
+                  }
+                  onStatus={(status) =>
+                    setApplicants((rows) =>
+                      rows.map((row) => (row.id === applicant.id ? { ...row, status } : row))
+                    )
                   }
                 />
               </li>
@@ -83,11 +94,16 @@ export function StaffApplicants({
 
 function ApplicantReview({
   applicant,
+  programName,
   onSaved,
+  onStatus,
 }: {
   applicant: StaffApplicant;
+  programName: string;
   onSaved: (next: StaffApplicant) => void;
+  onStatus: (status: string) => void;
 }) {
+  const sendBack = useSendBack(applicant.id);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -141,6 +157,41 @@ function ApplicantReview({
       </div>
       {applicant.email && <p className="text-sm text-muted-foreground">{applicant.email}</p>}
 
+      {sendBack.banner && (
+        <div
+          className={cn(
+            "mt-4 border border-ink px-3.5 py-3",
+            sendBack.banner.tone === "resubmitted"
+              ? "border-[color:var(--green)] bg-[color:var(--surface-hover)]"
+              : "bg-[color:var(--yellow-dim)]"
+          )}
+        >
+          <p className="text-[14px] font-semibold text-ink">{sendBack.banner.title}</p>
+          <p className="mt-0.5 text-[13px] text-[color:var(--text-secondary)]">{sendBack.banner.body}</p>
+        </div>
+      )}
+
+      {sendBack.requestHistory.length > 0 && (
+        <div className="mt-4 border border-rule bg-bone p-3">
+          <p className="mb-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+            Request history
+          </p>
+          {sendBack.requestHistory.map((item) => (
+            <div key={item.id} className="border-b border-rule py-2 last:border-b-0">
+              <p className="font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)]">
+                {item.when} · {item.who}
+              </p>
+              <p className="mt-0.5 text-[13.5px] text-ink">{item.text}</p>
+              {item.note && (
+                <p className="mt-1 border-l-[3px] border-yellow pl-2.5 text-[13px] text-[color:var(--text-secondary)]">
+                  {item.note}
+                </p>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
+
       {applicant.answers.length > 0 && (
         <dl className="mt-4 space-y-3">
           {applicant.answers.map((answer, index) => (
@@ -186,13 +237,41 @@ function ApplicantReview({
         </label>
       </div>
 
-      <div className="mt-3 flex items-center gap-3">
-        <Button type="button" size="sm" onClick={save} disabled={busy}>
+      <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+        <Button type="button" size="sm" onClick={save} disabled={busy || sendBack.busy}>
           {busy ? "Saving…" : "Save review"}
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          className="border-ink bg-yellow text-ink hover:bg-[color:var(--yellow-dim)]"
+          onClick={() => sendBack.setOpen(true)}
+          disabled={busy || sendBack.busy}
+        >
+          {sendBack.sendBackLabel}
         </Button>
         {saved && <p className="text-sm text-muted-foreground">Saved.</p>}
         {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
+
+      {sendBack.open && (
+        <SendBackSheet
+          applicantName={applicant.name}
+          applicantEmail={applicant.email ?? ""}
+          programName={programName}
+          sections={sendBack.sections}
+          initialNote={sendBack.latestOpen?.note ?? ""}
+          initialSectionIds={sendBack.latestOpen?.section_ids ?? []}
+          busy={sendBack.busy}
+          error={sendBack.error}
+          onClose={() => sendBack.setOpen(false)}
+          onSend={async (input) => {
+            const ok = await sendBack.send(input);
+            if (ok) onStatus("changes_requested");
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -3,6 +3,7 @@
 // vehicles-module/app/ffsa-fleet.html. Ported line by line.
 
 import { AWAY, typeOf } from "./constants";
+import { breakOn, closedOn, isOpen } from "./closed";
 import { activeTrip, tripName, tripOn } from "./bookings";
 import { itemsFor } from "./checklist";
 import { addDays, fmtDay, weekStartOf } from "./format";
@@ -73,6 +74,17 @@ export function weekly(F: FleetData, v: FleetVehicle, ws?: ISODate): Weekly {
   if (v.status === "For sale" || v.status === "Off the road")
     return done("skip", "Not checked while " + v.status.toLowerCase());
   if (!wd || !r.date) return done("none", "No inspection day set");
+  // Closed on the check day (Gideon, 1 Dec 2026): in the holiday break there's no check
+  // that week; on a public holiday it moves to the next working day that week.
+  const why = closedOn(F, r.date);
+  if (why) {
+    const br = breakOn(F, r.date);
+    if (br) return done("skip", `No check: ${br.label || "holiday break"} (until ${fmtDay(br.to)})`);
+    let d = addDays(r.date, 1);
+    while (d <= we && !isOpen(F, d)) d = addDays(d, 1);
+    if (d > we) return done("skip", `No check this week: ${fmtDay(r.date)} is a public holiday`);
+    r.date = d;
+  }
   const awayText = v.status === "On a trip" ? "on a trip" : "at the workshop";
   const tPlan = tripOn(F, v.id, r.date);
   if (ws > today || r.date > today) {

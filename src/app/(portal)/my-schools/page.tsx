@@ -2,6 +2,7 @@ import { createClient } from "@/lib/supabase/server";
 import { getEnrollmentsByUser, getResponsesByUser } from "@/services/schools";
 import { getOpenVisaCaseForUser } from "@/services/visas";
 import { VISA_STATUS_LABEL, type VisaStatus } from "@/lib/visas/status";
+import { enrollmentStatusDisplay } from "@/lib/schools/wrap-up";
 import Link from "next/link";
 import {
   Masthead,
@@ -42,9 +43,10 @@ const ENROLLMENT_TONE: Record<string, Tone> = {
   arrived: "good",
   active: "good",
   waiting_for_arrival: "warn",
-  graduated: "quiet",
-  completed: "quiet",
+  graduated: "good",
+  completed: "good",
   decided_to_leave: "quiet",
+  did_not_graduate: "quiet",
   on_hold: "warn",
   dismissed: "bad",
   withdrawn: "bad",
@@ -56,6 +58,8 @@ const APP_TONE: Record<string, Tone> = {
   waiting_for_references: "warn",
   references_received: "warn",
   interview_scheduled: "warn",
+  changes_requested: "warn",
+  resubmitted: "warn",
   waitlisted: "quiet",
   cancelled: "quiet",
   rejected: "bad",
@@ -66,6 +70,8 @@ const APP_STATUS_LABELS: Record<string, string> = {
   waiting_for_references: "Awaiting references",
   references_received: "References received",
   interview_scheduled: "Interview scheduled",
+  changes_requested: "Changes requested",
+  resubmitted: "Resubmitted",
   accepted: "Accepted",
   rejected: "Not accepted",
   waitlisted: "Waitlisted",
@@ -282,7 +288,7 @@ export default async function MySchoolsPage() {
                       </div>
                     </div>
                     <StatusPill tone={ENROLLMENT_TONE[enrollment.status] ?? "quiet"}>
-                      {enrollment.status.replace(/_/g, " ")}
+                      {enrollmentStatusDisplay(enrollment.status)}
                     </StatusPill>
                   </Link>
                 </li>

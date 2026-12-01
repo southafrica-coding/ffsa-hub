@@ -9,6 +9,7 @@ import { HouseStatus } from "../house-churches/status";
 import type { FeedbackEntry, FeedbackHouse, FeedbackMood } from "../house-churches/types";
 import ui from "../house-churches/ui.module.css";
 import styles from "./history.module.css";
+import { HouseModuleTabs } from "../house-churches/module-tabs";
 import { PublicFeedbackLink } from "./public-link";
 
 export const MOOD_LABEL: Record<FeedbackMood, string> = { hard: "Hard", okay: "Okay", good: "Good", great: "Great" };
@@ -185,12 +186,9 @@ export function FeedbackHistory({ client = houseChurchesClient }: { client?: Hou
 
   return (
     <div className={`${ui.root} ${styles.page}`}>
-      <Link href="/missio/house-churches" className={styles.back}>
-        ← House churches
-      </Link>
       <header className={styles.head}>
         <div className={styles.headText}>
-          <h1 className={`${ui.serif} ${styles.title}`}>Weekly feedback</h1>
+          <h1 className={`${ui.serif} ${styles.title}`}>House churches</h1>
           {state.phase === "ready" ? (
             <p className={styles.summary} data-testid="feedback-summary">
               {reportedLastWeek.length} of {houses.length} houses sent feedback in the last 7 days · {cameLastWeek} came
@@ -215,7 +213,7 @@ export function FeedbackHistory({ client = houseChurchesClient }: { client?: Hou
           This Sunday’s results ↗
         </Link>
       </header>
-      <PublicFeedbackLink />
+      <HouseModuleTabs />
       {state.phase === "loading" ? (
         <div className={`${ui.card} ${styles.state}`} role="status">
           Loading feedback…

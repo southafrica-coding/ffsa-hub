@@ -45,15 +45,14 @@ describe("cart pricing (server-side truth)", () => {
       expect(bundle.ok && bundle.cart.fulfilment).toBe("collect");
     });
 
-    it("refuses delivery, even for a product with an old delivery flag and fee", () => {
-      const refused = { ok: false, error: "We don't deliver right now. Everything is collected at the base" };
-      expect(priceCart({ lines: [line(IDS.tee, { variantId: IDS.teeM })], fulfilment: "delivery" }, catalogue)).toEqual(refused);
-      const legacy = { ...catalogue, products: catalogue.products.map((p) => (p.id === IDS.tee ? { ...p, allow_delivery: true, allow_collect: false, delivery_fee_cents: 6500 } : p)) };
-      expect(priceCart({ lines: [line(IDS.tee, { variantId: IDS.teeM })], fulfilment: "delivery" }, legacy)).toEqual(refused);
-      const collected = priceCart({ lines: [line(IDS.tee, { variantId: IDS.teeM })] }, legacy);
-      expect(collected.ok && collected.cart).toMatchObject({ fulfilment: "collect", deliveryCents: 0, totalCents: 25000 });
-      // Digital-only: no fulfilment, and asking for delivery is still refused.
-      expect(priceCart({ lines: [line(IDS.review)], fulfilment: "delivery" }, catalogue)).toEqual(refused);
+    it("refuses delivery for a cart whose products don't allow it (the default), however the fee is set", () => {
+      const refused = { ok: false, code: "delivery_unavailable", field: "fulfilment", error: expect.stringMatching(/Delivery isn't available/) };
+      expect(priceCart({ lines: [line(IDS.tee, { variantId: IDS.teeM })], fulfilment: "delivery", deliveryFeeCents: 6500 }, catalogue)).toEqual(refused);
+      // Digital-only: nothing to ship, so nothing to deliver.
+      expect(priceCart({ lines: [line(IDS.review)], fulfilment: "delivery", deliveryFeeCents: 6500 }, catalogue)).toEqual(refused);
+      // Still collectable.
+      const collected = priceCart({ lines: [line(IDS.tee, { variantId: IDS.teeM })], deliveryFeeCents: 6500 }, catalogue);
+      expect(collected.ok && collected.cart).toMatchObject({ fulfilment: "collect", deliveryCents: 0, totalCents: 25000, fulfilmentOptions: ["collect"] });
     });
 
     it("digital-only carts stay 'none' with nothing to collect", () => {

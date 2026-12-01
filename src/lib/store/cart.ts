@@ -32,8 +32,11 @@ export const checkoutSchema = z.object({
     email,
     phone: z.string().trim().max(30).optional().nullable(),
   }),
-  // "delivery" still parses so priceCart can refuse it with a clear message.
+  // "delivery" needs delivery_address + a phone; priceCart checks the cart can
+  // be delivered, validateDeliveryDetails (shipping.ts) checks the rest.
   fulfilment: z.enum(["none", "delivery", "collect"]).default("none"),
+  /** Only read when fulfilment is "delivery". Validated field by field in shipping.ts. */
+  delivery_address: z.unknown().optional(),
   // Optional when a coupon brings the order to R0: the server decides that,
   // never the browser ("free" is only ever set by the server).
   paymentMethod: z.enum(["payfast", "eft", "stripe"]).optional(),
@@ -66,17 +69,24 @@ export type PricedCart = {
   totalCents: number;
   fulfilment: FulfilmentMethod;
   needsShipping: boolean;
-  /** Always ["collect"] when something needs fulfilling: no delivery for now. */
-  fulfilmentOptions: Array<"collect">;
+  /** What this cart can use: ["collect"] and, when delivery is on for every
+   *  shipping line and a fee is set, ["collect", "delivery"]. [] for digital-only. */
+  fulfilmentOptions: Array<"collect" | "delivery">;
 };
 
-export type PriceResult = { ok: true; cart: PricedCart } | { ok: false; error: string };
+export type PriceResult = { ok: true; cart: PricedCart } | { ok: false; error: string; code?: "delivery_unavailable"; field?: string };
 
 export function priceCart(
   input: {
     lines: CartLine[];
     fulfilment?: FulfilmentMethod;
     buyerEmail?: string;
+    /**
+     * The store-wide flat delivery fee in cents (getShippingFeeCents). Added
+     * once per order, never per line or unit, and only when fulfilment is
+     * "delivery". null/undefined = delivery isn't set up: refused.
+     */
+    deliveryFeeCents?: number | null;
   },
   catalogue: { products: StoreProduct[]; variants: StoreVariant[] }
 ): PriceResult {
@@ -153,17 +163,25 @@ export function priceCart(
     });
   }
 
-  // FFSA doesn't deliver right now: anything that needs fulfilling is
-  // collected at the base. Delivery is refused outright, never priced.
+  // Delivery rule: every line that ships (physical, bundle, bought for
+  // yourself) must have allow_delivery. Digital lines ride along. A cart with
+  // nothing to ship can't be delivered. Pickup (collect) is always free.
   const shipping = priced.filter((l) => l.ships);
   const needsShipping = shipping.length > 0;
-  const options: Array<"collect"> = needsShipping ? ["collect"] : [];
+  const fee = input.deliveryFeeCents;
+  const feeOk = typeof fee === "number" && Number.isInteger(fee) && fee >= 0;
+  const deliverable = needsShipping && shipping.every((l) => l.product.allow_delivery) && feeOk;
+  const options: Array<"collect" | "delivery"> = needsShipping ? (deliverable ? ["collect", "delivery"] : ["collect"]) : [];
 
+  let fulfilment: FulfilmentMethod = needsShipping ? "collect" : "none";
+  let deliveryCents = 0;
   if (input.fulfilment === "delivery") {
-    return { ok: false, error: "We don't deliver right now. Everything is collected at the base" };
+    if (!deliverable) {
+      return { ok: false, code: "delivery_unavailable", field: "fulfilment", error: "Delivery isn't available for everything in your cart. Collect it at the base instead." };
+    }
+    fulfilment = "delivery";
+    deliveryCents = fee as number;
   }
-  const fulfilment: FulfilmentMethod = needsShipping ? "collect" : "none";
-  const deliveryCents = 0;
 
   const subtotalCents = priced.reduce((s, l) => s + l.lineTotalCents, 0);
   return {

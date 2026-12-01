@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { kindHasFlipbook, kindLabel } from "@/lib/store/catalogue";
+import { kindHasFlipbook, kindLabel, productIncludesPdf } from "@/lib/store/catalogue";
 import { coverSrcFor } from "@/lib/store/cover";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
@@ -32,6 +32,7 @@ function whatYouGet(p: StoreProduct): string[] {
   if (p.kind === "digital") out.push("Read it in your browser, on up to 3 devices", "Opened pages stay readable offline");
   if (p.kind === "subscription") out.push(`Everything we publish for ${p.subscription_months === 12 ? "a year" : `${p.subscription_months} months`}`, "Read in your browser, on up to 3 devices");
   if (p.kind === "bundle") out.push("The printed copy", "The digital edition in your browser", "A low-res PDF");
+  else if (productIncludesPdf(p)) out.push("A low-res PDF you can download");
   if (p.kind === "physical" || p.kind === "bundle") {
     out.push("Collect at the base in Potchefstroom. We'll email you when it's ready");
   }
@@ -49,12 +50,12 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const cover = <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
-    <article className="md:grid md:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] md:items-stretch md:gap-10 md:px-8 md:pt-8">
-      <div className="min-w-0 border-b border-ink md:flex md:flex-col md:border md:border-ink">
+    <article className="md:px-8 md:pt-8 xl:grid xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] xl:items-stretch xl:gap-10">
+      <div className="min-w-0 border-b border-ink md:border md:border-ink xl:flex xl:flex-col">
         {kindHasFlipbook(product.kind) ? <PreviewFlipbook slug={product.slug} fallback={<div className="p-4 md:p-8">{cover}</div>} /> : <div className="p-4 md:p-8">{cover}</div>}
       </div>
 
-      <div className="min-w-0 px-4 pt-6 md:px-0 md:pt-0">
+      <div className="min-w-0 px-4 pt-6 md:px-0 xl:pt-0">
         <Link href="/store" className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[color:var(--text-tertiary)] hover:text-ink">
           ← Store
         </Link>
@@ -62,7 +63,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
           <span className="chip">{kindLabel(product.kind)}</span>
           {product.is_preorder && <span className="chip" data-active="true">Preorder</span>}
         </div>
-        <h1 className="masthead-title mt-3">{product.title}</h1>
+        <h1 className="masthead-title mt-3 text-balance">{product.title.replace(/(\S+)\s+(\d{4})$/, "$1\u00A0$2")}</h1>
         {product.subtitle && <p className="mt-3 text-[17px] leading-snug text-[color:var(--text-secondary)]">{product.subtitle}</p>}
 
         <div className="mt-6">

@@ -15,7 +15,8 @@ import {
   workshopRows,
 } from "./model";
 import { BoardView, CoordinatorPanel, DatedList, KmPanel } from "./sections";
-import { ScheduleSettings, WeeklyOnlyWeeks } from "./schedule-client";
+import { ClosedAndContactSettings, ScheduleSettings, WeeklyOnlyWeeks } from "./schedule-client";
+import { DEFAULT_CONTACT_EMAIL } from "@/lib/vehicles/contact-default";
 
 // Schedule (SPEC 5.7; the Fleet app's scheduleView): this week and next week by
 // inspection day, services and inspections by km, workshop bookings, trips and rentals,
@@ -94,6 +95,24 @@ export default async function FleetSchedulePage() {
       )}
 
       <CoordinatorPanel coordinator={coordinator} notify={notifyState(F)} canWrite={canWrite} />
+      <section aria-label="When FFSA is closed">
+        <SectionBar title="When FFSA is closed" />
+        <div className="space-y-3 px-5 py-4 md:px-8">
+          <p className="text-[13px] text-[#55524A]">
+            Public holidays are known already. Add the holiday break here. On closed days there are no routine checks and no 07:00 inspection reminder,
+            workshops aren’t suggested or booked without a warning, and your booking messages wait for the next working day. Bookings go ahead as normal. During
+            the break, the person who booked and you are both told when a vehicle goes out or comes back, so one of you does the inspection. An international
+            team’s hold counts working days only, but doesn’t stop another team booking the vehicles during the break.
+          </p>
+          {canWrite ? (
+            <ClosedAndContactSettings initial={F.closed?.closures || []} contact={F.notify?.contactEmail || DEFAULT_CONTACT_EMAIL} />
+          ) : (
+            <p className="text-[14px]">
+              {(F.closed?.closures || []).map((c) => `${c.label || "Holiday break"}: ${c.from} to ${c.to}`).join("; ") || "No closed periods set."}
+            </p>
+          )}
+        </div>
+      </section>
       {access.isAdmin && (
         <p className="px-5 pb-6 text-[13px] text-[#55524A] md:px-8">
           <Link href={`${FLEET}/reminder`} className="underline">

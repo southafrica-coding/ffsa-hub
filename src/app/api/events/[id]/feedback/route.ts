@@ -40,7 +40,7 @@ export async function POST(
   if (!event) return NextResponse.json({ error: "Event not found" }, { status: 404 });
 
   // The public link reads best as event-then-purpose: /fb/send-night-2026-team-feedback
-  const slug = await generateUniqueFeedbackSlug(supabase, `${event.title} ${title}`);
+  const slug = await generateUniqueFeedbackSlug(`${event.title} ${title}`);
 
   const { data, error } = await createFeedbackForm(supabase, {
     event_id: eventId,

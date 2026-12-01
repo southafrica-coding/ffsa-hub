@@ -11,6 +11,8 @@
  */
 
 import { blocksWindow, holdLookback, HOLD_STATUSES } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import type { Closure } from "@/lib/vehicles/closures";
 import { canManageHubForms } from "@/lib/auth/hub-forms-access";
 import { hasAnyPermission, hasAnyRole } from "@/lib/api-auth";
 import { userHasPassword } from "@/lib/auth/account-state";
@@ -145,11 +147,12 @@ export async function vehicleDayCounts(admin: Client, from: string, to: string):
       .gte("return_date", holdLookback(from)),
   ]);
   const live = (bookings ?? []) as DayCountBooking[];
+  const closures = await loadClosures(admin);
   const { data: assignments } =
     live.length > 0
       ? await admin.from("vehicle_booking_assignments").select("vehicle_id, vehicle_booking_id").in("vehicle_booking_id", live.map((b) => b.id))
       : { data: [] };
-  return countVehicleDays(from, to, (fleet ?? []) as DayCountVehicle[], live, (assignments ?? []) as DayCountAssignment[]);
+  return countVehicleDays(from, to, (fleet ?? []) as DayCountVehicle[], live, (assignments ?? []) as DayCountAssignment[], closures);
 }
 
 type DayCountVehicle = { id: string; vehicle_type: string };
@@ -162,7 +165,8 @@ export function countVehicleDays(
   to: string,
   fleet: DayCountVehicle[],
   bookings: DayCountBooking[],
-  assignments: DayCountAssignment[]
+  assignments: DayCountAssignment[],
+  closures: Closure[] = []
 ): DayAvailability[] {
   const typeOf = new Map(fleet.map((v) => [v.id, v.vehicle_type]));
   const total = (t: string) => fleet.filter((v) => v.vehicle_type === t).length;
@@ -175,7 +179,7 @@ export function countVehicleDays(
     const day = new Date(t).toISOString().slice(0, 10);
     const used = { approved: { van: new Set<string>(), car: new Set<string>() }, pending: { van: new Set<string>(), car: new Set<string>() } };
     for (const b of bookings) {
-      if (!blocksWindow(b, day, day)) continue; // an International Team hold counts as booked
+      if (!blocksWindow(b, day, day, closures)) continue; // an International Team hold counts as booked (not in the holiday break)
       const status = b.status === "pending" ? "pending" : "approved"; // a hold after completion is confirmed
       for (const vid of byBooking.get(b.id) ?? []) {
         const type = typeOf.get(vid); // inactive vehicles aren't in the fleet, so don't count
@@ -198,8 +202,9 @@ export function countVehicleDays(
 }
 
 /** Vehicle ids held over the window (ids only — nothing about who holds them). */
-export async function heldVehicleIds(admin: Client, from: string, to: string): Promise<string[]> {
-  return (await findVehicleClashes(admin, from, to, [])).unavailableIds;
+/** Vehicles taken for a booking from `from` to its due-back day `ret` (with its own hold, and the holiday break, as the booking form checks). */
+export async function heldVehicleIds(admin: Client, from: string, ret: string, purpose?: string | null): Promise<string[]> {
+  return (await findVehicleClashes(admin, from, ret, [], purpose)).unavailableIds;
 }
 
 export function vehiclePeople(admin: Client): Promise<VehiclePerson[]> {

@@ -137,10 +137,12 @@ export async function loadInbox(supabase: Client, orgId: string, sendReady: bool
   const names = await namesFor(supabase, orgId, [...new Set(threads.map((t) => t.contact_id).filter((id): id is string => Boolean(id)))]);
 
   const lastIds = threads.map((t) => t.last_message_id).filter((id): id is string => Boolean(id));
-  const statuses = new Map<string, MessageStatus>();
+  const lastMeta = new Map<string, { status: MessageStatus; fromBot: boolean }>();
   if (lastIds.length > 0) {
-    const res = await getWhatsAppMessageStatuses(supabase, orgId, lastIds);
-    for (const row of (res.data ?? []) as Array<{ id: string; status: MessageStatus }>) statuses.set(row.id, row.status);
+    const res = await withBotColumns((withBot) => getWhatsAppMessageStatuses(supabase, orgId, lastIds, { bot: withBot }));
+    for (const row of (res.data ?? []) as Array<{ id: string; status: MessageStatus; sent_by_bot?: boolean | null }>) {
+      lastMeta.set(row.id, { status: row.status, fromBot: Boolean(res.bot && row.sent_by_bot) });
+    }
   }
 
   const extras = bot ? await botExtras(supabase, orgId, threads.map((t) => t.id), { newOnly: true }) : null;
@@ -160,7 +162,8 @@ export async function loadInbox(supabase: Client, orgId: string, sendReady: bool
       lastAt: t.last_message_at,
       lastPreview: t.last_preview,
       lastDirection: t.last_direction,
-      lastStatus: t.last_message_id ? (statuses.get(t.last_message_id) ?? null) : null,
+      lastStatus: t.last_message_id ? (lastMeta.get(t.last_message_id)?.status ?? null) : null,
+      lastFromBot: t.last_message_id ? Boolean(lastMeta.get(t.last_message_id)?.fromBot) : false,
       unread: t.unread_count,
       optedOut: Boolean(t.opted_out_at),
       bot: bot ? threadBot(t, extras?.sessions.get(t.id)) : null,

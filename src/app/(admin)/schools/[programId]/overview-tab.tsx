@@ -57,6 +57,7 @@ export function OverviewTab({
   feesBilledOutside,
   today,
   onOpenStudents,
+  wrapUp,
 }: {
   /** Active students only. */
   rows: OverviewRow[];
@@ -68,6 +69,8 @@ export function OverviewTab({
   feesBilledOutside: boolean;
   today: string;
   onOpenStudents: (filter: RosterFilter) => void;
+  /** Prompt once the school has ended and outcomes are still unrecorded. */
+  wrapUp?: { text: string; canWrapUp: boolean; onWrapUp: () => void };
 }) {
   const split = trackSegments.length > 0;
   const count = (pred: (r: OverviewRow) => boolean) => rows.filter(pred).length;
@@ -110,9 +113,23 @@ export function OverviewTab({
 
   return (
     <div className="flex flex-col">
-      {needs.length > 0 && (
+      {(needs.length > 0 || wrapUp) && (
         <NeedsYou>
           <span className="flex flex-wrap gap-x-5 gap-y-1">
+            {wrapUp &&
+              (wrapUp.canWrapUp ? (
+                <button
+                  type="button"
+                  onClick={wrapUp.onWrapUp}
+                  className="!font-sans text-left text-[14px] !font-semibold normal-case tracking-normal text-ink underline-offset-4 hover:underline"
+                >
+                  {wrapUp.text} →
+                </button>
+              ) : (
+                <span className="!font-sans text-left text-[14px] !font-semibold normal-case tracking-normal text-ink">
+                  {wrapUp.text}
+                </span>
+              ))}
             {needs.map((n) => (
               <button
                 key={n.filter}

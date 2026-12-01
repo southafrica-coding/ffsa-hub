@@ -149,6 +149,8 @@ export async function GET(request: Request) {
     submitted: "background:#dbeafe;color:#1e40af;",
     references_received: "background:#e0e7ff;color:#3730a3;",
     interview_scheduled: "background:#f3e8ff;color:#6b21a8;",
+    changes_requested: "background:#fff4d9;color:#8a6400;",
+    resubmitted: "background:#eef6ea;color:#2f6620;",
     accepted: "background:#d1fae5;color:#065f46;",
     rejected: "background:#fee2e2;color:#991b1b;",
     waitlisted: "background:#fef3c7;color:#92400e;",

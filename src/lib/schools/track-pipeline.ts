@@ -17,6 +17,8 @@ export const PIPELINE_STATUSES = [
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
   "waitlisted",
   "accepted",
 ];
@@ -26,6 +28,8 @@ export const PIPELINE_STATUS_LABELS: Record<string, string> = {
   waiting_for_references: "Awaiting references",
   references_received: "References in",
   interview_scheduled: "Interview set",
+  changes_requested: "Changes requested",
+  resubmitted: "Resubmitted",
   waitlisted: "Waitlisted",
   accepted: "Accepted",
 };

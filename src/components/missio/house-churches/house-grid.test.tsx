@@ -7,6 +7,7 @@ import { HouseChurchGrid } from "./house-grid";
 import type { HouseSummary, ReviewItem } from "./types";
 import { cleanup, render, setValue, settle } from "./test-render";
 
+vi.mock("next/navigation", () => ({ usePathname: () => "/missio/house-churches" }));
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: ReactNode }) => (
     <a href={href} {...rest}>
@@ -262,7 +263,7 @@ describe("house church grid", () => {
     expect(signedOut.textContent).toMatch(/Sign in required/);
   });
 
-  it("gives every card its own Weekly feedback link, beside the card's link and never inside it", async () => {
+  it("gives every card its own This week's form link, beside the card's link and never inside it", async () => {
     const host = mount(<HouseChurchGrid client={client()} />);
     await settle();
     await toGrid(host);
@@ -276,7 +277,7 @@ describe("house church grid", () => {
       // The card still opens the house; the button opens the public form for it.
       expect(main.getAttribute("href")).toBe(`/missio/house-churches/${id}`);
       expect(feedback.getAttribute("href")).toBe(`/f/missio-weekly-feedback?house=${id}`);
-      expect(feedback.textContent).toMatch(/^Weekly feedback for /);
+      expect(feedback.textContent).toMatch(/^This week’s form for /);
       // Siblings: no link or button inside another.
       expect(main.contains(feedback)).toBe(false);
       expect(feedback.contains(main)).toBe(false);
@@ -284,7 +285,8 @@ describe("house church grid", () => {
     for (const a of host.querySelectorAll("a, button")) {
       expect(a.parentElement?.closest("a, button")).toBeNull();
     }
-    // The page-level link to the signed-in history is still there.
-    expect(host.querySelector("[data-testid=feedback-link]")?.getAttribute("href")).toBe("/missio/house-churches/feedback");
+    // The page-level history link is now the Weekly feedback tab.
+    expect(host.querySelector("[data-testid=feedback-link]")).toBeNull();
+    expect(host.querySelector("[data-testid=house-module-tab-feedback]")?.getAttribute("href")).toBe("/missio/house-churches/feedback");
   });
 });

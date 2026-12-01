@@ -168,17 +168,17 @@ describe("checkout", () => {
     expect(soldOut.status).toBe(409);
   });
 
-  it("collection only: refuses delivery, saves a physical cart as collect with no fee or address", async () => {
+  it("delivery is refused (400 delivery_unavailable) while the cart's products don't allow it; collect and none still work", async () => {
     sandbox();
     const { POST } = await import("@/app/api/store/checkout/route");
-    const address = { line1: "1 Example Street", city: "Exampleton", province: "North West", postal_code: "0000" };
-    const delivery = await POST(json(body({ fulfilment: "delivery", address })));
-    expect(delivery.status).toBe(409);
-    expect((await delivery.json()).error).toBe("We don't deliver right now. Everything is collected at the base");
+    const address = { line1: "1 Example Street", city: "Exampleton", province: "North West", postal_code: "2531" };
+    const delivery = await POST(json(body({ fulfilment: "delivery", delivery_address: address, buyer: { name: "Example Buyer", email: "buyer@example.org", phone: "082 123 4567" } })));
+    expect(delivery.status).toBe(400);
+    expect(await delivery.json()).toMatchObject({ code: "delivery_unavailable", field: "fulfilment" });
     expect(db.table("store_orders")).toHaveLength(0);
 
     // No choice needed: a physical cart sent as "none" (or with a stray address) is collect.
-    const res = await POST(json(body({ fulfilment: "none", address })));
+    const res = await POST(json(body({ fulfilment: "none", delivery_address: address })));
     expect(res.status).toBe(200);
     expect(db.table("store_orders")[0]).toMatchObject({ fulfilment_method: "collect", delivery_cents: 0, delivery_address: null, total_cents: 15000 + 2 * 25000 });
   });
@@ -211,16 +211,14 @@ describe("checkout", () => {
   });
 });
 
-describe("quote: collection only", () => {
+describe("quote: pickup", () => {
   const quote = async (body: unknown) => (await import("@/app/api/store/quote/route")).POST(json(body));
 
-  it("a physical or Print + Digital cart is collect at base with no delivery fee", async () => {
+  it("a physical or Print + Digital cart is collect at base with no delivery fee, and says delivery isn't on", async () => {
     const res = await quote({ lines: [{ productId: IDS.bundle, quantity: 1, purpose: "self" }, { productId: IDS.tee, variantId: IDS.teeM, quantity: 1, purpose: "self" }] });
     expect(res.status).toBe(200);
     const q = await res.json();
-    expect(q).toMatchObject({ ok: true, needsShipping: true, fulfilment: "collect", subtotalCents: 35000 + 25000, totalCents: 35000 + 25000 });
-    expect(q).not.toHaveProperty("deliveryFeeCents");
-    expect(q).not.toHaveProperty("fulfilmentOptions");
+    expect(q).toMatchObject({ ok: true, needsShipping: true, fulfilment: "collect", subtotalCents: 35000 + 25000, deliveryCents: 0, totalCents: 35000 + 25000, deliveryAvailable: false, deliveryFeeCents: null, fulfilmentOptions: ["collect"] });
   });
 
   it("digital-only stays 'none'", async () => {
@@ -228,21 +226,28 @@ describe("quote: collection only", () => {
     expect(q).toMatchObject({ ok: true, needsShipping: false, fulfilment: "none", totalCents: 15000 });
   });
 
-  it("refuses delivery", async () => {
+  it("refuses delivery with a code while the products don't allow it", async () => {
     const res = await quote({ lines: [{ productId: IDS.tee, variantId: IDS.teeM, quantity: 1, purpose: "self" }], fulfilment: "delivery" });
     expect(res.status).toBe(400);
-    expect((await res.json()).error).toMatch(/don't deliver/);
+    expect(await res.json()).toMatchObject({ code: "delivery_unavailable", field: "fulfilment" });
   });
 });
 
-describe("product admin: merch is collect at base only", () => {
-  it("saves a physical product as collect, ignoring any delivery flag or fee sent", async () => {
+describe("product admin: delivery is opt-in, the fee is store-wide", () => {
+  it("saves a physical product as collect, delivery off unless asked, and never takes a fee from the product form", async () => {
     const { POST } = await import("@/app/api/store/admin/products/route");
     who = STAFF;
     grants = ["store.manage"];
-    const res = await POST(json({ title: "Example Cap", kind: "physical", price_cents: 15000, allow_delivery: true, delivery_fee_cents: 9900 }));
+    const res = await POST(json({ title: "Example Cap", kind: "physical", price_cents: 15000, delivery_fee_cents: 9900 }));
     expect(res.status).toBe(200);
-    expect((await res.json()).product).toMatchObject({ ships: true, allow_collect: true, allow_delivery: false, delivery_fee_cents: 0 });
+    expect((await res.json()).product).toMatchObject({ ships: true, allow_collect: true, allow_delivery: false });
+    const on = await POST(json({ title: "Example Cap 2", kind: "physical", price_cents: 15000, allow_delivery: true, delivery_fee_cents: 9900 }));
+    const onProduct = (await on.json()).product;
+    expect(onProduct.allow_delivery).toBe(true);
+    expect(onProduct.delivery_fee_cents ?? 0).toBe(0); // not written: the DB default (0) applies
+    // Digital products never ship, so delivery can't be switched on for them.
+    const digital = await POST(json({ title: "Example Digital", kind: "digital", price_cents: 100, allow_delivery: true }));
+    expect((await digital.json()).product).toMatchObject({ ships: false, allow_delivery: false });
   });
 });
 

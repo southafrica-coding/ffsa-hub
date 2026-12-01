@@ -123,3 +123,71 @@ export function canActOnOrder(
   if (!b) return false;
   return (order.buyer_user_id != null && order.buyer_user_id === b.userId) || order.buyer_email === b.email.toLowerCase();
 }
+
+
+// ────────────────────────────────────────────────────────────
+// Email PDF download links
+// ────────────────────────────────────────────────────────────
+// Confirmation and "resend my purchases" emails can carry a
+// "Download your PDF" button for Print + Digital items. The link is
+// an HMAC of product id + buyer email + expiry, using the same
+// STORE_SIGNING_SECRET as page and order tokens. It does not require
+// sign-in. Each successful use counts as one of the 3 downloads.
+//
+// EMAIL_PDF_URL_TTL_SECONDS is 7 days so a buyer who opens the email
+// a few days later can still download.
+
+export const EMAIL_PDF_URL_TTL_SECONDS = 7 * 24 * 60 * 60;
+
+export type EmailPdfClaim = { productId: string; email: string; expiresAt: number };
+
+function emailPdfPayload(c: EmailPdfClaim): string {
+  return `store-email-pdf:${c.productId.toLowerCase()}|${c.email.toLowerCase()}|${c.expiresAt}`;
+}
+
+export function signEmailPdf(claim: EmailPdfClaim, key = secret()): string {
+  return b64url(createHmac("sha256", key).update(emailPdfPayload({ ...claim, email: claim.email.toLowerCase(), productId: claim.productId.toLowerCase() })).digest());
+}
+
+/** Relative path: /store/pdf?p=<productId>&v=<email>&e=<expiry>&s=<sig> */
+export function emailPdfPath(
+  input: { productId: string; email: string },
+  opts: { now?: number; ttlSeconds?: number; key?: string } = {}
+): string {
+  const now = opts.now ?? Date.now();
+  const expiresAt = Math.floor(now / 1000) + (opts.ttlSeconds ?? EMAIL_PDF_URL_TTL_SECONDS);
+  const claim: EmailPdfClaim = { productId: input.productId.toLowerCase(), email: input.email.toLowerCase(), expiresAt };
+  const q = new URLSearchParams({
+    p: claim.productId,
+    v: claim.email,
+    e: String(expiresAt),
+    s: signEmailPdf(claim, opts.key),
+  });
+  return `/store/pdf?${q.toString()}`;
+}
+
+export type EmailPdfVerifyResult =
+  | { ok: true; claim: EmailPdfClaim }
+  | { ok: false; reason: "malformed" | "expired" | "bad-signature" };
+
+export function verifyEmailPdfQuery(
+  params: URLSearchParams,
+  opts: { now?: number; key?: string } = {}
+): EmailPdfVerifyResult {
+  const productId = (params.get("p") ?? "").toLowerCase();
+  const email = (params.get("v") ?? "").toLowerCase();
+  const expiresAt = Number(params.get("e"));
+  const sig = params.get("s") ?? "";
+  if (!/^[0-9a-f-]{36}$/i.test(productId) || !email.includes("@") || !Number.isInteger(expiresAt) || !sig) {
+    return { ok: false, reason: "malformed" };
+  }
+  const claim = { productId, email, expiresAt };
+  const expected = Buffer.from(signEmailPdf(claim, opts.key));
+  const given = Buffer.from(sig);
+  if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+    return { ok: false, reason: "bad-signature" };
+  }
+  const nowSec = Math.floor((opts.now ?? Date.now()) / 1000);
+  if (expiresAt < nowSec) return { ok: false, reason: "expired" };
+  return { ok: true, claim };
+}

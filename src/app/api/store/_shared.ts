@@ -14,3 +14,8 @@ export async function readJson(request: Request): Promise<unknown> {
     return null;
   }
 }
+
+/** A refusal with a stable machine code and the field it's about: { error, code, field }. */
+export function badField(error: string, code: string, field: string, status = 400) {
+  return NextResponse.json({ error, code, field }, { status, headers: NO_STORE });
+}

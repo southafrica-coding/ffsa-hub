@@ -4,7 +4,8 @@
 
 import { overlaps, tripName, tripsOf } from "./bookings";
 import { B2B_KIND } from "./constants";
-import { fmtRange, has } from "./format";
+import { addDays, fmtDay, fmtRange, has } from "./format";
+import { closedOn } from "./closed";
 import { odoPatch } from "./km";
 import type { FleetData, FleetVehicle, ISODate, Trip, WorkshopVisit } from "./types";
 
@@ -44,6 +45,21 @@ export function visitClashes(F: FleetData, vehicleId: string, r: VisitInput): Tr
 }
 export const visitClashText = (hits: Trip[]) =>
   `This visit clashes with ${hits.map((t) => tripName(t) + " (" + fmtRange(t.from, t.to) + ")").join(", ")}. Book it anyway? You can sort it out on the Calendar page.`;
+
+/** Closed days a booked visit falls on (Gideon, 1 Dec 2026: workshops are closed on public
+ *  holidays and in the break), e.g. ["Wed, 16 Dec (Public holiday)"]. Weekends aren't listed. */
+export function visitClosedDays(F: FleetData, r: VisitInput): string[] {
+  if (r.status !== "booked" || !r.date) return [];
+  const until = visitUntil(r) as ISODate;
+  const out: string[] = [];
+  for (let d = r.date as ISODate; d <= until && out.length < 5; d = addDays(d, 1)) {
+    const why = closedOn(F, d);
+    if (why) out.push(`${fmtDay(d)} (${why})`);
+  }
+  return out;
+}
+export const visitClosedText = (days: string[]) =>
+  `Workshops are closed on ${days.join(", ")}. Book it anyway?`;
 
 /** The change to the vehicle when a visit is saved. `previous` is the visit before this save, if any. */
 export function visitVehiclePatch(

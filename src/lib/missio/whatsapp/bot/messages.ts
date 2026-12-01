@@ -19,11 +19,29 @@ import {
   SERVE_OTHER_ROW,
   SERVE_TEAMS,
   SERVE_TEAMS_AGAIN,
+  SERVE_ASK_CAMPUS,
+  SERVE_ASK_EMAIL,
+  SERVE_ASK_HOUSE,
+  SERVE_ASK_LAST,
+  SERVE_ASK_TIMES,
+  SERVE_ASK_TIMES_AGAIN,
+  SERVE_ASK_WHICH_HOUSE,
+  SERVE_CONSENT_INTRO,
+  SERVE_MORE_HOUSES,
   SERVE_TEAMS_BUTTON,
+  SERVE_TIMES_BUTTON,
+  AGREE,
+  NO,
+  NOT_YET,
+  YES,
   serveAdded,
   serveThanks,
+  serveTimeAdded,
   WELCOME,
 } from "./copy";
+import { CAMPUS_LABEL } from "@/lib/missio/serve-join/labels";
+import { SERVE_JOIN_PHOTO_CONSENT_TEXT, SERVE_JOIN_PRIVACY_URL, SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT, SERVE_JOIN_WHATSAPP_OPT_IN_TEXT } from "@/lib/missio/serve-join/consent";
+import { TIME_LABELS, TIME_OPTIONS } from "@/lib/missio/serve-join/schema";
 import type { BotMessage, ServeTeam, Team } from "./types";
 
 // WhatsApp's own limits for interactive messages.
@@ -88,6 +106,18 @@ export const ID = {
   noteDone: "serve:note_done",
   availPrefix: "avail:",
   expPrefix: "exp:",
+  houseYes: "house:yes",
+  houseNo: "house:no",
+  housePrefix: "house:",
+  housesPagePrefix: "houses:page:",
+  campusPrefix: "campus:",
+  timePrefix: "time:",
+  timeMore: "time:more",
+  timeDone: "time:done",
+  consentYes: "consent:yes",
+  consentNo: "consent:no",
+  photoYes: "photo:yes",
+  photoNo: "photo:no",
 } as const;
 
 const HUMAN_ROW = MAIN_MENU.find((row) => row.id === "human")!;
@@ -107,11 +137,14 @@ export function teamsMessage(teams: readonly Team[], chosen: readonly ServeTeam[
   const pages = Math.max(1, Math.ceil(open.length / Math.max(perPage, 1)));
   const current = Math.min(Math.max(page, 0), pages - 1);
   const slice = fitsOnOne ? open : open.slice(current * perPage, current * perPage + perPage);
-  const rows: Array<{ id: string; title: string; description?: string }> = slice.map((t) => ({
-    id: `${ID.teamPrefix}${t.id}`,
-    title: clip(t.name, LIMITS.rowTitle),
-    ...(t.name.length > LIMITS.rowTitle ? { description: clip(t.name, LIMITS.rowDescription) } : {}),
-  }));
+  const rows: Array<{ id: string; title: string; description?: string }> = slice.map((t) => {
+    const hint = t.description?.trim() || (t.name.length > LIMITS.rowTitle ? t.name : "");
+    return {
+      id: `${ID.teamPrefix}${t.id}`,
+      title: clip(t.name, LIMITS.rowTitle),
+      ...(hint ? { description: clip(hint, LIMITS.rowDescription) } : {}),
+    };
+  });
   if (!fitsOnOne) rows.push({ id: `${ID.teamsPagePrefix}${(current + 1) % pages}`, ...SERVE_MORE_TEAMS });
   rows.push({ id: ID.teamOther, ...SERVE_OTHER_ROW });
   return { kind: "list", body, button: SERVE_TEAMS_BUTTON, rows };
@@ -146,6 +179,93 @@ export function experienceMessage(body: string = SERVE_EXPERIENCE): BotMessage {
 
 export function thanksMessage(name: string | null, teams: readonly string[]): BotMessage {
   return { kind: "buttons", body: serveThanks(name, teams), buttons: [{ id: ID.noteDone, title: DONE }] };
+}
+
+export function lastNameMessage(): BotMessage {
+  return { kind: "text", body: SERVE_ASK_LAST };
+}
+
+export function emailMessage(): BotMessage {
+  return { kind: "text", body: SERVE_ASK_EMAIL };
+}
+
+export function houseChurchMessage(): BotMessage {
+  return {
+    kind: "buttons",
+    body: SERVE_ASK_HOUSE,
+    buttons: [
+      { id: ID.houseYes, title: YES },
+      { id: ID.houseNo, title: NOT_YET },
+    ],
+  };
+}
+
+export type HouseChoice = { id: string; label: string; campus: "potch" | "jhb" };
+
+export function housesMessage(houses: readonly HouseChoice[], page = 0): BotMessage {
+  const fitsOnOne = houses.length <= LIMITS.rows;
+  const perPage = fitsOnOne ? houses.length : LIMITS.rows - 1;
+  const pages = Math.max(1, Math.ceil(houses.length / Math.max(perPage, 1)));
+  const current = Math.min(Math.max(page, 0), pages - 1);
+  const slice = fitsOnOne ? houses : houses.slice(current * perPage, current * perPage + perPage);
+  const rows: Array<{ id: string; title: string; description?: string }> = slice.map((house) => ({
+    id: `${ID.housePrefix}${house.id}`,
+    title: clip(house.label, LIMITS.rowTitle),
+    ...(house.label.length > LIMITS.rowTitle ? { description: clip(house.label, LIMITS.rowDescription) } : {}),
+  }));
+  if (!fitsOnOne) rows.push({ id: `${ID.housesPagePrefix}${(current + 1) % pages}`, ...SERVE_MORE_HOUSES });
+  return { kind: "list", body: SERVE_ASK_WHICH_HOUSE, button: CHOOSE, rows };
+}
+
+export function campusMessage(): BotMessage {
+  return {
+    kind: "buttons",
+    body: SERVE_ASK_CAMPUS,
+    buttons: [
+      { id: `${ID.campusPrefix}potch`, title: CAMPUS_LABEL.potch },
+      { id: `${ID.campusPrefix}jhb`, title: CAMPUS_LABEL.jhb },
+    ],
+  };
+}
+
+export function timesMessage(chosen: readonly string[] = []): BotMessage {
+  const taken = new Set(chosen);
+  const open = TIME_OPTIONS.filter((id) => !taken.has(id));
+  const rows = open.map((id) => ({ id: `${ID.timePrefix}${id}`, title: TIME_LABELS[id] }));
+  return { kind: "list", body: chosen.length > 0 ? SERVE_ASK_TIMES_AGAIN : SERVE_ASK_TIMES, button: SERVE_TIMES_BUTTON, rows };
+}
+
+export function timeAddedMessage(label: string): BotMessage {
+  return {
+    kind: "buttons",
+    body: serveTimeAdded(label),
+    buttons: [
+      { id: ID.timeMore, title: ADD_ANOTHER },
+      { id: ID.timeDone, title: DONE },
+    ],
+  };
+}
+
+export function consentMessage(): BotMessage {
+  return {
+    kind: "buttons",
+    body: `${SERVE_CONSENT_INTRO}\n\n${SERVE_JOIN_WHATSAPP_DATA_CONSENT_TEXT}\n\nRead how we use this: ${SERVE_JOIN_PRIVACY_URL}\n\n${SERVE_JOIN_WHATSAPP_OPT_IN_TEXT}`,
+    buttons: [
+      { id: ID.consentYes, title: AGREE },
+      { id: ID.consentNo, title: NO },
+    ],
+  };
+}
+
+export function photoMessage(): BotMessage {
+  return {
+    kind: "buttons",
+    body: SERVE_JOIN_PHOTO_CONSENT_TEXT,
+    buttons: [
+      { id: ID.photoYes, title: YES },
+      { id: ID.photoNo, title: NO },
+    ],
+  };
 }
 
 /** The same step again, saying we didn't catch it. */

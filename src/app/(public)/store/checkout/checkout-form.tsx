@@ -7,9 +7,27 @@ import { X } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { formatZar } from "@/lib/store/money";
 import { PROVIDER_MIN_CENTS } from "@/lib/store/coupons";
+import {
+  SA_PROVINCES,
+  buildShippingPayload,
+  buyerPhoneForCheckout,
+  checkoutShippingError,
+  deliveryUiFromQuote,
+  emptyAddress,
+  fetchPublicShipping,
+  firstErrorField,
+  formatShippingFee,
+  validateShipping,
+  wireFulfilment,
+  SHIPPING_COPY,
+  type FulfilmentChoice,
+  type ShippingErrors,
+  type ShippingFieldKey,
+} from "@/lib/store/shipping-client";
 import { useCart } from "../_components/cart";
 import { CoverImage } from "../_components/cover-image";
 import { Field, inputClass, Notice, PrimaryButton } from "../_components/ui";
+import { DeliverySection, shipFieldId } from "./delivery-section";
 
 type QuoteItem =
   | { ok: true; title: string; variant: string | null; quantity: number; unitCents: number; totalCents: number; ships: boolean; productId: string; cover: string | null }
@@ -25,7 +43,10 @@ type Quote = {
   coupon?: { code: string; summary: string } | null;
   couponError?: string | null;
   needsShipping: boolean;
-  fulfilment: "none" | "collect";
+  fulfilment: "none" | "collect" | "delivery";
+  deliveryAvailable?: boolean;
+  deliveryFeeCents?: number | null;
+  fulfilmentOptions?: Array<"collect" | "delivery">;
 };
 
 type Method = "payfast" | "eft" | "stripe";
@@ -64,6 +85,12 @@ export function CheckoutForm({
   const [applied, setApplied] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
+  // Delivery: public settings (provinces + fee preview), the pick, and the address.
+  const [settings, setSettings] = useState<{ feeCents: number | null; deliveryEnabled: boolean; provinces: readonly string[] } | null>(null);
+  const [choice, setChoice] = useState<FulfilmentChoice>("collect");
+  const [address, setAddress] = useState(emptyAddress);
+  const [shipErrors, setShipErrors] = useState<ShippingErrors>({});
+  const [deliveryNote, setDeliveryNote] = useState<string | null>(null);
 
   const apiLines = useMemo(
     () => lines.map(({ productId, variantId, quantity, purpose, giftEmail, giftMessage }) => ({ productId, variantId: variantId ?? null, quantity, purpose, giftEmail: giftEmail ?? null, giftMessage: giftMessage ?? null })),
@@ -71,17 +98,37 @@ export function CheckoutForm({
   );
 
   useEffect(() => {
+    const ctrl = new AbortController();
+    void fetchPublicShipping(fetch, ctrl.signal).then((s) => {
+      if (s) setSettings({ feeCents: s.feeCents, deliveryEnabled: s.deliveryEnabled, provinces: s.provinces });
+    });
+    return () => ctrl.abort();
+  }, []);
+
+  const deliveryUi = deliveryUiFromQuote(quote, settings, !!deliveryNote);
+  const fulfilment = wireFulfilment(quote?.fulfilmentOptions, deliveryUi === "choice" ? choice : "collect");
+
+  useEffect(() => {
     if (!ready) return;
     if (apiLines.length === 0) return setQuote(null);
     const ctrl = new AbortController();
+    const quoteFulfilment = choice === "delivery" ? "delivery" : "collect";
     fetch("/api/store/quote", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lines: apiLines, couponCode: applied }),
+      body: JSON.stringify({ lines: apiLines, couponCode: applied, fulfilment: quoteFulfilment }),
       signal: ctrl.signal,
     })
-      .then((r) => r.json())
-      .then((q: Quote) => {
+      .then(async (r) => {
+        const q = (await r.json().catch(() => null)) as (Quote & { code?: string }) | null;
+        if (!r.ok || !q) {
+          // Asking for delivery and being refused: fall back to collect with an inline note.
+          if (quoteFulfilment === "delivery" && checkoutShippingError(r.status, q)?.code === "delivery_unavailable") {
+            setDeliveryNote(SHIPPING_COPY.unavailable);
+            setChoice("collect");
+          }
+          return;
+        }
         setQuote(q);
         // The cart changed under the code (e.g. its product was removed): drop it and say why.
         if (applied && q.couponError) {
@@ -91,11 +138,14 @@ export function CheckoutForm({
       })
       .catch(() => {});
     return () => ctrl.abort();
-  }, [apiLines, ready, applied]);
+  }, [apiLines, ready, applied, choice]);
 
   // Only show a discount the latest quote priced for the code that's applied now.
   const discount = applied && quote?.coupon?.code === applied ? (quote.discountCents ?? 0) : 0;
-  const total = Math.max(0, (quote?.subtotalCents ?? 0) + (quote?.deliveryCents ?? 0) - discount);
+  // Totals come from the quote, which is re-fetched with the chosen fulfilment so deliveryCents is the fee when shipping.
+  const shippingCents = fulfilment === "delivery" ? (quote?.deliveryCents ?? 0) : 0;
+  const feeCents = (quote?.deliveryFeeCents ?? settings?.feeCents) ?? 0;
+  const total = Math.max(0, quote?.totalCents ?? (quote?.subtotalCents ?? 0) + (quote?.deliveryCents ?? 0) - discount);
   const free = discount > 0 && total === 0;
   const tooSmall = (m: Method) => (m === "payfast" || m === "stripe") && total > 0 && total < PROVIDER_MIN_CENTS[m];
   const payable = available.filter((m) => !tooSmall(m));
@@ -111,7 +161,7 @@ export function CheckoutForm({
       const res = await fetch("/api/store/coupon/validate", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ code, lines: apiLines }),
+        body: JSON.stringify({ code, lines: apiLines, fulfilment }),
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -133,9 +183,26 @@ export function CheckoutForm({
     setCodeInput("");
   }
 
+  function focusShipField(k: ShippingFieldKey) {
+    const el = document.getElementById(shipFieldId(k));
+    el?.focus();
+    el?.scrollIntoView?.({ block: "center", behavior: "smooth" });
+  }
+
+  function clearShipError(k?: ShippingFieldKey) {
+    if (k) setShipErrors((prev) => (prev[k] ? { ...prev, [k]: undefined } : prev));
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+    const problems = validateShipping({ choice: fulfilment, address, phone: buyer.phone, provinces: settings?.provinces });
+    const first = firstErrorField(problems);
+    setShipErrors(problems);
+    if (first) {
+      focusShipField(first);
+      return;
+    }
     if (!free && !chosen) {
       setError(available.length ? "This total is too small for a card. Pay by EFT, or add something to your cart." : "Checkout isn't open yet.");
       return;
@@ -147,11 +214,11 @@ export function CheckoutForm({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           lines: apiLines,
-          buyer: { name: buyer.name, email: buyer.email, phone: buyer.phone || null },
-          fulfilment: quote?.needsShipping ? "collect" : "none",
+          buyer: { name: buyer.name, email: buyer.email, phone: buyerPhoneForCheckout(fulfilment, buyer.phone) },
           // A free order has no payment method: the server decides it's free.
           paymentMethod: free ? undefined : chosen,
           couponCode: applied,
+          ...buildShippingPayload({ choice: fulfilment, address }),
         }),
       });
       const body = await res.json().catch(() => ({}));
@@ -160,6 +227,26 @@ export function CheckoutForm({
           // The code stopped working between the quote and the order.
           setApplied(null);
           setCodeError(body.error ?? null);
+        }
+        if (body.coupon) {
+          // already handled above when a code was applied
+        } else {
+          const failure = checkoutShippingError(res.status, body);
+          if (failure?.code === "delivery_unavailable") {
+            setDeliveryNote(failure.message);
+            setChoice("collect");
+            setShipErrors({});
+            return;
+          }
+          if (failure) {
+            // Coded shipping error: our own copy, never the server's text.
+            setError(failure.message);
+            if (failure.field) {
+              setShipErrors({ [failure.field]: failure.message });
+              if (failure.field !== "country") focusShipField(failure.field);
+            }
+            return;
+          }
         }
         setError(body.error ?? "We couldn't start checkout. Try again.");
         return;
@@ -201,20 +288,45 @@ export function CheckoutForm({
             <Field label="Email" hint="Your library and receipts go here.">
               <input required type="email" autoComplete="email" inputMode="email" value={buyer.email} onChange={(e) => setBuyer({ ...buyer, email: e.target.value })} className={inputClass} />
             </Field>
-            <Field label="Phone (optional)">
-              <input type="tel" autoComplete="tel" value={buyer.phone} onChange={(e) => setBuyer({ ...buyer, phone: e.target.value })} className={inputClass} />
-            </Field>
+            {fulfilment !== "delivery" && (
+              <Field label="Phone (optional)">
+                <input type="tel" inputMode="tel" autoComplete="tel" value={buyer.phone} onChange={(e) => setBuyer({ ...buyer, phone: e.target.value })} className={inputClass} />
+              </Field>
+            )}
           </div>
         </section>
 
-        {quote?.needsShipping && (
-          <section>
+        {deliveryUi === "choice" && (
+          <DeliverySection
+            feeCents={feeCents}
+            choice={choice}
+            onChoice={(c) => {
+              setChoice(c);
+              setShipErrors({});
+            }}
+            address={address}
+            onAddress={(patch, field) => {
+              setAddress((a) => ({ ...a, ...patch }));
+              clearShipError(field);
+            }}
+            phone={buyer.phone}
+            onPhone={(v) => {
+              setBuyer((b) => ({ ...b, phone: v }));
+              clearShipError("phone");
+            }}
+            errors={shipErrors}
+            provinces={settings?.provinces ?? SA_PROVINCES}
+          />
+        )}
+
+        {deliveryUi === "collect-only" && (
+          <section data-testid="collect-only">
             <div className="section-bar"><span className="section-bar-title">Collect at base</span><span className="section-bar-meta">FREE</span></div>
             <div className="border-x border-b border-rule p-4">
               <div className="border-l-[3px] border-yellow pl-3">
                 <p className="font-mono text-[11px] font-bold uppercase tracking-[0.14em]">Collect from reception at the base</p>
                 <p className="mt-1 text-[14px]">We&apos;ll email you when your order is ready to collect.</p>
-                <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">Potchefstroom. We don&apos;t deliver right now.</p>
+                <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">Potchefstroom. {deliveryNote ?? "Shipping isn't available for these items."}</p>
               </div>
             </div>
           </section>
@@ -357,11 +469,14 @@ export function CheckoutForm({
           })}
         </ul>
         <div className="space-y-1.5 border-x border-b border-ink bg-bone px-3 py-4">
-          {discount > 0 && (
+          {(discount > 0 || shippingCents > 0) && (
             <div className="flex justify-between text-[13px]"><span>Subtotal</span><span className="tabular-nums">{formatZar(quote?.subtotalCents ?? 0)}</span></div>
           )}
-          {quote?.needsShipping && (
-            <div className="flex justify-between text-[13px]"><span>Collect at base</span><span>Free</span></div>
+          {deliveryUi !== "none" && (
+            <div className="flex justify-between text-[13px]">
+              <span>{fulfilment === "delivery" ? "Shipping" : "Collect at base"}</span>
+              <span className="tabular-nums">{fulfilment === "delivery" ? formatShippingFee(shippingCents) : "Free"}</span>
+            </div>
           )}
           {discount > 0 && (
             <div className="flex justify-between gap-3 text-[13px]">

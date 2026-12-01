@@ -7,6 +7,8 @@
 // caller checks getVehicleAccess first; nothing here decides who may book.
 
 import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import { forSaleBlocked, forSaleError, todaySA } from "@/lib/vehicles/for-sale";
 import { driverEmail } from "@/lib/vehicles/return-day";
 import { notifyVehicleManagers } from "@/lib/email/send-vehicle-request";
 import { checkDriverEligibility } from "@/lib/vehicles/licence";
@@ -111,6 +113,8 @@ export type Clashes = {
   unavailableIds: string[];
   requestedIds: string[];
   clashing: string[];
+  /** Set when a vehicle asked for is for sale and the booking runs past its 10 days (for-sale.ts). */
+  forSaleError?: string | null;
 };
 
 /**
@@ -126,14 +130,19 @@ export async function findVehicleClashes(
   purpose?: string | null
 ): Promise<Clashes> {
   // An International Team booking needs its vehicles through its hold too.
-  const overlapping = await getOverlappingAssignments(admin, checkout, blockEnd({ purpose, return_date: ret }));
-  const unavailableIds = Array.from(new Set(overlapping.map((a) => a.vehicle_id)));
+  const closures = await loadClosures(admin);
+  const overlapping = await getOverlappingAssignments(admin, checkout, blockEnd({ purpose, return_date: ret }, closures), undefined, closures);
+  // A vehicle for sale can't be booked past the next 10 days (Gideon, 1 Dec 2026).
+  const today = todaySA();
+  const forSale = await forSaleBlocked(admin, ret, today);
+  const unavailableIds = Array.from(new Set([...overlapping.map((a) => a.vehicle_id), ...forSale.map((v) => v.id)]));
   const requestedIds = Array.isArray(vehicleIds)
     ? vehicleIds.filter((v): v is string => typeof v === "string")
     : [];
   // Hard block: a specific vehicle cannot be assigned to two overlapping bookings.
   const clashing = requestedIds.filter((id) => unavailableIds.includes(id));
-  return { unavailableIds, requestedIds, clashing };
+  const saleHit = forSale.filter((v) => requestedIds.includes(v.id));
+  return { unavailableIds, requestedIds, clashing, forSaleError: saleHit.length ? forSaleError(saleHit.map((v) => v.name), today) : null };
 }
 
 export const CLASH_ERROR =

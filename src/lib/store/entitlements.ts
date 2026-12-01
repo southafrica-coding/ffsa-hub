@@ -6,6 +6,7 @@
 // library and page routes load rows and ask.
 // ============================================================
 
+import { productIncludesPdf } from "./catalogue";
 import type { StoreEntitlement, StoreProduct } from "./types";
 
 export function isEntitlementActive(e: Pick<StoreEntitlement, "starts_at" | "expires_at" | "revoked_at">, now = new Date()): boolean {
@@ -77,9 +78,9 @@ export function subscriptionEnd(months: number, from: Date, currentEnd?: Date | 
   return end;
 }
 
-export function entitlementShape(product: Pick<StoreProduct, "kind" | "subscription_months">, now: Date, currentEnd?: Date | null) {
+export function entitlementShape(product: Pick<StoreProduct, "kind" | "subscription_months"> & { offer_pdf?: boolean }, now: Date, currentEnd?: Date | null) {
   return {
-    includes_pdf: product.kind === "bundle",
+    includes_pdf: productIncludesPdf(product),
     starts_at: now.toISOString(),
     expires_at:
       product.kind === "subscription" && product.subscription_months

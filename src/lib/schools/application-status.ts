@@ -15,6 +15,8 @@ const BEFORE_ACCEPTANCE = new Set<StoredApplicationStatus>([
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
 ]);
 
 export function isBeforeAcceptance(status: string): boolean {

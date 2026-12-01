@@ -147,6 +147,32 @@ export const fixFromRow = (r: Row): Fix => ({
   createdAt: r.created_at || "",
 });
 
+/** A result logged on one point from the Condition tab (fleet_point_logs, 444). */
+export interface PointLog {
+  id: string;
+  date: ISODate;
+  point: string;
+  result: string;
+  value: number | null;
+  note: string;
+  photos: string[];
+  by: string;
+  was: { s?: string; d?: string; n?: string };
+  createdAt: string;
+}
+export const logFromRow = (r: Row): PointLog => ({
+  id: r.id,
+  date: r.checked_on,
+  point: r.point || "",
+  result: r.result || "",
+  value: r.value === null || r.value === undefined ? null : Number(r.value),
+  note: r.note || "",
+  photos: Array.isArray(r.photos) ? r.photos.filter((x: unknown) => typeof x === "string") : [],
+  by: r.checked_by || "",
+  was: (r.was && typeof r.was === "object" ? r.was : {}) as PointLog["was"],
+  createdAt: r.created_at || "",
+});
+
 /** A workshop visit as the page shows it (visitFromRow's output). */
 export interface Visit {
   id: string;
@@ -343,6 +369,32 @@ export interface CondRow {
   unit: string;
   tag: string;
   r: ConditionEntry | null;
+  /** The point's hint, and its measurement ({u, w, f}) if it has one, for Log a result. */
+  h: string;
+  m: { u: string; w?: number | null; f?: number | null } | null;
+}
+
+export interface CondSection {
+  id: string;
+  name: string;
+  rows: CondRow[];
+  /** Results in this section (of the rows shown), for its folded header. */
+  counts: { fix: number; mon: number; ok: number; na: number; unchecked: number };
+  /** Sections with a Fix now or Monitor point start open (Gideon, 30 Nov 2026); with a filter on, all do. */
+  open: boolean;
+}
+
+/** "1 fix now · 2 monitor · 12 OK · 3 not checked": a folded section's header. */
+export function sectionCountsLine(c: CondSection["counts"]): string {
+  return [
+    c.fix ? `${c.fix} fix now` : "",
+    c.mon ? `${c.mon} monitor` : "",
+    c.ok ? `${c.ok} OK` : "",
+    c.na ? `${c.na} N/A` : "",
+    c.unchecked ? `${c.unchecked} not checked` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 /** The Condition tab: chips with counts, and the points per section for a filter. */
@@ -355,7 +407,7 @@ export function conditionView(cl: Checklist, v: FleetVehicle, f: CondFilter) {
     ["unchecked", "Not checked yet", c.unchecked],
     ["ok", "OK", c.ok],
   ];
-  const sections: { name: string; rows: CondRow[] }[] = [];
+  const sections: CondSection[] = [];
   for (const sec of cl.sections) {
     const items = sec.items.filter((it) => {
       const s = cond[it.id] && cond[it.id].s;
@@ -366,22 +418,38 @@ export function conditionView(cl: Checklist, v: FleetVehicle, f: CondFilter) {
     });
     if (f === "issues") items.sort((a, b) => (cond[a.id].s === "fix" ? 0 : 1) - (cond[b.id].s === "fix" ? 0 : 1));
     if (!items.length) continue;
-    sections.push({ name: sec.name, rows: items.map((it) => ({ id: it.id, t: it.t, unit: unitOf(it), tag: pointTag(it), r: cond[it.id] || null })) });
+    const rows: CondRow[] = items.map((it) => ({
+      id: it.id,
+      t: it.t,
+      unit: unitOf(it),
+      tag: pointTag(it),
+      r: cond[it.id] || null,
+      h: it.h || "",
+      m: it.m && typeof it.m === "object" ? (it.m as CondRow["m"]) : null,
+    }));
+    const counts = { fix: 0, mon: 0, ok: 0, na: 0, unchecked: 0 };
+    for (const r of rows) {
+      const st = r.r?.s;
+      if (st === "fix" || st === "mon" || st === "ok" || st === "na") counts[st]++;
+      else counts.unchecked++;
+    }
+    sections.push({ id: sec.id, name: sec.name, rows, counts, open: f !== "all" || counts.fix + counts.mon > 0 });
   }
   return { chips, sections, empty: f === "issues" ? "No open issues on the latest checks." : "Nothing in this view." };
 }
 
 // ── History ────────────────────────────────────────────────
 
-export type HistoryItem = ({ k: "i" } & Inspection) | ({ k: "r" } & Visit) | ({ k: "o" } & KmReading) | ({ k: "f" } & Fix);
+export type HistoryItem = ({ k: "i" } & Inspection) | ({ k: "r" } & Visit) | ({ k: "o" } & KmReading) | ({ k: "f" } & Fix) | ({ k: "l" } & PointLog);
 
-/** Inspections, workshop visits and km readings, newest first (historyTab). */
-export function historyItems(insp: Inspection[], visits: Visit[], odo: KmReading[], fixes: Fix[] = []): HistoryItem[] {
+/** Inspections, workshop visits, km readings, fixes and logged results, newest first (historyTab). */
+export function historyItems(insp: Inspection[], visits: Visit[], odo: KmReading[], fixes: Fix[] = [], logs: PointLog[] = []): HistoryItem[] {
   return [
     ...insp.map((x) => ({ k: "i" as const, ...x })),
     ...visits.map((x) => ({ k: "r" as const, ...x })),
     ...odo.map((x) => ({ k: "o" as const, ...x })),
     ...fixes.map((x) => ({ k: "f" as const, ...x })),
+    ...logs.map((x) => ({ k: "l" as const, ...x })),
   ].sort(byDateDesc);
 }
 

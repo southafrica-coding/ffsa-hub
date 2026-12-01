@@ -10,52 +10,205 @@
 import type { ProductRow } from "@/lib/store/catalogue";
 import type { SettlementPlan } from "@/lib/store/settle";
 import type { FulfilmentStatus, StoreOrder, StoreOrderItem, StoreProduct } from "@/lib/store/types";
+import { applyOrdersFilter, type OrdersFilter, type OrdersQuery } from "@/lib/store/admin-orders";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const PRODUCT_COLUMNS =
+/** Columns as they exist on main, before migration 437. */
+export const PRODUCT_COLUMNS_WITHOUT_OFFER_PDF =
   "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, sort_order, created_at, updated_at";
+
+/** Includes offer_pdf (437). Reads fall back to PRODUCT_COLUMNS_WITHOUT_OFFER_PDF if the column is missing. */
+export const PRODUCT_COLUMNS =
+  "id, slug, title, subtitle, description, kind, status, price_cents, currency, cover_image_url, subscription_months, ships, allow_delivery, allow_collect, delivery_fee_cents, is_preorder, preorder_ships_on, allow_gift, allow_code_packs, offer_pdf, sort_order, created_at, updated_at";
+
+/** Postgres 42703 on reads, or PostgREST PGRST204 on writes, when store_products.offer_pdf isn't there yet. */
+export function isOfferPdfColumnMissing(error: { code?: string; message?: string } | null | undefined): boolean {
+  if (!error) return false;
+  const message = error.message ?? "";
+  if (!/offer_pdf/.test(message)) return false;
+  if (error.code === "42703") return true;
+  // Writes: PostgREST rejects the payload against the schema cache with PGRST204,
+  // not 42703. Real wording: Could not find the 'offer_pdf' column of 'store_products' in the schema cache.
+  if (error.code === "PGRST204") return true;
+  return /column .+ does not exist/i.test(message);
+}
+
+function withDefaultOfferPdf<T>(data: T): T {
+  if (Array.isArray(data)) return data.map((row) => withDefaultOfferPdf(row)) as T;
+  if (data && typeof data === "object" && !("offer_pdf" in (data as object))) {
+    return { ...(data as object), offer_pdf: false } as T;
+  }
+  return data;
+}
+
+/** Select products with offer_pdf, or retry without it when 437 hasn't been applied. */
+export async function selectStoreProducts<T = any>(
+  run: (columns: string) => PromiseLike<{ data: T; error: { code?: string; message: string } | null }>
+): Promise<{ data: T; error: { code?: string; message: string } | null }> {
+  const first = await run(PRODUCT_COLUMNS);
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await run(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF);
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
+}
+
+function withoutOfferPdf<T extends Record<string, unknown>>(row: T): Omit<T, "offer_pdf"> {
+  const { offer_pdf: _offer, ...rest } = row;
+  void _offer;
+  return rest;
+}
 
 // ────────────────────────────────────────────────────────────
 // Catalogue
 // ────────────────────────────────────────────────────────────
 
 export async function listPublishedProducts(supabase: Client) {
-  return supabase
-    .from("store_products")
-    .select(PRODUCT_COLUMNS)
-    .eq("status", "published")
-    .order("sort_order")
-    .order("created_at", { ascending: false });
+  return selectStoreProducts((columns) =>
+    supabase
+      .from("store_products")
+      .select(columns)
+      .eq("status", "published")
+      .order("sort_order")
+      .order("created_at", { ascending: false })
+  );
 }
 
 export async function listAllProducts(supabase: Client) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).order("sort_order").order("created_at", { ascending: false });
+  return selectStoreProducts((columns) =>
+    supabase.from("store_products").select(columns).order("sort_order").order("created_at", { ascending: false })
+  );
 }
 
 export async function getProductBySlug(supabase: Client, slug: string) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).eq("slug", slug).maybeSingle();
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).eq("slug", slug).maybeSingle());
 }
 
 export async function getProduct(supabase: Client, id: string) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).eq("id", id).maybeSingle();
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).eq("id", id).maybeSingle());
 }
 
 export async function getProductsByIds(supabase: Client, ids: string[]) {
-  return supabase.from("store_products").select(PRODUCT_COLUMNS).in("id", ids);
+  return selectStoreProducts((columns) => supabase.from("store_products").select(columns).in("id", ids));
+}
+
+/**
+ * The store-wide flat delivery fee, in cents, from the single-row
+ * store_settings table (id = true, shipping_fee_cents).
+ *
+ * Schema: supabase/migrations/425_store_settings.sql. Until 425 is applied the
+ * table is missing; callers must handle store_settings_unavailable.
+ *
+ * Public checkout/quote/shipping reads go through the service-role client
+ * (same pattern as coupons and cover URLs — not a public RLS read). Staff
+ * admin GET/PATCH use the session client, so the migration's RLS must let
+ * store.view SELECT and store.manage INSERT/UPDATE.
+ */
+export type StoreSettingsError = { message?: string; code?: string };
+
+/** PostgREST PGRST205 ("Could not find the table") or Postgres 42P01. */
+export function isStoreSettingsUnavailable(error: StoreSettingsError | null | undefined): boolean {
+  if (!error) return false;
+  const code = error.code ?? "";
+  if (code === "PGRST205" || code === "42P01") return true;
+  const message = (error.message ?? "").toLowerCase();
+  return /could not find the table/.test(message) || /relation .+ does not exist/.test(message);
+}
+
+let loggedMissingSettings = false;
+
+/** Log a missing store_settings table once per process, so a busy checkout doesn't flood the logs. */
+export function logStoreSettingsUnavailable(error: StoreSettingsError, where: string) {
+  if (loggedMissingSettings) return;
+  loggedMissingSettings = true;
+  console.error(
+    `[store/shipping] store_settings is unavailable (${error.code ?? ""} ${error.message ?? ""}). Delivery stays off until the migration is applied. (${where})`
+  );
+}
+
+/** Test-only: let a suite see the "log once" line again. */
+export function resetStoreSettingsUnavailableLog() {
+  loggedMissingSettings = false;
+}
+
+export async function getShippingSettings(
+  supabase: Client
+): Promise<{ data: { feeCents: number } | null; error: StoreSettingsError | null }> {
+  const { data, error } = await supabase.from("store_settings").select("shipping_fee_cents").eq("id", true).maybeSingle();
+  if (error) return { data: null, error };
+  const row = data as { shipping_fee_cents: number } | null;
+  if (!row) return { data: null, error: null };
+  return { data: { feeCents: row.shipping_fee_cents }, error: null };
+}
+
+export async function getShippingFeeCents(supabase: Client): Promise<{ data: number | null; error: StoreSettingsError | null }> {
+  const { data, error } = await getShippingSettings(supabase);
+  return { data: data ? data.feeCents : null, error };
+}
+
+/**
+ * Public and checkout path: a usable fee, or null (treat delivery as
+ * unavailable). A missing table is logged once and does not fail the request.
+ * Other database errors are returned so the caller can 500.
+ */
+export async function readPublicShippingFeeCents(
+  supabase: Client,
+  where: string
+): Promise<{ feeCents: number | null; error: StoreSettingsError | null }> {
+  const { data, error } = await getShippingFeeCents(supabase);
+  if (!error) return { feeCents: data, error: null };
+  if (isStoreSettingsUnavailable(error)) {
+    logStoreSettingsUnavailable(error, where);
+    return { feeCents: null, error: null };
+  }
+  return { feeCents: null, error };
+}
+
+/** True when at least one published product can be delivered. Used with a configured fee for deliveryEnabled. */
+export async function anyPublishedDeliveryProduct(supabase: Client): Promise<boolean> {
+  const { data, error } = await supabase
+    .from("store_products")
+    .select("id")
+    .eq("ships", true)
+    .eq("allow_delivery", true)
+    .eq("status", "published")
+    .limit(1);
+  return !error && (data?.length ?? 0) > 0;
+}
+
+/** Upsert the single store_settings row (id = true). */
+export async function setShippingFeeCents(supabase: Client, cents: number, updatedBy?: string | null) {
+  const { data, error } = await supabase
+    .from("store_settings")
+    .upsert(
+      { id: true, shipping_fee_cents: cents, updated_by: updatedBy ?? null, updated_at: new Date().toISOString() },
+      { onConflict: "id" }
+    )
+    .select("shipping_fee_cents")
+    .single();
+  return { data: error ? null : (data as { shipping_fee_cents: number }), error };
 }
 
 export async function createProduct(supabase: Client, row: ProductRow & { created_by?: string | null }) {
-  return supabase.from("store_products").insert(row).select(PRODUCT_COLUMNS).single();
+  const first = await supabase.from("store_products").insert(row).select(PRODUCT_COLUMNS).single();
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await supabase.from("store_products").insert(withoutOfferPdf(row)).select(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF).single();
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
 }
 
 export async function updateProduct(supabase: Client, id: string, row: Partial<ProductRow>) {
-  return supabase
+  const patch = { ...row, updated_at: new Date().toISOString() };
+  const first = await supabase.from("store_products").update(patch).eq("id", id).select(PRODUCT_COLUMNS).single();
+  if (!isOfferPdfColumnMissing(first.error)) return first;
+  const fallback = await supabase
     .from("store_products")
-    .update({ ...row, updated_at: new Date().toISOString() })
+    .update(withoutOfferPdf(patch))
     .eq("id", id)
-    .select(PRODUCT_COLUMNS)
+    .select(PRODUCT_COLUMNS_WITHOUT_OFFER_PDF)
     .single();
+  if (fallback.error || fallback.data == null) return fallback;
+  return { data: withDefaultOfferPdf(fallback.data), error: fallback.error };
 }
 
 /** The product's background music path (store-audio bucket), if any. Not in PRODUCT_COLUMNS: only routes that need it read it. */
@@ -233,6 +386,37 @@ export async function listOrders(supabase: Client, opts: { status?: string; limi
   return q;
 }
 
+/** One page of the admin orders list (same row shape as listOrders) plus
+ *  the exact total for the filter. Session client: RLS decides who sees it. */
+export async function listOrdersPage(supabase: Client, query: OrdersQuery) {
+  const start = (query.page - 1) * query.pageSize;
+  const q = supabase
+    .from("store_orders")
+    .select("*, store_order_items(id, title, variant_label, quantity, purpose, unit_price_cents), store_fulfilments(status, method)", { count: "exact" })
+    .order("created_at", { ascending: false })
+    .order("id", { ascending: false });
+  const res = await applyOrdersFilter(q, query).range(start, start + query.pageSize - 1);
+  // Past the last page PostgREST answers 416 (PGRST103): an empty page, not an error.
+  if (res.error?.code === "PGRST103") {
+    const head = await applyOrdersFilter(supabase.from("store_orders").select("id", { count: "exact", head: true }), query);
+    return { data: [], error: head.error ?? null, count: head.count ?? 0 };
+  }
+  return { data: res.data, error: res.error, count: res.count as number | null };
+}
+
+/** Orders for the CSV export: lines with their gift/pack codes, the coupon
+ *  code and the parcel's tracking. Capped like before. */
+export async function listOrdersForExport(supabase: Client, filter: OrdersFilter, limit = 5000) {
+  const q = supabase
+    .from("store_orders")
+    .select(
+      "*, store_order_items(id, title, variant_label, quantity, purpose, unit_price_cents, store_codes(code, kind)), store_fulfilments(status, method, tracking), coupon:store_coupons!store_orders_coupon_id_fkey(code)"
+    )
+    .order("created_at", { ascending: false })
+    .limit(limit);
+  return applyOrdersFilter(q, filter);
+}
+
 /** A buyer's orders by user id or email. */
 export async function listBuyerOrders(supabase: Client, who: { userId: string; email: string }) {
   return supabase
@@ -246,7 +430,7 @@ export async function listBuyerOrders(supabase: Client, who: { userId: string; e
 export async function listPaidOrdersByEmail(supabase: Client, email: string) {
   return supabase
     .from("store_orders")
-    .select("id, reference, paid_at, total_cents, store_order_items(title, variant_label, quantity, purpose)")
+    .select("id, reference, paid_at, total_cents, store_order_items(product_id, title, variant_label, quantity, purpose)")
     .eq("buyer_email", email.toLowerCase())
     .eq("status", "paid")
     .order("paid_at", { ascending: false });

@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadInbox, loadThread } from "./inbox";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 // A fake pastor client: answers by table, and fails any select that asks
 // for 397 columns while "397 isn't applied". No database.
@@ -88,5 +90,35 @@ describe("inbox reads with the menu bot (397)", () => {
     expect(res.bot).toMatchObject({ mode: "on", active: true, statusLine: "Bot is asking how often they could help" });
     expect(res.serving).toEqual([{ id: "i1", teams: ["Kids"], availability: "Once or twice a month", experience: "A little", note: "Mornings", status: "new", at: "2026-11-23T12:00:00Z" }]);
     expect(res.messages[0]).toMatchObject({ bot: true });
+  });
+
+  it("marks a bot last message as lastFromBot, and does not when 397 is missing", async () => {
+    const botLast = thread({
+      id: "t-bot",
+      last_message_id: "m-bot",
+      last_preview: "How can I help?",
+      last_direction: "out",
+    });
+    const pastorLast = thread({
+      id: "t-pastor",
+      last_message_id: "m-pastor",
+      last_preview: "Thanks!",
+      last_direction: "out",
+    });
+    const messages = [
+      { id: "m-bot", status: "delivered", sent_by_bot: true },
+      { id: "m-pastor", status: "read", sent_by_bot: false },
+    ];
+
+    const after = fakeClient({ with397: true, threads: [botLast, pastorLast], messages });
+    const afterRes = await loadInbox(after.client, "org", true);
+    if (!("threads" in afterRes)) throw new Error("expected an inbox");
+    expect(afterRes.threads[0]).toMatchObject({ lastFromBot: true, lastStatus: "delivered", lastPreview: "How can I help?", lastDirection: "out" });
+    expect(afterRes.threads[1]).toMatchObject({ lastFromBot: false, lastStatus: "read" });
+
+    const before = fakeClient({ with397: false, threads: [botLast], messages });
+    const beforeRes = await loadInbox(before.client, "org", true);
+    if (!("threads" in beforeRes)) throw new Error("expected an inbox");
+    expect(beforeRes.threads[0]).toMatchObject({ lastFromBot: false, lastStatus: "delivered" });
   });
 });

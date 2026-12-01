@@ -1,5 +1,7 @@
 import { after, NextResponse } from "next/server";
 import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import { forSaleBlocked, forSaleError, todaySA } from "@/lib/vehicles/for-sale";
 import { driverEmail } from "@/lib/vehicles/return-day";
 import { notifyVehicleRequester } from "@/lib/vehicles/requester-notify";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -163,8 +165,14 @@ export async function POST(request: Request) {
   // Same clash rule as the internal form — a public requester must not be
   // able to double-book a vehicle.
   // An International Team request needs its vehicles through its hold too.
-  const overlapping = await getOverlappingAssignments(admin, checkout, blockEnd({ purpose, return_date: ret }));
+  const closures = await loadClosures(admin);
+  const overlapping = await getOverlappingAssignments(admin, checkout, blockEnd({ purpose, return_date: ret }, closures), undefined, closures);
   const unavailable = new Set(overlapping.map((a) => a.vehicle_id));
+  // A vehicle for sale can't be booked past the next 10 days (Gideon, 1 Dec 2026).
+  const forSale = (await forSaleBlocked(admin, ret)).filter((v) => requestedIds.includes(v.id));
+  if (forSale.length > 0) {
+    return NextResponse.json({ error: forSaleError(forSale.map((v) => v.name), todaySA()), clashingVehicleIds: forSale.map((v) => v.id) }, { status: 409 });
+  }
   const clashing = requestedIds.filter((id) => unavailable.has(id));
   if (clashing.length > 0) {
     return NextResponse.json(

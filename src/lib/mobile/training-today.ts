@@ -15,7 +15,7 @@ import { daysBetween, firstName, OVERDUE_DAYS, type NameRow } from "@/lib/mobile
 export const DECIDE_AFTER_DAYS = 7;
 export const REFERENCE_LATE_DAYS = 7;
 /** Application statuses that are waiting on the school, not on the applicant. */
-export const DECIDE_STATUSES = ["submitted", "references_received", "interview_scheduled"] as const;
+export const DECIDE_STATUSES = ["submitted", "references_received", "interview_scheduled", "resubmitted"] as const;
 
 export type TodayTarget =
   | { type: "student"; enrollmentId: string }

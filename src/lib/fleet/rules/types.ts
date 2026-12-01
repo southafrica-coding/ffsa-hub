@@ -48,6 +48,18 @@ export interface ConditionEntry {
   t?: string;
   /** Marked as fixed on the vehicle page, not by an inspection (Gideon, 23 Nov 2026). Not read by the rules. */
   f?: FixRecord;
+  /** Logged on the vehicle page for this one point, not by an inspection (Gideon, 30 Nov 2026). Not read by the rules. */
+  l?: LogRecord;
+}
+
+export interface LogRecord {
+  /** Who checked it. */
+  by: string;
+  /** Who recorded it in the Hub, and when. */
+  recordedBy?: string | null;
+  recordedAt: string;
+  /** The result it replaced, its date and the inspection it came from. */
+  was: { s?: PointState; d?: ISODate; n?: string; i?: string };
 }
 
 export interface FixRecord {
@@ -147,6 +159,8 @@ export interface Notify {
   coordPhone?: string;
   email?: string;
   slack?: boolean;
+  /** Where people write with questions about a booking (Gideon, 1 Dec 2026). Not read by the rules. */
+  contactEmail?: string;
 }
 
 export interface TimeLogEntry {
@@ -164,6 +178,12 @@ export interface TimeLogEntry {
  */
 export interface FleetData {
   today: ISODate;
+  /**
+   * When FFSA is closed (Gideon, 1 Dec 2026): public holidays always, plus the holiday
+   * break from settings. Set by the Hub's loader only; without it every weekday is open
+   * (the reference app, which knows no holidays). See rules/closed.ts.
+   */
+  closed?: { closures: { from: ISODate; to: ISODate; label?: string }[] } | null;
   vehicles: FleetVehicle[];
   trips: Trip[];
   /** All workshop visits; the rules use the booked ones as `S.bookings`. */

@@ -25,6 +25,8 @@ const TONE: Record<string, "good" | "warn" | "quiet" | "bad"> = {
   waiting_for_references: "warn",
   references_received: "quiet",
   interview_scheduled: "good",
+  changes_requested: "warn",
+  resubmitted: "warn",
   accepted: "good",
   rejected: "bad",
   waitlisted: "warn",

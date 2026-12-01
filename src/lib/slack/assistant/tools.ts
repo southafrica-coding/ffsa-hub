@@ -308,6 +308,8 @@ export const APPLICATION_STATUSES = [
   "submitted",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
   "accepted",
   "rejected",
   "waitlisted",

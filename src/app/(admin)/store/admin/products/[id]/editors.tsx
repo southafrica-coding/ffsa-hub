@@ -140,8 +140,16 @@ export function AudioUpload({ productId, current }: { productId: string; current
       }).catch(() => null);
       const s = await start?.json().catch(() => ({}));
       if (!start?.ok) throw new Error(s?.error ?? "Couldn't start the upload");
-      const { error: upError } = await createClient().storage.from(s.bucket).uploadToSignedUrl(s.path, s.token, file, { contentType: type });
-      if (upError) throw new Error(upError.message);
+      // The file goes browser → Storage here. If it never arrives (network,
+      // or the browser can't read the chosen file) nothing is saved: say so.
+      const up = await createClient()
+        .storage.from(s.bucket)
+        .uploadToSignedUrl(s.path, s.token, file, { contentType: type })
+        .catch((e: unknown) => ({ error: { message: e instanceof Error ? e.message : String(e) } }));
+      if (up.error) {
+        console.error("[store-audio] upload to storage failed", { productId, path: s.path, error: up.error.message });
+        throw new Error(`The music didn't reach storage (${up.error.message}). Nothing was saved. Choose the file again.`);
+      }
       const done = await fetch(`/api/store/admin/products/${productId}/audio`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
@@ -149,6 +157,8 @@ export function AudioUpload({ productId, current }: { productId: string; current
       }).catch(() => null);
       const d = await done?.json().catch(() => ({}));
       if (!done?.ok) throw new Error(d?.error ?? "Couldn't save the music");
+      // The confirm route checked the object landed; make sure it saved this one.
+      if (d?.audio !== s.path) throw new Error("The music uploaded but wasn't saved to the product. Upload it again.");
       toast.success("Music saved");
     } catch (e) {
       fail(e instanceof Error ? e.message : "Upload failed");

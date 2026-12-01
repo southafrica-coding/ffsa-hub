@@ -114,6 +114,12 @@ export async function getFleetVisits(
   return notHidden(query);
 }
 
+/** One workshop visit's row, or null (hidden visits too). */
+export async function getFleetVisit(supabase: Client, id: string) {
+  const res = await supabase.from("fleet_workshop_visits").select("*").eq("id", id).maybeSingle();
+  return res.data?.deleted_at ? { ...res, data: null } : res;
+}
+
 export async function insertFleetVisit(supabase: Client, row: Record<string, unknown>) {
   return supabase.from("fleet_workshop_visits").insert(row).select().single();
 }
@@ -328,6 +334,37 @@ export const isMissingFunction = (e: { code?: string; message?: string } | null)
 export async function removeUnfinishedFleetFix(admin: Client, fixId: string) {
   return admin.from("fleet_fixes").delete().eq("id", fixId);
 }
+
+// ── Results logged on one point (444) ──────────────────────
+
+/** Log a result on one point and set the point's condition, in one transaction (444). */
+export async function logFleetPoint(
+  supabase: Client,
+  a: { vehicleId: string; itemId: string; point: string; result: string; value: number | null; note: string; photos: string[]; checkedOn: string; by: string; was: Record<string, unknown>; entry: Record<string, unknown> }
+) {
+  return supabase.rpc("fleet_log_point", {
+    p_vehicle_id: a.vehicleId,
+    p_item_id: a.itemId,
+    p_point: a.point,
+    p_result: a.result,
+    p_value: a.value,
+    p_note: a.note,
+    p_photos: a.photos,
+    p_checked_on: a.checkedOn,
+    p_checked_by: a.by,
+    p_was: a.was,
+    p_entry: a.entry,
+  });
+}
+
+/** A vehicle's logged results, newest first. Before 444 the table isn't there: callers treat an error as none. */
+export async function getFleetPointLogs(supabase: Client, vehicleId: string) {
+  return supabase.from("fleet_point_logs").select("*").eq("vehicle_id", vehicleId).order("checked_on", { ascending: false }).order("created_at", { ascending: false });
+}
+
+/** Before 444 is applied: the function or table isn't there yet. */
+export const isMissing444 = (e: { code?: string; message?: string } | null) =>
+  !!e && (["PGRST202", "PGRST205", "42883", "42P01"].includes(e.code || "") || /fleet_log_point|fleet_point_logs/.test(e.message || ""));
 
 /** A vehicle's fixes, newest first, optionally between two dates (inclusive). */
 export async function getFleetFixes(supabase: Client, vehicleId: string, opts?: { from?: string; to?: string }) {

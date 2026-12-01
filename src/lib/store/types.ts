@@ -37,6 +37,8 @@ export type StoreProduct = {
   preorder_ships_on: string | null;
   allow_gift: boolean;
   allow_code_packs: boolean;
+  /** Digital/subscription only: include the same clean low-res PDF as Print + Digital. Bundles always include it. */
+  offer_pdf: boolean;
   sort_order: number;
   created_at?: string;
   updated_at?: string;
@@ -80,9 +82,12 @@ export type StoreAssetPage = {
 export type DeliveryAddress = {
   line1: string;
   line2?: string;
+  suburb?: string;
   city: string;
   province: string;
   postal_code: string;
+  /** Always "ZA". Set by the server; not a buyer field. */
+  country?: "ZA";
 };
 
 export type StoreOrder = {

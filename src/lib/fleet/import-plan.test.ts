@@ -95,7 +95,8 @@ describe("fleet import plan", () => {
 
   it("gives the same Today, alerts and reminder after the round trip", () => {
     for (const today of ["2026-11-17", "2026-11-19", "2026-12-01", "2026-12-14"]) {
-      const direct = seedFleetData(today);
+      // Data loaded from the Hub knows public holidays (and the break, 470); give the seed the same.
+      const direct = { ...seedFleetData(today), closed: { closures: [] } };
       const bookings = Object.entries(seed.trips).map(([id, t]: [string, any]) => ({ // eslint-disable-line @typescript-eslint/no-explicit-any
         id,
         booking_name: t.label,

@@ -12,12 +12,15 @@ import { EditDetailsButton, type EditableVehicle } from "./vehicle-dialog";
 import { VisitButton, type VisitCtx } from "./visit-dialog";
 import { WatchPanel, type WatchPanelProps } from "./watch-panel";
 import { MarkFixedButton } from "./fix-dialog";
+import { Fold } from "./fold";
+import { LogPointButton } from "./log-dialog";
 import { isFixable, wasLine } from "@/lib/fleet/fixes";
 import {
   ATT_LABEL,
   WORK_CHECK,
   inspectionMeta,
   markRows,
+  sectionCountsLine,
   type CondFilter,
   type CondRow,
   type HistoryItem,
@@ -234,10 +237,26 @@ export function OverviewTab({
 
 // ── Condition ──────────────────────────────────────────────
 
-export function ConditionTab({ vehicleId, view, f, today, canWrite = false }: { vehicleId: string; view: ReturnType<typeof conditionView>; f: CondFilter; today: ISODate; canWrite?: boolean }) {
+export function ConditionTab({
+  vehicleId,
+  vehicleName = "",
+  view,
+  f,
+  today,
+  canWrite = false,
+}: {
+  vehicleId: string;
+  vehicleName?: string;
+  view: ReturnType<typeof conditionView>;
+  f: CondFilter;
+  today: ISODate;
+  canWrite?: boolean;
+}) {
   return (
     <div className="pb-6">
-      <p className={cn("pt-4 text-[13px] text-[#55524A]", pad)}>The latest recorded result for each point, from any inspection.</p>
+      <p className={cn("pt-4 text-[13px] text-[#55524A]", pad)}>
+        The latest recorded result for each point, from any inspection.{canWrite ? " Tap a point to log a result for it." : ""}
+      </p>
       <div role="group" aria-label="Filter" className={cn("flex flex-wrap gap-2 py-3", pad)}>
         {view.chips.map(([k, l, n]) => (
           <Link
@@ -252,16 +271,18 @@ export function ConditionTab({ vehicleId, view, f, today, canWrite = false }: { 
         ))}
       </div>
       {view.sections.length ? (
-        view.sections.map((sec) => (
-          <section key={sec.name}>
-            <h3 className={cn("border-y border-rule bg-bone py-2 font-display text-[14px] font-black uppercase tracking-[0.04em]", pad)}>{sec.name}</h3>
-            <ul className="divide-y divide-rule">
-              {sec.rows.map((row) => (
-                <ConditionRow key={row.id} row={row} today={today} vehicleId={vehicleId} canWrite={canWrite} />
-              ))}
-            </ul>
-          </section>
-        ))
+        <div className="border-t border-rule">
+          {view.sections.map((sec) => (
+            // Keyed by filter too, so a new filter opens its sections afresh.
+            <Fold key={`${f}:${sec.id}`} title={sec.name} meta={sectionCountsLine(sec.counts)} initialOpen={sec.open}>
+              <ul className="divide-y divide-rule border-t border-rule">
+                {sec.rows.map((row) => (
+                  <ConditionRow key={row.id} row={row} today={today} vehicleId={vehicleId} vehicleName={vehicleName} canWrite={canWrite} />
+                ))}
+              </ul>
+            </Fold>
+          ))}
+        </div>
       ) : (
         <p className={cn("py-3 text-[14px] text-[#55524A]", pad)}>{view.empty}</p>
       )}
@@ -269,50 +290,80 @@ export function ConditionTab({ vehicleId, view, f, today, canWrite = false }: { 
   );
 }
 
-function ConditionRow({ row, today, vehicleId, canWrite }: { row: CondRow; today: ISODate; vehicleId: string; canWrite: boolean }) {
+function ConditionRow({ row, today, vehicleId, vehicleName, canWrite }: { row: CondRow; today: ISODate; vehicleId: string; vehicleName: string; canWrite: boolean }) {
   const r = row.r;
   const s = r && r.s;
   const fix = r && r.f;
-  return (
-    <li className={cn("grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 py-3 sm:grid-cols-[96px_1fr_auto]", pad)}>
-      <span>
+  const logged = r && !fix ? r.l : undefined;
+  const head = (
+    <>
+      <span className="w-[100px] shrink-0 whitespace-nowrap pt-0.5">
         <StatusPill tone={s ? RES_TONE[s] : "quiet"}>{s ? STATUS[s] : "Not checked"}</StatusPill>
       </span>
-      <div className="min-w-0">
+      {/* Inside a button the Hub's button style (mono, bold, capitals) would apply: reset it here. */}
+      <span className="min-w-0 flex-1 py-0.5 font-sans font-normal normal-case tracking-normal">
         <span className="text-[14px]">{row.t}</span>
         {r && has(r.v) && (
           <span className="ml-2 font-display text-[15px] font-black tabular-nums">
             {String(r.v)} {row.unit}
           </span>
         )}
-        {fix ? (
-          <p className="mt-0.5 text-[13px] text-[#55524A]">
-            <strong className="text-ink">Fixed {r?.d ? fmtDate(r.d) : ""} by {fix.by}:</strong> {fix.work}
-            {fix.was.n ? <span className="block">{wasLine(fix.was, fmtDate)}</span> : null}
-          </p>
-        ) : (
-          r && r.n && <p className="mt-0.5 text-[13px] text-[#55524A]">{r.n}</p>
-        )}
-        <Thumbs ids={r?.p} cap={row.t} />
-        {canWrite && isFixable(s) && (
-          <div className="mt-2">
-            <MarkFixedButton vehicleId={vehicleId} itemId={row.id} point={row.t} foundOn={r?.d} today={today} />
-          </div>
-        )}
-      </div>
-      <span className="col-start-2 text-[12px] sm:col-start-auto sm:text-right">
-        {r && r.d ? (
-          r.i ? (
-            <Link href={inspHref(r.i)} className="underline">
-              {ago(r.d, today)}
-            </Link>
-          ) : (
-            ago(r.d, today)
-          )
-        ) : (
-          <StatusPill>{row.tag}</StatusPill>
-        )}
       </span>
+      {canWrite && (
+        <span aria-hidden className="shrink-0 self-center font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#7C786C]">
+          Log ›
+        </span>
+      )}
+    </>
+  );
+  return (
+    <li className={cn("py-2", pad)}>
+      {canWrite ? (
+        <LogPointButton vehicleId={vehicleId} vehicleName={vehicleName} point={{ id: row.id, t: row.t, h: row.h, m: row.m, r }} today={today}>
+          {head}
+        </LogPointButton>
+      ) : (
+        <div className="flex min-h-11 items-start gap-3">{head}</div>
+      )}
+      <div className="space-y-1 pl-[112px] sm:flex sm:items-start sm:justify-between sm:gap-3 sm:space-y-0">
+        <div className="min-w-0">
+          {fix ? (
+            <p className="text-[13px] text-[#55524A]">
+              <strong className="text-ink">Fixed {r?.d ? fmtDate(r.d) : ""} by {fix.by}:</strong> {fix.work}
+              {fix.was.n ? <span className="block">{wasLine(fix.was, fmtDate)}</span> : null}
+            </p>
+          ) : logged ? (
+            <p className="text-[13px] text-[#55524A]">
+              <strong className="text-ink">
+                Logged {r?.d ? fmtDate(r.d) : ""} by {logged.by}
+                {r?.n ? ":" : ""}
+              </strong>{" "}
+              {r?.n}
+            </p>
+          ) : (
+            r && r.n && <p className="text-[13px] text-[#55524A]">{r.n}</p>
+          )}
+          <Thumbs ids={r?.p} cap={row.t} />
+          {canWrite && isFixable(s) && (
+            <div className="mt-2">
+              <MarkFixedButton vehicleId={vehicleId} itemId={row.id} point={row.t} foundOn={r?.d} today={today} />
+            </div>
+          )}
+        </div>
+        <span className="block text-[12px] sm:shrink-0 sm:text-right">
+          {r && r.d ? (
+            r.i && !logged && !fix ? (
+              <Link href={inspHref(r.i)} className="inline-flex min-h-11 items-center underline">
+                {ago(r.d, today)}
+              </Link>
+            ) : (
+              ago(r.d, today)
+            )
+          ) : (
+            <StatusPill>{row.tag}</StatusPill>
+          )}
+        </span>
+      </div>
     </li>
   );
 }
@@ -330,7 +381,17 @@ export function HistoryTab({ items, ctx, canWrite }: { items: HistoryItem[]; ctx
     <ol className="divide-y divide-rule border-b border-rule">
       {items.map((x) => (
         <li key={x.k + x.id}>
-          {x.k === "i" ? <HistInspection x={x} /> : x.k === "o" ? <HistKm x={x} /> : x.k === "f" ? <HistFix x={x} /> : <HistVisit x={x} ctx={ctx} canWrite={canWrite} />}
+          {x.k === "i" ? (
+            <HistInspection x={x} />
+          ) : x.k === "o" ? (
+            <HistKm x={x} />
+          ) : x.k === "f" ? (
+            <HistFix x={x} />
+          ) : x.k === "l" ? (
+            <HistLog x={x} />
+          ) : (
+            <HistVisit x={x} ctx={ctx} canWrite={canWrite} />
+          )}
         </li>
       ))}
     </ol>
@@ -368,6 +429,35 @@ function HistFix({ x }: { x: Extract<HistoryItem, { k: "f" }> }) {
           {wasLine(x.was, fmtDate)}
         </p>
       )}
+    </div>
+  );
+}
+
+function HistLog({ x }: { x: Extract<HistoryItem, { k: "l" }> }) {
+  return (
+    <div className={cn("space-y-1 py-3", pad)}>
+      <div className={hHead}>
+        <strong className="text-[15px]">
+          Logged: {x.point}
+        </strong>
+        <span className="text-[12px] text-[#7C786C]">{fmtDate(x.date)}</span>
+      </div>
+      <p className="flex flex-wrap items-center gap-2 text-[14px]">
+        <StatusPill tone={RES_TONE[x.result] || "quiet"}>{STATUS[x.result] || x.result}</StatusPill>
+        {x.value !== null && <span className="font-display text-[15px] font-black tabular-nums">{x.value}</span>}
+        <span>
+          <span className="font-semibold">By {x.by}</span>
+          {x.note ? `: ${x.note}` : ""}
+        </span>
+      </p>
+      {x.was.s && (
+        <p className={hMeta}>
+          Was {STATUS[x.was.s] || x.was.s}
+          {x.was.d ? ` (${fmtDate(x.was.d)})` : ""}
+          {x.was.n ? `: ${x.was.n}` : ""}
+        </p>
+      )}
+      <Thumbs ids={x.photos} cap={x.point} />
     </div>
   );
 }

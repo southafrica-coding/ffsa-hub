@@ -42,6 +42,7 @@ import { PROFILE_TABS, type ProfileTab } from "@/components/profile/profile-tab-
 import { canHaveSpouse } from "@/lib/users/marital-status";
 import { AppearanceCard } from "@/components/profile/appearance-card";
 import { isColorScheme } from "@/lib/theme";
+import { getPendingEmailChange } from "@/lib/users/apply-email-change";
 
 export default async function ProfilePage({
   searchParams,
@@ -225,17 +226,7 @@ export default async function ProfilePage({
 
   const avatarName = user.first_name ?? user.email ?? "?";
 
-  // Email is auth-managed, so it rides along as a read-only row in the
-  // Contact card rather than as an editable field.
-  const readOnlyRowsById: Record<string, { label: string; value: string; hint?: string }[]> = {
-    contact: [
-      {
-        label: "Email",
-        value: user.email ?? "—",
-        hint: "To change your email, use Account settings.",
-      },
-    ],
-  };
+  const pendingEmail = await getPendingEmailChange(createAdminClient(), user.id);
 
   return (
     <div className="ffsa-screen">
@@ -308,7 +299,14 @@ export default async function ProfilePage({
                           row.health_insurance_confirmed_at ?? ""
                         ).slice(0, 10),
                       }}
-                      readOnlyRows={readOnlyRowsById[section.id]}
+                      emailChange={
+                        section.id === "contact"
+                          ? {
+                              currentEmail: user.email ?? "",
+                              pendingEmail,
+                            }
+                          : undefined
+                      }
                       footer={
                         section.id === "insurance" ? (
                           <InsuranceHistory
