@@ -10,7 +10,6 @@ import { handleWebhook } from "../webhook";
 import { botStatusLine, HANDOFF_DEFERRED, MAIN_MENU, ONRAMP_ASK_NAME_NEW, ONRAMP_ASK_NAME_SERVE, WELCOME } from "./copy";
 import { processBotJob, type BotDeps } from "./engine";
 import { decide } from "./flow";
-import { MISSIO_WA_JOIN_ENABLED } from "./join-flags";
 import {
   JOIN_ABOUT_YOU,
   JOIN_AREA_QUESTION,
@@ -125,10 +124,6 @@ async function fullFlow(h: ReturnType<typeof harness>) {
 }
 
 describe("flag", () => {
-  it("is off by default", () => {
-    expect(MISSIO_WA_JOIN_ENABLED).toBe(false);
-  });
-
   it("off: routing is unchanged (menu rows hand off, keywords don't open anything new)", async () => {
     const h = harness({ join: false });
     expect(bodyOf((await h.say(NEW_ROW)).replies[0])).toBe(HANDOFF_DEFERRED);

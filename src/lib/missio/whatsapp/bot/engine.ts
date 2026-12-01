@@ -27,7 +27,7 @@ import { SERVE_JOIN_ONRAMP_ENABLED } from "@/lib/missio/serve-join/flags";
 import type { WhatsAppServeInput, WhatsAppServeResult } from "@/lib/missio/serve-join/whatsapp-serve";
 import { JOIN_URL_PLACEHOLDER, ONRAMP_LINK_FAILED } from "./copy";
 import { decide, SESSION_IDLE_MS, welcome, type FlowDecision } from "./flow";
-import { MISSIO_WA_JOIN_ENABLED } from "./join-flags";
+import { isMissioWaJoinEnabled } from "./join-flags";
 import { joinInputProblems, joinResponseInput, startJoin } from "./join-flow";
 import type { Limiter } from "./limiter";
 import { interactiveProblem, readableBody } from "./messages";
@@ -43,7 +43,7 @@ export type BotDeps = {
   now?: () => Date;
   /** Default off. When true, “I’m new” / “I want to serve” issue a form link. */
   onrampEnabled?: boolean;
-  /** Default MISSIO_WA_JOIN_ENABLED (off). When true, the join talk-through (join-flow.ts) runs. */
+  /** Default isMissioWaJoinEnabled() (off unless the env is the exact string 'true'). When true, the join talk-through (join-flow.ts) runs. */
   joinEnabled?: boolean;
   issueJoinLink?: (input: { orgId: string; threadId: string; e164: string; name: string }) => Promise<string | null>;
   submitWhatsAppServe?: (input: WhatsAppServeInput) => Promise<{ ok: true; body: WhatsAppServeResult } | { ok: false }>;
@@ -165,7 +165,7 @@ export async function processBotJob(deps: BotDeps, job: BotJob): Promise<BotResu
     if (name && !profile?.firstName) profile = { ...profile, firstName: name };
     const lifted = job.optChange === "opt_in" && job.wasOptedOut;
     const onrampEnabled = deps.onrampEnabled ?? SERVE_JOIN_ONRAMP_ENABLED;
-    const joinEnabled = deps.joinEnabled ?? MISSIO_WA_JOIN_ENABLED;
+    const joinEnabled = deps.joinEnabled ?? isMissioWaJoinEnabled();
     let decision: FlowDecision = lifted
       ? welcome()
       : decide({

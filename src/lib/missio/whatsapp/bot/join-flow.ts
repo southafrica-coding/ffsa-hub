@@ -2,7 +2,7 @@
 // Missio WhatsApp join talk-through — what to answer (pure)
 // ────────────────────────────────────────────────────────────
 // Client-safe and pure, like flow.ts. Only reached when
-// MISSIO_WA_JOIN_ENABLED is on (flow.ts checks input.joinEnabled).
+// the join flag is on (flow.ts checks input.joinEnabled).
 //
 // Entry: “I’m new here” / “Find a house church” (menu opening) or the
 // keywords JOIN / HOUSE CHURCH / NEW (Sunday opening). Then the same

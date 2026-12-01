@@ -91,7 +91,7 @@ export type FlowInput = {
   /** When true, “I’m new” and “I want to serve” open the serve-join form on-ramp. Default off. */
   onrampEnabled?: boolean;
   /**
-   * MISSIO_WA_JOIN_ENABLED. When true, “I’m new here”, “Find a house church”
+   * isMissioWaJoinEnabled() / joinEnabled. When true, “I’m new here”, “Find a house church”
    * and the keywords JOIN / HOUSE CHURCH / NEW open the join talk-through
    * (join-flow.ts). “I’m new here” then never opens the serve on-ramp, even
    * with onrampEnabled. Default off: routing is unchanged.

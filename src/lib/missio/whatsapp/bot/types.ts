@@ -62,7 +62,7 @@ export type SessionData = {
   photoConsent?: boolean;
   /** missio_serve_submissions id written for this session. */
   signupId?: string;
-  /** Join talk-through answers so far (join-flow.ts). Only when MISSIO_WA_JOIN_ENABLED is on. */
+  /** Join talk-through answers so far (join-flow.ts). Only when the join flag is on. */
   join?: JoinData;
 };
 
