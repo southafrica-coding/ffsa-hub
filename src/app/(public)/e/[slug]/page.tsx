@@ -9,12 +9,9 @@ import { WildOnesStorefront } from "./wild-ones-storefront";
 import { MissioStorefront } from "./missio-storefront";
 import { resolveBuyerFields } from "@/lib/ticketing/buyer-fields";
 import { PublicFormNotice } from "@/components/public-form-shell";
-import { formatEventDateRange } from "@/lib/events/og";
-import { heroOgImages, readHeroImageUrl } from "@/lib/og/hero-image-url";
-import {
-  sanitizeEventDescription,
-  eventDescriptionToPlainText,
-} from "@/lib/events/rich-text";
+import { eventShareMetadata } from "@/lib/events/event-share";
+import { publicEventListing } from "@/lib/events/public-visibility";
+import { sanitizeEventDescription } from "@/lib/events/rich-text";
 import type { FormField } from "@/lib/forms/schema";
 import type { Metadata } from "next";
 
@@ -70,57 +67,7 @@ export async function generateMetadata({
   const { slug } = await params;
   const supabase = createAdminClient();
   const { data: event } = await getEventBySlug(supabase, slug);
-
-  if (!event || !event.ticketing_enabled || event.status !== "published") {
-    if (event?.status === "cancelled") {
-      const title = `${event.title} has been cancelled`;
-      const description =
-        event.cancellation_message?.trim() ||
-        "This event is no longer going ahead.";
-      return {
-        title,
-        description,
-        openGraph: { title, description, type: "website" },
-        twitter: { card: "summary_large_image", title, description },
-      };
-    }
-    return { title: "Event not available" };
-  }
-
-  const dateLine = [
-    formatEventDateRange(event.start_date, event.end_date),
-    event.location,
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const description =
-    eventDescriptionToPlainText(event.description).slice(0, 200) ||
-    dateLine ||
-    event.title;
-
-  // hero_image_url is not on the generated Event row type yet (and may
-  // not exist in the database). When present it is written only as an
-  // og:image / twitter:image URL — never fetched server-side. The
-  // sibling typographic opengraph-image.tsx is the fallback card.
-  const hero = readHeroImageUrl(event);
-  const images = hero ? [...heroOgImages(hero, event.title)] : undefined;
-
-  return {
-    title: event.title,
-    description,
-    openGraph: {
-      title: event.title,
-      description,
-      type: "website",
-      ...(images ? { images } : {}),
-    },
-    twitter: {
-      card: "summary_large_image",
-      title: event.title,
-      description,
-      ...(images ? { images } : {}),
-    },
-  };
+  return eventShareMetadata(event);
 }
 
 export default async function PublicEventPage({
@@ -131,29 +78,26 @@ export default async function PublicEventPage({
   const { slug } = await params;
   const supabase = createAdminClient();
 
-  const { data: event } = await getEventBySlug(supabase, slug);
+  const { data: fetched } = await getEventBySlug(supabase, slug);
 
-  // A cancelled event that ticket holders may be revisiting: show the
-  // organiser's cancellation note rather than the generic notice, so
-  // people who bought tickets understand what happened.
-  if (event?.status === "cancelled") {
+  // Same visibility check as generateMetadata and the OG image: cancelled
+  // events show the organiser's note; everything the storefront wouldn't
+  // list stays behind the generic "Event not available" notice.
+  const listing = publicEventListing(fetched);
+  if (listing.kind === "cancelled") {
     return (
       <PublicFormNotice
         eyebrow="Event cancelled"
-        heading={`${event.title} has been cancelled`}
+        heading={`${listing.event.title} has been cancelled`}
         body={
-          event.cancellation_message?.trim() ||
+          listing.event.cancellation_message?.trim() ||
           "This event is no longer going ahead. If you bought a ticket, you'll be refunded to the card or account you paid from."
         }
       />
     );
   }
 
-  if (
-    !event ||
-    !event.ticketing_enabled ||
-    event.status !== "published"
-  ) {
+  if (listing.kind === "hidden") {
     return (
       <PublicFormNotice
         eyebrow="Event"
@@ -162,6 +106,8 @@ export default async function PublicEventPage({
       />
     );
   }
+
+  const event = listing.event;
 
   // Give back seats held by abandoned checkouts first, so a dead hold
   // never shows a tier as sold out (migration 270). Best-effort: the
