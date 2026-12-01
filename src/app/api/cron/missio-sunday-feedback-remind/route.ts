@@ -3,11 +3,9 @@ import { handleSundayFeedbackCron } from "@/lib/missio/sunday-feedback/server/cr
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-// GET /api/cron/missio-sunday-feedback-remind — Tuesday 18:00 SAST (16:00 UTC) — schedule "0 16 * * 2".
+// GET /api/cron/missio-sunday-feedback-remind — Monday 18:00 SAST (16:00 UTC) — schedule "0 16 * * 1".
 //
-// NOT SCHEDULED. Deliberately not in vercel.json: adding
-// { "path": "/api/cron/missio-sunday-feedback-remind", "schedule": ... } is a
-// go-live step for Jack. CRON_SECRET bearer auth. A no-op unless
+// Scheduled in vercel.json (path above, UTC schedule above). CRON_SECRET bearer auth. A no-op unless
 // MISSIO_SUNDAY_FEEDBACK_ENABLED and PCO_SUNDAYS_ENABLED are both on; it
 // sends a fresh link to every lead who hasn't replied. Safe to re-run: nobody is messaged twice.
 

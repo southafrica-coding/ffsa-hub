@@ -2,7 +2,7 @@ import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 
 /**
  * Missio Sunday team-lead feedback: the public form, the token submit route,
- * the pastors' debrief and summary, and the Mon/Tue/Wed WhatsApp steps.
+ * the pastors' debrief and summary, and the Mon 08:00 / Mon 18:00 / Tue 08:00 steps.
  * HARD-OFF in this draft.
  *
  * MISSIO_SUNDAY_FEEDBACK_ENABLED is a constant, like serve-join/flags.ts, so a
