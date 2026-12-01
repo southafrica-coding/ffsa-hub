@@ -68,6 +68,8 @@ export type PcoFakeOptions = {
   plans?: Array<[string, string]>;
   members?: Member[];
   failPeople?: boolean;
+  /** Override live PCO team names by team id (e.g. blank or very long). */
+  teamNames?: Record<string, string>;
   failAll?: boolean;
 };
 
@@ -104,7 +106,7 @@ export function pcoFake(options: PcoFakeOptions = {}) {
       });
     }
     if (/\/service_types\/1846441\/teams$/.test(u.pathname)) {
-      return json({ data: TEAMS.map((t) => ({ type: "Team", id: t.id, attributes: { name: t.name } })) });
+      return json({ data: TEAMS.map((t) => ({ type: "Team", id: t.id, attributes: { name: options.teamNames?.[t.id] ?? t.name } })) });
     }
     if (u.pathname === "/people/v2/people") {
       if (options.failPeople) return json({ errors: [] }, 500);

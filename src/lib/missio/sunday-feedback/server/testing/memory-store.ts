@@ -1,4 +1,5 @@
 import type { FeedbackRow, InviteRow, NewInvite, SundayFeedbackStore } from "../store";
+import { inviteTeamName, teamNameMeetsDbCheck } from "../team-name";
 
 /**
  * In-memory SundayFeedbackStore for tests. Applies the same conditional
@@ -66,6 +67,11 @@ export function memoryStore(options: { orgId?: string | null } = {}): MemoryStor
           throw new Error("23514 missio_sunday_feedback_invites length");
         }
       }
+      const teamNames = rows.map((r) => inviteTeamName(r.teamName, r.pcoTeamId));
+      for (const name of teamNames) {
+        // NOT NULL + 472's team_name CHECK (d4da6f84): equals btrim(WS), 1–120 chars, a non-WS character.
+        if (!teamNameMeetsDbCheck(name)) throw new Error("23514 missio_sunday_feedback_invites_team_name_len");
+      }
       const now = new Date().toISOString();
       for (const r of rows) {
         const exists = store.invites.some(
@@ -80,6 +86,7 @@ export function memoryStore(options: { orgId?: string | null } = {}): MemoryStor
           pco_team_id: r.pcoTeamId,
           pco_person_id: r.pcoPersonId,
           hub_team_id: r.hubTeamId,
+          team_name: inviteTeamName(r.teamName, r.pcoTeamId),
           position: r.position,
           channel: "whatsapp",
           status: "pending",

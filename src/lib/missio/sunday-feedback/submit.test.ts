@@ -44,6 +44,7 @@ function seeded(overrides: Record<string, unknown> = {}): MemoryStore {
     pco_team_id: "200",
     pco_person_id: "300",
     hub_team_id: "tech-team",
+    team_name: "Audio/Visual",
     position: "Lead",
     channel: "whatsapp",
     status: "sent",

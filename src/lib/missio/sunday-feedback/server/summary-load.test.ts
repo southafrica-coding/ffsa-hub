@@ -45,7 +45,7 @@ describe("loadSundayFeedbackSummary", () => {
   it("lists every team's notes and everyone still missing, with names read live", async () => {
     const store = await seeded();
     const pco = pcoFake();
-    const out = await loadSundayFeedbackSummary({ store, loadConfig: async () => DEFAULT_PCO_SUNDAYS_CONFIG, pco: pco.deps, env: PCO_ENV, now: () => WED, flags: ON });
+    const out = await loadSundayFeedbackSummary({ store, pco: pco.deps, env: PCO_ENV, now: () => WED, flags: ON });
     expect(out.status).toBe("ok");
     if (out.status !== "ok") return;
     const s = out.summary;
@@ -61,10 +61,26 @@ describe("loadSundayFeedbackSummary", () => {
     expect(pco.requests.every((r) => r.method === "GET")).toBe(true);
   });
 
+  it("team names come from invites.team_name: PCO-only teams (Service Leaders, Host) keep their real names, even with PCO down", async () => {
+    const store = await seeded();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    for (const pco of [pcoFake(), pcoFake({ failAll: true })]) {
+      const out = await loadSundayFeedbackSummary({ store, pco: pco.deps, env: PCO_ENV, now: () => WED, flags: ON });
+      if (out.status !== "ok") throw new Error(out.status);
+      const byId = new Map(out.summary.teams.map((t) => [t.pcoTeamId, t.name]));
+      expect(byId.get("8")).toBe("Service Leaders");
+      expect(byId.get("9")).toBe("Host");
+      expect(byId.get("7")).toBe("Worship Team");
+      expect(byId.get("1")).toBe("Audio/Visual");
+      // No team directory or team-map read: only People.
+      expect(pco.requests.every((r) => !r.url.includes("/teams"))).toBe(true);
+    }
+  });
+
   it("still loads with namesPartial when Planning Center can't be read", async () => {
     const store = await seeded();
     vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const out = await loadSundayFeedbackSummary({ store, loadConfig: async () => DEFAULT_PCO_SUNDAYS_CONFIG, pco: pcoFake({ failAll: true }).deps, env: PCO_ENV, now: () => WED, flags: ON });
+    const out = await loadSundayFeedbackSummary({ store, pco: pcoFake({ failAll: true }).deps, env: PCO_ENV, now: () => WED, flags: ON });
     if (out.status !== "ok") throw new Error(out.status);
     expect(out.summary.namesPartial).toBe(true);
     expect(out.summary.counts.missing).toBe(9);
@@ -73,8 +89,8 @@ describe("loadSundayFeedbackSummary", () => {
 
   it("off → no reads; a non-Sunday date is refused before any read", async () => {
     const store = memoryStore();
-    expect(await loadSundayFeedbackSummary({ store, loadConfig: vi.fn() })).toEqual({ status: "off" });
-    expect(await loadSundayFeedbackSummary({ store, loadConfig: vi.fn(), flags: ON }, { serviceDate: "2026-11-30" })).toEqual({ status: "invalid_date" });
+    expect(await loadSundayFeedbackSummary({ store })).toEqual({ status: "off" });
+    expect(await loadSundayFeedbackSummary({ store, flags: ON }, { serviceDate: "2026-11-30" })).toEqual({ status: "invalid_date" });
     expect(store.calls).toEqual([]);
   });
 });

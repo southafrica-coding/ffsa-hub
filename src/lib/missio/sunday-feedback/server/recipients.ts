@@ -1,5 +1,6 @@
 import "server-only";
 import { whatsAppE164 } from "@/lib/missio/whatsapp/phone";
+import { cleanTeamName } from "./team-name";
 import {
   PCO_PEOPLE,
   PCO_SERVICES,
@@ -64,6 +65,7 @@ export type SundayLead = {
   pcoTeamId: string;
   pcoPersonId: string;
   hubTeamId: string | null;
+  /** Live PCO team name, else the team map's (cleanTeamName); null when neither is usable. */
   teamName: string | null;
   /** The matching PCO position name (first one if they hold two). */
   position: string;
@@ -80,7 +82,12 @@ export function pickPlanForDate(plans: ListBody, serviceDate: string): Resource 
   return (plans.data ?? []).find((row) => row.id && sastDateOf(str(row.attributes?.sort_date)) === serviceDate) ?? null;
 }
 
-/** Team id → { name, hubTeamId } for live (not archived or deleted) teams. */
+/**
+ * Team id → { name, hubTeamId } for live (not archived or deleted) teams.
+ * name is the live PCO team name, else the PCO Sundays team map's name
+ * (Review's order, as inviteTeamName), normalised by cleanTeamName; null when
+ * neither is usable (the insert then stores "PCO team <id>").
+ */
 export function teamDirectory(
   teams: ListBody,
   config: PcoSundaysConfig
@@ -89,7 +96,11 @@ export function teamDirectory(
   const matches = matchPcoTeamConfigs(live, config);
   const out = new Map<string, { name: string | null; hubTeamId: string | null }>();
   for (const row of live) {
-    out.set(String(row.id), { name: str(row.attributes?.name), hubTeamId: matches.get(String(row.id))?.hubTeamId ?? null });
+    const match = matches.get(String(row.id));
+    out.set(String(row.id), {
+      name: cleanTeamName(str(row.attributes?.name)) ?? cleanTeamName(match?.pcoTeamName),
+      hubTeamId: match?.hubTeamId ?? null,
+    });
   }
   return out;
 }

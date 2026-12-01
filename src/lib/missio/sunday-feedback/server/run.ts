@@ -1,4 +1,5 @@
 import "server-only";
+import { storedTeamName } from "./team-name";
 import { previewWritesDisabled } from "@/lib/preview-writes";
 import { pcoBasicAuth } from "@/lib/missio/serve-join/pco-client";
 import {
@@ -8,7 +9,6 @@ import {
 } from "@/lib/missio/serve-join/pco-services";
 import { sundayFeedbackActive, type SundayFeedbackFlags } from "../flags";
 import {
-  fetchTeamDirectory,
   loadLastSundayRecipients,
   lookupLeadContacts,
   type LeadContact,
@@ -182,6 +182,7 @@ export async function runSundayFeedbackSend(deps: RunDeps): Promise<SendRunResul
         pcoTeamId: lead.pcoTeamId,
         pcoPersonId: lead.pcoPersonId,
         hubTeamId: lead.hubTeamId,
+        teamName: lead.teamName,
         position: lead.position,
       }))
     );
@@ -238,9 +239,6 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
     counts.alreadyDone = invites.length - due.length;
     if (due.length === 0) return { status: "done", serviceDate: g.serviceDate, counts };
 
-    const config = await deps.loadConfig();
-    if (!config) return early("unavailable", g.serviceDate);
-    const teams = await fetchTeamDirectory(config, g.auth, deps.pco);
     const contacts = await lookupLeadContacts(
       due.map((invite) => invite.pco_person_id),
       g.auth,
@@ -255,7 +253,8 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
         orgId,
         invite,
         contacts.get(invite.pco_person_id),
-        teams.get(invite.pco_team_id)?.name,
+        // The name stored at send time (team_name), so Monday and Tuesday match.
+        storedTeamName(invite.team_name),
         counts,
         // Same expiry: a reminder doesn't extend the link's life.
         (token, at) => deps.store.claimRemind(invite.id, { oldHash, tokenHash: token.hash, expiresAt: oldExpiresAt, at }),

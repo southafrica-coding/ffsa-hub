@@ -56,7 +56,7 @@ export function teamLabel(name: string | null | undefined): string {
 }
 
 export function templateValues(message: SundayFeedbackMessage): Record<string, string> {
-  // One line, at most 60 characters, never splitting an emoji.
+  // One line, at most 60 characters, cut by code point (as Postgres counts), never inside a surrogate pair; a ZWJ emoji sequence may come apart into its parts.
   const one = (value: string) =>
     [...value.replace(/[\n\t]+/g, " ").replace(/ {2,}/g, " ").trim()].slice(0, 60).join("").trim() || "-";
   return {

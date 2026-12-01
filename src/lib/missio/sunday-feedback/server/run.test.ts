@@ -247,6 +247,68 @@ describe("Monday send", () => {
   });
 });
 
+describe("team_name on every invite insert (472 @ d4da6f84)", () => {
+  const REAL = {
+    "1": "Audio/Visual",
+    "2": "Setup/Teardown Team",
+    "3": "Ushers",
+    "4": "Kids Ministry",
+    "5": "Intercession",
+    "6": "Hospitality",
+    "7": "Worship Team",
+    "8": "Service Leaders",
+    "9": "Host",
+  } as Record<string, string>;
+
+  it("every invite carries its team's name, PCO-only teams (Worship Team, Service Leaders, Host) included", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    expect(t.store.invites).toHaveLength(10);
+    for (const invite of t.store.invites) expect(invite.team_name).toBe(REAL[invite.pco_team_id]);
+    expect(t.store.invites.filter((i) => i.hub_team_id === null).map((i) => i.team_name).sort()).toEqual(
+      ["Host", "Host", "Service Leaders", "Worship Team"].sort(),
+    );
+  });
+
+  it("the live PCO name wins over the team map's name (normalised); a blank PCO name that matches no map entry stores 'PCO team <id>'", async () => {
+    const t = setup({ pco: { teamNames: { "1": "  AUDIO/visual  (old)" } } });
+    await runSundayFeedbackSend(t.deps);
+    expect(t.store.invites.find((i) => i.pco_team_id === "1")!.team_name).toBe("AUDIO/visual (old)");
+    const blank = setup({ pco: { teamNames: { "1": " \u200c\u2060 " } } });
+    await runSundayFeedbackSend(blank.deps);
+    expect(blank.store.invites.find((i) => i.pco_team_id === "1")!.team_name).toBe("PCO team 1");
+  });
+
+  it("an unmapped team's live name is trimmed (any whitespace) and cut to 120 code points", async () => {
+    const t = setup({ pco: { teamNames: { "9": "\u200b\u00a0 " + "😀".repeat(130) + " \ufeff" } } });
+    await runSundayFeedbackSend(t.deps);
+    for (const invite of t.store.invites.filter((i) => i.pco_team_id === "9")) {
+      expect(invite.team_name).toBe("😀".repeat(120));
+      expect(invite.team_name).toBe(invite.team_name.trim());
+    }
+  });
+
+  it("a blank team name falls back to 'PCO team <id>' (the CHECK can't fail) and the message says 'your team'", async () => {
+    const t = setup({ pco: { teamNames: { "9": " \u200b\u00a0 " } } });
+    const result = await runSundayFeedbackSend(t.deps);
+    expect(result.status).toBe("done");
+    const host = t.store.invites.filter((i) => i.pco_team_id === "9");
+    expect(host.map((i) => i.team_name)).toEqual(["PCO team 9", "PCO team 9"]);
+    const toThandi = t.wa.sends.filter((s) => s.to === "+27821110001").map((s) => s.message.teamName).sort();
+    expect(toThandi).toEqual(["Audio/Visual", "your team"]);
+  });
+
+  it("the reminder uses the name stored on Monday, even if PCO renames the team", async () => {
+    const t = setup();
+    await runSundayFeedbackSend(t.deps);
+    t.wa.sends.length = 0;
+    const renamed = setup({ store: t.store, now: TUE_1800, pco: { teamNames: { "8": "Leaders (renamed)" } } });
+    await runSundayFeedbackRemind(renamed.deps);
+    expect(renamed.wa.sends.find((s) => s.to === "+27821110008")!.message.teamName).toBe("Service Leaders");
+    expect(renamed.pco.requests.some((r) => r.url.includes("/teams"))).toBe(false);
+  });
+});
+
 describe("Tuesday reminder", () => {
   async function afterMonday() {
     const t = setup();

@@ -18,7 +18,7 @@ export function parseCelebrateFollowup(value: string | null | undefined): { name
   return { name: raw.slice(0, at).trim(), note: raw.slice(at + CELEBRATE_SEP.length).trim() };
 }
 
-/** Trims, then keeps at most `max` characters counted as code points (Postgres length()), never splitting an emoji. */
+/** Trims, then keeps at most `max` characters counted as code points (Postgres length()), never inside a surrogate pair. Per code point, not grapheme: a ZWJ emoji sequence cut at the limit stays valid but comes apart. */
 export function clipText(value: string | null | undefined, max: number): string | null {
   const trimmed = value?.trim() ?? "";
   if (!trimmed) return null;

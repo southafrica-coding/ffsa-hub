@@ -20,6 +20,7 @@ const invite: MissioSundayFeedbackInviteRow = {
   pco_plan_id: "100",
   pco_team_id: "200",
   pco_person_id: "300",
+  team_name: "Audio/Visual",
   hub_team_id: "tech-team",
   position: "Lead",
   channel: "whatsapp",
@@ -235,5 +236,37 @@ describe("loadLastSundayDebrief", () => {
     expect(view).toEqual({ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] });
     expect(admin.createAdminClient).not.toHaveBeenCalled();
     vi.restoreAllMocks();
+  });
+
+  it("labels teams from invites.team_name (no 460 team-map read): PCO-only teams show their real names", async () => {
+    const pcoOnly = (id: string, team: string, name: string) => ({ ...invite, id, status: "sent" as const, pco_team_id: team, hub_team_id: null, team_name: name });
+    const userClient = dbStub({
+      missio_sunday_feedback_invites: {
+        data: [
+          { ...invite, id: "i-av", status: "sent" },
+          pcoOnly("i-sl", "208", "Service Leaders"),
+          pcoOnly("i-host", "209", "Host"),
+          pcoOnly("i-wt", "207", "Worship Team"),
+          pcoOnly("i-new", "210", "Prayer Walkers"),
+          pcoOnly("i-blank", "211", "PCO team 211"),
+        ],
+        error: null,
+      },
+      missio_sunday_feedback: { data: [], error: null },
+    });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never });
+    expect(view.teams.map((t) => t.label)).toEqual(["Audio/Visual", "Service Leaders", "Host", "Worship Team", "Prayer Walkers", "team"]);
+    expect(view.teams.find((t) => t.label === "Service Leaders")!.kind).toBe("service-leaders");
+    expect(view.teams.find((t) => t.label === "Host")!.kind).toBe("host");
+    expect(userClient.calls.some((c) => c.table === "missio_pco_team_map")).toBe(false);
+    expect(userClient.calls.find((c) => c.table === "missio_sunday_feedback_invites")!.select).toContain("team_name");
+  });
+
+  it("the form resolves the team from invites.team_name too (no team-map read)", async () => {
+    const db = dbStub({ missio_sunday_feedback_invites: { data: { ...invite, hub_team_id: null, team_name: " Host " }, error: null } });
+    const form = await loadSundayFeedbackForm(TOKEN, { db: db as never, now, flags: ON });
+    expect(form.status).toBe("ok");
+    if (form.status === "ok") expect(form.invite).toMatchObject({ pcoTeamName: "Host", teamKind: "host" });
+    expect(db.calls.some((c) => c.table === "missio_pco_team_map")).toBe(false);
   });
 });

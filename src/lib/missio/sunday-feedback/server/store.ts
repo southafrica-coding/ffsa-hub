@@ -1,4 +1,5 @@
 import "server-only";
+import { inviteTeamName } from "./team-name";
 import type {
   MissioSundayFeedbackInviteRow,
   MissioSundayFeedbackInviteStatus,
@@ -31,6 +32,8 @@ export type NewInvite = {
   pcoTeamId: string;
   pcoPersonId: string;
   hubTeamId: string | null;
+  /** Team name at send time; inviteTeamName(teamName, pcoTeamId) on insert, so 472's team_name CHECK holds. */
+  teamName: string | null;
   position: string | null;
 };
 
@@ -96,7 +99,7 @@ function check<T>(result: { data: T; error: DbError }, what: string): T {
 }
 
 const INVITE_COLUMNS =
-  "id, org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, channel, status, token_hash, expires_at, sent_at, reminded_at, submitted_at, created_at, updated_at";
+  "id, org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, team_name, position, channel, status, token_hash, expires_at, sent_at, reminded_at, submitted_at, created_at, updated_at";
 const FEEDBACK_COLUMNS =
   "id, org_id, invite_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, rating, went_well, improve, issues, celebrate_followup, team_answers, submitted_at, created_at, updated_at";
 
@@ -129,6 +132,7 @@ export function supabaseSundayFeedbackStore(admin: AdminClient): SundayFeedbackS
             pco_team_id: r.pcoTeamId,
             pco_person_id: r.pcoPersonId,
             hub_team_id: r.hubTeamId,
+            team_name: inviteTeamName(r.teamName, r.pcoTeamId),
             position: r.position,
             channel: "whatsapp",
             status: "pending",

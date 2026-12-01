@@ -81,11 +81,11 @@ describe("supabaseSundayFeedbackStore (service-role client; 472 is FORCE RLS)", 
     const r = recordingClient(() => ({ data: null }));
     const store = supabaseSundayFeedbackStore(r.client);
     await store.ensureInvites([
-      { orgId: "o", serviceDate: "2026-11-29", pcoPlanId: "1", pcoTeamId: "2", pcoPersonId: "3", hubTeamId: null, position: "Lead" },
+      { orgId: "o", serviceDate: "2026-11-29", pcoPlanId: "1", pcoTeamId: "2", pcoPersonId: "3", hubTeamId: null, teamName: "  Host\u00a0\u200b", position: "Lead" },
     ]);
     expect(r.calls[0]).toMatchObject({ table: INVITES, action: "upsert", options: { onConflict: "org_id,pco_plan_id,pco_team_id,pco_person_id", ignoreDuplicates: true } });
     expect(r.calls[0].payload).toEqual([
-      { org_id: "o", service_date: "2026-11-29", pco_plan_id: "1", pco_team_id: "2", pco_person_id: "3", hub_team_id: null, position: "Lead", channel: "whatsapp", status: "pending" },
+      { org_id: "o", service_date: "2026-11-29", pco_plan_id: "1", pco_team_id: "2", pco_person_id: "3", hub_team_id: null, team_name: "Host", position: "Lead", channel: "whatsapp", status: "pending" },
     ]);
   });
 

@@ -1,4 +1,5 @@
 import "server-only";
+import { storedTeamName } from "./server/team-name";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { MissioSundayFeedbackInviteRow } from "@/lib/missio/db-types";
 import { formatServiceDate, lastSundayOnOrBefore } from "./dates";
@@ -20,7 +21,7 @@ import type {
 type Client = any;
 
 const INVITE_COLUMNS =
-  "id, org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, position, channel, status, token_hash, expires_at, sent_at, reminded_at, submitted_at, created_at, updated_at";
+  "id, org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, team_name, position, channel, status, token_hash, expires_at, sent_at, reminded_at, submitted_at, created_at, updated_at";
 
 const FEEDBACK_COLUMNS =
   "id, invite_id, rating, went_well, improve, issues, celebrate_followup, team_answers, submitted_at";
@@ -34,6 +35,9 @@ export function isInviteExpired(invite: { status: string; expires_at: string | n
 }
 
 /**
+ * Not used by the feedback paths any more: they read invites.team_name
+ * (472 @ d4da6f84). Kept exported for compatibility.
+ *
  * The PCO team name from Hub Data's team map (460). missio_pco_team_map has
  * no org_id column (one Missio config), so this looks up by pco_team_id only;
  * `orgId` stays in the signature for callers. Null when there's no mapped
@@ -141,8 +145,24 @@ export async function loadSundayFeedbackForm(
   const invite = data as MissioSundayFeedbackInviteRow;
   if (!inviteIsOpen(invite, tokenHash, now)) return { status: "invalid" };
 
-  const pcoTeamName = await lookupPcoTeamName(db, invite.org_id, invite.pco_team_id);
-  return { status: "ok", invite: await toInviteView(invite, pcoTeamName), existing: null };
+  // invites.team_name (472), stored at send time; no 460 team-map read.
+  return { status: "ok", invite: await toInviteView(invite, storedTeamName(invite.team_name)), existing: null };
+}
+
+/**
+ * Hub-mapped teams keep their Hub label (teamCopy displayName); PCO-only
+ * teams (no hub_team_id: Worship Team, Service Leaders, Host, …) show their
+ * real PCO name from team_name. Generic label only when neither exists.
+ */
+export function debriefTeamLabel(
+  hubTeamId: string | null,
+  kind: ReturnType<typeof resolveTeamKind>,
+  teamName: string | null,
+): string {
+  if (hubTeamId && kind) return teamCopy(kind).displayName;
+  if (teamName) return teamName;
+  if (kind) return teamCopy(kind).displayName;
+  return genericTeamLabel({ pcoTeamName: null, hubTeamId });
 }
 
 function noteState(inviteStatus: string, hasFeedback: boolean): DebriefInviteState {
@@ -201,17 +221,14 @@ export async function loadLastSundayDebrief(
     }
   }
 
-  const names = new Map<string, string | null>();
   const teams = new Map<string, DebriefTeam>();
 
   for (const invite of rows) {
-    let pcoName = names.get(invite.pco_team_id);
-    if (pcoName === undefined) {
-      pcoName = await lookupPcoTeamName(db, orgId, invite.pco_team_id);
-      names.set(invite.pco_team_id, pcoName);
-    }
+    // invites.team_name (472), read through the user's client with the rest
+    // of the invite: no 460 team-map read (pastors can't read 460).
+    const pcoName = storedTeamName(invite.team_name);
     const kind = resolveTeamKind({ hubTeamId: invite.hub_team_id, pcoTeamName: pcoName });
-    const label = kind ? teamCopy(kind).displayName : genericTeamLabel({ pcoTeamName: pcoName, hubTeamId: invite.hub_team_id });
+    const label = debriefTeamLabel(invite.hub_team_id, kind, pcoName);
     const key = teamKey(invite);
     const group = teams.get(key) ?? { key, label, kind, notes: [] as DebriefNote[] };
     const feedback = feedbackByInvite.get(invite.id);

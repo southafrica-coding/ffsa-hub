@@ -1,3 +1,4 @@
+import { storedTeamName } from "./team-name";
 import type { FeedbackRow, InviteRow, InviteStatus } from "./store";
 
 /**
@@ -72,7 +73,6 @@ export function buildSundayFeedbackSummary(input: {
   serviceDateLabel: string;
   invites: readonly InviteRow[];
   feedback: readonly FeedbackRow[];
-  teamNames: ReadonlyMap<string, string | null>;
   personNames: ReadonlyMap<string, string | null>;
   namesPartial: boolean;
 }): SundayFeedbackSummary {
@@ -84,7 +84,8 @@ export function buildSundayFeedbackSummary(input: {
       team = {
         pcoTeamId: invite.pco_team_id,
         hubTeamId: invite.hub_team_id,
-        name: input.teamNames.get(invite.pco_team_id) ?? null,
+        // invites.team_name (472), stored at send time: no 460 team-map read.
+        name: storedTeamName(invite.team_name),
         notes: [],
         missing: [],
       };

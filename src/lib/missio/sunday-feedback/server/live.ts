@@ -23,5 +23,5 @@ export function liveRunDeps(): RunDeps {
 
 export function liveSummaryDeps(): SummaryLoadDeps {
   const admin = createAdminClient();
-  return { store: supabaseSundayFeedbackStore(admin), loadConfig: () => loadPcoSundaysConfig(admin) };
+  return { store: supabaseSundayFeedbackStore(admin) };
 }

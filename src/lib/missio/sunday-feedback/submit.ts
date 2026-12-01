@@ -3,7 +3,8 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { previewWritesDisabled } from "@/lib/preview-writes";
 import { missioSundayFeedbackEnabled, type EnvMap, type SundayFeedbackFlags } from "./flags";
 import { hashSundayFeedbackToken, tokenLooksValid } from "./hash";
-import { inviteIsOpen, lookupPcoTeamName } from "./load";
+import { inviteIsOpen } from "./load";
+import { storedTeamName } from "./server/team-name";
 import { supabaseSundayFeedbackStore, type SundayFeedbackStore } from "./server/store";
 import { resolveTeamKind } from "./teams";
 import { validateSundayFeedback, type FieldErrors, type SundayFeedbackDraft } from "./validate";
@@ -60,8 +61,8 @@ export async function submitSundayFeedback(
     const invite = await store.findInviteByTokenHash(tokenHash);
     if (!invite || !inviteIsOpen(invite, tokenHash, now)) return INVALID;
 
-    const pcoTeamName = await lookupPcoTeamName(db, invite.org_id, invite.pco_team_id);
-    const kind = resolveTeamKind({ hubTeamId: invite.hub_team_id, pcoTeamName });
+    // invites.team_name (472), stored at send time; no 460 team-map read.
+    const kind = resolveTeamKind({ hubTeamId: invite.hub_team_id, pcoTeamName: storedTeamName(invite.team_name) });
     const checked = validateSundayFeedback(draft, kind);
     if (!checked.ok || !checked.payload) {
       return { ok: false, status: 400, code: "invalid_input", fieldErrors: checked.fieldErrors };

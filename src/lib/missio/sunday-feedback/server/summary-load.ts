@@ -1,15 +1,14 @@
 import "server-only";
 import { pcoBasicAuth } from "@/lib/missio/serve-join/pco-client";
-import type { PcoServicesDeps, PcoSundaysConfig } from "@/lib/missio/serve-join/pco-services";
+import type { PcoServicesDeps } from "@/lib/missio/serve-join/pco-services";
 import { sundayFeedbackActive, type SundayFeedbackFlags } from "../flags";
-import { fetchTeamDirectory, lookupLeadContacts } from "./recipients";
+import { lookupLeadContacts } from "./recipients";
 import { feedbackSunday, isSundayDate, serviceDateLabel } from "./schedule";
 import type { SundayFeedbackStore } from "./store";
 import { buildSundayFeedbackSummary, type SundayFeedbackSummary } from "./summary";
 
 export type SummaryLoadDeps = {
   store: SundayFeedbackStore;
-  loadConfig: () => Promise<PcoSundaysConfig | null>;
   pco?: PcoServicesDeps;
   env?: Readonly<Record<string, string | undefined>>;
   now?: () => Date;
@@ -25,9 +24,11 @@ export type SummaryLoadResult =
 /**
  * The pastors' summary for one Sunday (default: the Sunday the current week's
  * feedback is about). Only call after the caller is checked as an active
- * Missio pastor. Reads 472 through the service-role store (FORCE RLS), and
- * team and lead names live from Planning Center; if PCO can't be read the
- * summary still loads, with names null and namesPartial true.
+ * Missio pastor or org admin. Reads 472 through the service-role store
+ * (FORCE RLS). Team names are invites.team_name (stored at send time, never
+ * the 460 team map); lead names are read live from Planning Center People.
+ * If PCO can't be read the summary still loads, with lead names null and
+ * namesPartial true.
  */
 export async function loadSundayFeedbackSummary(
   deps: SummaryLoadDeps,
@@ -44,27 +45,21 @@ export async function loadSundayFeedbackSummary(
     deps.store.listFeedback(orgId, serviceDate),
   ]);
 
-  const teamNames = new Map<string, string | null>();
+  // Team names come from invites.team_name (stored at send time). Lead names
+  // are read live from PCO People and never stored.
   const personNames = new Map<string, string | null>();
   let namesPartial = invites.length > 0;
   const auth = pcoBasicAuth(deps.env ?? process.env);
   if (auth && invites.length > 0) {
     try {
-      const config = await deps.loadConfig();
-      if (config) {
-        const [teams, people] = await Promise.all([
-          fetchTeamDirectory(config, auth, deps.pco),
-          lookupLeadContacts(
-            invites.map((invite) => invite.pco_person_id),
-            auth,
-            deps.pco
-          ),
-        ]);
-        for (const [id, team] of teams) teamNames.set(id, team.name);
-        // Names only. Phones from the same read are dropped here.
-        for (const [id, person] of people) personNames.set(id, person.name);
-        namesPartial = false;
-      }
+      const people = await lookupLeadContacts(
+        invites.map((invite) => invite.pco_person_id),
+        auth,
+        deps.pco
+      );
+      // Names only. Phones from the same read are dropped here.
+      for (const [id, person] of people) personNames.set(id, person.name);
+      namesPartial = false;
     } catch {
       console.error("[missio-sunday-feedback] summary names unavailable");
     }
@@ -77,7 +72,6 @@ export async function loadSundayFeedbackSummary(
       serviceDateLabel: serviceDateLabel(serviceDate),
       invites,
       feedback,
-      teamNames,
       personNames,
       namesPartial,
     }),
