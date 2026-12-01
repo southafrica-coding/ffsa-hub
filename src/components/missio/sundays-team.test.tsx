@@ -107,10 +107,11 @@ describe("Missio Sunday team roster", () => {
   });
 
   it("renders name, position, status, contact actions, last served, blockouts and the dates strip", async () => {
-    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts />);
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts notify={null} />);
     expect(host.textContent).toContain("Jordan Hale");
     expect(host.textContent).toContain("FOH");
     expect(host.textContent).toContain("Confirmed");
+    expect(host.querySelector("#sundays-roster-title")?.textContent).toBe("Roster");
     expect(host.querySelector("a[href='tel:+27820000101']")).not.toBeNull();
     expect(host.querySelector("a[href='https://wa.me/27820000101']")).not.toBeNull();
     expect(host.querySelector("a[href='mailto:jordan.hale@example.com']")).not.toBeNull();
@@ -127,7 +128,7 @@ describe("Missio Sunday team roster", () => {
   });
 
   it("hides contact details and tap actions when the contact gate is off", async () => {
-    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts={false} />);
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={roster} canViewContacts={false} notify={null} />);
     expect(host.textContent).toContain("Jordan Hale");
     expect(host.querySelector("a[href^='tel:']")).toBeNull();
     expect(host.querySelector("a[href*='wa.me']")).toBeNull();
@@ -151,7 +152,7 @@ describe("Missio Sunday team roster", () => {
         }),
       ],
     };
-    const { host, unmount } = await render(<MissioSundayTeam enabled roster={unsafe} canViewContacts />);
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={unsafe} canViewContacts notify={null} />);
     const card = host.querySelector("[data-testid=roster-member-p-unsafe]") as HTMLElement;
     expect(card.textContent).toContain("javascript:alert(1)");
     expect(card.querySelector("a[href^='tel:']")).toBeNull();
@@ -173,7 +174,7 @@ describe("Missio Sunday team roster", () => {
         }),
       ],
     };
-    const { host, unmount } = await render(<MissioSundayTeam enabled roster={displayOnly} canViewContacts />);
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={displayOnly} canViewContacts notify={null} />);
     const card = host.querySelector("[data-testid=roster-member-p-display]") as HTMLElement;
     expect(card.textContent).toContain("+27820000999");
     expect(card.querySelector("a[href^='tel:']")).toBeNull();
@@ -185,6 +186,7 @@ describe("Missio Sunday team roster", () => {
     const { host, unmount } = await render(
       <MissioSundayTeam
         enabled
+        notify={null}
         roster={{ ...roster, team: { pcoTeamId: "host", name: "Host", hubTeamId: null, isPublic: false, publicKey: null }, members: [] }}
       />
     );

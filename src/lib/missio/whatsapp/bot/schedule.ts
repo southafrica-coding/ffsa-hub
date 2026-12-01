@@ -24,6 +24,7 @@ import { supabaseLeadersFor, supabaseWhatsAppStore } from "../supabase-store";
 import { processBotJob, type BotDeps } from "./engine";
 import { createLimiter, createThreadQueue } from "./limiter";
 import type { BotJob } from "./types";
+import type { NotifyDeps } from "@/lib/missio/pco-notify/deps";
 
 export const BOT_MAX_CONCURRENT_SENDS = 4;
 
@@ -67,13 +68,40 @@ function liveDeps(): BotDeps {
   };
 }
 
+/**
+ * The Missio scheduling request (pco-notify) sees each message first: an
+ * Accept / Decline tap, or the reason after a Decline, is answered there
+ * and the menu stays out. Null while PCO_WA_NOTIFY_ENABLED is off, so the
+ * menu runs exactly as before.
+ */
+export type ScheduleReplyHook = { deps: NotifyDeps; handle: (deps: NotifyDeps, job: BotJob) => Promise<boolean> } | null;
+
+async function liveScheduleHook(): Promise<ScheduleReplyHook> {
+  const { PCO_WA_NOTIFY_ENABLED } = await import("@/lib/missio/pco-notify/flags");
+  if (!PCO_WA_NOTIFY_ENABLED) return null;
+  const [{ liveNotifyDeps }, { handleScheduleReply }] = await Promise.all([
+    import("@/lib/missio/pco-notify/live"),
+    import("@/lib/missio/pco-notify/inbound"),
+  ]);
+  const deps = liveNotifyDeps();
+  return { deps: { ...deps, runSend: (fn) => limiter.run(fn) }, handle: handleScheduleReply };
+}
+
 /** Answer each job, oldest first, in order per thread. Never throws. */
-export async function runBotJobs(jobs: readonly BotJob[], deps: BotDeps = liveDeps()): Promise<void> {
+export async function runBotJobs(
+  jobs: readonly BotJob[],
+  deps: BotDeps = liveDeps(),
+  scheduleHook?: ScheduleReplyHook
+): Promise<void> {
+  const hook = scheduleHook === undefined ? await liveScheduleHook().catch(() => null) : scheduleHook;
   const ordered = [...jobs].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   await Promise.all(
     ordered.map((job) =>
       threadQueue
-        .run(job.threadId, () => processBotJob(deps, job))
+        .run(job.threadId, async () => {
+          if (hook && (await hook.handle(hook.deps, job))) return;
+          await processBotJob(deps, job);
+        })
         .catch((error: unknown) => {
           if (error instanceof WhatsAppNotInstalledError) {
             console.error("[missio-whatsapp-bot] not installed (397); nothing sent");
