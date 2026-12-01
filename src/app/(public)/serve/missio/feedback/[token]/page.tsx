@@ -11,7 +11,7 @@ import { loadWeeklyFillView, loadWeeklyHouse } from "@/lib/missio/weekly-feedbac
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = missioPrivateShareMetadata(
-  "Weekly feedback · MissioSA",
+  "Weekly feedback · Missio",
   "This week's house church feedback, about five minutes.",
 );
 

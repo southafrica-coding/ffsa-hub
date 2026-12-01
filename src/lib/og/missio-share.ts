@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { defaultOgCard } from "@/lib/og/default-card";
+import { DEFAULT_OG_IMAGE, absoluteDefaultOgImageUrl } from "@/lib/og/defaults";
 import {
   CONNECT_OG_META,
   JOIN_OG_META,
@@ -65,16 +66,34 @@ export function joinShareMetadata(): Metadata {
   });
 }
 
-/** Token-gated or personal Missio pages: generic copy only, no names or tokens. */
+/** Token-gated or personal Missio pages: generic copy only, no names or
+ *  tokens. Images are the absolute default card so `og:image` never
+ *  goes through `/serve/missio/[token]/opengraph-image` (that path
+ *  would repeat the token). */
+export function missioPrivateOgImage() {
+  return {
+    url: absoluteDefaultOgImageUrl(),
+    width: DEFAULT_OG_IMAGE.width,
+    height: DEFAULT_OG_IMAGE.height,
+    alt: DEFAULT_OG_IMAGE.alt,
+  } as const;
+}
+
 export function missioPrivateShareMetadata(
   title: string,
   description: string
 ): Metadata {
-  return missioShareMetadata({
+  const images = [missioPrivateOgImage()];
+  const meta = missioShareMetadata({
     title,
     description,
     referrer: "no-referrer",
   });
+  return {
+    ...meta,
+    openGraph: { ...meta.openGraph, images },
+    twitter: { ...meta.twitter, images },
+  };
 }
 
 export function connectShareCard() {
