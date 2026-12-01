@@ -1,0 +1,269 @@
+{
+  "rule": "document scrollWidth <= clientWidth",
+  "results": [
+    {
+      "scene": "checkout-pickup",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-pickup",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-pickup",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-empty",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-empty",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-empty",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-errors",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-errors",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-errors",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-filled",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-filled",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-ship-filled",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-collect-only",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-collect-only",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "checkout-collect-only",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-saved",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-saved",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-saved",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-error",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-error",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-error",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-product-toggle",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-product-toggle",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-product-toggle",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-unset",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-unset",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-unset",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-503",
+      "width": 360,
+      "scrollWidth": 360,
+      "clientWidth": 360,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-503",
+      "width": 390,
+      "scrollWidth": 390,
+      "clientWidth": 390,
+      "overflowX": false,
+      "overflowing": []
+    },
+    {
+      "scene": "admin-fee-503",
+      "width": 430,
+      "scrollWidth": 430,
+      "clientWidth": 430,
+      "overflowX": false,
+      "overflowing": []
+    }
+  ]
+}
