@@ -11,6 +11,13 @@ export const metadata: Metadata = {
   title: { absolute: "Team · Sundays · Missio" },
 };
 
+/**
+ * Roster page. The loader is the gate — do not also check canAccessMissio or
+ * canAccessMissioSundays, which would let coaches and house church leaders in.
+ * Pastors and team leaders get the roster; 401 goes to sign-in; 403 (other
+ * roles, deactivated accounts) is the calm no-access state; flag-off and
+ * not_found stay a 404.
+ */
 export default async function MissioSundayTeamPage({
   params,
   searchParams,

@@ -136,6 +136,40 @@ describe("Missio Sundays tab", () => {
     await unmount();
   });
 
+  it("shows every team to a team_leader (the filter seam returns all teams today)", async () => {
+    const { host, unmount } = await render(
+      <MissioSundays
+        enabled
+        result={okResult}
+        viewer={{ roles: ["team_leader"], ledTeamIds: ["not-used"] }}
+        canOpenRoster
+      />
+    );
+    expect(host.textContent).toContain("Kids Ministry");
+    expect(host.textContent).toContain("Ushers");
+    expect(host.textContent).toContain("Audio/Visual");
+    expect(host.querySelector("[data-testid=sundays-team-worship]")).not.toBeNull();
+    expect(host.querySelector("a[href='/missio/sundays/team/av']")).not.toBeNull();
+    await unmount();
+  });
+
+  it("shows counts to a coach or house church leader but does not link to the roster page", async () => {
+    for (const role of ["coach", "house_church_leader"] as const) {
+      const { host, unmount } = await render(
+        <MissioSundays enabled result={okResult} viewer={{ roles: [role] }} canOpenRoster={false} />
+      );
+      expect(host.textContent).toContain("Kids Ministry");
+      expect(host.textContent).toContain("Ushers");
+      expect(host.textContent).toContain("Audio/Visual");
+      const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
+      expect(hrefs.some((href) => href.includes("/missio/sundays/team/"))).toBe(false);
+      expect(host.textContent).not.toContain("View roster");
+      expect(host.textContent).not.toContain("ECONNREFUSED");
+      expect(host.textContent).not.toContain("forbidden");
+      await unmount();
+    }
+  });
+
   it("offers join links only on public teams, preselected, and never on Worship, Service Leaders or Host", async () => {
     const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster />);
     const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
@@ -171,7 +205,11 @@ describe("Missio Sundays tab", () => {
       expect(text).not.toContain("Planning Center Services unavailable");
       if (status === "not_configured") expect(text).toContain("Sundays aren’t linked yet");
       if (status === "no_upcoming_plan") expect(text).toContain("No upcoming Sunday plan");
-      if (status === "unavailable") expect(text).toContain("We couldn’t load this Sunday’s plan");
+      if (status === "unavailable") {
+        expect(text).toContain("We couldn’t load this Sunday’s plan");
+        expect(text).toContain("Planning Center didn’t respond. Try again in a few minutes.");
+        expect(text).not.toMatch(/last plan/i);
+      }
       await unmount();
     }
   });

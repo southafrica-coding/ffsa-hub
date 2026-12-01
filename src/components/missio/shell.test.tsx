@@ -310,10 +310,9 @@ describe("Missio access state", () => {
     expect(tabs.map((tab) => tab.getAttribute("href"))).not.toContain("/missio/care");
   });
 
-  it("hides Care from a Missio viewer outside the house roles, even if they can open Missio", async () => {
-    // Today canAccessMissio refuses this role. Widen it as a later change might:
-    // Care must still follow GET /api/missio/care (MISSIO_HOUSE_ROLES).
-    gate.widen = true;
+  it("lets a team_leader into Missio for Sundays, without Care or house nav", async () => {
+    // canAccessMissio still refuses team_leader. canAccessMissioSundays lets
+    // them in; Care must still follow GET /api/missio/care (MISSIO_HOUSE_ROLES).
     const member: MissioMe = {
       orgs: [{ id: "org-missio", slug: "missio", name: "Missio Church" }],
       rolesByOrg: { missio: ["team_leader"] },
@@ -331,8 +330,11 @@ describe("Missio access state", () => {
     expect(host.querySelector("[data-testid=missio-nav-care]")).toBeNull();
     expect(host.querySelector("[data-testid=missio-tab-care]")).toBeNull();
     expect(host.querySelector("a[href='/missio/care']")).toBeNull();
+    expect(host.querySelector("[data-testid=missio-nav-house-churches]")).toBeNull();
+    expect(host.querySelector("[data-testid=missio-nav-next-leaders]")).toBeNull();
+    expect(host.querySelector("[data-testid=missio-nav-sundays]")?.getAttribute("href")).toBe("/missio/sundays");
     const tabs = [...host.querySelectorAll("[data-testid=missio-tab-bar] a")];
-    expect(tabs.map((tab) => tab.getAttribute("href"))).toEqual(["/missio", "/missio/house-churches", "/missio/sundays"]);
+    expect(tabs.map((tab) => tab.getAttribute("href"))).toEqual(["/missio", "/missio/sundays"]);
   });
 
   it("marks Volunteers in the menu and no tab, not Home, on the volunteers page", async () => {

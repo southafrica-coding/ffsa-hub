@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import {
   CAMPUS_LABEL,
   canAccessMissio,
+  canAccessMissioSundays,
+  isSundaysOnlyViewer,
+  shouldRedirectSundaysOnly,
+  MISSIO_SUNDAYS_ACCESS_ROLES,
   canSeeMissioCare,
   isMissioPastor,
   classifyContactQuery,
@@ -100,6 +104,83 @@ describe("Missio pastor gate", () => {
         })
       )
     ).toBe(false);
+  });
+});
+
+describe("canAccessMissioSundays", () => {
+  it("lets pastors, coaches, house church leaders and team leaders in, and refuses the rest", () => {
+    expect([...MISSIO_SUNDAYS_ACCESS_ROLES]).toEqual(["pastor", "coach", "house_church_leader", "team_leader"]);
+    for (const role of MISSIO_SUNDAYS_ACCESS_ROLES) {
+      expect(
+        canAccessMissioSundays(
+          me({
+            orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+            rolesByOrg: { missio: [role] },
+            currentOrg: "missio",
+          })
+        )
+      ).toBe(true);
+    }
+    for (const role of ["admin", "finance"] as const) {
+      const viewer = me({
+        orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+        rolesByOrg: { missio: [role] },
+        currentOrg: "missio",
+      });
+      expect(canAccessMissio(viewer)).toBe(false);
+      expect(canAccessMissioSundays(viewer)).toBe(false);
+    }
+    const teamLeader = me({
+      orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+      rolesByOrg: { missio: ["team_leader"] },
+      currentOrg: "missio",
+    });
+    expect(canAccessMissio(teamLeader)).toBe(false);
+    expect(canAccessMissioSundays(teamLeader)).toBe(true);
+    expect(
+      canAccessMissioSundays(
+        me({
+          rolesByOrg: { missio: ["team_leader"] },
+          currentOrg: null,
+        })
+      )
+    ).toBe(false);
+  });
+
+  it("redirects Sundays-only team leaders from other /missio URLs, but not Home or Sundays", () => {
+    const teamLeader = me({
+      orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+      rolesByOrg: { missio: ["team_leader"] },
+      currentOrg: "missio",
+    });
+    expect(isSundaysOnlyViewer(teamLeader)).toBe(true);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/people")).toBe(true);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/people/abc")).toBe(true);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/care")).toBe(true);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/house-churches")).toBe(true);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio")).toBe(false);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/")).toBe(false);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/sundays")).toBe(false);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/sundays/team/av")).toBe(false);
+    expect(shouldRedirectSundaysOnly(teamLeader, "/missio/sundays?plan=1")).toBe(false);
+
+    const pastorAndLeader = me({
+      orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+      rolesByOrg: { missio: ["pastor", "team_leader"] },
+      currentOrg: "missio",
+    });
+    expect(isSundaysOnlyViewer(pastorAndLeader)).toBe(false);
+    expect(shouldRedirectSundaysOnly(pastorAndLeader, "/missio/people")).toBe(false);
+
+    for (const role of ["pastor", "coach", "house_church_leader"] as const) {
+      const viewer = me({
+        orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+        rolesByOrg: { missio: [role] },
+        currentOrg: "missio",
+      });
+      expect(isSundaysOnlyViewer(viewer)).toBe(false);
+      expect(shouldRedirectSundaysOnly(viewer, "/missio/people")).toBe(false);
+    }
   });
 });
 

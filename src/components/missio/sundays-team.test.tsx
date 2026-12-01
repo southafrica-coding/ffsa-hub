@@ -115,7 +115,7 @@ describe("Missio Sunday team roster", () => {
     expect(host.querySelector("a[href='https://wa.me/27820000101']")).not.toBeNull();
     expect(host.querySelector("a[href='mailto:jordan.hale@example.com']")).not.toBeNull();
     expect(host.textContent).toContain("Last served");
-    expect(host.textContent).toContain("Some details couldn’t load.");
+    expect(host.textContent).toContain("Some blockouts or last-served dates couldn’t load from Planning Center. Everything else is current.");
     expect(host.textContent).toContain("Blockouts unavailable");
     expect(host.textContent).toContain("Away that weekend");
     expect(host.querySelector("a[href='/missio/sundays/team/av?plan=plan-13']")).not.toBeNull();
@@ -135,6 +135,29 @@ describe("Missio Sunday team roster", () => {
     expect(host.textContent).not.toContain("+27820000101");
     expect(host.textContent).not.toContain("082 000 0101");
     expect(host.textContent).not.toContain("jordan.hale@example.com");
+    await unmount();
+  });
+
+  it("shows an unparseable phone as plain text with no href", async () => {
+    const unsafe = {
+      ...roster,
+      members: [
+        member({
+          pcoPersonId: "p-unsafe",
+          name: "Alex Pine",
+          phone: "javascript:alert(1)",
+          phoneE164: null,
+          email: "alex@example.com?cc=other@example.com",
+        }),
+      ],
+    };
+    const { host, unmount } = await render(<MissioSundayTeam enabled roster={unsafe} canViewContacts />);
+    const card = host.querySelector("[data-testid=roster-member-p-unsafe]") as HTMLElement;
+    expect(card.textContent).toContain("javascript:alert(1)");
+    expect(card.querySelector("a[href^='tel:']")).toBeNull();
+    expect(card.querySelector("a[href*='javascript']")).toBeNull();
+    expect(card.querySelector("a[href^='mailto:']")).toBeNull();
+    expect(card.textContent).not.toContain("alex@example.com?cc=");
     await unmount();
   });
 
@@ -179,6 +202,8 @@ describe("Missio Sunday team roster", () => {
       />
     );
     expect(host.textContent).toContain("We couldn’t load this Sunday’s plan");
+    expect(host.textContent).toContain("Planning Center didn’t respond. Try again in a few minutes.");
+    expect(host.textContent).not.toMatch(/last plan/i);
     expect(host.textContent).not.toContain("Planning Center Services unavailable");
     await unmount();
   });

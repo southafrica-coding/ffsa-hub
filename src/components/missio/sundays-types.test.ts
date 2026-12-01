@@ -17,6 +17,7 @@ import {
   publicTeamKey,
   resolvePreselectedTeamId,
   sundayStatusCopy,
+  memberStatusLabel,
   teamFillState,
   teamHref,
   telHref,
@@ -126,6 +127,20 @@ describe("phone and email link builders", () => {
   });
 });
 
+describe("filterSundayTeamsForViewer", () => {
+  it("returns every team for a team_leader, including when ledTeamIds are set", () => {
+    const teams = [
+      { pcoTeamId: "av", name: "Audio/Visual" },
+      { pcoTeamId: "ushers", name: "Ushers" },
+    ];
+    const viewer = { roles: ["team_leader"], ledTeamIds: ["only-av-hub-id"] };
+    expect(filterSundayTeamsForViewer(teams, viewer)).toEqual(teams);
+    expect(filterSundayTeamsForViewer(teams, viewer)).not.toBe(teams);
+    expect(filterSundayTeamsForViewer(teams, { roles: ["pastor"] })).toEqual(teams);
+    expect(filterSundayTeamsForViewer(teams)).toEqual(teams);
+  });
+});
+
 describe("canViewMissioContacts and team-page 404", () => {
   it("is pastor and team_leader only, matching who can open the roster", () => {
     expect(canViewMissioContacts("pastor")).toBe(true);
@@ -142,16 +157,6 @@ describe("canViewMissioContacts and team-page 404", () => {
     expect(canOpenSundayRoster("coach")).toBe(false);
     expect(canOpenSundayRoster("house_church_leader")).toBe(false);
     expect(canOpenSundayRoster(null)).toBe(false);
-  });
-
-  it("returns every team for a team_leader, including when ledTeamIds are set", () => {
-    const teams = [
-      { pcoTeamId: "av", name: "Audio/Visual" },
-      { pcoTeamId: "ushers", name: "Ushers" },
-    ];
-    const viewer = { roles: ["team_leader"], ledTeamIds: ["only-av-hub-id"] };
-    expect(filterSundayTeamsForViewer(teams, viewer)).toEqual(teams);
-    expect(filterSundayTeamsForViewer(teams, viewer)).not.toBe(teams);
   });
 
   it("404s the team page when the flag is off or the team is missing", () => {
@@ -184,8 +189,22 @@ describe("plan times and status copy", () => {
     for (const status of ["ok", "disabled", "not_configured", "no_upcoming_plan", "unavailable", "not_found"] as const) {
       const copy = sundayStatusCopy(status);
       expect(copy.title.length).toBeGreaterThan(0);
-      expect(copy.title + copy.body + (copy.body2 ?? "")).not.toMatch(/ECONNREFUSED|status 500|TypeError|stack/i);
+      const text = copy.title + copy.body + (copy.body2 ?? "");
+      expect(text).not.toMatch(/ECONNREFUSED|status 500|TypeError|stack/i);
+      expect(text).not.toMatch(/last plan/i);
     }
+  });
+
+  it("does not promise a last-plan fallback when Planning Center is unavailable", () => {
+    const copy = sundayStatusCopy("unavailable");
+    expect(copy.body).toBe("Planning Center didn’t respond. Try again in a few minutes.");
+    expect(copy.body + (sundayStatusCopy("ok").body)).not.toMatch(/last plan/i);
+  });
+
+  it("labels an unscheduled roster member as not on this Sunday", () => {
+    expect(memberStatusLabel("not_scheduled")).toBe("Not on this Sunday");
+    expect(memberStatusLabel("pending")).toBe("Pending");
+    expect(memberStatusLabel("confirmed")).toBe("Confirmed");
   });
 
   it("hides a null last-served date and treats null blockouts as unavailable, not none", () => {
