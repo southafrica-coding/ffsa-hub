@@ -96,6 +96,23 @@ export function missioPrivateShareMetadata(
   };
 }
 
+/** Preview routes use the same generic images and title, but omit
+ *  `robots`. Logged-out preview 404s already emit Next's not-found
+ *  `noindex`; a second robots tag from the layout would duplicate it. */
+export function missioPreviewShareMetadata(
+  title: string,
+  description: string
+): Metadata {
+  const meta = missioPrivateShareMetadata(title, description);
+  return {
+    title: meta.title,
+    description: meta.description,
+    referrer: meta.referrer,
+    openGraph: meta.openGraph,
+    twitter: meta.twitter,
+  };
+}
+
 export function connectShareCard() {
   return connectOgCard();
 }

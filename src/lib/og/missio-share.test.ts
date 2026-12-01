@@ -9,6 +9,7 @@ import {
   JOIN_OG_TITLE,
   connectShareMetadata,
   joinShareMetadata,
+  missioPreviewShareMetadata,
   missioPrivateShareMetadata,
   missioShareMetadata,
 } from "./missio-share";
@@ -92,6 +93,20 @@ describe("missio share metadata", () => {
       expect(url).not.toMatch(/opengraph-image/);
     }
   });
+
+  it("preview metadata omits robots so a 404 emits only the not-found noindex tag", () => {
+    const meta = missioPreviewShareMetadata(
+      "Missio",
+      "This preview is not a public page."
+    );
+    expect(meta).not.toHaveProperty("robots");
+    expect(meta.title).toEqual({ absolute: "Missio" });
+    const urls = imageUrls(meta);
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) {
+      expect(url).toBe(absoluteDefaultOgImageUrl());
+    }
+  });
 });
 
 describe("token and preview Missio routes", () => {
@@ -117,5 +132,14 @@ describe("token and preview Missio routes", () => {
       "care/opengraph-image.tsx",
       "privacy/opengraph-image.tsx",
     ]));
+  });
+
+  it("preview layouts export metadata without robots", async () => {
+    const preview = await import("@/app/(public)/serve/missio/preview/layout");
+    const join = await import("@/app/(public)/serve/missio/join/preview/layout");
+    expect(preview.metadata).not.toHaveProperty("robots");
+    expect(join.metadata).not.toHaveProperty("robots");
+    expect(preview.metadata.title).toEqual({ absolute: "Missio" });
+    expect(join.metadata.title).toEqual({ absolute: "Missio" });
   });
 });

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { defaultOgCard } from "@/lib/og/default-card";
+import { STORE_PRODUCT_OG_CONTENT_TYPE } from "@/lib/og/store-card";
+import { toOgJpeg } from "@/lib/og/og-jpeg";
 import {
   PRODUCT_UNAVAILABLE_DESCRIPTION,
   PRODUCT_UNAVAILABLE_TITLE,
@@ -66,9 +68,9 @@ describe("storeProductShareCard", () => {
       storeProductShareCard({ ...published, title: SECRET, status: "draft" }),
       defaultOgCard(),
     ]);
-    expect(Buffer.from(await hidden.arrayBuffer())).toEqual(
-      Buffer.from(await generic.arrayBuffer())
-    );
+    const { body } = await toOgJpeg(await generic.arrayBuffer());
+    expect(hidden.headers.get("content-type")).toBe(STORE_PRODUCT_OG_CONTENT_TYPE);
+    expect(Buffer.from(await hidden.arrayBuffer())).toEqual(body);
   }, 30_000);
 
   it("renders a typographic product card for a published product without a cover", async () => {
@@ -76,8 +78,20 @@ describe("storeProductShareCard", () => {
       storeProductShareCard(published),
       defaultOgCard(),
     ]);
+    expect(listed.headers.get("content-type")).toBe(STORE_PRODUCT_OG_CONTENT_TYPE);
     expect(Buffer.from(await listed.arrayBuffer())).not.toEqual(
       Buffer.from(await generic.arrayBuffer())
     );
+  }, 30_000);
+
+  it("serves the declared contentType on cover, typographic, and hidden paths", async () => {
+    const hidden = await storeProductShareCard({
+      ...published,
+      title: SECRET,
+      status: "draft",
+    });
+    const typographic = await storeProductShareCard(published);
+    expect(hidden.headers.get("content-type")).toBe(STORE_PRODUCT_OG_CONTENT_TYPE);
+    expect(typographic.headers.get("content-type")).toBe(STORE_PRODUCT_OG_CONTENT_TYPE);
   }, 30_000);
 });
