@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { readFile } from "node:fs/promises";
+import { readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import {
@@ -65,7 +65,7 @@ const BUNDLED_MARK: Record<
 
 async function readFont(name: string): Promise<Buffer | null> {
   try {
-    return await readFile(path.join(FONTS_DIR, name));
+    return await readBundledAsset(path.join(FONTS_DIR, name));
   } catch {
     return null;
   }
@@ -76,7 +76,8 @@ async function loadBundledMark(
   displayHeight: number
 ): Promise<Mark | null> {
   try {
-    const raw = await readFile(file);
+    const raw = await readBundledAsset(file);
+    if (!raw) return null;
     const { data, info } = await sharp(raw)
       .resize({ height: displayHeight * 2, fit: "inside" })
       .png()

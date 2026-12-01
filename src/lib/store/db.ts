@@ -11,3 +11,14 @@ export type StoreClient = any;
 export function storeAdminClient(): StoreClient {
   return createAdminClient() as StoreClient;
 }
+
+/** Same client, or undefined when the service role is not configured.
+ *  For share cards: a missing key should degrade to a card without a cover
+ *  (or the generic card for hidden products), never a 500. */
+export function tryStoreAdminClient(): StoreClient | undefined {
+  try {
+    return storeAdminClient();
+  } catch {
+    return undefined;
+  }
+}

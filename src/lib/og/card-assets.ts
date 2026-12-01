@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import { SHARP_LIMIT_INPUT_PIXELS } from "@/lib/og/safe-logo";
@@ -22,7 +22,7 @@ export type OgWordmark = { src: string; width: number; height: number };
 
 async function readFontFile(name: string): Promise<Buffer | null> {
   try {
-    return await readFile(path.join(FONTS_DIR, name));
+    return await readBundledAsset(path.join(FONTS_DIR, name));
   } catch {
     return null;
   }
@@ -68,7 +68,8 @@ export async function loadFfsaWordmark(
   const file =
     tone === "white" ? "ff-wordmark-white.png" : "ff-wordmark-black.png";
   try {
-    const raw = await readFile(path.join(BRAND_DIR, file));
+    const raw = await readBundledAsset(path.join(BRAND_DIR, file));
+    if (!raw) return null;
     const { data, info } = await sharp(raw)
       .resize({ height: displayHeight * 2, fit: "inside" })
       .png()
@@ -112,7 +113,8 @@ export async function loadFfxGraphicPane(
   height: number
 ): Promise<string | null> {
   try {
-    const raw = await readFile(FFX_GRAPHIC_PATH);
+    const raw = await readBundledAsset(FFX_GRAPHIC_PATH);
+    if (!raw) return null;
     return await rasterDataUri(raw, width, height, "centre");
   } catch {
     return null;

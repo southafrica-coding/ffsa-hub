@@ -1,5 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
-import { storeAdminClient } from "@/lib/store/db";
+import { tryStoreAdminClient } from "@/lib/store/db";
 import { getProductBySlug } from "@/services/store";
 import type { StoreProduct } from "@/lib/store/types";
 import { storeProductShareCard } from "@/lib/store-share/product-share";
@@ -18,5 +18,5 @@ export default async function Image({
   const { slug } = await params;
   const supabase = await createClient();
   const { data } = await getProductBySlug(supabase, slug);
-  return storeProductShareCard(data as StoreProduct | null, storeAdminClient());
+  return storeProductShareCard(data as StoreProduct | null, tryStoreAdminClient());
 }

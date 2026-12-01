@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { readFile } from "node:fs/promises";
+import { readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 import sharp from "sharp";
 import { OG_SIZE } from "./defaults";
@@ -50,7 +50,7 @@ export const DEFAULT_OG_KICKER = "South Africa · Hub";
 
 async function readFont(name: string): Promise<Buffer | null> {
   try {
-    return await readFile(path.join(FONTS_DIR, name));
+    return await readBundledAsset(path.join(FONTS_DIR, name));
   } catch {
     return null;
   }
@@ -60,7 +60,8 @@ type Wordmark = { src: string; width: number; height: number };
 
 async function loadWordmark(): Promise<Wordmark | null> {
   try {
-    const raw = await readFile(WORDMARK_PATH);
+    const raw = await readBundledAsset(WORDMARK_PATH);
+    if (!raw) return null;
     // 2× the display size so the mark stays sharp on the 1200×630 card.
     const { data, info } = await sharp(raw)
       .resize({ height: WORDMARK_DISPLAY_HEIGHT * 2, fit: "inside" })
