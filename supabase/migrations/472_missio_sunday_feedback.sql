@@ -27,10 +27,20 @@
 -- (origin/feat/missio-sundays-pco 442963d0, #791).
 -- team_name (text NOT NULL) is the PCO team display name
 -- so the debrief can show it without pastors reading the
--- 460 team map. CHECK char_length(btrim(team_name))
--- BETWEEN 1 AND 120. A re-apply over 431570b9 must
--- rollback first: CREATE TABLE IF NOT EXISTS will not
--- add the column.
+-- 460 team map. Named CHECK
+-- missio_sunday_feedback_invites_team_name_len:
+--   team_name = btrim(team_name, WS)
+--   AND char_length(team_name) BETWEEN 1 AND 120
+--   AND translate(team_name, WS, '') <> ''
+-- WS is the explicit set (not POSIX \s, which does not
+-- match NBSP or zero-width on PG17): space, tab, newline,
+-- CR, NBSP (U+00A0), U+200B, U+200C, U+200D, U+2060,
+-- U+FEFF, written as U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF'.
+-- So the stored value has no leading/trailing character
+-- from that set, and at least one character outside it.
+-- DROP/ADD after CREATE TABLE upgrades the CHECK over
+-- b0170b4f. A re-apply over 431570b9 must rollback first:
+-- CREATE TABLE IF NOT EXISTS will not add the column.
 --
 -- People are referenced by pco_person_id only. No phone,
 -- email or person-name columns. celebrate_followup is free-text
@@ -114,7 +124,11 @@ CREATE TABLE IF NOT EXISTS public.missio_sunday_feedback_invites (
   -- pastors reading missio_pco_team_map (460).
   team_name        text NOT NULL
                    CONSTRAINT missio_sunday_feedback_invites_team_name_len
-                   CHECK (char_length(btrim(team_name)) BETWEEN 1 AND 120),
+                   CHECK (
+                     team_name = btrim(team_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF')
+                     AND char_length(team_name) BETWEEN 1 AND 120
+                     AND translate(team_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF', '') <> ''
+                   ),
   position         text NULL
                    CONSTRAINT missio_sunday_feedback_invites_position_len
                    CHECK (position IS NULL OR length(position) BETWEEN 1 AND 200),
@@ -179,7 +193,7 @@ COMMENT ON TABLE public.missio_sunday_feedback_invites IS
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.hub_team_id IS
   'Serve-form slug (tech-team, setup-and-set-down, …), or NULL for a PCO-only / unmapped team. Not a foreign key: serve-teams is a TypeScript module, not a table.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.team_name IS
-  'Planning Center team display name, so the debrief can show it without reading missio_pco_team_map. CHECK char_length(btrim(team_name)) BETWEEN 1 AND 120.';
+  'Planning Center team display name, so the debrief can show it without reading missio_pco_team_map. CHECK: equals btrim of an explicit whitespace set (space, tab, newline, CR, NBSP, U+200B, U+200C, U+200D, U+2060, U+FEFF; not POSIX \s), char_length BETWEEN 1 AND 120, and at least one character outside that set.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.pco_person_id IS
   'Planning Center person id (digits only). The only person reference; no name, phone or email is stored.';
 COMMENT ON COLUMN public.missio_sunday_feedback_invites.token_hash IS
@@ -292,6 +306,20 @@ ALTER TABLE public.missio_sunday_feedback
 ALTER TABLE public.missio_sunday_feedback
   ADD CONSTRAINT missio_sunday_feedback_team_answers_size
   CHECK (octet_length(team_answers::text) <= 16384);
+
+-- DROP/ADD so a re-apply over b0170b4f (which only checked
+-- char_length(btrim(team_name)) BETWEEN 1 AND 120) tightens
+-- the whitespace rules. Fresh CREATE already has the new
+-- expression; this replaces that one in place.
+ALTER TABLE public.missio_sunday_feedback_invites
+  DROP CONSTRAINT IF EXISTS missio_sunday_feedback_invites_team_name_len;
+ALTER TABLE public.missio_sunday_feedback_invites
+  ADD CONSTRAINT missio_sunday_feedback_invites_team_name_len
+  CHECK (
+    team_name = btrim(team_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF')
+    AND char_length(team_name) BETWEEN 1 AND 120
+    AND translate(team_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF', '') <> ''
+  );
 
 -- ────────────────────────────────────────────────────────────
 -- 3. RLS + grants

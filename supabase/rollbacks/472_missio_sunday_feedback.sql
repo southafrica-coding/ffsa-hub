@@ -2,8 +2,9 @@
 --
 -- Drops the two tables 472 added (policies, grants, triggers,
 -- indexes, FORCE RLS, team_name and constraints —
--- including the team_answers 16 KiB CHECK — go with
--- them). No extra ALTER is needed. Does not touch
+-- including the tightened team_name whitespace CHECK
+-- and the team_answers 16 KiB CHECK — go with them).
+-- No extra ALTER is needed. Does not touch
 -- public.handle_updated_at(), public.is_active_hub_user(),
 -- public.has_org_role_id(), organisations, missio_pco_team_map,
 -- missio_pco_config, missio_house_feedback, missio_feedback_links
