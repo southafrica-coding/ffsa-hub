@@ -11,6 +11,7 @@ import { getProduct, listEntitlementsFor } from "@/services/store";
 import { Reader } from "./reader";
 
 export const metadata: Metadata = shareMetadata("Reading", "Read in your browser.", {
+  omitDefaultImage: true,
   robots: { index: false },
 });
 export const dynamic = "force-dynamic";

@@ -32,6 +32,25 @@ describe("shareMetadata", () => {
     expect(meta.openGraph?.images).toEqual([DEFAULT_OG_IMAGE]);
     expect(meta.robots).toEqual({ index: false, follow: false });
   });
+
+  it("can omit the default card so a sibling opengraph-image can supply images", () => {
+    const meta = shareMetadata("Reading", "Read in your browser.", {
+      omitDefaultImage: true,
+      robots: { index: false },
+    });
+    expect(meta.openGraph).toMatchObject({
+      title: "Reading",
+      description: "Read in your browser.",
+    });
+    expect(meta.openGraph).not.toHaveProperty("images");
+    expect(meta.twitter).toMatchObject({
+      card: "summary_large_image",
+      title: "Reading",
+    });
+    expect(meta.twitter).not.toHaveProperty("images");
+    expect(meta.robots).toEqual({ index: false });
+  });
+
 });
 
 const TWITTER_TITLE_PAGES = [

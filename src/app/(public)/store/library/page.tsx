@@ -15,6 +15,7 @@ import { LibraryItemCard } from "../_components/library-item-card";
 export const metadata: Metadata = shareMetadata(
   "My Library",
   "Books and reviews you've bought from Fire & Fragrance, ready to read in your browser.",
+  { omitDefaultImage: true },
 );
 export const dynamic = "force-dynamic";
 

@@ -3,7 +3,6 @@
 // dark /hire storefront. Buyers never see staff navigation.
 
 import type { Metadata } from "next";
-import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 import { StoreHeader } from "./_components/store-header";
 
 const title = "Store · Fire & Fragrance";
@@ -13,8 +12,8 @@ const description =
 export const metadata: Metadata = {
   title: { default: title, template: "%s · Fire & Fragrance Store" },
   description,
-  openGraph: { title, description, images: [DEFAULT_OG_IMAGE] },
-  twitter: { card: "summary_large_image", title, description, images: [DEFAULT_OG_IMAGE] },
+  openGraph: { title, description },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 export default function StoreLayout({ children }: { children: React.ReactNode }) {
