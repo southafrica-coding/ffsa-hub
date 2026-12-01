@@ -347,3 +347,132 @@ export type MissioNotInHouseRow = {
   followup_stage: FollowupStage | null;
   submitted_at: string | null;
 };
+
+/**
+ * Missio Sunday team-lead feedback (472, not applied).
+ * public.missio_sunday_feedback and
+ * public.missio_sunday_feedback_invites.
+ * Pastors and org admins SELECT; the service role writes after
+ * the token hash is checked. No phone, email or person-name
+ * columns. team_name on the invite is the PCO team display name.
+ * 472 is not applied here. Do not add these tables to a live
+ * `supabase gen types` run against prod.
+ */
+
+export type MissioSundayFeedbackChannel = "whatsapp";
+
+export type MissioSundayFeedbackInviteStatus =
+  | "pending"
+  | "sent"
+  | "reminded"
+  | "submitted"
+  | "expired"
+  | "cancelled";
+
+/**
+ * Team-specific answers. CHECK jsonb_typeof = 'object', default {}.
+ * Also CHECK octet_length(team_answers::text) <= 16384.
+ * The tech-team mockup uses av_quality (1–5) and equipment; other
+ * teams may use other keys.
+ */
+export type MissioSundayFeedbackTeamAnswers = Record<string, unknown>;
+
+export type MissioSundayFeedbackInviteRow = {
+  id: string;
+  org_id: string;
+  service_date: string;
+  pco_plan_id: string;
+  pco_team_id: string;
+  pco_person_id: string;
+  /** Serve-form slug, or null for a PCO-only / unmapped team. */
+  hub_team_id: string | null;
+  /**
+   * PCO team display name, so the debrief can show it without
+   * reading missio_pco_team_map. CHECK char_length(btrim(team_name))
+   * BETWEEN 1 AND 120.
+   */
+  team_name: string;
+  position: string | null;
+  /** DEFAULT 'whatsapp'. CHECK (channel IN ('whatsapp')). */
+  channel: MissioSundayFeedbackChannel;
+  status: MissioSundayFeedbackInviteStatus;
+  /** SHA-256 hex. Unique when set. Never the raw token. */
+  token_hash: string | null;
+  expires_at: string | null;
+  sent_at: string | null;
+  reminded_at: string | null;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Insert of missio_sunday_feedback_invites. team_name is required. */
+export type MissioSundayFeedbackInviteInsert = {
+  id?: string;
+  org_id: string;
+  service_date: string;
+  pco_plan_id: string;
+  pco_team_id: string;
+  pco_person_id: string;
+  hub_team_id?: string | null;
+  team_name: string;
+  position?: string | null;
+  channel?: MissioSundayFeedbackChannel;
+  status?: MissioSundayFeedbackInviteStatus;
+  token_hash?: string | null;
+  expires_at?: string | null;
+  sent_at?: string | null;
+  reminded_at?: string | null;
+  submitted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+/** Update of missio_sunday_feedback_invites. team_name is optional. */
+export type MissioSundayFeedbackInviteUpdate = {
+  id?: string;
+  org_id?: string;
+  service_date?: string;
+  pco_plan_id?: string;
+  pco_team_id?: string;
+  pco_person_id?: string;
+  hub_team_id?: string | null;
+  team_name?: string;
+  position?: string | null;
+  channel?: MissioSundayFeedbackChannel;
+  status?: MissioSundayFeedbackInviteStatus;
+  token_hash?: string | null;
+  expires_at?: string | null;
+  sent_at?: string | null;
+  reminded_at?: string | null;
+  submitted_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+};
+
+export type MissioSundayFeedbackRow = {
+  id: string;
+  org_id: string;
+  invite_id: string;
+  service_date: string;
+  pco_plan_id: string;
+  pco_team_id: string;
+  pco_person_id: string;
+  hub_team_id: string | null;
+  position: string | null;
+  /** Overall 1 (Tough) to 5 (Great). */
+  rating: number;
+  went_well: string;
+  improve: string;
+  issues: string | null;
+  /**
+   * Optional “anyone to celebrate or follow up”. The mockup has
+   * person_name + person_note; the app may format both into this
+   * one text column. Not a contact record.
+   */
+  celebrate_followup: string | null;
+  team_answers: MissioSundayFeedbackTeamAnswers;
+  submitted_at: string;
+  created_at: string;
+  updated_at: string;
+};

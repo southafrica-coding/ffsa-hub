@@ -14,10 +14,21 @@ import {
   shouldRecordMobile,
   type ActivityClient,
 } from "@/lib/user-activity";
+import { missioSundayFeedbackEnabled } from "@/lib/missio/sunday-feedback/flags";
+
+/** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
+const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
+const SUNDAY_FEEDBACK_FORM_PATH = /^\/missio\/sunday-feedback\/[A-Za-z0-9_-]+\/?$/;
 
 export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   const { pathname } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
+
+  // The Missio layout drops its access frame when this header says
+  // "sunday-feedback". Only middleware may set it (below, on the public form
+  // page while the feature is on): a client-sent copy is dropped here, before
+  // anything forwards the request headers.
+  request.headers.delete(MISSIO_PUBLIC_PATH_HEADER);
 
   // Sign-out clears its own cookies on the redirect to /login. Do not
   // refresh the session here: getSession() would write the cookies back
@@ -86,6 +97,8 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/cron", // Vercel Cron endpoints — authenticated by CRON_SECRET bearer token in the route handler, not session cookies
     "/api/slack", // inbound Slack events (Q&A bot) — authenticated by Slack signing-secret HMAC in the route handler, not session cookies
     "/api/webhooks/missio/whatsapp", // Meta's WhatsApp webhook for the Missio number — verify token (GET) and X-Hub-Signature-256 HMAC (POST) in the route handler. Only this path: every other /api/missio route keeps its session check
+    "/missio/sunday-feedback", // public Sunday team-lead feedback form (/missio/sunday-feedback/[token] only — not /missio or other /missio paths)
+    "/api/missio/sunday-feedback", // public Sunday feedback submit, authorised by the hashed token
   ];
   // Match on whole path SEGMENTS, not raw prefixes. A bare startsWith()
   // let "/e" (public ticket storefront) swallow "/events" and "/f"
@@ -133,10 +146,19 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     /^\/api\/store\/(library|devices|redeem|checkout)(\/|$)/.test(pathname);
   const isAuthAware =
     pathname === "/login" || pathname.startsWith("/auth/") || isStoreBuyerArea;
+  // Only the form page itself (/missio/sunday-feedback/<token>), and only
+  // while the feature is on.
+  const isSundayFeedbackForm = SUNDAY_FEEDBACK_FORM_PATH.test(pathname) && missioSundayFeedbackEnabled();
+
   if (
     !isAuthAware &&
     (isPublicRoute || isPublicCheckoutRoute || isPublicPromoValidateRoute)
   ) {
+    if (isSundayFeedbackForm) {
+      const requestHeaders = new Headers(request.headers);
+      requestHeaders.set(MISSIO_PUBLIC_PATH_HEADER, "sunday-feedback");
+      return NextResponse.next({ request: { headers: requestHeaders } });
+    }
     return supabaseResponse;
   }
 
