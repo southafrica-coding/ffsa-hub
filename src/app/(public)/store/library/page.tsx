@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { storeAdminClient } from "@/lib/store/db";
@@ -11,7 +12,10 @@ import { AccountTabs } from "../_components/account-tabs";
 import { ResendPurchasesForm, SignInForm } from "../_components/email-forms";
 import { LibraryItemCard } from "../_components/library-item-card";
 
-export const metadata: Metadata = { title: "My Library" };
+export const metadata: Metadata = shareMetadata(
+  "My Library",
+  "Books and reviews you've bought from Fire & Fragrance, ready to read in your browser.",
+);
 export const dynamic = "force-dynamic";
 
 export default async function LibraryPage() {

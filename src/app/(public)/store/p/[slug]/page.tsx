@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 import { notFound } from "next/navigation";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
@@ -24,7 +25,17 @@ async function load(slug: string) {
 
 export async function generateMetadata({ params }: { params: Promise<{ slug: string }> }): Promise<Metadata> {
   const loaded = await load((await params).slug);
-  return loaded ? { title: loaded.product.title, description: loaded.product.subtitle ?? undefined } : {};
+  if (!loaded) return {};
+  const title = loaded.product.title;
+  const description =
+    loaded.product.subtitle?.trim() ||
+    "Read in your browser, or collect at the base.";
+  return {
+    title,
+    description,
+    openGraph: { title, description, images: [DEFAULT_OG_IMAGE] },
+    twitter: { card: "summary_large_image", title, description, images: [DEFAULT_OG_IMAGE] },
+  };
 }
 
 function whatYouGet(p: StoreProduct): string[] {

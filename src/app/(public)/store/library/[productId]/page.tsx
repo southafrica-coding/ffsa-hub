@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
@@ -9,7 +10,9 @@ import type { StoreEntitlement, StoreProduct } from "@/lib/store/types";
 import { getProduct, listEntitlementsFor } from "@/services/store";
 import { Reader } from "./reader";
 
-export const metadata: Metadata = { title: "Reading", robots: { index: false } };
+export const metadata: Metadata = shareMetadata("Reading", "Read in your browser.", {
+  robots: { index: false },
+});
 export const dynamic = "force-dynamic";
 
 export default async function ReadPage({ params }: { params: Promise<{ productId: string }> }) {

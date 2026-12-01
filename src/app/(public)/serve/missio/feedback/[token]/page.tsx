@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { headers } from "next/headers";
 import { createHash } from "node:crypto";
 import { WeeklyFeedbackFill } from "@/components/missio/weekly/fill";
@@ -9,12 +10,11 @@ import { loadWeeklyFillView, loadWeeklyHouse } from "@/lib/missio/weekly-feedbac
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Weekly feedback · MissioSA" },
-  description: "This week's house church feedback, about five minutes.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = shareMetadata(
+  "Weekly feedback · MissioSA",
+  "This week's house church feedback, about five minutes.",
+  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
+);
 
 // The house's own link (M4a, migration 339): no login, the token is the
 // only key. It now opens the full weekly form (F4). The house comes from

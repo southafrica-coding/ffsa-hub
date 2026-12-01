@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   PublicFormNotice,
@@ -17,6 +18,7 @@ export const metadata: Metadata = {
     title: "Get our updates",
     description: "Sign up for news from Fire & Fragrance South Africa.",
     type: "website",
+    images: [DEFAULT_OG_IMAGE],
   },
 };
 

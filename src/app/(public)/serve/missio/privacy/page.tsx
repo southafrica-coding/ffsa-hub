@@ -1,6 +1,7 @@
 import type { CSSProperties } from "react";
 import Link from "next/link";
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { missioSkinVars } from "@/components/missio/access";
 import { missioBody, missioDisplay } from "@/components/missio/fonts";
 import { MissioPublicMark } from "@/components/missio/public-mark";
@@ -9,12 +10,11 @@ import { SERVE_JOIN_HUB_PRIVACY_HREF } from "@/lib/missio/serve-join/consent";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Your details · Missio" },
-  description: "How Missio uses the details you send on the serve sign-up form.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = shareMetadata(
+  "Your details · Missio",
+  "How Missio uses the details you send on the serve sign-up form.",
+  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
+);
 
 const skin = missioSkinVars() as CSSProperties;
 

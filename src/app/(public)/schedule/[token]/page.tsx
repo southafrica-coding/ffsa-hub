@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
@@ -11,6 +12,7 @@ export const metadata: Metadata = {
     title: "Choose an interview time",
     description: "Pick a time that suits you from the available interview slots.",
     type: "website",
+    images: [DEFAULT_OG_IMAGE],
   },
   // Personal link — never index it.
   robots: { index: false, follow: false },

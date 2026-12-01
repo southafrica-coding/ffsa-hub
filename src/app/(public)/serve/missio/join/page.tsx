@@ -1,15 +1,15 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { JoinStatus, PublicJoinForm } from "@/components/missio/serve-join/public-form";
 import { adminClient, loadJoinForm } from "@/lib/missio/serve-join/service";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Serve · Missio" },
-  description: "Tell us how you can serve at Missio.",
-  robots: { index: false, follow: false },
-  referrer: "no-referrer",
-};
+export const metadata: Metadata = shareMetadata(
+  "Serve · Missio",
+  "Tell us how you can serve at Missio.",
+  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
+);
 
 export default async function ServeJoinPage() {
   try {

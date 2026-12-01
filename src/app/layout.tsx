@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Roboto, Roboto_Condensed, Roboto_Mono, Bebas_Neue, Anton, Space_Mono } from "next/font/google";
+import { DEFAULT_OG_DESCRIPTION, DEFAULT_OG_IMAGE, DEFAULT_OG_TITLE } from "@/lib/og/defaults";
 import { Toaster } from "@/components/ui/sonner";
 import { NO_FLASH_SCRIPT } from "@/lib/theme/no-flash-script";
 import "./globals.css";
@@ -51,16 +52,23 @@ export const metadata: Metadata = {
       "http://localhost:3000"
   ),
   title: {
-    default: "FFSA Hub",
+    default: DEFAULT_OG_TITLE,
     template: "%s · FFSA Hub",
   },
-  description: "Fire & Fragrance South Africa — Internal Operations Platform",
+  description: DEFAULT_OG_DESCRIPTION,
   applicationName: "FFSA Hub",
   openGraph: {
-    title: "FFSA Hub",
-    description: "Fire & Fragrance South Africa — Internal Operations Platform",
+    title: DEFAULT_OG_TITLE,
+    description: DEFAULT_OG_DESCRIPTION,
     siteName: "FFSA Hub",
-    images: ["/brand/ff-wordmark-black.png"],
+    type: "website",
+    images: [DEFAULT_OG_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: DEFAULT_OG_TITLE,
+    description: DEFAULT_OG_DESCRIPTION,
+    images: [DEFAULT_OG_IMAGE],
   },
 };
 

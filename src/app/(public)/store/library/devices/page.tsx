@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { getBuyer } from "@/lib/store/access";
@@ -8,7 +9,10 @@ import { listDevices } from "@/services/store";
 import { AccountTabs } from "../../_components/account-tabs";
 import { DeviceList } from "./device-list";
 
-export const metadata: Metadata = { title: "Devices" };
+export const metadata: Metadata = shareMetadata(
+  "Devices",
+  "Devices signed in to your Fire & Fragrance library.",
+);
 export const dynamic = "force-dynamic";
 
 export default async function DevicesPage() {

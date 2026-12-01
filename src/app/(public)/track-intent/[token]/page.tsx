@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { PublicFormNotice, PublicFormShell } from "@/components/public-form-shell";
 import { TrackIntentForm } from "./track-intent-form";
 import { getTrackSegments } from "@/lib/schools/track-segments";
 
 // Personal link — never index it, and say nothing about who it's for.
-export const metadata: Metadata = {
-  title: "Your plans",
-  description: "Tell us which part of the programme you're doing.",
-  robots: { index: false, follow: false },
-};
+export const metadata: Metadata = shareMetadata(
+  "Your plans",
+  "Tell us which part of the programme you're doing.",
+  { robots: { index: false, follow: false } },
+);
 
 export default async function TrackIntentPage({
   params,

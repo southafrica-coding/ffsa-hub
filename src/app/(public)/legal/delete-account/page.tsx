@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 
 // The link preview says what this page IS and names nobody.
 export const metadata: Metadata = {
@@ -8,6 +9,7 @@ export const metadata: Metadata = {
     title: "Delete your account",
     description: "How to ask Fire & Fragrance South Africa to delete your FFSA Hub account, and what we keep.",
     type: "website",
+    images: [DEFAULT_OG_IMAGE],
   },
 };
 
