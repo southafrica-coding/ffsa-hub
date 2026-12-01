@@ -38,11 +38,24 @@
 -- Rollback: supabase/rollbacks/473_events_hero_image_url.sql
 -- Idempotent. Safe to run twice. One transaction. No DO
 -- blocks.
+--
+-- lock_timeout: ADD COLUMN and DROP/ADD CONSTRAINT take
+-- ACCESS EXCLUSIVE and would otherwise queue every events
+-- read behind a long-running transaction. SET LOCAL is
+-- inside the explicit BEGIN/COMMIT so it applies to every
+-- ALTER in this file and does not leak after COMMIT.
+-- This repo applies migrations by hand in the Supabase SQL
+-- Editor (not supabase db push); 471/473 wrap the file
+-- themselves. SET LOCAL before BEGIN would be a no-op
+-- there. 309 used session-level SET lock_timeout because
+-- that file has no transaction wrapper; do not copy that
+-- here.
 -- ============================================================
 
 BEGIN;
 
 SET LOCAL search_path = '';
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE public.events
   ADD COLUMN IF NOT EXISTS hero_image_url text NULL;

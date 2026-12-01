@@ -7,10 +7,15 @@
 -- logo_url, events policies, or grants.
 --
 -- Run on prod only with Jack's explicit OK.
+--
+-- SET LOCAL lock_timeout is inside the explicit
+-- BEGIN/COMMIT, same as the migration: DROP CONSTRAINT
+-- and DROP COLUMN also take ACCESS EXCLUSIVE.
 
 BEGIN;
 
 SET LOCAL search_path = '';
+SET LOCAL lock_timeout = '5s';
 
 ALTER TABLE public.events
   DROP CONSTRAINT IF EXISTS events_hero_image_url_check;
