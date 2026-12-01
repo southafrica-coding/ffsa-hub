@@ -3,7 +3,10 @@ import {
   ALLOWED_LOGO_HOST,
   LOGO_MAX_BYTES,
   fetchAllowedLogo,
+  fetchAllowedStorageObject,
   isAllowedLogoUrl,
+  isAllowedStorageObjectUrl,
+  isSafeStorageKey,
 } from "./safe-logo";
 
 const STORAGE = `https://${ALLOWED_LOGO_HOST}/storage/v1/object/public/event-logos/mark.png`;
@@ -183,5 +186,173 @@ describe("fetchAllowedLogo", () => {
       )
     );
     expect(await fetchAllowedLogo(STORAGE)).toBeNull();
+  });
+});
+
+
+const COVER = `https://${ALLOWED_LOGO_HOST}/storage/v1/object/sign/store-covers/yearend/cover.webp?token=t`;
+
+describe("isSafeStorageKey", () => {
+  it("rejects encoded traversal, double-encoding, backslash and an absolute URL", () => {
+    for (const path of [
+      "%2e%2e/store-pages/secret",
+      "foo/%2e%2e/bar",
+      "foo/%2e%2e/%2e%2e/store-pages/secret",
+      "foo%2f%2e%2e%2fstore-pages%2fsecret",
+      "%2E%2E",
+      "%2Fetc/passwd",
+      "foo%2Fbar",
+      "%252e%252e/store-pages/secret",
+      "foo%252f%252e%252e",
+      "a\\b",
+      "foo\\..\\bar",
+      "https://evil.example/x.png",
+      "https://thodakhvkcodfystnkxa.supabase.co/storage/v1/object/public/store-covers/x",
+    ]) {
+      expect(isSafeStorageKey(path), path).toBe(false);
+    }
+  });
+
+  it("rejects query, hash, leading slash, NUL and control characters", () => {
+    for (const path of [
+      "foo.png?x=1",
+      "foo.png#frag",
+      "/etc/passwd",
+      "foo.png\0.jpg",
+      "foo\0bar.webp",
+      "foo\nbar.webp",
+      "foo\tbar.webp",
+      "../secret",
+      "foo/../bar",
+    ]) {
+      expect(isSafeStorageKey(path), path).toBe(false);
+    }
+    expect(isSafeStorageKey("yearend/cover.webp")).toBe(true);
+  });
+});
+
+describe("isAllowedStorageObjectUrl bucket pin", () => {
+  it("requires the exact bucket when one is passed", () => {
+    expect(isAllowedStorageObjectUrl(COVER, "store-covers")).toBe(true);
+    expect(isAllowedStorageObjectUrl(COVER, "store-pages")).toBe(false);
+    expect(
+      isAllowedStorageObjectUrl(
+        `https://${ALLOWED_LOGO_HOST}/storage/v1/object/sign/store-pages/assets/page-1.webp?token=t`,
+        "store-covers"
+      )
+    ).toBe(false);
+  });
+});
+
+describe("fetchAllowedStorageObject", () => {
+  it("returns null when the request hangs past the timeout", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          const fail = () => reject(new DOMException("aborted", "AbortError"));
+          if (init?.signal?.aborted) fail();
+          else init?.signal?.addEventListener("abort", fail, { once: true });
+        })
+      )
+    );
+    const started = Date.now();
+    expect(await fetchAllowedLogo(STORAGE, { timeoutMs: 40 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("aborts a slow-drip body within the timeout", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+        const signal = init?.signal;
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            try {
+              controller.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
+              while (!signal?.aborted) {
+                await new Promise((r) => setTimeout(r, 25));
+                controller.enqueue(new Uint8Array([0x00]));
+              }
+            } catch {
+              /* aborted */
+            } finally {
+              try {
+                controller.close();
+              } catch {
+                /* already closed */
+              }
+            }
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, { status: 200, headers: { "content-type": "image/png" } })
+        );
+      })
+    );
+    const started = Date.now();
+    expect(await fetchAllowedLogo(STORAGE, { timeoutMs: 80 })).toBeNull();
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
+  it("does not follow a redirect, so extra headers never leave the host", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { Location: "https://evil.example/logo.png", "content-type": "image/png" },
+      })
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    expect(
+      await fetchAllowedStorageObject(COVER, {
+        bucket: "store-covers",
+        headers: { Authorization: "Bearer service-role-secret" },
+      })
+    ).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [calledUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(String(calledUrl)).toContain(ALLOWED_LOGO_HOST);
+    expect(String(calledUrl)).not.toContain("evil.example");
+    expect(init.redirect).toBe("manual");
+    expect(new Headers(init.headers).get("Authorization")).toBe("Bearer service-role-secret");
+  });
+
+  it("does not attach headers or call fetch when the URL is not our storage host", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(
+      await fetchAllowedStorageObject("https://evil.example/store-covers/x", {
+        bucket: "store-covers",
+        headers: { Authorization: "Bearer service-role-secret" },
+      })
+    ).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("rejects an oversize response that has no Content-Length", async () => {
+    const oversize = new Uint8Array(LOGO_MAX_BYTES + 1);
+    oversize[0] = 0x89;
+    oversize[1] = 0x50;
+    oversize[2] = 0x4e;
+    oversize[3] = 0x47;
+    const chunk = 256 * 1024;
+    const chunks: Uint8Array[] = [];
+    for (let i = 0; i < oversize.length; i += chunk) {
+      chunks.push(oversize.subarray(i, Math.min(i + chunk, oversize.length)));
+    }
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(streamBody(chunks)));
+    expect(await fetchAllowedLogo(STORAGE)).toBeNull();
+  }, 20_000);
+
+  it("rejects a cover URL that names a different bucket", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    expect(
+      await fetchAllowedStorageObject(
+        `https://${ALLOWED_LOGO_HOST}/storage/v1/object/sign/store-pages/secret.webp?token=t`,
+        { bucket: "store-covers" }
+      )
+    ).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

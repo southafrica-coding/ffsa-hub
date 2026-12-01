@@ -1,14 +1,28 @@
 import type { StoreClient } from "@/lib/store/db";
 import type { StoreAsset, StoreAssetPage, StoreProduct } from "@/lib/store/types";
 import { getActiveAsset, getPage } from "@/services/store";
+import {
+  LOGO_FETCH_TIMEOUT_MS,
+  LOGO_MAX_BYTES,
+  fetchAllowedStorageObject,
+  isSafeStorageKey,
+  sniffImageMagic,
+} from "@/lib/og/safe-logo";
 
-/** Max bytes we'll accept from our own storage buckets when compositing
- *  a cover into a card. Mirrors the 5 MiB cap used for logo fetches. */
 /** Same as `@/lib/store/cover` COVER_PAGE — kept local so this
  *  module can be unit-tested without importing `server-only`. */
 export const COVER_PAGE = 1;
 
-export const COVER_MAX_BYTES = 5 * 1024 * 1024;
+/** Pinned buckets. A storage key is always read from one of these,
+ *  never from a bucket the key itself might try to name. */
+export const STORE_COVERS_BUCKET = "store-covers";
+export const STORE_PAGES_BUCKET = "store-pages";
+
+export const COVER_SIGN_TTL_SECONDS = 60;
+
+export const COVER_MAX_BYTES = LOGO_MAX_BYTES;
+
+export { isSafeStorageKey };
 
 export type RasterKind = "jpeg" | "png" | "webp";
 
@@ -17,60 +31,58 @@ export type CoverBytes = {
   kind: RasterKind;
 };
 
-function sniffRaster(bytes: Uint8Array): RasterKind | null {
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
-    return "jpeg";
-  }
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return "png";
-  }
-  if (
-    bytes.length >= 12 &&
-    bytes[0] === 0x52 &&
-    bytes[1] === 0x49 &&
-    bytes[2] === 0x46 &&
-    bytes[3] === 0x46 &&
-    bytes[8] === 0x57 &&
-    bytes[9] === 0x45 &&
-    bytes[10] === 0x42 &&
-    bytes[11] === 0x50
-  ) {
-    return "webp";
-  }
-  return null;
-}
-
-/** A cover column that is a full URL is not downloaded here. Doing so
- *  would need the hardened allowlisted fetch from the event-cards PR
- *  (#809, `safe-logo.ts`). We skip it and try preview page 1 instead. */
+/** A cover column that is a full URL is not downloaded here. A remote
+ *  `cover_image_url` is skipped and we try preview page 1 instead. */
 export function isRemoteCoverUrl(value: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/i.test(value.trim());
 }
 
-/** Only relative storage keys, no traversal or absolute paths. */
-export function isSafeStorageKey(value: string): boolean {
-  const path = value.trim();
-  if (!path || isRemoteCoverUrl(path)) return false;
-  if (path.startsWith("/") || path.startsWith("\\")) return false;
-  if (path.includes("..") || path.includes("\\")) return false;
-  if (path.includes("://") || path.includes("@")) return false;
-  return true;
+async function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      timer = setTimeout(() => reject(new Error("timeout")), ms);
+      promise.then(
+        (value) => resolve(value),
+        (error) => reject(error)
+      );
+    });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
-async function blobToCover(file: Blob | null | undefined): Promise<CoverBytes | null> {
-  if (!file) return null;
-  if (typeof file.size === "number" && file.size > COVER_MAX_BYTES) return null;
-  const buf = Buffer.from(await file.arrayBuffer());
-  if (buf.byteLength === 0 || buf.byteLength > COVER_MAX_BYTES) return null;
-  const kind = sniffRaster(buf);
+/**
+ * Both store-covers and store-pages are private buckets, so we mint a
+ * short-lived signed object URL and fetch it with the hardened helper
+ * (timeout, no redirects, streaming size cap, magic bytes). The image
+ * request carries no service-role header — only the signed token in
+ * the query string.
+ */
+async function signedCoverBytes(
+  admin: StoreClient,
+  bucket: typeof STORE_COVERS_BUCKET | typeof STORE_PAGES_BUCKET,
+  key: string
+): Promise<CoverBytes | null> {
+  if (!isSafeStorageKey(key)) return null;
+  let signedUrl: string | undefined;
+  try {
+    const signed = await withTimeout(
+      admin.storage.from(bucket).createSignedUrl(key, COVER_SIGN_TTL_SECONDS) as Promise<{
+        data: { signedUrl?: string } | null;
+      }>,
+      LOGO_FETCH_TIMEOUT_MS
+    );
+    signedUrl = signed.data?.signedUrl;
+  } catch {
+    return null;
+  }
+  if (!signedUrl) return null;
+  const raw = await fetchAllowedStorageObject(signedUrl, { bucket });
+  if (!raw) return null;
+  const kind = sniffImageMagic(raw);
   if (!kind) return null;
-  return { bytes: buf, kind };
+  return { bytes: raw, kind };
 }
 
 type CoverProduct = Pick<StoreProduct, "id" | "status" | "cover_image_url">;
@@ -84,6 +96,7 @@ type CoverProduct = Pick<StoreProduct, "id" | "status" | "cover_image_url">;
  * Never returns a signed `/api/store/page` URL (those carry a token).
  * Never signs or downloads a non-preview (reader) page.
  * Never HTTP-fetches a user-controlled URL.
+ * Cover object bytes are read only through `fetchAllowedStorageObject`.
  */
 export async function coverBytesForPublishedProduct(
   admin: StoreClient,
@@ -93,13 +106,8 @@ export async function coverBytesForPublishedProduct(
 
   const raw = product.cover_image_url?.trim() ?? "";
   if (raw && isSafeStorageKey(raw)) {
-    try {
-      const { data: file } = await admin.storage.from("store-covers").download(raw);
-      const cover = await blobToCover(file);
-      if (cover) return cover;
-    } catch {
-      // Fall through to preview page 1.
-    }
+    const cover = await signedCoverBytes(admin, STORE_COVERS_BUCKET, raw);
+    if (cover) return cover;
   }
 
   try {
@@ -119,8 +127,7 @@ export async function coverBytesForPublishedProduct(
     ) {
       return null;
     }
-    const { data: file } = await admin.storage.from("store-pages").download(preview.path);
-    return await blobToCover(file);
+    return await signedCoverBytes(admin, STORE_PAGES_BUCKET, preview.path);
   } catch {
     return null;
   }

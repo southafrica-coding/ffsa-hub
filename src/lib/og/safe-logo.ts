@@ -1,17 +1,30 @@
-/** Safe fetch for event `logo_url` values used on Open Graph cards.
+/** Safe fetch for operator-uploaded images used on Open Graph cards
+ *  (event `logo_url`, store covers, preview page 1).
  *
- *  Logos are operator-uploaded URLs, so this module allowlists our
- *  Supabase storage host, refuses redirects, caps the body while
- *  streaming, and accepts only jpeg/png/webp (content-type AND magic
- *  bytes). Any failure returns null; the card falls back to a bundled
- *  wordmark. `events.hero_image_url` must never be passed here — it is
- *  a meta URL only, never fetched server-side.
+ *  This module allowlists our Supabase storage host, refuses redirects,
+ *  caps the body while streaming (including a slow-drip / hang within
+ *  the timeout), and accepts only jpeg/png/webp (magic bytes; a
+ *  declared content-type must agree when present). Any failure returns
+ *  null; the caller falls back to a bundled wordmark or typographic /
+ *  default card.
+ *
+ *  `events.hero_image_url` must never be passed here — it is a meta
+ *  URL only, never fetched server-side.
+ *
+ *  Extra headers (for example a service-role Authorization) are
+ *  attached only after the URL has been confirmed as our exact storage
+ *  host, and are never sent onward: redirects are not followed.
  */
 
 export const ALLOWED_LOGO_HOST = "thodakhvkcodfystnkxa.supabase.co";
 export const LOGO_FETCH_TIMEOUT_MS = 5_000;
 export const LOGO_MAX_BYTES = 5 * 1024 * 1024;
 export const STORAGE_PATH_PREFIX = "/storage/v1/object/";
+/** Sharp's documented default, set explicitly so a pixel-bomb cannot
+ *  rely on the default remaining in place. */
+export const SHARP_LIMIT_INPUT_PIXELS = 268402689;
+
+const STORAGE_ACCESS = "public|sign|authenticated";
 
 const ALLOWED_TYPES = {
   "image/jpeg": "jpeg",
@@ -22,7 +35,42 @@ const ALLOWED_TYPES = {
 
 type ImageKind = "jpeg" | "png" | "webp";
 
+export type FetchAllowedOptions = {
+  /** When set, the object path must be this exact bucket. */
+  bucket?: string;
+  /** Attached only after the URL is confirmed as our exact storage host.
+   *  Never sent on a redirect (redirects are refused). */
+  headers?: Record<string, string>;
+  timeoutMs?: number;
+};
+
+/** Relative storage keys only. Rejects any `%` (so encoded traversal
+ *  such as `%2e%2e` cannot slip through), `..`, backslashes, a leading
+ *  `/`, `?`, `#`, NUL and other control characters, and absolute URLs. */
+export function isSafeStorageKey(value: string): boolean {
+  const path = value.trim();
+  if (!path) return false;
+  if (path.includes("%")) return false;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(path)) return false;
+  if (path.startsWith("/") || path.startsWith("\\")) return false;
+  if (path.includes("..") || path.includes("\\")) return false;
+  if (path.includes("?") || path.includes("#")) return false;
+  if (path.includes("://") || path.includes("@")) return false;
+  for (let i = 0; i < path.length; i++) {
+    const c = path.charCodeAt(i);
+    if (c < 32 || c === 127) return false;
+  }
+  return true;
+}
+
 export function isAllowedLogoUrl(url: string): boolean {
+  return isAllowedStorageObjectUrl(url);
+}
+
+/** Allowlisted https storage object on our host. When `bucket` is set,
+ *  the path must be `/storage/v1/object/{public|sign|authenticated}/{bucket}/…`
+ *  and the key itself must pass `isSafeStorageKey`. */
+export function isAllowedStorageObjectUrl(url: string, bucket?: string): boolean {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -39,8 +87,20 @@ export function isAllowedLogoUrl(url: string): boolean {
   } catch {
     return false;
   }
-  if (pathname.includes("\\") || pathname.includes("..")) return false;
-  return pathname.startsWith(STORAGE_PATH_PREFIX);
+  if (pathname.includes("%") || pathname.includes("\\") || pathname.includes("..")) {
+    return false;
+  }
+  for (let i = 0; i < pathname.length; i++) {
+    const c = pathname.charCodeAt(i);
+    if (c < 32 || c === 127) return false;
+  }
+  if (!pathname.startsWith(STORAGE_PATH_PREFIX)) return false;
+  if (bucket) {
+    const rest = pathname.slice(STORAGE_PATH_PREFIX.length);
+    const m = rest.match(new RegExp(`^(?:${STORAGE_ACCESS})\\/([^/]+)\\/(.+)$`));
+    if (!m || m[1] !== bucket || !isSafeStorageKey(m[2])) return false;
+  }
+  return true;
 }
 
 function mediaType(header: string | null): string {
@@ -87,14 +147,17 @@ function looksLikeSvg(bytes: Uint8Array): boolean {
 
 async function readCapped(
   res: Response,
-  maxBytes: number
+  maxBytes: number,
+  signal?: AbortSignal
 ): Promise<Buffer | null> {
+  if (signal?.aborted) return null;
   const declared = res.headers.get("content-length");
   if (declared !== null && declared !== "") {
     const n = Number(declared);
     if (!Number.isFinite(n) || n > maxBytes) return null;
   }
   if (!res.body) {
+    if (signal?.aborted) return null;
     const buf = Buffer.from(await res.arrayBuffer());
     if (buf.byteLength > maxBytes) return null;
     return buf;
@@ -102,8 +165,13 @@ async function readCapped(
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let size = 0;
+  const onAbort = () => {
+    void reader.cancel();
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
   try {
     for (;;) {
+      if (signal?.aborted) return null;
       const { done, value } = await reader.read();
       if (done) break;
       if (!value) continue;
@@ -121,35 +189,74 @@ async function readCapped(
       /* already closed */
     }
     return null;
+  } finally {
+    signal?.removeEventListener("abort", onAbort);
   }
+  if (signal?.aborted) return null;
   return Buffer.concat(chunks, size);
+}
+
+/** Fetch an object from an allowlisted storage URL. Returns the raw
+ *  bytes or null on any failure (bad host, wrong bucket, redirect,
+ *  timeout, oversize, SVG, mismatched type, network error). */
+export async function fetchAllowedStorageObject(
+  url: string,
+  opts: FetchAllowedOptions = {}
+): Promise<Buffer | null> {
+  if (!isAllowedStorageObjectUrl(url, opts.bucket)) return null;
+  const timeoutMs = opts.timeoutMs ?? LOGO_FETCH_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const init: RequestInit = {
+      redirect: "manual",
+      signal: controller.signal,
+    };
+    if (opts.headers && Object.keys(opts.headers).length > 0) {
+      init.headers = opts.headers;
+    }
+    // Race the abort so a fetch that ignores `signal` (or hangs
+    // before undici wires it) still fails closed at the timeout.
+    const fetchPromise = fetch(url, init);
+    const aborted = new Promise<never>((_, reject) => {
+      const fail = () =>
+        reject(new DOMException("The operation was aborted.", "AbortError"));
+      if (controller.signal.aborted) fail();
+      else controller.signal.addEventListener("abort", fail, { once: true });
+    });
+    const res = await Promise.race([fetchPromise, aborted]);
+    if (res.status >= 300 && res.status < 400) return null;
+    if (!res.ok || res.status !== 200) return null;
+
+    const declared = mediaType(res.headers.get("content-type"));
+    const expected =
+      declared && declared !== "application/octet-stream"
+        ? ALLOWED_TYPES[declared as keyof typeof ALLOWED_TYPES]
+        : undefined;
+    if (declared && declared !== "application/octet-stream" && !expected) {
+      return null;
+    }
+
+    const body = await readCapped(res, LOGO_MAX_BYTES, controller.signal);
+    if (!body || body.byteLength === 0) return null;
+    if (looksLikeSvg(body)) return null;
+    const kind = sniffImageMagic(body);
+    if (!kind) return null;
+    if (expected && kind !== expected) return null;
+    return body;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Fetch a logo from an allowlisted storage URL. Returns the raw bytes
  *  or null on any failure (bad host, redirect, timeout, oversize, SVG,
  *  mismatched type, network error). */
-export async function fetchAllowedLogo(url: string): Promise<Buffer | null> {
-  if (!isAllowedLogoUrl(url)) return null;
-  let res: Response;
-  try {
-    res = await fetch(url, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(LOGO_FETCH_TIMEOUT_MS),
-    });
-  } catch {
-    return null;
-  }
-  if (res.status >= 300 && res.status < 400) return null;
-  if (!res.ok || res.status !== 200) return null;
-
-  const declared = mediaType(res.headers.get("content-type"));
-  const expected = ALLOWED_TYPES[declared as keyof typeof ALLOWED_TYPES];
-  if (!expected) return null;
-
-  const body = await readCapped(res, LOGO_MAX_BYTES);
-  if (!body || body.byteLength === 0) return null;
-  if (looksLikeSvg(body)) return null;
-  const kind = sniffImageMagic(body);
-  if (!kind || kind !== expected) return null;
-  return body;
+export async function fetchAllowedLogo(
+  url: string,
+  opts: Pick<FetchAllowedOptions, "timeoutMs"> = {}
+): Promise<Buffer | null> {
+  return fetchAllowedStorageObject(url, opts);
 }

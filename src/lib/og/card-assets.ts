@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
+import { SHARP_LIMIT_INPUT_PIXELS } from "@/lib/og/safe-logo";
 
 /** Shared disk assets for FFSA typographic and photo-led cards.
  *  Satori cannot use the app's woff2 next/font files, so we read the
@@ -91,7 +92,7 @@ export async function rasterDataUri(
   position: string = "centre"
 ): Promise<string | null> {
   try {
-    const { data } = await sharp(input)
+    const { data } = await sharp(input, { limitInputPixels: SHARP_LIMIT_INPUT_PIXELS })
       .resize(width, height, { fit: "cover", position })
       .png()
       .toBuffer({ resolveWithObject: true });
