@@ -3,7 +3,7 @@ import { getFormBySlug } from "@/services/forms";
 import { hubOgCard, HUB_OG_SIZE, HUB_OG_CONTENT_TYPE } from "@/lib/og/hub-card";
 
 export const runtime = "nodejs";
-export const dynamic = "force-dynamic";
+export const revalidate = 3600;
 export const alt = "FFSA Hub form";
 export const size = HUB_OG_SIZE;
 export const contentType = HUB_OG_CONTENT_TYPE;

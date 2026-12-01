@@ -2,7 +2,9 @@ import { readerShareCard } from "@/lib/store-share/reader-share";
 import { OG_SIZE } from "@/lib/og/defaults";
 
 export const runtime = "nodejs";
-export const revalidate = 3600;
+// Static: rendered once at build (fonts read from disk at build time),
+// then served as a cached file. No per-request work, no cold-start font read.
+export const dynamic = "force-static";
 export const alt = "Fire & Fragrance South Africa";
 export const size = OG_SIZE;
 export const contentType = "image/png";
