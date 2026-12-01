@@ -1,0 +1,596 @@
+[
+  {
+    "tag": "preview-after-390",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "390",
+      "width": 390,
+      "height": 844
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-390-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-390-full.png",
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "scrollHeight": 1538,
+    "clientHeight": 844,
+    "overflowX": false,
+    "layout": "narrow",
+    "book": {
+      "w": 374,
+      "h": 529,
+      "top": 73,
+      "bottom": 602
+    },
+    "stage": {
+      "w": 390,
+      "h": 561
+    },
+    "overflowing": [],
+    "innerWidth": 390,
+    "innerHeight": 844,
+    "visualHeight": 844
+  },
+  {
+    "tag": "preview-before-390",
+    "shell": "preview",
+    "version": "before",
+    "viewport": {
+      "name": "390",
+      "width": 390,
+      "height": 844
+    },
+    "url": "http://127.0.0.1:8767/?v=before&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-before-390-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-before-390-full.png",
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "scrollHeight": 1538,
+    "clientHeight": 844,
+    "overflowX": false,
+    "layout": null,
+    "book": {
+      "w": 374,
+      "h": 529,
+      "top": 73,
+      "bottom": 602
+    },
+    "stage": {
+      "w": 390,
+      "h": 561
+    },
+    "overflowing": [],
+    "innerWidth": 390,
+    "innerHeight": 844,
+    "visualHeight": 844
+  },
+  {
+    "tag": "preview-after-744x1133",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "744x1133",
+      "width": 744,
+      "height": 1133
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-744x1133-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-744x1133-full.png",
+    "scrollWidth": 744,
+    "clientWidth": 744,
+    "scrollHeight": 1726,
+    "clientHeight": 1133,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 560,
+      "h": 792,
+      "top": 73,
+      "bottom": 865
+    },
+    "stage": {
+      "w": 744,
+      "h": 824
+    },
+    "overflowing": [],
+    "innerWidth": 744,
+    "innerHeight": 1133,
+    "visualHeight": 1133
+  },
+  {
+    "tag": "preview-after-768x1024",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "768x1024",
+      "width": 768,
+      "height": 1024
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-768x1024-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-768x1024-full.png",
+    "scrollWidth": 768,
+    "clientWidth": 768,
+    "scrollHeight": 1024,
+    "clientHeight": 1024,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 343,
+      "h": 485,
+      "top": 216,
+      "bottom": 701
+    },
+    "stage": {
+      "w": 367,
+      "h": 721
+    },
+    "overflowing": [],
+    "innerWidth": 768,
+    "innerHeight": 1024,
+    "visualHeight": 1024
+  },
+  {
+    "tag": "preview-before-768x1024",
+    "shell": "preview",
+    "version": "before",
+    "viewport": {
+      "name": "768x1024",
+      "width": 768,
+      "height": 1024
+    },
+    "url": "http://127.0.0.1:8767/?v=before&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-before-768x1024-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-before-768x1024-full.png",
+    "scrollWidth": 768,
+    "clientWidth": 768,
+    "scrollHeight": 1024,
+    "clientHeight": 1024,
+    "overflowX": false,
+    "layout": null,
+    "book": {
+      "w": 255,
+      "h": 180,
+      "top": 122,
+      "bottom": 302
+    },
+    "stage": {
+      "w": 367,
+      "h": 228
+    },
+    "overflowing": [],
+    "innerWidth": 768,
+    "innerHeight": 1024,
+    "visualHeight": 1024
+  },
+  {
+    "tag": "preview-after-820x1180",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "820x1180",
+      "width": 820,
+      "height": 1180
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-820x1180-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-820x1180-full.png",
+    "scrollWidth": 820,
+    "clientWidth": 820,
+    "scrollHeight": 1180,
+    "clientHeight": 1180,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 372,
+      "h": 526,
+      "top": 196,
+      "bottom": 722
+    },
+    "stage": {
+      "w": 396,
+      "h": 722
+    },
+    "overflowing": [],
+    "innerWidth": 820,
+    "innerHeight": 1180,
+    "visualHeight": 1180
+  },
+  {
+    "tag": "preview-after-1024x1366",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "1024x1366",
+      "width": 1024,
+      "height": 1366
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-1024x1366-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-1024x1366-full.png",
+    "scrollWidth": 1024,
+    "clientWidth": 1024,
+    "scrollHeight": 1366,
+    "clientHeight": 1366,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 485,
+      "h": 686,
+      "top": 110,
+      "bottom": 796
+    },
+    "stage": {
+      "w": 509,
+      "h": 710
+    },
+    "overflowing": [],
+    "innerWidth": 1024,
+    "innerHeight": 1366,
+    "visualHeight": 1366
+  },
+  {
+    "tag": "preview-after-1180x820",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "1180x820",
+      "width": 1180,
+      "height": 820
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-1180x820-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-1180x820-full.png",
+    "scrollWidth": 1180,
+    "clientWidth": 1180,
+    "scrollHeight": 919,
+    "clientHeight": 820,
+    "overflowX": false,
+    "layout": "wide",
+    "book": {
+      "w": 556,
+      "h": 393,
+      "top": 213,
+      "bottom": 606
+    },
+    "stage": {
+      "w": 580,
+      "h": 622
+    },
+    "overflowing": [],
+    "innerWidth": 1180,
+    "innerHeight": 820,
+    "visualHeight": 820
+  },
+  {
+    "tag": "preview-after-1024x768",
+    "shell": "preview",
+    "version": "after",
+    "viewport": {
+      "name": "1024x768",
+      "width": 1024,
+      "height": 768
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=preview",
+    "fold": "/workspace/hub-shots/reader-ipad/preview-after-1024x768-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/preview-after-1024x768-full.png",
+    "scrollWidth": 1024,
+    "clientWidth": 1024,
+    "scrollHeight": 943,
+    "clientHeight": 768,
+    "overflowX": false,
+    "layout": "wide",
+    "book": {
+      "w": 485,
+      "h": 343,
+      "top": 249,
+      "bottom": 592
+    },
+    "stage": {
+      "w": 509,
+      "h": 646
+    },
+    "overflowing": [],
+    "innerWidth": 1024,
+    "innerHeight": 768,
+    "visualHeight": 768
+  },
+  {
+    "tag": "reader-after-390",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "390",
+      "width": 390,
+      "height": 844
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-390-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-390-full.png",
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "scrollHeight": 1022,
+    "clientHeight": 844,
+    "overflowX": false,
+    "layout": "narrow",
+    "book": {
+      "w": 374,
+      "h": 529,
+      "top": 160,
+      "bottom": 689
+    },
+    "stage": {
+      "w": 390,
+      "h": 561
+    },
+    "overflowing": [],
+    "innerWidth": 390,
+    "innerHeight": 844,
+    "visualHeight": 844
+  },
+  {
+    "tag": "reader-before-390",
+    "shell": "reader",
+    "version": "before",
+    "viewport": {
+      "name": "390",
+      "width": 390,
+      "height": 844
+    },
+    "url": "http://127.0.0.1:8767/?v=before&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-before-390-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-before-390-full.png",
+    "scrollWidth": 390,
+    "clientWidth": 390,
+    "scrollHeight": 1022,
+    "clientHeight": 844,
+    "overflowX": false,
+    "layout": null,
+    "book": {
+      "w": 374,
+      "h": 529,
+      "top": 160,
+      "bottom": 689
+    },
+    "stage": {
+      "w": 390,
+      "h": 561
+    },
+    "overflowing": [],
+    "innerWidth": 390,
+    "innerHeight": 844,
+    "visualHeight": 844
+  },
+  {
+    "tag": "reader-after-744x1133",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "744x1133",
+      "width": 744,
+      "height": 1133
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-744x1133-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-744x1133-full.png",
+    "scrollWidth": 744,
+    "clientWidth": 744,
+    "scrollHeight": 1266,
+    "clientHeight": 1133,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 560,
+      "h": 792,
+      "top": 177,
+      "bottom": 969
+    },
+    "stage": {
+      "w": 744,
+      "h": 824
+    },
+    "overflowing": [],
+    "innerWidth": 744,
+    "innerHeight": 1133,
+    "visualHeight": 1133
+  },
+  {
+    "tag": "reader-after-768x1024",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "768x1024",
+      "width": 768,
+      "height": 1024
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-768x1024-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-768x1024-full.png",
+    "scrollWidth": 768,
+    "clientWidth": 768,
+    "scrollHeight": 1024,
+    "clientHeight": 1024,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 596,
+      "h": 842,
+      "top": 117,
+      "bottom": 959
+    },
+    "stage": {
+      "w": 768,
+      "h": 866
+    },
+    "overflowing": [],
+    "innerWidth": 768,
+    "innerHeight": 1024,
+    "visualHeight": 1024
+  },
+  {
+    "tag": "reader-before-768x1024",
+    "shell": "reader",
+    "version": "before",
+    "viewport": {
+      "name": "768x1024",
+      "width": 768,
+      "height": 1024
+    },
+    "url": "http://127.0.0.1:8767/?v=before&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-before-768x1024-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-before-768x1024-full.png",
+    "scrollWidth": 768,
+    "clientWidth": 768,
+    "scrollHeight": 1024,
+    "clientHeight": 1024,
+    "overflowX": false,
+    "layout": null,
+    "book": {
+      "w": 656,
+      "h": 464,
+      "top": 201,
+      "bottom": 665
+    },
+    "stage": {
+      "w": 768,
+      "h": 512
+    },
+    "overflowing": [],
+    "innerWidth": 768,
+    "innerHeight": 1024,
+    "visualHeight": 1024
+  },
+  {
+    "tag": "reader-after-820x1180",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "820x1180",
+      "width": 820,
+      "height": 1180
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-820x1180-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-820x1180-full.png",
+    "scrollWidth": 820,
+    "clientWidth": 820,
+    "scrollHeight": 1180,
+    "clientHeight": 1180,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 706,
+      "h": 998,
+      "top": 117,
+      "bottom": 1115
+    },
+    "stage": {
+      "w": 820,
+      "h": 1022
+    },
+    "overflowing": [],
+    "innerWidth": 820,
+    "innerHeight": 1180,
+    "visualHeight": 1180
+  },
+  {
+    "tag": "reader-after-1024x1366",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "1024x1366",
+      "width": 1024,
+      "height": 1366
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-1024x1366-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-1024x1366-full.png",
+    "scrollWidth": 1024,
+    "clientWidth": 1024,
+    "scrollHeight": 1366,
+    "clientHeight": 1366,
+    "overflowX": false,
+    "layout": "medium",
+    "book": {
+      "w": 837,
+      "h": 1184,
+      "top": 117,
+      "bottom": 1301
+    },
+    "stage": {
+      "w": 1024,
+      "h": 1208
+    },
+    "overflowing": [],
+    "innerWidth": 1024,
+    "innerHeight": 1366,
+    "visualHeight": 1366
+  },
+  {
+    "tag": "reader-after-1180x820",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "1180x820",
+      "width": 1180,
+      "height": 820
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-1180x820-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-1180x820-full.png",
+    "scrollWidth": 1180,
+    "clientWidth": 1180,
+    "scrollHeight": 820,
+    "clientHeight": 820,
+    "overflowX": false,
+    "layout": "wide",
+    "book": {
+      "w": 902,
+      "h": 638,
+      "top": 117,
+      "bottom": 755
+    },
+    "stage": {
+      "w": 1152,
+      "h": 662
+    },
+    "overflowing": [],
+    "innerWidth": 1180,
+    "innerHeight": 820,
+    "visualHeight": 820
+  },
+  {
+    "tag": "reader-after-1024x768",
+    "shell": "reader",
+    "version": "after",
+    "viewport": {
+      "name": "1024x768",
+      "width": 1024,
+      "height": 768
+    },
+    "url": "http://127.0.0.1:8767/?v=after&shell=reader",
+    "fold": "/workspace/hub-shots/reader-ipad/reader-after-1024x768-fold.png",
+    "full": "/workspace/hub-shots/reader-ipad/reader-after-1024x768-full.png",
+    "scrollWidth": 1024,
+    "clientWidth": 1024,
+    "scrollHeight": 768,
+    "clientHeight": 768,
+    "overflowX": false,
+    "layout": "wide",
+    "book": {
+      "w": 829,
+      "h": 586,
+      "top": 117,
+      "bottom": 703
+    },
+    "stage": {
+      "w": 1024,
+      "h": 610
+    },
+    "overflowing": [],
+    "innerWidth": 1024,
+    "innerHeight": 768,
+    "visualHeight": 768
+  }
+]
