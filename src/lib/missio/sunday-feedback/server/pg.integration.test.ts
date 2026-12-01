@@ -66,14 +66,6 @@ function payloadWithPgBytes(target: number): Record<string, string> {
 }
 
 describe.skipIf(!PORT)("real Postgres (460 + 472)", () => {
-  it("team-map lookup: filters pco_team_id only; an org_id filter would fail (460 has no org_id)", () => {
-    expect(psql(`UPDATE public.missio_pco_team_map SET pco_team_id = '9001' WHERE hub_team_id = 'tech-team' RETURNING hub_team_id;`).ok).toBe(true);
-    const q = psql(`SELECT pco_team_name FROM public.missio_pco_team_map WHERE pco_team_id = '9001' ORDER BY sort LIMIT 1;`);
-    expect(q).toEqual({ ok: true, out: "Audio/Visual" });
-    const old = psql(`SELECT pco_team_name FROM public.missio_pco_team_map WHERE org_id = '${MISSIO}' AND pco_team_id = '9001';`);
-    expect(old).toMatchObject({ ok: false, code: "42703" });
-  });
-
   it("pgJsonbTextBytes equals octet_length(team_answers::text), multibyte and escapes included", () => {
     const samples = [
       {},

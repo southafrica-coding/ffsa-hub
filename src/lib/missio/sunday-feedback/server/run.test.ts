@@ -298,6 +298,20 @@ describe("team_name on every invite insert (472 @ d4da6f84)", () => {
     expect(toThandi).toEqual(["Audio/Visual", "your team"]);
   });
 
+  it("a send retried after a PCO rename uses the stored team_name, matching the reminder, form and summary", async () => {
+    const t = setup();
+    t.wa.failFor(["+27821110008"]);
+    await runSundayFeedbackSend(t.deps);
+    const leaders = t.store.invites.find((i) => i.pco_team_id === "8" && i.pco_person_id === "1008")!;
+    expect(leaders).toMatchObject({ status: "pending", team_name: "Service Leaders" });
+    const renamed = setup({ store: t.store, pco: { teamNames: { "8": "Leaders (renamed)" } } });
+    await runSundayFeedbackSend(renamed.deps);
+    const retried = renamed.wa.sends.filter((s) => s.to === "+27821110008").map((s) => s.message.teamName);
+    expect(retried).toEqual(["Service Leaders"]);
+    expect(t.store.invites.find((i) => i.id === leaders.id)).toMatchObject({ status: "sent", team_name: "Service Leaders" });
+    expect(renamed.wa.sends.some((s) => s.message.teamName === "Leaders (renamed)")).toBe(false);
+  });
+
   it("the reminder uses the name stored on Monday, even if PCO renames the team", async () => {
     const t = setup();
     await runSundayFeedbackSend(t.deps);

@@ -205,14 +205,15 @@ export async function runSundayFeedbackSend(deps: RunDeps): Promise<SendRunResul
     );
     const expiresAt = inviteExpiresAt(g.serviceDate);
     for (const invite of pending) {
-      const lead = leadByKey.get(`${invite.pco_team_id}:${invite.pco_person_id}`);
       await deliver(
         deps,
         g,
         orgId,
         invite,
         contacts.get(invite.pco_person_id),
-        lead?.teamName,
+        // The stored team_name (inserted now or on an earlier run), so a PCO
+        // rename before a retried send can't differ from the reminder, form and summary.
+        storedTeamName(invite.team_name),
         counts,
         (token, at) => deps.store.claimSend(invite.id, { tokenHash: token.hash, expiresAt, at }),
         (token) => deps.store.revertSend(invite.id, { tokenHash: token.hash })

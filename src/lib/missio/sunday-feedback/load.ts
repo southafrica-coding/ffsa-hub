@@ -34,38 +34,6 @@ export function isInviteExpired(invite: { status: string; expires_at: string | n
   return at <= now.getTime();
 }
 
-/**
- * Not used by the feedback paths any more: they read invites.team_name
- * (472 @ d4da6f84). Kept exported for compatibility.
- *
- * The PCO team name from Hub Data's team map (460). missio_pco_team_map has
- * no org_id column (one Missio config), so this looks up by pco_team_id only;
- * `orgId` stays in the signature for callers. Null when there's no mapped
- * name, or the table isn't there yet (460 unapplied), or the read fails.
- */
-export async function lookupPcoTeamName(
-  db: Client,
-  orgId: string,
-  pcoTeamId: string,
-): Promise<string | null> {
-  void orgId;
-  if (!/^[0-9]{1,20}$/.test(String(pcoTeamId ?? ""))) return null;
-  const { data, error } = await db
-    .from("missio_pco_team_map")
-    .select("pco_team_name")
-    .eq("pco_team_id", pcoTeamId)
-    .order("sort", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-  if (error) {
-    const code = String(error.code ?? "query");
-    if (code !== "42P01" && code !== "PGRST205") console.error("[missio-sunday-feedback] team map lookup failed", code);
-    return null;
-  }
-  const name = typeof data?.pco_team_name === "string" ? data.pco_team_name.trim() : "";
-  return name || null;
-}
-
 function chipFor(label: string, position: string | null): string {
   const role = position?.trim() || "Lead";
   return `${label} · ${role}`;

@@ -1,12 +1,10 @@
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const admin = vi.hoisted(() => ({ createAdminClient: vi.fn(() => ({ from: () => { throw new Error("service-role client used"); } })) }));
 vi.mock("@/lib/supabase/admin", () => admin);
 import { hashSundayFeedbackToken } from "./hash";
-import { inviteIsOpen, isInviteExpired, loadLastSundayDebrief, loadSundayFeedbackForm, lookupPcoTeamName } from "./load";
+import { inviteIsOpen, isInviteExpired, loadLastSundayDebrief, loadSundayFeedbackForm } from "./load";
 import type { MissioSundayFeedbackInviteRow } from "@/lib/missio/db-types";
 
 const ON = { feedbackEnabled: true, pcoSundaysEnabled: true };
@@ -140,35 +138,6 @@ describe("loadSundayFeedbackForm", () => {
         expect(JSON.stringify(view)).not.toContain(HASH);
       }
     }
-  });
-});
-
-describe("lookupPcoTeamName", () => {
-  it("filters the team map by pco_team_id only (460 has no org_id column)", async () => {
-    const stub = dbStub({ missio_pco_team_map: { data: { pco_team_name: " Audio/Visual " }, error: null } });
-    expect(await lookupPcoTeamName(stub, "org-missio", "200")).toBe("Audio/Visual");
-    expect(stub.calls[0].filters).toEqual([["eq", "pco_team_id", "200"]]);
-    expect(stub.calls[0].select).toBe("pco_team_name");
-  });
-
-  it("only uses columns that migration 460 actually creates", () => {
-    const sql = readFileSync(path.resolve(__dirname, "../../../../supabase/migrations/460_missio_pco_team_map.sql"), "utf8");
-    const table = sql.slice(sql.indexOf("CREATE TABLE IF NOT EXISTS public.missio_pco_team_map"));
-    const body = table.slice(0, table.indexOf(");"));
-    for (const column of ["pco_team_name", "pco_team_id", "sort"]) expect(body).toMatch(new RegExp(`\\n\\s*${column}\\s`));
-    expect(body).not.toMatch(/\n\s*org_id\s/);
-  });
-
-  it("returns null (quietly while 460 is unapplied) on a read error or a bad id", async () => {
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(await lookupPcoTeamName(dbStub({ missio_pco_team_map: { data: null, error: { code: "42P01" } } }), "o", "200")).toBeNull();
-    expect(errors).not.toHaveBeenCalled();
-    expect(await lookupPcoTeamName(dbStub({ missio_pco_team_map: { data: null, error: { code: "42703" } } }), "o", "200")).toBeNull();
-    expect(errors).toHaveBeenCalledWith("[missio-sunday-feedback] team map lookup failed", "42703");
-    const stub = dbStub({});
-    expect(await lookupPcoTeamName(stub, "o", "not-digits")).toBeNull();
-    expect(stub.calls).toHaveLength(0);
-    errors.mockRestore();
   });
 });
 
