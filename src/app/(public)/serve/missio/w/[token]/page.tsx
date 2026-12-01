@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { shareMetadata } from "@/lib/og/share-metadata";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { createHash } from "node:crypto";
 import { PersonNextSteps, PlacementStatus } from "@/components/missio/placements/public";
@@ -8,10 +8,9 @@ import { personPage, placementAdmin, TOKEN_PATTERN } from "@/lib/missio/placemen
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = shareMetadata(
+export const metadata: Metadata = missioPrivateShareMetadata(
   "Your house church · Missio",
   "Your house church at Missio.",
-  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
 );
 
 export default async function Page({ params }: { params: Promise<{ token: string }> }) {

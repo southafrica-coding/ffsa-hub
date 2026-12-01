@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { shareMetadata } from "@/lib/og/share-metadata";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { AvailabilityStatus, PublicAvailabilityForm } from "@/components/missio/availability/public-form";
 import { serveAvailabilityLimit } from "@/lib/missio/availability/limit";
@@ -8,10 +8,9 @@ import { AVAILABILITY_TOKEN_PATTERN, hashAvailabilityToken } from "@/lib/missio/
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = shareMetadata(
+export const metadata: Metadata = missioPrivateShareMetadata(
   "Serving · Missio",
   "Mark the Sundays you can serve.",
-  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
 );
 
 export default async function ServeMissioPage({ params }: { params: Promise<{ token: string }> }) {

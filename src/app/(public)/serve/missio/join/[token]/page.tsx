@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { shareMetadata } from "@/lib/og/share-metadata";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { JoinStatus, PublicJoinForm } from "@/components/missio/serve-join/public-form";
 import { serveJoinLimit } from "@/lib/missio/serve-join/limit";
@@ -8,10 +8,9 @@ import { JOIN_TOKEN_PATTERN, hashJoinToken } from "@/lib/missio/serve-join/token
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = shareMetadata(
+export const metadata: Metadata = missioPrivateShareMetadata(
   "Serve · Missio",
   "Tell us how you can serve at Missio.",
-  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
 );
 
 export default async function ServeJoinTokenPage({ params }: { params: Promise<{ token: string }> }) {

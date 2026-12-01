@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { shareMetadata } from "@/lib/og/share-metadata";
+import { missioPrivateShareMetadata } from "@/lib/og/missio-share";
 import { headers } from "next/headers";
 import { createHash } from "node:crypto";
 import { WeeklyFeedbackFill } from "@/components/missio/weekly/fill";
@@ -10,10 +10,9 @@ import { loadWeeklyFillView, loadWeeklyHouse } from "@/lib/missio/weekly-feedbac
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = shareMetadata(
+export const metadata: Metadata = missioPrivateShareMetadata(
   "Weekly feedback · MissioSA",
   "This week's house church feedback, about five minutes.",
-  { absolute: true, robots: { index: false, follow: false }, referrer: "no-referrer" },
 );
 
 // The house's own link (M4a, migration 339): no login, the token is the

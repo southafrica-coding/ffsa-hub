@@ -54,7 +54,9 @@ describe("connect card form", () => {
     expect(honeypot).toMatch(/position:\s*absolute/);
     expect(honeypot).not.toMatch(/display:\s*none/);
     const page = readFileSync(path.join(process.cwd(), "src/app/connect/missio/page.tsx"), "utf8");
-    expect(page).toMatch(/index:\s*false/);
+    expect(page).toContain("connectShareMetadata()");
+    const { connectShareMetadata } = await import("@/lib/og/missio-share");
+    expect(connectShareMetadata().robots).toEqual({ index: false, follow: false });
 
     const sent: { current: ConnectSubmitBody | null } = { current: null };
     const host = mount(
