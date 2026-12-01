@@ -1,0 +1,82 @@
+[
+  {
+    "slug": "login",
+    "url": "/login",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/login-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 844,
+    "over": []
+  },
+  {
+    "slug": "forgot-password",
+    "url": "/forgot-password",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/forgot-password-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 844,
+    "over": []
+  },
+  {
+    "slug": "legal-consent",
+    "url": "/legal/consent",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/legal-consent-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 844,
+    "over": []
+  },
+  {
+    "slug": "legal-ticket-terms",
+    "url": "/legal/ticket-terms",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/legal-ticket-terms-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 7178,
+    "over": []
+  },
+  {
+    "slug": "legal-delete-account",
+    "url": "/legal/delete-account",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/legal-delete-account-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 1309,
+    "over": []
+  },
+  {
+    "slug": "store",
+    "url": "/store",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/store-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 955,
+    "over": []
+  },
+  {
+    "slug": "hire",
+    "url": "/hire",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/hire-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 930,
+    "over": []
+  },
+  {
+    "slug": "connect-missio",
+    "url": "/connect/missio",
+    "bad": false,
+    "shot": "/workspace/hub-shots/link-previews/pr1/390-live/connect-missio-390.png",
+    "sw": 390,
+    "vw": 390,
+    "sh": 2077,
+    "over": []
+  }
+]

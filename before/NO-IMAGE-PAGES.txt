@@ -1,0 +1,13 @@
+These live pages set openGraph title/description but had no og:image (the metadata object replaced the root wordmark and dropped images):
+
+/apply/[programId] (open/closed programmes)
+/apply/status/[token]
+/legal/consent
+/legal/ticket-terms
+/legal/delete-account
+/subscribe/ffsa-family
+/preferences
+/unsubscribe
+/schedule/[token]
+/reference/[token]
+/e/[slug]/thanks
