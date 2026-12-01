@@ -9,6 +9,8 @@ import {
   filledCount,
   sundayTeamNotFound,
   canViewMissioContacts,
+  canOpenSundayRoster,
+  filterSundayTeamsForViewer,
   intlPhoneDigits,
   joinHref,
   mailtoHref,
@@ -125,14 +127,31 @@ describe("phone and email link builders", () => {
 });
 
 describe("canViewMissioContacts and team-page 404", () => {
-  it("defaults to the same leader roles that can open the page", () => {
+  it("is pastor and team_leader only, matching who can open the roster", () => {
     expect(canViewMissioContacts("pastor")).toBe(true);
-    expect(canViewMissioContacts("coach")).toBe(true);
-    expect(canViewMissioContacts("house_church_leader")).toBe(true);
+    expect(canViewMissioContacts("team_leader")).toBe(true);
     expect(canViewMissioContacts(["volunteer", "pastor"])).toBe(true);
+    expect(canViewMissioContacts("coach")).toBe(false);
+    expect(canViewMissioContacts("house_church_leader")).toBe(false);
     expect(canViewMissioContacts("volunteer")).toBe(false);
     expect(canViewMissioContacts([])).toBe(false);
     expect(canViewMissioContacts(null)).toBe(false);
+    expect(canOpenSundayRoster("pastor")).toBe(true);
+    expect(canOpenSundayRoster("team_leader")).toBe(true);
+    expect(canOpenSundayRoster(["coach", "team_leader"])).toBe(true);
+    expect(canOpenSundayRoster("coach")).toBe(false);
+    expect(canOpenSundayRoster("house_church_leader")).toBe(false);
+    expect(canOpenSundayRoster(null)).toBe(false);
+  });
+
+  it("returns every team for a team_leader, including when ledTeamIds are set", () => {
+    const teams = [
+      { pcoTeamId: "av", name: "Audio/Visual" },
+      { pcoTeamId: "ushers", name: "Ushers" },
+    ];
+    const viewer = { roles: ["team_leader"], ledTeamIds: ["only-av-hub-id"] };
+    expect(filterSundayTeamsForViewer(teams, viewer)).toEqual(teams);
+    expect(filterSundayTeamsForViewer(teams, viewer)).not.toBe(teams);
   });
 
   it("404s the team page when the flag is off or the team is missing", () => {

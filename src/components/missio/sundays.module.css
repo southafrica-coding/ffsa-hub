@@ -424,6 +424,18 @@
   line-height: 18px;
 }
 
+.viewRoster {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 0;
+  padding: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-3, #6e685b);
+  line-height: 18px;
+}
+
 .notice {
   margin: 12px 0 0;
   font-size: 13px;

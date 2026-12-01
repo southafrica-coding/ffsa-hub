@@ -56,6 +56,44 @@ export function canAccessMissio(me: MissioMe): boolean {
 }
 
 /**
+ * Who can open the /missio/sundays overview: canAccessMissio OR team_leader.
+ * Jack confirmed this at 23:01 SAST on 30 Nov 2026. canAccessMissio itself
+ * is unchanged, so team leaders do not get People, Care, or the rest of
+ * Missio. The team roster page does not use this gate — the loader does.
+ */
+export const MISSIO_SUNDAYS_ACCESS_ROLES = ["pastor", "coach", "house_church_leader", "team_leader"] as const;
+
+export function canAccessMissioSundays(me: MissioMe): boolean {
+  if (me.currentOrg !== "missio") return false;
+  const roles: readonly string[] = me.rolesByOrg.missio ?? [];
+  return MISSIO_SUNDAYS_ACCESS_ROLES.some((role) => roles.includes(role));
+}
+
+/**
+ * Team leaders who only have Sundays access. canAccessMissio is unchanged,
+ * so a pastor (or coach / house church leader) who also holds team_leader
+ * is not treated as Sundays-only.
+ */
+export function isSundaysOnlyViewer(me: MissioMe): boolean {
+  return canAccessMissioSundays(me) && !canAccessMissio(me);
+}
+
+/** Home and the Sundays tree are the only /missio URLs a Sundays-only viewer may stay on. */
+export function isMissioSundaysOnlyPath(pathname: string): boolean {
+  const path = pathname.split(/[?#]/, 1)[0]!.replace(/\/+$/, "") || "/";
+  return path === "/missio" || path === "/missio/sundays" || path.startsWith("/missio/sundays/");
+}
+
+/**
+ * Sundays-only team leaders who open another /missio URL are sent to
+ * /missio/sundays. The redirect itself happens in the /missio layouts
+ * for those sections, not by widening canAccessMissio.
+ */
+export function shouldRedirectSundaysOnly(me: MissioMe, pathname: string): boolean {
+  return isSundaysOnlyViewer(me) && !isMissioSundaysOnlyPath(pathname);
+}
+
+/**
  * Care in the nav and tab bar. Same role list as GET /api/missio/care
  * (MISSIO_HOUSE_ROLES), not canAccessMissio, so widening who opens Missio
  * never shows Care to someone the API refuses.

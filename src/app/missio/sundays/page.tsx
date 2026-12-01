@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
-import { MissioSundays } from "@/components/missio/sundays";
+import { redirect } from "next/navigation";
+import { MISSIO_SUNDAYS_ACCESS_ROLES } from "@/components/missio/access";
+import { MissioSundays, MissioSundaysForbidden } from "@/components/missio/sundays";
 import { loadSundaysBoard } from "@/components/missio/sundays-data";
+import { canOpenSundayRoster } from "@/components/missio/sundays-types";
+import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 
 export const dynamic = "force-dynamic";
 
@@ -9,7 +13,20 @@ export const metadata: Metadata = {
 };
 
 export default async function MissioSundaysPage() {
+  const access = await requireOrgRole(MISSIO_SLUG, MISSIO_SUNDAYS_ACCESS_ROLES);
+  if ("response" in access) {
+    if (access.response.status === 401) redirect("/login");
+    return <MissioSundaysForbidden />;
+  }
+
   const view = await loadSundaysBoard();
   if (!view.enabled) return <MissioSundays enabled={false} />;
-  return <MissioSundays enabled result={view.result} />;
+  return (
+    <MissioSundays
+      enabled
+      result={view.result}
+      viewer={{ roles: access.roles }}
+      canOpenRoster={canOpenSundayRoster(access.roles)}
+    />
+  );
 }

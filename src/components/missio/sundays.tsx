@@ -16,8 +16,10 @@ import {
   teamFillState,
   teamHref,
   teamPublicSubtitle,
+  filterSundayTeamsForViewer,
   type PcoSundayResult,
   type PcoSundayTeam,
+  type SundayTeamsViewer,
 } from "./sundays-types";
 import styles from "./sundays.module.css";
 
@@ -29,16 +31,31 @@ import styles from "./sundays.module.css";
 export function MissioSundays({
   result,
   enabled = PCO_SUNDAYS_ENABLED,
+  viewer,
+  canOpenRoster = false,
 }: {
   result?: PcoSundayResult | null;
   enabled?: boolean;
+  /** Unused today: filterSundayTeamsForViewer returns every team, including for team_leader. */
+  viewer?: SundayTeamsViewer | null;
+  /** Pastor and team_leader may open the roster; coaches and house church leaders may not. */
+  canOpenRoster?: boolean;
 }) {
   if (!enabled) return <LegacyEmpty />;
   if (!result || result.status === "disabled") return <LegacyEmpty />;
   if (result.status === "ok" && result.plan) {
-    return <SundaysBoard result={result} />;
+    return <SundaysBoard result={result} viewer={viewer} canOpenRoster={canOpenRoster} />;
   }
   return <SundayStatusState status={result.status} fetchedAt={result.fetchedAt} />;
+}
+
+export function MissioSundaysForbidden() {
+  return (
+    <div className={`${content.page} ${styles.empty}`} data-testid="missio-sundays" data-status="forbidden">
+      <h1 className={styles.emptyTitle}>You don’t have access</h1>
+      <p className={styles.text}>Sundays is for Missio leaders.</p>
+    </div>
+  );
 }
 
 function LegacyEmpty() {
@@ -117,17 +134,26 @@ function ErrorMark() {
   );
 }
 
-function SundaysBoard({ result }: { result: PcoSundayResult }) {
+function SundaysBoard({
+  result,
+  viewer,
+  canOpenRoster,
+}: {
+  result: PcoSundayResult;
+  viewer?: SundayTeamsViewer | null;
+  canOpenRoster: boolean;
+}) {
   const plan = result.plan!;
   const heading = plan.seriesTitle?.trim() || plan.title?.trim() || "Missio Sunday";
   const when = formatPlanDate(plan);
   const times = formatServiceTimes(plan.serviceTimes);
   const sync = formatSyncedAt(result.fetchedAt);
-  const shortPublic = result.teams.filter((team) => {
+  const teams = filterSundayTeamsForViewer(result.teams, viewer);
+  const shortPublic = teams.filter((team) => {
     const state = teamFillState(team);
     return team.isPublic && (state === "short" || state === "unfilled");
   });
-  const heroKey = publicTeamKey(shortPublic[0] ?? result.teams.find((team) => publicTeamKey(team) != null) ?? { hubTeamId: null, name: "", isPublic: false });
+  const heroKey = publicTeamKey(shortPublic[0] ?? teams.find((team) => publicTeamKey(team) != null) ?? { hubTeamId: null, name: "", isPublic: false });
 
   return (
     <div className={`${content.page} ${styles.board}`} data-testid="missio-sundays" data-status="ok">
@@ -162,8 +188,8 @@ function SundaysBoard({ result }: { result: PcoSundayResult }) {
         <p>Filled / needed</p>
       </div>
       <div className={styles.teams}>
-        {result.teams.map((team) => (
-          <TeamCard key={team.pcoTeamId} team={team} />
+        {teams.map((team) => (
+          <TeamCard key={team.pcoTeamId} team={team} canOpenRoster={canOpenRoster} />
         ))}
       </div>
     </div>
@@ -211,7 +237,7 @@ function needSummary(team: PcoSundayTeam): string {
   return `${team.stillNeeded} spots open`;
 }
 
-function TeamCard({ team }: { team: PcoSundayTeam }) {
+function TeamCard({ team, canOpenRoster }: { team: PcoSundayTeam; canOpenRoster: boolean }) {
   const state = teamFillState(team);
   const key = publicTeamKey(team);
   const filled = filledCount(team);
@@ -228,22 +254,32 @@ function TeamCard({ team }: { team: PcoSundayTeam }) {
             ? styles.pillPending
             : styles.pillInvite;
 
+  const head = (
+    <>
+      <div className={styles.tTitle}>
+        <div className={styles.name}>{teamDisplayName(team)}</div>
+        <div className={styles.sub}>{teamPublicSubtitle(team)}</div>
+      </div>
+      <div className={styles.tStat}>
+        <span className={pillClass}>{fillLabel(state)}</span>
+        {team.slots > 0 ? (
+          <span className={styles.count}>
+            {filled} of {team.slots}
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+
   return (
     <article className={short && team.isPublic ? styles.teamShort : styles.team} data-testid={`sundays-team-${team.pcoTeamId}`}>
-      <Link href={href} className={styles.teamHead}>
-        <div className={styles.tTitle}>
-          <div className={styles.name}>{teamDisplayName(team)}</div>
-          <div className={styles.sub}>{teamPublicSubtitle(team)}</div>
-        </div>
-        <div className={styles.tStat}>
-          <span className={pillClass}>{fillLabel(state)}</span>
-          {team.slots > 0 ? (
-            <span className={styles.count}>
-              {filled} of {team.slots}
-            </span>
-          ) : null}
-        </div>
-      </Link>
+      {canOpenRoster ? (
+        <Link href={href} className={styles.teamHead}>
+          {head}
+        </Link>
+      ) : (
+        <div className={styles.teamHead}>{head}</div>
+      )}
       {team.slots > 0 ? <Meter team={team} /> : null}
       {team.positions.length > 0 ? (
         <div className={styles.positions}>
@@ -292,9 +328,11 @@ function TeamCard({ team }: { team: PcoSundayTeam }) {
           {short ? <ShareJoinLink href={joinHref(key)} /> : null}
         </div>
       ) : null}
-      <Link href={href} className={styles.note}>
-        View roster
-      </Link>
+      {canOpenRoster ? (
+        <Link href={href} className={styles.viewRoster}>
+          View roster
+        </Link>
+      ) : null}
     </article>
   );
 }

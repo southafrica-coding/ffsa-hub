@@ -84,7 +84,7 @@ export function memberStatusLabel(status: PcoRosterStatus): string {
     case "declined":
       return "Declined";
     case "not_scheduled":
-      return "Not scheduled";
+      return "Not on this Sunday";
     default:
       return "Unknown";
   }
@@ -206,15 +206,52 @@ export function mailtoHref(email: string | null | undefined): string | null {
 
 /**
  * Who may see volunteer phone and email on the Sundays roster, and the Call /
- * WhatsApp / Email actions. Easy to change when Jack decides. Default is the
- * same leader roles that can open the team page.
+ * WhatsApp / Email actions. Jack (30 Nov 2026): pastors and team leaders.
+ * Coaches and house church leaders cannot open the roster, so they are not
+ * on this list.
  */
-export const MISSIO_CONTACT_ROLES = ["pastor", "coach", "house_church_leader"] as const;
+export const MISSIO_CONTACT_ROLES = ["pastor", "team_leader"] as const;
 
 export function canViewMissioContacts(role: string | readonly string[] | null | undefined): boolean {
   if (role == null) return false;
   const roles = typeof role === "string" ? [role] : [...role];
   return roles.some((item) => (MISSIO_CONTACT_ROLES as readonly string[]).includes(item));
+}
+
+/**
+ * Who may open /missio/sundays/team/[teamId]. Matches Backend's
+ * MISSIO_SUNDAY_ROSTER_ROLES (pastor and team_leader). Coaches and house
+ * church leaders can still see the Sundays overview (counts only) but must
+ * not be linked to the roster page, which would 403.
+ */
+export const MISSIO_SUNDAY_ROSTER_OPEN_ROLES = ["pastor", "team_leader"] as const;
+
+export function canOpenSundayRoster(role: string | readonly string[] | null | undefined): boolean {
+  if (role == null) return false;
+  const roles = typeof role === "string" ? [role] : [...role];
+  return roles.some((item) => (MISSIO_SUNDAY_ROSTER_OPEN_ROLES as readonly string[]).includes(item));
+}
+
+/**
+ * Viewer passed into the Sundays board so a later change can narrow which
+ * teams a team_leader sees. Today every caller gets every team.
+ */
+export type SundayTeamsViewer = {
+  roles?: readonly string[] | null;
+  /** Hub missio_teams ids this person leads. Unused today. */
+  ledTeamIds?: readonly string[] | null;
+};
+
+/**
+ * Teams shown on the Sundays board for this viewer.
+ *
+ * Returns every team, including for team_leader. Jack confirmed at 23:01 SAST
+ * on 30 Nov 2026 that team leaders see all teams for now. A later change can
+ * narrow team_leader to `viewer.ledTeamIds`.
+ */
+export function filterSundayTeamsForViewer<T>(teams: readonly T[], viewer?: SundayTeamsViewer | null): T[] {
+  void viewer;
+  return [...teams];
 }
 
 /** The team page 404s when the flag is off or the team is missing. */
@@ -394,7 +431,7 @@ export function sundayStatusCopy(
     case "unavailable":
       return {
         title: "We couldn’t load this Sunday’s plan",
-        body: "Try again in a moment. If it keeps happening, we’ll show the last plan we loaded when we can.",
+        body: "Planning Center didn’t respond. Try again in a few minutes.",
       };
     case "not_found":
       return {
@@ -412,7 +449,7 @@ export function sundayStatusCopy(
     default:
       return {
         title: "We couldn’t load this Sunday’s plan",
-        body: "Try again in a moment. If it keeps happening, we’ll show the last plan we loaded when we can.",
+        body: "Planning Center didn’t respond. Try again in a few minutes.",
       };
   }
 }

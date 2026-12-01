@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronRight, CircleHelp, ClipboardList, Search, UsersRound } from "lucide-react";
 import { missioPublicFeedbackPath, MISSIO_PUBLIC_FEEDBACK_PATH, publicHouseLabel } from "@/lib/missio/public-feedback-link";
-import { canAccessMissio, isMissioPastor } from "./access";
+import { canAccessMissio, canAccessMissioSundays, isMissioPastor } from "./access";
 import { missioClient, type MissioClient } from "./api";
 import content from "./content.module.css";
 import home from "./home.module.css";
@@ -268,6 +268,7 @@ export function MissioHome({
   const viewer = useMissioViewer();
   const pastor = viewer != null && isMissioPastor(viewer);
   const inMissio = viewer != null && canAccessMissio(viewer);
+  const sundaysOnly = viewer != null && canAccessMissioSundays(viewer) && !inMissio;
   // Pastors: every house. Coaches: the houses they coach (the API scopes it
   // and says 403 to anyone else). Leaders never ask.
   const seesMissing = pastor || (viewer != null && (viewer.rolesByOrg.missio ?? []).includes("coach"));
@@ -319,7 +320,16 @@ export function MissioHome({
       <div className={`${content.page} ${content.reveal} ${home.page}`}>
         {hero}
         {weekly}
-        {!inMissio ? (
+        {sundaysOnly ? (
+          <RowCard
+            href="/missio/sundays"
+            icon={<ClipboardList />}
+            tone="link"
+            title="Sundays"
+            sub="This Sunday’s teams and who’s serving"
+            testId="home-sundays"
+          />
+        ) : !inMissio ? (
           <RowCard
             href="/missio/people"
             icon={<Search />}

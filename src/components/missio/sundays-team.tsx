@@ -161,7 +161,7 @@ export function MissioSundayTeam({
 
       {roster.partial ? (
         <p className={styles.notice} role="status">
-          Some details couldn’t load.
+          Some blockouts or last-served dates couldn’t load from Planning Center. Everything else is current.
         </p>
       ) : null}
 

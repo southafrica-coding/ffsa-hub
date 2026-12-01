@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Sheet, SheetContent, SheetDescription, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { Calendar, CalendarDays, Heart, House, Mail, MessageCircle, Settings, Sprout, Sunrise, UserCheck, Users, UsersRound, Wallet } from "lucide-react";
-import { canAccessMissio, canSeeMissioCare, isMissioPastor, missioSkinVars, orgHref, sortOrgs } from "./access";
+import { canAccessMissio, canAccessMissioSundays, canSeeMissioCare, isMissioPastor, missioSkinVars, orgHref, sortOrgs } from "./access";
 import { MissioViewerProvider } from "./viewer";
 import { MissioApiError, missioClient, type MissioClient } from "./api";
 import { loadFfsaRoleNames } from "./ffsa-roles";
@@ -62,7 +62,7 @@ export function MissioFrame({
         else setGate({ kind: "error" });
         return;
       }
-      if (!canAccessMissio(meOutcome.me)) {
+      if (!canAccessMissio(meOutcome.me) && !canAccessMissioSundays(meOutcome.me)) {
         setGate({ kind: "no-access", status: 403 });
         return;
       }
@@ -188,6 +188,7 @@ function MissioSidebar({
   const home = section === "home" && (pathname === "/missio" || pathname.endsWith("/missio"));
   const pastor = isMissioPastor(me);
   const showCare = canSeeMissioCare(me);
+  const sundaysOnly = canAccessMissioSundays(me) && !canAccessMissio(me);
 
   // Board M11a menu: Home · People · House churches · Follow-up · Care · Sundays ·
   // Volunteers, then the modules that aren't built yet under "Later".
@@ -201,7 +202,7 @@ function MissioSidebar({
       label: housesNavLabel(me),
       on: section === "houses",
       icon: <House />,
-      show: true,
+      show: !sundaysOnly,
     },
     {
       key: "next-leaders",
@@ -209,7 +210,7 @@ function MissioSidebar({
       label: "Next leaders",
       on: pathname.startsWith("/missio/next-leaders"),
       icon: <Sprout />,
-      show: true,
+      show: !sundaysOnly,
     },
     { key: "follow-up", href: "/missio/follow-up", label: "Follow-up", on: section === "follow", icon: <UserCheck />, show: pastor },
     { key: "care", href: "/missio/care", label: "Care", on: pathname.startsWith("/missio/care"), icon: <Heart />, show: showCare },
@@ -330,6 +331,7 @@ function MissioTabBar({ me }: { me: MissioMe }) {
   const pathname = usePathname();
   const section = missioSection(pathname);
   const pastor = isMissioPastor(me);
+  const sundaysOnly = canAccessMissioSundays(me) && !canAccessMissio(me);
   const homeTab = {
     key: "home",
     href: "/missio",
@@ -348,6 +350,8 @@ function MissioTabBar({ me }: { me: MissioMe }) {
       sundays,
       { key: "follow-up", href: "/missio/follow-up", label: "Follow-up", on: section === "follow", icon: <UserCheck /> }
     );
+  } else if (sundaysOnly) {
+    tabs.push(sundays);
   } else {
     tabs.push({
       key: "house-churches",

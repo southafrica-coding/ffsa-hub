@@ -13,7 +13,7 @@ vi.mock("@/lib/missio/serve-join/pco-services", () => ({
 
 vi.mock("@/lib/missio/serve-join/pco-roster", () => ({
   loadMissioSundayTeamRoster: (...args: unknown[]) => loadRoster(...args),
-  MISSIO_SUNDAY_ROSTER_ROLES: ["pastor", "coach", "house_church_leader"],
+  MISSIO_SUNDAY_ROSTER_ROLES: ["pastor", "team_leader"],
 }));
 
 import { loadMissioSundayTeamRoster, loadSundaysBoard, MISSIO_SUNDAYS_ROLES } from "./sundays-data";
@@ -24,8 +24,8 @@ describe("Sundays flag and Backend loader wiring", () => {
     loadRoster.mockReset();
   });
 
-  it("uses the same roles as canAccessMissio for the roster", () => {
-    expect(MISSIO_SUNDAYS_ROLES).toEqual(["pastor", "coach", "house_church_leader"]);
+  it("re-exports Backend roster roles: pastor and team_leader only", () => {
+    expect(MISSIO_SUNDAYS_ROLES).toEqual(["pastor", "team_leader"]);
   });
 
   it("keeps the board off when the flag is off, without calling Planning Center", async () => {

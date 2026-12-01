@@ -126,7 +126,7 @@ describe("Missio Sundays tab", () => {
   });
 
   it("renders the plan title and service time from Planning Center, with no invented clock", async () => {
-    const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster />);
     expect(host.textContent).toContain("BIG CHURCH DECEMBER");
     expect(host.textContent).toContain("09:00");
     expect(host.textContent).toContain("From Planning Center");
@@ -137,7 +137,7 @@ describe("Missio Sundays tab", () => {
   });
 
   it("offers join links only on public teams, preselected, and never on Worship, Service Leaders or Host", async () => {
-    const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
+    const { host, unmount } = await render(<MissioSundays enabled result={okResult} canOpenRoster />);
     const hrefs = [...host.querySelectorAll("a")].map((anchor) => anchor.getAttribute("href") ?? "");
     expect(hrefs.some((href) => href.includes("/serve/missio/join?team=tech"))).toBe(true);
     expect(hrefs.some((href) => href.includes("/serve/missio/join?team=ushers"))).toBe(true);
