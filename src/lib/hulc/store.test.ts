@@ -15,6 +15,7 @@ import {
   listHostNightPeople,
   logAccess,
   readAcceptance,
+  currentAgreementVersion,
   readConnectCard,
   readNightState,
   acceptAgreement,
@@ -369,6 +370,7 @@ describe("delta 3 store reads and writes", () => {
     const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
     expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
     const rec = admin();
+    expect((await currentAgreementVersion(admin((q) => (q.table === "rpc:hulc_current_agreement_version" ? { data: "2026-12-draft-1" } : undefined)).client)).data).toBe("2026-12-draft-1");
     expect((await acceptAgreement(rec.client, "v1")).error).toBeNull();
     // Data's hulc_accept_agreement(p_version): the user comes from the session, never from the app
     expect(rec.queries.find((x) => x.table === "rpc:hulc_accept_agreement")).toMatchObject({ rpc: { args: { p_version: "v1" } } });

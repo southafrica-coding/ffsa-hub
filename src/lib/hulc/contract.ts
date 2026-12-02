@@ -85,13 +85,14 @@ export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
  * PROVISIONAL (Lead, pending Jack). ON BY DEFAULT while HULC follow-up is on;
  * only the exact value "false" turns it off. HULC data routes answer 403
  * agreement_required until a volunteer who skips the staff profile gate has
- * accepted HULC_AGREEMENT_VERSION.
+ * accepted the version from hulc_current_agreement_version().
  */
 export const HULC_AGREEMENT_FLAG = "HULC_AGREEMENT_REQUIRED" as const;
 /**
- * The CURRENT volunteer confidentiality agreement version. Bump it when the
- * wording changes: everyone is asked again. PLACEHOLDER label until POPIA
- * wording is signed off.
+ * Data's hulc_current_agreement_version() is the source of truth for the
+ * current volunteer agreement version (PLACEHOLDER until POPIA sign-off).
+ * Backend does not pin a copy: bumping is a Data migration that replaces that
+ * function. This constant is only the known placeholder for tests and comments.
  */
 export const HULC_AGREEMENT_VERSION = "2026-12-draft-1" as const;
 /**
@@ -700,7 +701,7 @@ export type HulcMyPerson = {
 
 /**
  * HULC volunteer confidentiality agreement (PROVISIONAL, pending Jack).
- * `version` is the server's CURRENT version (HULC_AGREEMENT_VERSION).
+ * `version` is the server's CURRENT version (hulc_current_agreement_version()).
  * `required` says whether the gate is on (default on; "false" turns it off)
  * AND applies to this caller (a volunteer who skips the staff profile gate).
  * While required and not accepted, HULC data routes answer 403

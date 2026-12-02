@@ -894,7 +894,7 @@ export async function listMyPeople(user: Client, userId: string): Promise<Result
   return ok((data ?? []) as MyPersonRow[]);
 }
 
-/* unassign: Data's RPC covers captains / admins; an owner letting go of their own person has no RPC yet */
+/* unassign: hulc_assign_owner(person, NULL) keeps next_step, clears next_step_at, and the 481 trigger writes the timeline */
 
 /* host QR: hulc_connect_links has no user policy; reads are service role, create / rotate is Data's hulc_ensure_night_link */
 
@@ -973,9 +973,26 @@ export async function readAcceptance(user: Client, userId: string, version: stri
   return ok((data ?? []).length > 0);
 }
 
+/** Data's hulc_current_agreement_version (484): the one place the current version lives. */
+export async function currentAgreementVersion(user: Client): Promise<Result<string>> {
+  const { data, error } = await user.rpc("hulc_current_agreement_version", {} satisfies HulcRpcs["hulc_current_agreement_version"]["args"]);
+  if (error) return fail(error);
+  const version = typeof data === "string" ? data.trim() : "";
+  if (!version) return fail({ code: "P0002", message: "not_found" });
+  return ok(version);
+}
+
+/** Every version this caller has accepted (for a parallel check against the current one). */
+export async function listOwnAcceptedVersions(user: Client, userId: string): Promise<Result<string[]>> {
+  const { data, error } = await user.from(HULC_AGREEMENT_TABLE).select("version").eq("user_id", userId);
+  if (error) return fail(error);
+  return ok(((data ?? []) as { version: string }[]).map((r) => r.version));
+}
+
 /**
  * Data's hulc_accept_agreement (484), with the caller's own session: records the caller's acceptance of a
- * version (idempotent, keeps the first accepted_at). 42501 when the caller holds no live HULC role.
+ * version (idempotent, keeps the first accepted_at). Only the current version is accepted (22023 otherwise);
+ * 42501 when the caller holds no live HULC role.
  */
 export async function acceptAgreement(user: Client, version: string): Promise<Result<true>> {
   const args: HulcRpcs["hulc_accept_agreement"]["args"] = { p_version: version };
