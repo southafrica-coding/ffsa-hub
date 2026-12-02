@@ -231,6 +231,12 @@ describe("HULC phase 1 migration 484 (backend support)", () => {
     expect(sql).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_lock_invite/);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+TO service_role;/);
+    expect(sql).toMatch(/DROP FUNCTION IF EXISTS public\.hulc_invite_rollback\(uuid, text\);/);
+    expect(sql).toMatch(/RETURNS TABLE \(users_row_deleted boolean, has_roles boolean, status text\)/);
+    expect(sql).toMatch(/WHEN foreign_key_violation OR restrict_violation/);
+    expect(sql).toMatch(/'kept_referenced'/);
+    expect(sql).toMatch(/SELECT u\.email INTO v_existing_email/);
+    expect(sql).not.toMatch(/SELECT \* INTO \w+\s+FROM public\.users/);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+TO service_role;/);
     expect(sql).toMatch(/REVOKE ALL ON TABLE public\.hulc_invite_users FROM PUBLIC, anon, authenticated;/);

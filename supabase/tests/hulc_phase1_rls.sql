@@ -2604,33 +2604,33 @@ SELECT pg_temp.expect('N3 host invite for a later night: created false, expiry e
   'false/true/2/1');
 SELECT pg_temp.expect('N3 an earlier host window does not shorten the expiry',
   pg_temp.scalar('service', format($q$SELECT (expires_at > now() + interval '9 days')::text FROM public.hulc_invite_grant('new.invite@test.example', %L, 'host', %L, NULL, %L, now() + interval '1 day', %L, NULL)$q$, :r5u1, :r5c1, pg_temp.r5nid('21'), :admin)), 'true');
-SELECT pg_temp.expect('N3 rollback is refused when any role exists: returns (false, true) and the users row stays',
-  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'new.invite@test.example')$q$, :r5u1))
+SELECT pg_temp.expect('N3 rollback is refused when any role exists: returns (false, true, has_roles) and the users row stays',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'new.invite@test.example')$q$, :r5u1))
   || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u1),
-  'false/true/1');
+  'false/true/has_roles/1');
 SELECT pg_temp.expect('N3 rollback is refused even when the only role is revoked',
   (SELECT 1 FROM (SELECT set_config('hulc.t', '1', true)) x)::text
   || pg_temp.exec('postgres', format($q$UPDATE public.hulc_roles SET revoked_at = now() WHERE user_id = %L$q$, :r5u1))
-  || '/' || pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'new.invite@test.example')$q$, :r5u1)),
-  '1rows=2/false/true');
+  || '/' || pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'new.invite@test.example')$q$, :r5u1)),
+  '1rows=2/false/true/has_roles');
 -- A user the invite created whose grant then failed (no role left): rollback deletes it.
 INSERT INTO auth.users (id, email) VALUES (:r5u2, 'second.invite@test.example');
 SELECT pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('second.invite@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u2, :r5c1)) AS r5_g2;
 DELETE FROM public.hulc_roles WHERE user_id = :r5u2;
-SELECT pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'Second.Invite@test.example')$q$, :r5u2)) AS r5_rb2
+SELECT pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'Second.Invite@test.example')$q$, :r5u2)) AS r5_rb2
 \gset
 SELECT pg_temp.expect('N3 rollback of an invite-made users row with no role: deleted, ledger gone, auth.users untouched',
   :'r5_rb2' || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u2)
   || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u2)
   || '/' || (SELECT count(*)::text FROM auth.users WHERE id = :r5u2),
-  'true/false/0/0/1');
-SELECT pg_temp.expect('N3 rollback twice is safe (nothing left to delete)',
-  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'second.invite@test.example')$q$, :r5u2)), 'false/false');
+  'true/false/deleted/0/0/1');
+SELECT pg_temp.expect('N3 rollback twice is safe (nothing left to delete): status none',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'second.invite@test.example')$q$, :r5u2)), 'false/false/none');
 -- A pre-existing Hub user (not created by an invite) is never deleted.
 INSERT INTO public.users (id, email, is_active) VALUES (:r5u3, 'pre.existing@test.example', true);
-SELECT pg_temp.expect('N3 rollback never deletes a pre-existing users row (no ledger row)',
-  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
-  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u3), 'false/false/1');
+SELECT pg_temp.expect('N3 rollback never deletes a pre-existing users row (no ledger row): status kept_not_invite',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
+  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u3), 'false/false/kept_not_invite/1');
 SELECT pg_temp.expect('N3 an invite for an existing users row does not claim it (no ledger row)',
   pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('pre.existing@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u3, :r5c1))
   || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u3), 'true/0');
@@ -2638,18 +2638,59 @@ SELECT pg_temp.expect('N3 an invite for an existing users row does not claim it 
 -- users row is older and the ledger never recorded it (Rev 9).
 DELETE FROM public.hulc_roles WHERE user_id = :r5u3;
 SELECT pg_temp.expect('N3 rollback never deletes an older non-invite users row, even after an invite grant is removed (no ledger row)',
-  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
   || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u3)
   || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u3),
-  'false/false/1/0');
+  'false/false/kept_not_invite/1/0');
 -- email mismatch
 SELECT pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('fourth.invite@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u4, :r5c1)) AS r5_g4;
 DELETE FROM public.hulc_roles WHERE user_id = :r5u4;
-SELECT pg_temp.expect('N3 rollback with a different email does not delete the row',
-  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text FROM public.hulc_invite_rollback(%L, 'someone.else@test.example')$q$, :r5u4))
-  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u4), 'false/1');
+SELECT pg_temp.expect('N3 rollback with a different email does not delete the row: status kept_not_invite',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || status FROM public.hulc_invite_rollback(%L, 'someone.else@test.example')$q$, :r5u4))
+  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u4), 'false/kept_not_invite/1');
 SELECT pg_temp.expect('N3 invite_grant for a core_team role still goes through the 479 triggers (grant row with the cap rules intact)',
   pg_temp.scalar('service', format($q$SELECT role || '/' || created::text FROM public.hulc_invite_grant('fourth.invite@test.example', %L, 'core_team', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u4, :r5c1)), 'core_team/true');
+
+-- ── Rev 9 item 4: grant refuses a users row whose email does not match ──
+\set r5u5 '''b0000000-0000-4000-8000-0000000000a5'''
+INSERT INTO public.users (id, email, is_active) VALUES (:r5u5, 'Already.Here@test.example', true);
+SELECT pg_temp.expect('R9 invite_grant is 22023 when the existing users email does not match (case-insensitive)',
+  pg_temp.exec('service', format($q$SELECT created FROM public.hulc_invite_grant('other.email@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u5, :r5c1))
+  || '/' || (SELECT email FROM public.users WHERE id = :r5u5)
+  || '/' || (SELECT count(*)::text FROM public.hulc_roles WHERE user_id = :r5u5)
+  || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u5),
+  'err 22023/Already.Here@test.example/0/0');
+SELECT pg_temp.expect('R9 invite_grant accepts the same email in a different case and does not rewrite it or claim the ledger',
+  pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('already.here@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u5, :r5c1))
+  || '/' || (SELECT email FROM public.users WHERE id = :r5u5)
+  || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u5),
+  'true/Already.Here@test.example/0');
+DELETE FROM public.hulc_roles WHERE user_id = :r5u5;
+
+-- ── Rev 9 item 5: rollback keeps a referenced users row (23503 / 23001) ──
+\set r5u6 '''b0000000-0000-4000-8000-0000000000a6'''
+INSERT INTO auth.users (id, email) VALUES (:r5u6, 'referenced.invite@test.example');
+SELECT pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('referenced.invite@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u6, :r5c1)) AS r5_g6
+\gset
+DELETE FROM public.hulc_roles WHERE user_id = :r5u6;
+-- attested_by is ON DELETE RESTRICT, so this is a real referencing row.
+INSERT INTO public.hulc_captures (
+  person_id, source, idempotency_key, consent_attested_by_host, attested_by, campus_id
+) VALUES (
+  '40000000-0000-4000-8000-0000000008a1', 'host_added', 'r5key-refu6-00000000',
+  true, :r5u6, '20000000-0000-4000-8000-000000000001'
+);
+SELECT pg_temp.expect('R9 rollback returns kept_referenced when a restrict FK blocks the users delete, and the row stays',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text || '/' || status FROM public.hulc_invite_rollback(%L, 'referenced.invite@test.example')$q$, :r5u6))
+  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u6)
+  || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u6),
+  'false/false/kept_referenced/1/1');
+DELETE FROM public.hulc_captures WHERE idempotency_key = 'r5key-refu6-00000000';
+SELECT pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || status FROM public.hulc_invite_rollback(%L, 'referenced.invite@test.example')$q$, :r5u6)) AS r9_rb6
+\gset
+SELECT pg_temp.expect('R9 once the referencing row is gone, rollback deletes the invite-created users row',
+  :'r9_rb6' || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u6),
+  'true/deleted/0');
 
 -- ── Item 5: assign_owner(person, NULL) keeps next_step, clears next_step_at, writes timeline ──
 UPDATE public.hulc_people SET next_step = 'Call them', next_step_at = now() + interval '1 day'
@@ -2704,6 +2745,30 @@ SELECT pg_temp.expect('R9 anon, a host, a campus captain and the service role al
   'err 42501/err 42501/err 42501/err 42501');
 SELECT pg_temp.expect('R9 a campus captain can still SELECT capture rows (no number_key column to leak)',
   pg_temp.scalar(:campuscap, $$SELECT (count(*) >= 1)::text FROM public.hulc_captures$$), 'true');
+
+-- ── Rev 9 item 1: empty reason from a C2 night captain is P0002, not 22023 ──
+SELECT pg_temp.r5night('91', true);
+SELECT pg_temp.r5add('r91h', '91', '+27720000008', ',"responses":["gave_life"]');  -- C3 person, held
+UPDATE public.hulc_people
+   SET side_state = 'opted_out', opted_out_at = COALESCE(opted_out_at, now())
+ WHERE id = '40000000-0000-4000-8000-0000000008a5';
+SELECT pg_temp.expect('R9 opted-out C1 card files a reconnect request for the empty-reason confirm test',
+  pg_temp.cap('r91c', '{"idempotency_key":"r5key-r91c-000000000","source":"connect_card","night_id":"30000000-0000-4000-8000-000000000991","first_name":"Who","whatsapp_e164":"+27720000005","responses":["healed"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"}'), 'rows=1');
+SELECT id AS r9_req FROM public.hulc_reconnect_requests
+ WHERE person_id = '40000000-0000-4000-8000-0000000008a5' AND resolved_at IS NULL
+ ORDER BY created_at DESC LIMIT 1
+\gset
+SELECT pg_temp.expect('R9 a C2 night captain with an empty reason gets P0002 (not 22023) on confirm and on attach',
+  pg_temp.exec(:r5cap2, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'r9_req', ''))
+  || '/' || pg_temp.exec(:r5cap2, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'r9_req', '   '))
+  || '/' || pg_temp.exec(:r5cap2, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('r91h', 'capture_id'), ''))
+  || '/' || pg_temp.exec(:r5cap2, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('r91h', 'capture_id'), 'x')),
+  'err P0002/err P0002/err P0002/err P0002');
+-- In-scope C1 captain still gets 22023 for a blank reason (order is scope then reason).
+SELECT pg_temp.expect('R9 the C1 captain with an empty reason still gets 22023 (they pass the scope check)',
+  pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'r9_req', ''))
+  || '/' || pg_temp.exec(:campuscap, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('r91h', 'capture_id'), '')),
+  'err 22023/err 22023');
 
 -- ── Report ────────────────────────────────────────────────
 DO $$

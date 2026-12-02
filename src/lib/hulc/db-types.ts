@@ -579,7 +579,9 @@ export type HulcRpcs = {
    * serialised per lower-cased email. Inserts the public.users row (id,
    * email) if missing, returns an existing LIVE grant with created=false,
    * else inserts the hulc_roles row (and hulc_night_hosts for host + night).
-   * 22023 on bad input. Replaces hulc_lock_invite (dropped).
+   * 22023 on bad input, including when a public.users row already
+   * exists for p_user_id with a non-NULL email that is not
+   * lower(trim(p_email)). Replaces hulc_lock_invite (dropped).
    */
   hulc_invite_grant: {
     args: {
@@ -596,15 +598,24 @@ export type HulcRpcs = {
     returns: HulcInviteGrantRow[];
   };
   /**
-   * PROVISIONAL, pending Jack (484). Service role only. Deletes the
+   * PROVISIONAL, pending Jack (484 / R9). Service role only. Deletes the
    * public.users row only if an invite created it and the user has NO
-   * hulc_roles row at all. Never touches auth.users: delete the auth user
-   * yourself only when has_roles is false and users_row_deleted is true
-   * (or no users row existed).
+   * hulc_roles row at all. Never touches auth.users. Delete the auth user
+   * yourself only when status is "deleted" or "none". If status is
+   * "kept_referenced", "kept_not_invite" or "has_roles", keep the auth user.
    */
   hulc_invite_rollback: {
     args: { p_user_id: string; p_email: string };
-    returns: { users_row_deleted: boolean; has_roles: boolean }[];
+    returns: {
+      users_row_deleted: boolean;
+      has_roles: boolean;
+      status:
+        | "deleted"
+        | "none"
+        | "kept_not_invite"
+        | "kept_referenced"
+        | "has_roles";
+    }[];
   };
   /**
    * PROVISIONAL, pending Jack (484). The one place the current agreement

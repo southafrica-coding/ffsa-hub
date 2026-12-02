@@ -1444,6 +1444,9 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
+  -- Rev 9: reason (22023) is checked AFTER the scope gate, so an
+  -- out-of-scope caller (a C2 night captain on a C1 row, a host, a
+  -- core-team owner) with an empty reason still gets P0002, not 22023.
   IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
   END IF;
@@ -1545,6 +1548,9 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
+  -- Rev 9: reason (22023) is checked AFTER the scope gate, so an
+  -- out-of-scope caller (a C2 night captain on a C1 row, a host, a
+  -- core-team owner) with an empty reason still gets P0002, not 22023.
   IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
   END IF;
