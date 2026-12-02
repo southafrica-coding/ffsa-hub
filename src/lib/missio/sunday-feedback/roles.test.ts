@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import { SUNDAY_FEEDBACK_DEBRIEF_ROLES, SUNDAY_FEEDBACK_REMIND_ROLES, SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES, canReadTeamFeedback, canRemindTeam, canSeeSundayFeedbackDebrief } from "./roles";
 
 describe("canSeeSundayFeedbackDebrief", () => {
-  it("allows pastors and org admins only", () => {
+  it("allows pastors only (org admins included in the refusals)", () => {
     expect(canSeeSundayFeedbackDebrief(["pastor"])).toBe(true);
-    expect(canSeeSundayFeedbackDebrief(["admin"])).toBe(true);
+    expect(canSeeSundayFeedbackDebrief(["admin"])).toBe(false);
+    expect(canSeeSundayFeedbackDebrief(["admin", "finance"])).toBe(false);
+    expect(canSeeSundayFeedbackDebrief(null)).toBe(false);
     expect(canSeeSundayFeedbackDebrief(["pastor", "team_leader"])).toBe(true);
     expect(canSeeSundayFeedbackDebrief(["team_leader"])).toBe(false);
     expect(canSeeSundayFeedbackDebrief(["coach"])).toBe(false);
@@ -14,10 +16,10 @@ describe("canSeeSundayFeedbackDebrief", () => {
 });
 
 describe("Team feedback and Remind are pastor-only", () => {
-  it("the read routes and Remind use exactly [pastor]; the debrief keeps its own pair", () => {
+  it("the read routes, Remind and the debrief all use exactly [pastor]", () => {
     expect([...SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES]).toEqual(["pastor"]);
     expect([...SUNDAY_FEEDBACK_REMIND_ROLES]).toEqual(["pastor"]);
-    expect([...SUNDAY_FEEDBACK_DEBRIEF_ROLES]).toEqual(["pastor", "admin"]);
+    expect([...SUNDAY_FEEDBACK_DEBRIEF_ROLES]).toEqual(["pastor"]);
   });
 
   it("canReadTeamFeedback allows pastors only", () => {

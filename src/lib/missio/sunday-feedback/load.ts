@@ -6,6 +6,7 @@ import { formatServiceDate, lastSundayOnOrBefore } from "./dates";
 import { missioSundayFeedbackEnabled, type SundayFeedbackFlags } from "./flags";
 import { asRating } from "./format";
 import { hashSundayFeedbackToken, tokenHashesMatch, tokenLooksValid } from "./hash";
+import { canSeeSundayFeedbackDebrief } from "./roles";
 import { genericTeamLabel, resolveTeamKind, teamCopy } from "./teams";
 import type {
   DebriefInviteState,
@@ -145,17 +146,22 @@ function teamKey(invite: MissioSundayFeedbackInviteRow): string {
 
 /**
  * The Last Sunday debrief, read through the SIGNED-IN USER's client
- * (`db: access.supabase`). 472 RLS gives Missio pastors and org admins
- * SELECT, so the database stays the gate on top of the page's
- * canSeeSundayFeedbackDebrief check. There is deliberately no service-role
- * default: a missing client is a refusal (empty view), not an RLS bypass.
+ * (`db: access.supabase`). Pastors only: the caller passes the roles it holds
+ * (`roles`) and anyone who is not a pastor (org admins included) gets the empty
+ * view without a single read. 472 RLS also lets org admins SELECT, so the
+ * database is a second gate for the other roles, not for admins. There is
+ * deliberately no service-role default: a missing client is a refusal (empty
+ * view), not an RLS bypass.
  */
 export async function loadLastSundayDebrief(
   orgId: string,
-  options: { db: Client; now?: Date; serviceDate?: string },
+  options: { db: Client; roles: readonly string[] | null | undefined; now?: Date; serviceDate?: string },
 ): Promise<SundayDebriefView> {
   const db = options?.db;
   const serviceDate = options?.serviceDate ?? lastSundayOnOrBefore(options?.now ?? new Date());
+  if (!canSeeSundayFeedbackDebrief(options?.roles)) {
+    return { serviceDate, serviceDateLabel: formatServiceDate(serviceDate), teams: [] };
+  }
   if (!db) {
     console.error("[missio-sunday-feedback] debrief needs the user client");
     return { serviceDate, serviceDateLabel: formatServiceDate(serviceDate), teams: [] };

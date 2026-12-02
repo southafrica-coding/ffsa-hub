@@ -1,27 +1,23 @@
 /**
- * Who may see the Last Sunday debrief. Matches 472 RLS
- * (pastor and org admin). Team leaders, coaches and house-church
- * leaders never see it. Lives here so we don’t edit access.ts.
- */
-export const SUNDAY_FEEDBACK_DEBRIEF_ROLES = ["pastor", "admin"] as const;
-
-export function canSeeSundayFeedbackDebrief(roles: readonly string[] | null | undefined): boolean {
-  if (!roles) return false;
-  return SUNDAY_FEEDBACK_DEBRIEF_ROLES.some((role) => roles.includes(role));
-}
-
-/**
  * Who can read the team feedback (GET /api/missio/sundays/feedback-entries and
- * /feedback-summary) and send a reminder (POST /api/missio/sunday-feedback/remind):
- * pastors only (Jack's decision). Org admins, coaches and team leaders can't.
- * The Last Sunday debrief page above keeps its own pair. 472's RLS still lets an
- * admin read the table directly; these routes are what is closed to them.
+ * /feedback-summary), see the Last Sunday debrief (loadLastSundayDebrief) and send
+ * a reminder (POST /api/missio/sunday-feedback/remind): pastors only (Jack's
+ * decision). Org admins, coaches, team leaders and house-church leaders can't.
+ * 472's RLS still lets an admin SELECT the tables directly; the app gates here.
+ * Lives here so we don’t edit access.ts.
  */
 export const SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES = ["pastor"] as const;
 
 export function canReadTeamFeedback(roles: readonly string[] | null | undefined): boolean {
   if (!roles) return false;
   return SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES.some((role) => roles.includes(role));
+}
+
+/** The Last Sunday debrief: the same pastor-only rule as the rest of the team feedback. */
+export const SUNDAY_FEEDBACK_DEBRIEF_ROLES = SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES;
+
+export function canSeeSundayFeedbackDebrief(roles: readonly string[] | null | undefined): boolean {
+  return canReadTeamFeedback(roles);
 }
 
 export const SUNDAY_FEEDBACK_REMIND_ROLES = SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES;

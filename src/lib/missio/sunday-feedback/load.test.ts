@@ -146,6 +146,7 @@ describe("loadLastSundayDebrief", () => {
     const empty = await loadLastSundayDebrief("org-missio", {
       serviceDate: "2026-11-29",
       db: dbStub({ missio_sunday_feedback_invites: { data: [], error: null } }),
+      roles: ["pastor"],
     });
     expect(empty.teams).toEqual([]);
     expect(empty.serviceDateLabel).toBe("Sunday 29 November");
@@ -173,7 +174,7 @@ describe("loadLastSundayDebrief", () => {
       },
       missio_pco_team_map: { data: { pco_team_name: "Audio/Visual" }, error: null },
     });
-    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db, roles: ["pastor"] });
     const states = view.teams.flatMap((team) => team.notes.map((note) => note.state)).sort();
     expect(states).toEqual(["missing", "sent", "submitted"]);
     for (const call of db.calls.filter((c) => c.table === "missio_pco_team_map")) {
@@ -184,7 +185,7 @@ describe("loadLastSundayDebrief", () => {
   it("reads only through the signed-in user's client it is given (RLS applies); never the service role", async () => {
     admin.createAdminClient.mockClear();
     const userClient = dbStub({ missio_sunday_feedback_invites: { data: [{ ...invite, status: "sent" }], error: null }, missio_sunday_feedback: { data: [], error: null } });
-    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never, roles: ["pastor"] });
     expect(view.teams).toHaveLength(1);
     expect(userClient.calls.map((c) => c.table)).toContain("missio_sunday_feedback_invites");
     expect(admin.createAdminClient).not.toHaveBeenCalled();
@@ -193,15 +194,33 @@ describe("loadLastSundayDebrief", () => {
   it("what RLS hides stays hidden: an empty user-client read is an empty debrief", async () => {
     // A team leader's client: 472 RLS returns no rows.
     const leaderClient = dbStub({ missio_sunday_feedback_invites: { data: [], error: null } });
-    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: leaderClient as never });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: leaderClient as never, roles: ["pastor"] });
     expect(view.teams).toEqual([]);
     expect(admin.createAdminClient).not.toHaveBeenCalled();
+  });
+
+  it.each([[["admin"]], [["coach"]], [["team_leader"]], [["house_church_leader"]], [["finance"]], [[]], [null], [undefined]])(
+    "roles %j are not pastors: empty view and no read at all (org admins included)",
+    async (roles) => {
+      admin.createAdminClient.mockClear();
+      const db = dbStub({ missio_sunday_feedback_invites: { data: [{ ...invite, status: "sent" }], error: null }, missio_sunday_feedback: { data: [], error: null } });
+      const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: db as never, roles: roles as never });
+      expect(view).toEqual({ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] });
+      expect(db.calls).toEqual([]);
+      expect(admin.createAdminClient).not.toHaveBeenCalled();
+    },
+  );
+
+  it("a pastor who also holds another role is let through", async () => {
+    const db = dbStub({ missio_sunday_feedback_invites: { data: [{ ...invite, status: "sent" }], error: null }, missio_sunday_feedback: { data: [], error: null } });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: db as never, roles: ["team_leader", "pastor"] });
+    expect(view.teams).toHaveLength(1);
   });
 
   it("no client → empty view, with no service-role fallback", async () => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     admin.createAdminClient.mockClear();
-    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29" } as never);
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", roles: ["pastor"] } as never);
     expect(view).toEqual({ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] });
     expect(admin.createAdminClient).not.toHaveBeenCalled();
     vi.restoreAllMocks();
@@ -223,7 +242,7 @@ describe("loadLastSundayDebrief", () => {
       },
       missio_sunday_feedback: { data: [], error: null },
     });
-    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never });
+    const view = await loadLastSundayDebrief("org-missio", { serviceDate: "2026-11-29", db: userClient as never, roles: ["pastor"] });
     expect(view.teams.map((t) => t.label)).toEqual(["Audio/Visual", "Service Leaders", "Host", "Worship Team", "Prayer Walkers", "team"]);
     expect(view.teams.find((t) => t.label === "Service Leaders")!.kind).toBe("service-leaders");
     expect(view.teams.find((t) => t.label === "Host")!.kind).toBe("host");
