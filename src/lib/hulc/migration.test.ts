@@ -73,13 +73,15 @@ describe("HULC phase 1 migrations 479–483", () => {
         "public.hulc_captures",
         "public.hulc_person_responses",
         "public.hulc_person_private",
+        "public.hulc_held_answers",
+        "public.hulc_reconnect_requests",
       ])
     );
   });
 
   it("enables RLS on every table, revokes anon, grants authenticated SELECT only", () => {
     const tables = [...all.matchAll(/CREATE TABLE IF NOT EXISTS (public\.hulc_\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(18);
+    expect(tables.length).toBe(20);
     for (const t of tables) {
       expect(all).toMatch(new RegExp(`ALTER TABLE ${t.replace(".", "\\.")}\\s+ENABLE ROW LEVEL SECURITY;`));
       expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated;`));
@@ -93,7 +95,7 @@ describe("HULC phase 1 migrations 479–483", () => {
 
   it("every policy is SELECT for authenticated, active users, and admin-or-HULC", () => {
     const policies = [...all.matchAll(/CREATE POLICY "[^"]+"\s+ON (public\.\w+)\s+FOR (\w+)\s+TO (\w+)\s+USING \(([\s\S]*?)\);/g)];
-    expect(policies.length).toBe(17);
+    expect(policies.length).toBe(20); // 17 from 479–481, captures policy rewritten in 483, plus held_answers and reconnect_requests
     for (const p of policies) {
       expect(`${p[2]} ${p[3]}`).toBe("SELECT authenticated");
       expect(p[4]).toMatch(/\(SELECT public\.is_active_hub_user\(\)\)/);
