@@ -1300,7 +1300,7 @@ describe("PersonFlow", () => {
     } as unknown as FlowApi & Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
   }
 
-  it("Unassign: shown to captains and to the current owner only; asks first, POSTs unassign, then reloads", async () => {
+  it("Unassign: shown to captains and to the current owner only; asks first, POSTs unassign, then applies the response (stage new, no owner)", async () => {
     expect(canUnassign(person, false, "u-anri")).toBe(true);
     expect(canUnassign(person, true, "u-other")).toBe(true);
     expect(canUnassign(person, false, "u-other")).toBe(false);
@@ -1308,10 +1308,7 @@ describe("PersonFlow", () => {
     const stranger = render(<PersonFlow personId={PERSON_ID} isCaptain={false} userId="u-other" api={personApi()} />);
     await settle();
     expect(stranger.querySelector('[data-testid="unassign"]')).toBeNull();
-    const unowned = { ...person, ownerUserId: null, ownerName: null };
-    const api = personApi({
-      getPerson: vi.fn().mockResolvedValueOnce({ ok: true, data: person }).mockResolvedValue({ ok: true, data: unowned }),
-    });
+    const api = personApi();
     const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} userId="u-anri" api={api} />);
     await settle();
     click(host.querySelector('[data-testid="unassign"]')!);
@@ -1319,7 +1316,8 @@ describe("PersonFlow", () => {
     click(document.querySelector('[data-testid="unassign-confirm"]')!);
     await settle();
     expect(api.unassign).toHaveBeenCalledWith(PERSON_ID);
-    expect(api.getPerson).toHaveBeenCalledTimes(2);
+    // The screen is refreshed from the unassign body, not from a second GET.
+    expect(api.getPerson).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain(PERSON.unassigned);
     expect(host.querySelector('[data-testid="owner-name"]')!.textContent).toBe(PERSON.ownerNone);
     expect(host.querySelector('[data-testid="unassign"]')).toBeNull();

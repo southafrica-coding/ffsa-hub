@@ -154,11 +154,12 @@ describe("clearHulcData only ever touches HULC's own things", () => {
         "hulc:agreement": "1",
         cart: "[{\"sku\":\"FAKE-1\"}]",
         "fleet-draft:1": "{\"km\":1}",
+        "application-draft:1": "{\"step\":2}",
         "ffsa-theme": "light",
         "sb-hub-auth-token": "keep",
       }),
       sessionStorage: fakeStorage({ "hulc:tab": "night", cart: "keep", "fleet-draft:2": "keep" }),
-      caches: fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1", "store-static-v2", "workbox-precache"]),
+      caches: fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1", "ffsa-store-device", "store-static-v2", "workbox-precache"]),
       indexedDB: fakeIdb(["hulc-host-outbox", "hulc-card-outbox", "ffsa-store", "fleet-drafts", "keyval-store"]),
       serviceWorker: null,
     };
@@ -167,10 +168,10 @@ describe("clearHulcData only ever touches HULC's own things", () => {
   it("scope all (sign-out): hulc- caches, hulc* keys and hulc* databases go; the Store, cart, Fleet and others SURVIVE", async () => {
     const deps = sharedDevice();
     await clearHulcData({ reason: "sign_out" }, deps as ClearDeps);
-    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-v1", "store-static-v2", "workbox-precache"]);
+    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-device", "ffsa-store-v1", "store-static-v2", "workbox-precache"]);
     // Only named deletes, never "delete everything keys() returned".
     for (const [name] of deps.caches.delete.mock.calls) expect(name.startsWith("hulc-")).toBe(true);
-    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
+    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["application-draft:1", "cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
     expect(Array.from(deps.sessionStorage.map.keys()).sort()).toEqual(["cart", "fleet-draft:2"]);
     for (const name of deps.indexedDB.deleted) expect(name.startsWith("hulc")).toBe(true);
     expect(deps.indexedDB.deleted).toEqual(expect.arrayContaining(["hulc-host-outbox", "hulc-card-outbox"]));
@@ -185,8 +186,8 @@ describe("clearHulcData only ever touches HULC's own things", () => {
     expect(deps.indexedDB.deleted).not.toContain("hulc-card-outbox");
     for (const keep of ["ffsa-store", "fleet-drafts", "keyval-store"]) expect(deps.indexedDB.deleted).not.toContain(keep);
     expect(deps.localStorage.map.has("hulc:user")).toBe(false);
-    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
-    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-v1", "store-static-v2", "workbox-precache"]);
+    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["application-draft:1", "cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
+    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-device", "ffsa-store-v1", "store-static-v2", "workbox-precache"]);
   });
 
   it("scope user keeps the card's queue even when the browser can't list databases", async () => {

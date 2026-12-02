@@ -219,7 +219,7 @@ export const HOST = {
   addedHost: "Added by a host",
   guestsTitle: "Added tonight",
   guestsEmpty: "Nobody added yet. Cards and guests show up here.",
-  guestsNote: "First names only, as they were typed. An under-18’s own card shows as Guest.",
+  guestsNote: "First names only, as they come back. A self-submitted card is named Card guest.",
   // The night's QR code (GET / POST nights/:id/connect-link)
   showQr: "Show QR code",
   hideQr: "Hide QR code",

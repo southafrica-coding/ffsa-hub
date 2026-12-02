@@ -161,10 +161,18 @@ export function PersonFlow({ personId, isCaptain, userId = null, api: injected, 
           return false;
         }
         setNotice(PERSON.unassigned);
-        // The viewer may have been the owner: what they may see now is the server's call.
-        const fresh = await api.getPerson(personId);
-        if (fresh.ok) setPerson(fresh.data);
-        else setPerson((current) => (current ? { ...current, ownerUserId: null, ownerName: null } : current));
+        // Refresh from the response ({ id, ownerUserId, stage }): stage can go back to "new".
+        // No second GET (and no assumed owner-none).
+        setPerson((current) =>
+          current
+            ? {
+                ...current,
+                ownerUserId: result.data.ownerUserId,
+                ownerName: result.data.ownerUserId === current.ownerUserId ? current.ownerName : null,
+                stage: result.data.stage,
+              }
+            : current
+        );
         return true;
       }}
     />
