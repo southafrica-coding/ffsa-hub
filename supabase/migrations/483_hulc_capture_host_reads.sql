@@ -38,7 +38,8 @@
 --       reopen never applies out of scope.
 --
 -- hulc_capture input (jsonb object; unknown keys ignored):
---   idempotency_key  text, [A-Za-z0-9_-]{16,100}. Repeat → already_saved.
+--   idempotency_key  text, REQUIRED, [A-Za-z0-9_-]{16,100}. Missing or
+--                    bad format → 22023. Repeat → already_saved.
 --   source           connect_card | host_added | after_the_night (required)
 --   night_id         uuid. campus is taken from the night; a different
 --                    campus_id is refused (22023). A CLOSED night refuses
@@ -46,10 +47,23 @@
 --                    is still accepted. scheduled / open / ended accept.
 --   campus_id, region_id, inbox_scope  routing when there is no night
 --   first_name (required), last_name, is_minor, school_name,
+--                    On a match, a newly typed last_name or email is
+--                    kept on the capture (submitted_*) and does not
+--                    overwrite the person.
 --   year_of_study, residence, home_church, new_place, no_contact
 --   whatsapp_e164, email, shared_phone       adults only
 --   guardian_name, guardian_whatsapp_e164, guardian_relationship  minors only
 --   consent_given, consent_text_id, consent_wording
+--                    consent_given is true only when the person ticks
+--                    it themselves. Host attestation never sets it.
+--   consent_attested_by_host, attested_by
+--                    Host-attested consent (provisional, pending Jack).
+--                    Allowed only for source=host_added (not
+--                    after_the_night or connect_card), with a night.
+--                    attested_by must be the caller or captured_by,
+--                    and a live host or captain for that night
+--                    (else 22023 / 42501). Attestation does not count
+--                    as consent_given (answers, reconnect, minors).
 --   captured_by      uuid of the signed-in host / helper, if any
 --   contact_id       optional CRM contacts.id Backend already created
 --   responses        text[] of faith responses  (adults only)
@@ -129,6 +143,55 @@ ALTER TABLE public.hulc_captures
 
 CREATE INDEX IF NOT EXISTS hulc_captures_matched_person_id_idx
   ON public.hulc_captures (matched_person_id) WHERE matched_person_id IS NOT NULL;
+
+-- Typed last name / email on a match: stored on the capture, never
+-- written over the existing person. Host attestation (provisional,
+-- pending Jack): host_added only, not after_the_night — that source
+-- can be filed with no night, or against a closed night, so there is
+-- no live host to attest.
+ALTER TABLE public.hulc_captures
+  ADD COLUMN IF NOT EXISTS submitted_last_name text,
+  ADD COLUMN IF NOT EXISTS submitted_email text,
+  ADD COLUMN IF NOT EXISTS consent_attested_by_host boolean NOT NULL DEFAULT false,
+  ADD COLUMN IF NOT EXISTS attested_by uuid REFERENCES public.users (id) ON DELETE RESTRICT;
+
+ALTER TABLE public.hulc_captures
+  DROP CONSTRAINT IF EXISTS hulc_captures_submitted_last_name_len;
+ALTER TABLE public.hulc_captures
+  ADD CONSTRAINT hulc_captures_submitted_last_name_len
+  CHECK (
+    submitted_last_name IS NULL
+    OR (
+      submitted_last_name = btrim(submitted_last_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF')
+      AND char_length(submitted_last_name) BETWEEN 1 AND 80
+      AND translate(submitted_last_name, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF', '') <> ''
+    )
+  );
+
+ALTER TABLE public.hulc_captures
+  DROP CONSTRAINT IF EXISTS hulc_captures_submitted_email;
+ALTER TABLE public.hulc_captures
+  ADD CONSTRAINT hulc_captures_submitted_email
+  CHECK (
+    submitted_email IS NULL
+    OR (
+      char_length(submitted_email) BETWEEN 3 AND 254
+      AND submitted_email = lower(submitted_email)
+      AND submitted_email ~ '^[^@[:space:]]+@[^@[:space:]]+$'
+    )
+  );
+
+ALTER TABLE public.hulc_captures
+  DROP CONSTRAINT IF EXISTS hulc_captures_host_attestation;
+ALTER TABLE public.hulc_captures
+  ADD CONSTRAINT hulc_captures_host_attestation
+  CHECK (
+    (NOT consent_attested_by_host AND attested_by IS NULL)
+    OR (consent_attested_by_host AND attested_by IS NOT NULL AND source = 'host_added')
+  );
+
+CREATE INDEX IF NOT EXISTS hulc_captures_attested_by_idx
+  ON public.hulc_captures (attested_by) WHERE attested_by IS NOT NULL;
 
 -- Captains / owners of the matched person (full access only) can read
 -- the held capture row. Inbox and hosts cannot. is_admin() still passes.
@@ -293,6 +356,73 @@ AS $$
   WHERE p.id = p_person_id;
 $$;
 
+-- Walk merged_into to the live person. Raises 22023 rather than
+-- stopping silently after 5 hops (a too-long chain or a loop).
+CREATE OR REPLACE FUNCTION public.hulc_follow_merged(p_person_id uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_person uuid := p_person_id;
+  v_next   uuid;
+  v_seen   uuid[];
+  v_hops   integer := 0;
+BEGIN
+  IF p_person_id IS NULL THEN
+    RETURN NULL;
+  END IF;
+  v_seen := ARRAY[p_person_id];
+  LOOP
+    SELECT hp.merged_into INTO v_next FROM public.hulc_people hp WHERE hp.id = v_person;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'merge_chain_invalid: person not found' USING ERRCODE = '22023';
+    END IF;
+    EXIT WHEN v_next IS NULL;
+    IF v_next = ANY (v_seen) THEN
+      RAISE EXCEPTION 'merge_chain_loop: merged_into walk cycled' USING ERRCODE = '22023';
+    END IF;
+    IF v_hops >= 5 THEN
+      RAISE EXCEPTION 'merge_chain_too_long: merged_into walk exceeded 5 hops' USING ERRCODE = '22023';
+    END IF;
+    v_hops := v_hops + 1;
+    v_seen := v_seen || v_next;
+    v_person := v_next;
+  END LOOP;
+  RETURN v_person;
+END;
+$$;
+
+-- Live host of the night (listed + live host grant) or a captain
+-- covering the night's campus. Used to validate attested_by.
+CREATE OR REPLACE FUNCTION public.hulc_user_can_attest_night(p_user_id uuid, p_night_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.hulc_nights n
+    WHERE n.id = p_night_id
+      AND p_user_id IS NOT NULL
+      AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user_id AND u.is_active IS NOT FALSE)
+      AND (
+        EXISTS (
+          SELECT 1
+          FROM public.hulc_night_hosts h
+          WHERE h.night_id = p_night_id
+            AND h.user_id = p_user_id
+            AND public.hulc_user_role_covers(p_user_id, n.campus_id, NULL, ARRAY['host'])
+        )
+        OR public.hulc_user_role_covers(p_user_id, n.campus_id, NULL, ARRAY['captain'])
+      )
+  );
+$$;
+
 -- ── hulc_capture ─────────────────────────────────────────────
 DROP FUNCTION IF EXISTS public.hulc_capture(jsonb);
 CREATE OR REPLACE FUNCTION public.hulc_capture(p jsonb)
@@ -336,6 +466,8 @@ DECLARE
   v_consent      boolean;
   v_consent_id   uuid;
   v_wording      text;
+  v_attest       boolean;
+  v_attested_by  uuid;
   v_captured_by  uuid;
   v_contact_in   uuid;
   v_responses    text[];
@@ -388,6 +520,8 @@ BEGIN
     v_consent      := COALESCE((p->>'consent_given')::boolean, false);
     v_consent_id   := (p->>'consent_text_id')::uuid;
     v_wording      := NULLIF(btrim(p->>'consent_wording', v_ws), '');
+    v_attest       := COALESCE((p->>'consent_attested_by_host')::boolean, false);
+    v_attested_by  := (p->>'attested_by')::uuid;
     v_captured_by  := (p->>'captured_by')::uuid;
     v_contact_in   := (p->>'contact_id')::uuid;
     v_prayer       := NULLIF(btrim(p->>'prayer_need', v_ws), '');
@@ -412,6 +546,9 @@ BEGIN
   IF v_source NOT IN ('connect_card', 'host_added', 'after_the_night') THEN
     RAISE EXCEPTION 'invalid_input: unknown source' USING ERRCODE = '22023';
   END IF;
+  IF v_key IS NULL OR v_key !~ '^[A-Za-z0-9_-]{16,100}$' THEN
+    RAISE EXCEPTION 'invalid_input: idempotency_key is required' USING ERRCODE = '22023';
+  END IF;
 
   -- Under-18 rules, up front so nothing is half-written.
   IF v_minor THEN
@@ -435,11 +572,37 @@ BEGIN
     END IF;
   END IF;
 
+  -- Host attestation (provisional, pending Jack). Never sets
+  -- consent_given. after_the_night is not allowed: it can be filed
+  -- with no night, or on a closed night, so there is no live host.
+  IF v_attest THEN
+    IF v_source <> 'host_added' THEN
+      RAISE EXCEPTION 'invalid_input: host attestation is only for host_added' USING ERRCODE = '22023';
+    END IF;
+    IF v_night_id IS NULL THEN
+      RAISE EXCEPTION 'invalid_input: host attestation needs a night' USING ERRCODE = '22023';
+    END IF;
+    IF v_attested_by IS NULL THEN
+      RAISE EXCEPTION 'invalid_input: attested_by is required when consent is host-attested' USING ERRCODE = '22023';
+    END IF;
+    IF v_attested_by IS DISTINCT FROM v_captured_by
+       AND v_attested_by IS DISTINCT FROM (SELECT auth.uid()) THEN
+      RAISE EXCEPTION 'invalid_input: attested_by must be the caller or captured_by' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM public.hulc_nights n WHERE n.id = v_night_id) THEN
+      RAISE EXCEPTION 'invalid_input: night not found' USING ERRCODE = '22023';
+    END IF;
+    IF NOT public.hulc_user_can_attest_night(v_attested_by, v_night_id) THEN
+      RAISE EXCEPTION 'permission denied: attested_by is not a live host or captain for this night'
+        USING ERRCODE = '42501';
+    END IF;
+  ELSIF v_attested_by IS NOT NULL THEN
+    RAISE EXCEPTION 'invalid_input: attested_by is only set when consent is host-attested' USING ERRCODE = '22023';
+  END IF;
+
   -- Serialise calls that share a key or a number. The unique indexes
   -- stay the final word; the handler below retries into a match.
-  IF v_key IS NOT NULL THEN
-    PERFORM pg_advisory_xact_lock(hashtext('hulc_capture_key'), hashtext(v_key));
-  END IF;
+  PERFORM pg_advisory_xact_lock(hashtext('hulc_capture_key'), hashtext(v_key));
   IF v_whatsapp IS NOT NULL AND NOT v_shared AND NOT v_minor THEN
     PERFORM pg_advisory_xact_lock(hashtext('hulc_capture_phone'), hashtext(v_whatsapp));
   END IF;
@@ -500,13 +663,7 @@ BEGIN
         WHERE pc.whatsapp_e164 = v_whatsapp AND NOT pc.shared_phone;
         v_found := FOUND;
         IF v_found THEN
-          v_hops := 0;
-          LOOP
-            SELECT hp.merged_into INTO v_next FROM public.hulc_people hp WHERE hp.id = v_person;
-            EXIT WHEN v_next IS NULL OR v_hops >= 5;
-            v_person := v_next;
-            v_hops := v_hops + 1;
-          END LOOP;
+          v_person := public.hulc_follow_merged(v_person);
           v_outcome := 'matched';
           SELECT hp.campus_id, hp.is_minor, hp.opted_out_at, hp.owner_user_id, hp.contact_id
             INTO v_person_campus, v_person_minor, v_opted_out, v_owner, v_contact
@@ -519,13 +676,15 @@ BEGIN
       --     person_id is left NULL, answers are held, no self-consent.
       IF v_outcome = 'matched' AND v_out_of_scope THEN
         INSERT INTO public.hulc_captures (
-          person_id, matched_person_id, submitted_first_name,
+          person_id, matched_person_id, submitted_first_name, submitted_last_name, submitted_email,
           night_id, campus_id, source, idempotency_key,
-          consent_given, consent_text_id, consent_wording, captured_by
+          consent_given, consent_text_id, consent_wording, captured_by,
+          consent_attested_by_host, attested_by
         ) VALUES (
-          NULL, v_person, v_first,
+          NULL, v_person, v_first, v_last, v_email,
           v_night_id, v_campus_id, v_source, v_key,
-          v_consent, v_consent_id, v_wording, v_captured_by
+          v_consent, v_consent_id, v_wording, v_captured_by,
+          v_attest, v_attested_by
         ) RETURNING id INTO v_capture;
 
         INSERT INTO public.hulc_held_answers (
@@ -581,10 +740,14 @@ BEGIN
       -- 5. The capture itself (consent snapshot, idempotency key).
       INSERT INTO public.hulc_captures (
         person_id, night_id, campus_id, source, idempotency_key,
-        consent_given, consent_text_id, consent_wording, captured_by, submitted_first_name
+        consent_given, consent_text_id, consent_wording, captured_by,
+        submitted_first_name, submitted_last_name, submitted_email,
+        consent_attested_by_host, attested_by
       ) VALUES (
         v_person, v_night_id, v_campus_id, v_source, v_key,
-        v_consent, v_consent_id, v_wording, v_captured_by, v_first
+        v_consent, v_consent_id, v_wording, v_captured_by,
+        v_first, v_last, v_email,
+        v_attest, v_attested_by
       ) RETURNING id INTO v_capture;
 
       -- 5b. Opted-out + consented connect card (provisional, pending
@@ -865,13 +1028,7 @@ BEGIN
   IF NOT FOUND THEN
     RETURN;
   END IF;
-  v_hops := 0;
-  LOOP
-    SELECT hp.merged_into INTO v_next FROM public.hulc_people hp WHERE hp.id = v_person;
-    EXIT WHEN v_next IS NULL OR v_hops >= 5;
-    v_person := v_next;
-    v_hops := v_hops + 1;
-  END LOOP;
+  v_person := public.hulc_follow_merged(v_person);
 
   SELECT hp.owner_user_id, hp.campus_id INTO v_owner, v_campus
   FROM public.hulc_people hp WHERE hp.id = v_person;
@@ -884,6 +1041,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION public.hulc_follow_merged(uuid)                  FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.hulc_user_can_attest_night(uuid, uuid)    FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_capture(jsonb)                       FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_lookup_whatsapp(text, uuid, uuid)    FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_person_in_capture_scope(uuid, uuid)  FROM PUBLIC, anon, authenticated;
@@ -893,6 +1052,8 @@ REVOKE ALL ON FUNCTION public.hulc_night_capture_counts(uuid)           FROM PUB
 REVOKE ALL ON FUNCTION public.hulc_host_night_people(uuid)              FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_reverse_opt_out(uuid, text)          FROM PUBLIC, anon;
 
+GRANT EXECUTE ON FUNCTION public.hulc_follow_merged(uuid)               TO service_role;
+GRANT EXECUTE ON FUNCTION public.hulc_user_can_attest_night(uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_capture(jsonb)                    TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_lookup_whatsapp(text, uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_can_see_reconnect(uuid)           TO authenticated, service_role;

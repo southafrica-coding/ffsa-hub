@@ -918,15 +918,15 @@ SELECT pg_temp.expect('CAP7 minor has no responses and no prayer need',
   (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = pg_temp.capval('c7', 'person_id')::uuid)
   || '/' || (SELECT count(*)::text FROM public.hulc_person_private WHERE person_id = pg_temp.capval('c7', 'person_id')::uuid), '0/0');
 SELECT pg_temp.expect('CAP7 minor with own phone refused (HU005)',
-  pg_temp.cap('c7a', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"whatsapp_e164":"+27710000008"}'), 'err HU005');
+  pg_temp.cap('c7a', '{"idempotency_key":"capture-key-0000101","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"whatsapp_e164":"+27710000008"}'), 'err HU005');
 SELECT pg_temp.expect('CAP7 minor with own email refused (HU005)',
-  pg_temp.cap('c7b', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"email":"k@test.example"}'), 'err HU005');
+  pg_temp.cap('c7b', '{"idempotency_key":"capture-key-0000102","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"email":"k@test.example"}'), 'err HU005');
 SELECT pg_temp.expect('CAP7 minor with responses refused (HU005)',
-  pg_temp.cap('c7c', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"responses":["gave_life"]}'), 'err HU005');
+  pg_temp.cap('c7c', '{"idempotency_key":"capture-key-0000103","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"responses":["gave_life"]}'), 'err HU005');
 SELECT pg_temp.expect('CAP7 minor with a prayer need refused (HU005)',
-  pg_temp.cap('c7d', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"prayer_need":"x"}'), 'err HU005');
+  pg_temp.cap('c7d', '{"idempotency_key":"capture-key-0000104","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Kid2","is_minor":true,"prayer_need":"x"}'), 'err HU005');
 SELECT pg_temp.expect('CAP7 adult with a guardian refused (HU006)',
-  pg_temp.cap('c7e', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Adult2","guardian_name":"G"}'), 'err HU006');
+  pg_temp.cap('c7e', '{"idempotency_key":"capture-key-0000105","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Adult2","guardian_name":"G"}'), 'err HU006');
 SELECT pg_temp.expect('CAP7 minor with a CRM contact refused (23514) and leaves no orphan',
   pg_temp.cap('c7f', '{"idempotency_key":"capture-key-0000008","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"KidCrm","is_minor":true,"guardian_name":"G","contact_id":"c0000000-0000-4000-8000-000000000002"}'), 'err 23514');
 SELECT pg_temp.expect('CAP7 no KidCrm / Kid2 / Adult2 rows after the refusals',
@@ -940,26 +940,26 @@ SELECT pg_temp.expect('CAP8 nothing was left behind (people, number, capture)',
   || '/' || (SELECT count(*)::text FROM public.hulc_person_contacts WHERE whatsapp_e164 = '+27710000050')
   || '/' || (SELECT count(*)::text FROM public.hulc_captures WHERE idempotency_key = 'capture-key-0000009'), '0/0/0');
 SELECT pg_temp.expect('CAP8 consent given without wording or text refused (23514)',
-  pg_temp.cap('c8b', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","consent_given":true}'), 'err 23514');
+  pg_temp.cap('c8b', '{"idempotency_key":"capture-key-0000106","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","consent_given":true}'), 'err 23514');
 SELECT pg_temp.expect('CAP8 unknown consent text refused (22023)',
-  pg_temp.cap('c8c', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-0000000000ff"}'), 'err 22023');
+  pg_temp.cap('c8c', '{"idempotency_key":"capture-key-0000107","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-0000000000ff"}'), 'err 22023');
 SELECT pg_temp.expect('CAP8 unknown captured_by refused (23503), no orphan',
-  pg_temp.cap('c8d', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","captured_by":"a0000000-0000-4000-8000-0000000000ff"}'), 'err 23503');
+  pg_temp.cap('c8d', '{"idempotency_key":"capture-key-0000108","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Orphan","captured_by":"a0000000-0000-4000-8000-0000000000ff"}'), 'err 23503');
 SELECT pg_temp.expect('CAP8 no Orphan after any of them', (SELECT count(*)::text FROM public.hulc_people WHERE first_name = 'Orphan'), '0');
 
 -- Night rules (item 5)
 SELECT pg_temp.expect('CAP9 closed night refuses a connect card (HU004)',
-  pg_temp.cap('c9a', format('{"source":"connect_card","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'err HU004');
+  pg_temp.cap('c9a', format('{"idempotency_key":"capture-key-0000109","source":"connect_card","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'err HU004');
 SELECT pg_temp.expect('CAP9 closed night refuses a host add (HU004)',
-  pg_temp.cap('c9b', format('{"source":"host_added","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'err HU004');
+  pg_temp.cap('c9b', format('{"idempotency_key":"capture-key-0000110","source":"host_added","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'err HU004');
 SELECT pg_temp.expect('CAP9 closed night still takes an after-the-night add',
-  pg_temp.cap('c9c', format('{"source":"after_the_night","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'rows=1');
+  pg_temp.cap('c9c', format('{"idempotency_key":"capture-key-0000111","source":"after_the_night","night_id":%s,"first_name":"Late"}', to_json(:n1::text))), 'rows=1');
 SELECT pg_temp.expect('CAP9 ended night accepts a connect card',
   pg_temp.cap('c9d', format('{"idempotency_key":"capture-key-0000010","source":"connect_card","night_id":%s,"first_name":"Ended"}', to_json(:n6::text))), 'rows=1');
 SELECT pg_temp.expect('CAP9 unknown night refused (22023)',
-  pg_temp.cap('c9e', '{"source":"connect_card","night_id":"30000000-0000-4000-8000-0000000000ff","first_name":"Ghost"}'), 'err 22023');
+  pg_temp.cap('c9e', '{"idempotency_key":"capture-key-0000112","source":"connect_card","night_id":"30000000-0000-4000-8000-0000000000ff","first_name":"Ghost"}'), 'err 22023');
 SELECT pg_temp.expect('CAP9 campus that is not the night''s campus refused (22023)',
-  pg_temp.cap('c9f', format('{"source":"connect_card","night_id":%s,"campus_id":"20000000-0000-4000-8000-000000000002","first_name":"Ghost"}', to_json(:n5::text))), 'err 22023');
+  pg_temp.cap('c9f', format('{"idempotency_key":"capture-key-0000113","source":"connect_card","night_id":%s,"campus_id":"20000000-0000-4000-8000-000000000002","first_name":"Ghost"}', to_json(:n5::text))), 'err 22023');
 UPDATE public.hulc_nights SET status = 'closed', closed_at = now() WHERE id = '30000000-0000-4000-8000-000000000006';
 SELECT pg_temp.expect('CAP9 repeat key on a night that has since closed still returns already_saved',
   pg_temp.cap('c9g', format('{"idempotency_key":"capture-key-0000010","source":"connect_card","night_id":%s,"first_name":"Ended"}', to_json(:n6::text))), 'rows=1');
@@ -970,14 +970,16 @@ SELECT pg_temp.expect('CAP9 a new key on the now-closed night is refused (HU004)
 -- Bad payloads
 SELECT pg_temp.expect('CAP10 null payload refused (22023)', pg_temp.exec('service', 'SELECT * FROM public.hulc_capture(NULL)'), 'err 22023');
 SELECT pg_temp.expect('CAP10 array payload refused (22023)', pg_temp.cap('c10a', '[]'), 'err 22023');
-SELECT pg_temp.expect('CAP10 missing first_name refused (22023)', pg_temp.cap('c10b', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001"}'), 'err 22023');
-SELECT pg_temp.expect('CAP10 blank first_name refused (22023)', pg_temp.cap('c10c', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"   "}'), 'err 22023');
-SELECT pg_temp.expect('CAP10 unknown source refused (22023)', pg_temp.cap('c10d', '{"source":"walk_in","first_name":"A"}'), 'err 22023');
-SELECT pg_temp.expect('CAP10 bad uuid refused (22023)', pg_temp.cap('c10e', '{"source":"connect_card","night_id":"nope","first_name":"A"}'), 'err 22023');
-SELECT pg_temp.expect('CAP10 responses not an array refused (22023)', pg_temp.cap('c10f', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A","responses":"gave_life"}'), 'err 22023');
-SELECT pg_temp.expect('CAP10 bad E.164 refused (23514)', pg_temp.cap('c10g', '{"source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A","whatsapp_e164":"0710000000"}'), 'err 23514');
-SELECT pg_temp.expect('CAP10 bad idempotency key format refused (23514)', pg_temp.cap('c10h', '{"idempotency_key":"short","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A"}'), 'err 23514');
-SELECT pg_temp.expect('CAP10 no campus or region: national inbox (allowed)', pg_temp.cap('c10i', '{"source":"after_the_night","first_name":"NoCampus"}'), 'rows=1');
+SELECT pg_temp.expect('CAP10 missing idempotency_key refused (22023)',
+  pg_temp.cap('c10k', '{"source":"after_the_night","first_name":"NoKey"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 missing first_name refused (22023)', pg_temp.cap('c10b', '{"idempotency_key":"capture-key-0000114","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 blank first_name refused (22023)', pg_temp.cap('c10c', '{"idempotency_key":"capture-key-0000115","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"   "}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 unknown source refused (22023)', pg_temp.cap('c10d', '{"idempotency_key":"capture-key-0000116","source":"walk_in","first_name":"A"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 bad uuid refused (22023)', pg_temp.cap('c10e', '{"idempotency_key":"capture-key-0000117","source":"connect_card","night_id":"nope","first_name":"A"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 responses not an array refused (22023)', pg_temp.cap('c10f', '{"idempotency_key":"capture-key-0000118","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A","responses":"gave_life"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 bad E.164 refused (23514)', pg_temp.cap('c10g', '{"idempotency_key":"capture-key-0000119","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A","whatsapp_e164":"0710000000"}'), 'err 23514');
+SELECT pg_temp.expect('CAP10 bad idempotency key format refused (22023)', pg_temp.cap('c10h', '{"idempotency_key":"short","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"A"}'), 'err 22023');
+SELECT pg_temp.expect('CAP10 no campus or region: national inbox (allowed)', pg_temp.cap('c10i', '{"idempotency_key":"capture-key-0000120","source":"after_the_night","first_name":"NoCampus"}'), 'rows=1');
 SELECT pg_temp.expect('CAP10 national-inbox person has inbox_scope national',
   (SELECT inbox_scope FROM public.hulc_people WHERE id = pg_temp.capval('c10i', 'person_id')::uuid), 'national');
 
@@ -996,16 +998,16 @@ SELECT pg_temp.expect('CAP11 the person stays opted out',
   (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000203'), 'opted_out');
 
 -- Privileges
-SELECT pg_temp.expect('CAP12 FFSA admin cannot call hulc_capture (service role only)', pg_temp.cap('c12a', '{"source":"connect_card","first_name":"A"}', :admin), 'err 42501');
-SELECT pg_temp.expect('CAP12 anon cannot call it', pg_temp.cap('c12b', '{"source":"connect_card","first_name":"A"}', 'anon'), 'err 42501');
-SELECT pg_temp.expect('CAP12 a host cannot call it', pg_temp.cap('c12c', '{"source":"connect_card","first_name":"A"}', :host), 'err 42501');
+SELECT pg_temp.expect('CAP12 FFSA admin cannot call hulc_capture (service role only)', pg_temp.cap('c12a', '{"idempotency_key":"capture-key-0000121","source":"connect_card","first_name":"A"}', :admin), 'err 42501');
+SELECT pg_temp.expect('CAP12 anon cannot call it', pg_temp.cap('c12b', '{"idempotency_key":"capture-key-0000122","source":"connect_card","first_name":"A"}', 'anon'), 'err 42501');
+SELECT pg_temp.expect('CAP12 a host cannot call it', pg_temp.cap('c12c', '{"idempotency_key":"capture-key-0000123","source":"connect_card","first_name":"A"}', :host), 'err 42501');
 SELECT pg_temp.expect('CAP12 authenticated has no EXECUTE', has_function_privilege('authenticated', 'public.hulc_capture(jsonb)', 'EXECUTE')::text, 'false');
 SELECT pg_temp.expect('CAP12 anon has no EXECUTE', has_function_privilege('anon', 'public.hulc_capture(jsonb)', 'EXECUTE')::text, 'false');
 SELECT pg_temp.expect('CAP12 service role has EXECUTE', has_function_privilege('service_role', 'public.hulc_capture(jsonb)', 'EXECUTE')::text, 'true');
 SELECT pg_temp.expect('CAP12 SECURITY DEFINER with an empty search_path',
   (SELECT (prosecdef AND proconfig @> ARRAY['search_path=""'])::text FROM pg_proc WHERE oid = 'public.hulc_capture(jsonb)'::regprocedure), 'true');
 SELECT pg_temp.expect('CAP12 the service role is held to the closed-night rule too',
-  pg_temp.cap('c12d', format('{"source":"host_added","night_id":%s,"first_name":"A"}', to_json(:n1::text))), 'err HU004');
+  pg_temp.cap('c12d', format('{"idempotency_key":"capture-key-0000124","source":"host_added","night_id":%s,"first_name":"A"}', to_json(:n1::text))), 'err HU004');
 
 -- ── hulc_bump_count ──────────────────────────────────────────
 SELECT pg_temp.expect('BUMP1 first bump creates the counter', pg_temp.scalar(:host, format($q$SELECT public.hulc_bump_count(%L, 'gave_life', 1)::text$q$, :n5)), '1');
@@ -1122,6 +1124,34 @@ SELECT pg_temp.expect('D3 dropping the host grant takes the host level away at o
 SELECT pg_temp.expect('D3 core2 then has no access to core1''s person',
   coalesce(pg_temp.scalar(:core2, format($q$SELECT public.hulc_person_access(%L)$q$, pg_temp.capval('d1', 'person_id'))), 'none'), 'none');
 
+
+-- Build a dblink connstr that reaches THIS postmaster, honouring a
+-- non-default port and unix socket (Review nit). Never rely on libpq
+-- defaults (PGHOST/PGPORT of a different cluster).
+CREATE OR REPLACE FUNCTION pg_temp.dblink_conn()
+RETURNS text
+LANGUAGE plpgsql
+STABLE
+AS $c$
+DECLARE
+  v_port  text := current_setting('port');
+  v_socks text := current_setting('unix_socket_directories', true);
+  v_sock  text;
+  v_addr  inet := inet_server_addr();
+BEGIN
+  IF v_socks IS NOT NULL AND btrim(v_socks) <> '' AND v_socks IS DISTINCT FROM 'none' THEN
+    v_sock := btrim(split_part(v_socks, ',', 1));
+    IF v_sock <> '' THEN
+      RETURN format('host=%s port=%s dbname=%s', v_sock, v_port, current_database());
+    END IF;
+  END IF;
+  RETURN format('host=%s port=%s dbname=%s',
+                COALESCE(host(v_addr), '127.0.0.1'),
+                v_port,
+                current_database());
+END;
+$c$;
+
 -- ── dblink race: the unique-violation retry path ─────────────
 -- A competing session commits the same number between the lookup
 -- and the insert. Needs the dblink extension; skipped (and reported)
@@ -1133,8 +1163,8 @@ CREATE TABLE public.hulc_test_race_flag (n int);
 CREATE FUNCTION public.hulc_test_race_trigger() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
   IF NEW.whatsapp_e164 = '+27710000099' AND NOT EXISTS (SELECT 1 FROM public.hulc_test_race_flag) THEN
-    PERFORM public.dblink_exec('dbname=' || current_database(), 'INSERT INTO public.hulc_test_race_flag VALUES (1)');
-    PERFORM public.dblink_exec('dbname=' || current_database(), $d$
+    PERFORM public.dblink_exec(pg_temp.dblink_conn(), 'INSERT INTO public.hulc_test_race_flag VALUES (1)');
+    PERFORM public.dblink_exec(pg_temp.dblink_conn(), $d$
       WITH p AS (INSERT INTO public.hulc_people (campus_id, first_name, first_source)
                  VALUES ('20000000-0000-4000-8000-000000000001', 'Racer', 'connect_card') RETURNING id)
       INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164) SELECT id, '+27710000099' FROM p $d$);
@@ -1380,8 +1410,8 @@ CREATE TABLE public.hulc_test_race_flag_d4 (n int);
 CREATE FUNCTION public.hulc_test_race_trigger_d4() RETURNS trigger LANGUAGE plpgsql AS $f$
 BEGIN
   IF NEW.whatsapp_e164 = '+27710000399' AND NOT EXISTS (SELECT 1 FROM public.hulc_test_race_flag_d4) THEN
-    PERFORM public.dblink_exec('dbname=' || current_database(), 'INSERT INTO public.hulc_test_race_flag_d4 VALUES (1)');
-    PERFORM public.dblink_exec('dbname=' || current_database(), $d$
+    PERFORM public.dblink_exec(pg_temp.dblink_conn(), 'INSERT INTO public.hulc_test_race_flag_d4 VALUES (1)');
+    PERFORM public.dblink_exec(pg_temp.dblink_conn(), $d$
       WITH p AS (INSERT INTO public.hulc_people (campus_id, first_name, first_source)
                  VALUES ('20000000-0000-4000-8000-000000000002', 'OtherCampRacer', 'connect_card') RETURNING id)
       INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164) SELECT id, '+27710000399' FROM p $d$);
@@ -1412,6 +1442,168 @@ DROP TABLE public.hulc_test_race_flag_d4;
 SELECT pg_temp.expect('D4RACE skipped: dblink not available on this server', 'skipped', 'skipped');
 \endif
 
+
+
+-- ── Review nits + host-attested consent (provisional, pending Jack) ──
+
+-- NIT1: cap lock no longer bumps the core_team grant's updated_at.
+INSERT INTO public.users (id, email, is_active) VALUES
+  ('a0000000-0000-4000-8000-000000000021', 'lockcore@test', true);
+INSERT INTO public.hulc_roles (user_id, role, scope_type, campus_id)
+  VALUES ('a0000000-0000-4000-8000-000000000021', 'core_team', 'campus', '20000000-0000-4000-8000-000000000001');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source)
+  VALUES ('40000000-0000-4000-8000-000000000401', '20000000-0000-4000-8000-000000000001', 'LockCap', 'connect_card');
+SELECT updated_at AS lock_grant_at FROM public.hulc_roles
+ WHERE user_id = 'a0000000-0000-4000-8000-000000000021' AND role = 'core_team' \gset
+SELECT pg_sleep(0.05);
+SELECT pg_temp.expect('NIT1 assign a person to a core member succeeds',
+  pg_temp.exec(:campuscap, $$SELECT public.hulc_assign_owner('40000000-0000-4000-8000-000000000401', 'a0000000-0000-4000-8000-000000000021')$$), 'rows=1');
+SELECT pg_temp.expect('NIT1 cap lock does not bump the core_team grant updated_at',
+  (SELECT (updated_at = :'lock_grant_at'::timestamptz)::text FROM public.hulc_roles
+    WHERE user_id = 'a0000000-0000-4000-8000-000000000021' AND role = 'core_team'), 'true');
+
+-- NIT4: newly typed last name / email stay on the capture, not the person.
+INSERT INTO public.hulc_people (id, campus_id, first_name, last_name, first_source)
+  VALUES ('40000000-0000-4000-8000-000000000402', '20000000-0000-4000-8000-000000000001', 'KeptName', 'OldSurname', 'connect_card');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164, email)
+  VALUES ('40000000-0000-4000-8000-000000000402', '+27710000401', 'old@test.example');
+SELECT pg_temp.expect('NIT4 in-scope match accepts a new last name and email',
+  pg_temp.cap('n4a', $j$ {"idempotency_key":"capture-key-0000201","source":"connect_card","night_id":"30000000-0000-4000-8000-000000000005","first_name":"TypedNew","last_name":"NewSurname","email":"new@test.example","whatsapp_e164":"+27710000401"} $j$), 'rows=1');
+SELECT pg_temp.expect('NIT4 person last name and email are unchanged',
+  (SELECT last_name || '/' || pc.email FROM public.hulc_people p
+     JOIN public.hulc_person_contacts pc ON pc.person_id = p.id
+    WHERE p.id = '40000000-0000-4000-8000-000000000402'),
+  'OldSurname/old@test.example');
+SELECT pg_temp.expect('NIT4 typed last name and email landed on the capture',
+  (SELECT submitted_last_name || '/' || submitted_email FROM public.hulc_captures
+    WHERE id = pg_temp.capval('n4a', 'capture_id')::uuid),
+  'NewSurname/new@test.example');
+
+INSERT INTO public.hulc_people (id, campus_id, first_name, last_name, first_source)
+  VALUES ('40000000-0000-4000-8000-000000000403', '20000000-0000-4000-8000-000000000002', 'OtherKept', 'HomeSurname', 'connect_card');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164, email)
+  VALUES ('40000000-0000-4000-8000-000000000403', '+27710000402', 'home@test.example');
+SELECT pg_temp.expect('NIT4 out-of-scope match also keeps typed values on the capture',
+  pg_temp.cap('n4b', $j$ {"idempotency_key":"capture-key-0000202","source":"connect_card","night_id":"30000000-0000-4000-8000-000000000005","first_name":"TypedOO","last_name":"NightSurname","email":"night@test.example","whatsapp_e164":"+27710000402"} $j$), 'rows=1');
+SELECT pg_temp.expect('NIT4 out-of-scope person is unchanged, capture holds the typed values',
+  (SELECT p.last_name || '/' || pc.email FROM public.hulc_people p
+     JOIN public.hulc_person_contacts pc ON pc.person_id = p.id
+    WHERE p.id = '40000000-0000-4000-8000-000000000403')
+  || '/' || (SELECT submitted_last_name || '/' || submitted_email FROM public.hulc_captures
+              WHERE id = pg_temp.capval('n4b', 'capture_id')::uuid),
+  'HomeSurname/home@test.example/NightSurname/night@test.example');
+
+-- NIT5: merge walk errors instead of stopping silently at 5.
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source) VALUES
+  ('40000000-0000-4000-8000-000000000410', '20000000-0000-4000-8000-000000000001', 'M0', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000411', '20000000-0000-4000-8000-000000000001', 'M1', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000412', '20000000-0000-4000-8000-000000000001', 'M2', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000413', '20000000-0000-4000-8000-000000000001', 'M3', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000414', '20000000-0000-4000-8000-000000000001', 'M4', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000415', '20000000-0000-4000-8000-000000000001', 'M5', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000416', '20000000-0000-4000-8000-000000000001', 'M6', 'connect_card');
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000411' WHERE id = '40000000-0000-4000-8000-000000000410';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000412' WHERE id = '40000000-0000-4000-8000-000000000411';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000413' WHERE id = '40000000-0000-4000-8000-000000000412';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000414' WHERE id = '40000000-0000-4000-8000-000000000413';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000415' WHERE id = '40000000-0000-4000-8000-000000000414';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000416' WHERE id = '40000000-0000-4000-8000-000000000415';
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000410', '+27710000410');
+SELECT pg_temp.expect('NIT5 a 6-hop merge chain is refused (22023)',
+  pg_temp.cap('n5a', $j$ {"idempotency_key":"capture-key-0000203","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Walker","whatsapp_e164":"+27710000410"} $j$), 'err 22023');
+SELECT pg_temp.expect('NIT5 too-long error names the chain',
+  (SELECT got FROM checks WHERE label = 'NIT5 a 6-hop merge chain is refused (22023)'), 'err 22023');
+-- tighten: exec detail
+SELECT pg_temp.expect('NIT5 follow_merged raises merge_chain_too_long',
+  pg_temp.exec('service', $$SELECT public.hulc_follow_merged('40000000-0000-4000-8000-000000000410')$$), 'err 22023');
+
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source) VALUES
+  ('40000000-0000-4000-8000-000000000420', '20000000-0000-4000-8000-000000000001', 'LoopA', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000421', '20000000-0000-4000-8000-000000000001', 'LoopB', 'connect_card');
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000421' WHERE id = '40000000-0000-4000-8000-000000000420';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000420' WHERE id = '40000000-0000-4000-8000-000000000421';
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000420', '+27710000420');
+SELECT pg_temp.expect('NIT5 a merge loop is refused (22023)',
+  pg_temp.cap('n5b', $j$ {"idempotency_key":"capture-key-0000204","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"Looper","whatsapp_e164":"+27710000420"} $j$), 'err 22023');
+SELECT pg_temp.expect('NIT5 follow_merged raises merge_chain_loop',
+  pg_temp.exec('service', $$SELECT public.hulc_follow_merged('40000000-0000-4000-8000-000000000420')$$), 'err 22023');
+
+-- A 5-hop chain that ends on a live person is accepted.
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source) VALUES
+  ('40000000-0000-4000-8000-000000000430', '20000000-0000-4000-8000-000000000001', 'S0', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000431', '20000000-0000-4000-8000-000000000001', 'S1', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000432', '20000000-0000-4000-8000-000000000001', 'S2', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000433', '20000000-0000-4000-8000-000000000001', 'S3', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000434', '20000000-0000-4000-8000-000000000001', 'S4', 'connect_card'),
+  ('40000000-0000-4000-8000-000000000435', '20000000-0000-4000-8000-000000000001', 'S5', 'connect_card');
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000431' WHERE id = '40000000-0000-4000-8000-000000000430';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000432' WHERE id = '40000000-0000-4000-8000-000000000431';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000433' WHERE id = '40000000-0000-4000-8000-000000000432';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000434' WHERE id = '40000000-0000-4000-8000-000000000433';
+UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-000000000435' WHERE id = '40000000-0000-4000-8000-000000000434';
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000430', '+27710000430');
+SELECT pg_temp.expect('NIT5 a 5-hop chain that ends on a live person is matched',
+  pg_temp.cap('n5c', $j$ {"idempotency_key":"capture-key-0000205","source":"connect_card","campus_id":"20000000-0000-4000-8000-000000000001","first_name":"ShortWalk","whatsapp_e164":"+27710000430"} $j$), 'rows=1');
+SELECT pg_temp.expect('NIT5 5-hop match landed on the live person',
+  pg_temp.capval('n5c', 'person_id'), '40000000-0000-4000-8000-000000000435');
+
+-- ATT: host-attested consent (provisional). after_the_night is not allowed.
+SELECT pg_temp.expect('ATT1 host_added with live host attestation succeeds',
+  pg_temp.cap('att1', format($j$ {"idempotency_key":"capture-key-0000210","source":"host_added","night_id":%s,"first_name":"Attested","whatsapp_e164":"+27710000440","responses":["gave_life"],"consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('ATT1 consent_given stays false; attestation is stored; answers are written',
+  (SELECT consent_given::text || '/' || consent_attested_by_host::text || '/' || attested_by::text
+     FROM public.hulc_captures WHERE id = pg_temp.capval('att1', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses
+              WHERE capture_id = pg_temp.capval('att1', 'capture_id')::uuid),
+  'false/true/a0000000-0000-4000-8000-00000000000a/1');
+
+SELECT pg_temp.expect('ATT2 a campus captain may attest without being listed as a host',
+  pg_temp.cap('att2', format($j$ {"idempotency_key":"capture-key-0000211","source":"host_added","night_id":%s,"first_name":"CapAttest","whatsapp_e164":"+27710000441","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-000000000005","captured_by":"a0000000-0000-4000-8000-000000000005"} $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('ATT2 captain attestation leaves consent_given false',
+  (SELECT consent_given::text FROM public.hulc_captures WHERE id = pg_temp.capval('att2', 'capture_id')::uuid), 'false');
+
+SELECT pg_temp.expect('ATT3 after_the_night attestation is refused (22023)',
+  pg_temp.cap('att3', format($j$ {"idempotency_key":"capture-key-0000212","source":"after_the_night","night_id":%s,"first_name":"LateAttest","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err 22023');
+SELECT pg_temp.expect('ATT3 connect_card attestation is refused (22023)',
+  pg_temp.cap('att3b', format($j$ {"idempotency_key":"capture-key-0000213","source":"connect_card","night_id":%s,"first_name":"CardAttest","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err 22023');
+SELECT pg_temp.expect('ATT3 attested true without attested_by is refused (22023)',
+  pg_temp.cap('att3c', format($j$ {"idempotency_key":"capture-key-0000214","source":"host_added","night_id":%s,"first_name":"NoWho","consent_attested_by_host":true,"captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err 22023');
+SELECT pg_temp.expect('ATT3 attested_by without the flag is refused (22023)',
+  pg_temp.cap('att3d', format($j$ {"idempotency_key":"capture-key-0000215","source":"host_added","night_id":%s,"first_name":"NoFlag","attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err 22023');
+SELECT pg_temp.expect('ATT3 attested_by who is not the caller or captured_by is refused (22023)',
+  pg_temp.cap('att3e', format($j$ {"idempotency_key":"capture-key-0000216","source":"host_added","night_id":%s,"first_name":"WrongWho","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-000000000006","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err 22023');
+SELECT pg_temp.expect('ATT3 a core member who is not a host or captain is 42501',
+  pg_temp.cap('att3f', format($j$ {"idempotency_key":"capture-key-0000217","source":"host_added","night_id":%s,"first_name":"CoreAttest","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-000000000006","captured_by":"a0000000-0000-4000-8000-000000000006"} $j$, to_json(:n5::text))), 'err 42501');
+
+-- Attestation never counts as consent_given: opted-out + host attest
+-- does not file a reconnect request (reconnect still needs a consented connect_card).
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state)
+  VALUES ('40000000-0000-4000-8000-000000000440', '20000000-0000-4000-8000-000000000001', 'OptAttest', 'connect_card', 'opted_out');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000440', '+27710000450');
+SELECT pg_temp.expect('ATT4 opted-out match with host attestation stays opted out',
+  pg_temp.cap('att4', format($j$ {"idempotency_key":"capture-key-0000218","source":"host_added","night_id":%s,"first_name":"OptAttest","whatsapp_e164":"+27710000450","responses":["healed"],"consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('ATT4 no reconnect, consent_given false, answers not written onto the person',
+  pg_temp.capval('att4', 'reconnect_requested')
+  || '/' || (SELECT consent_given::text || '/' || consent_attested_by_host::text FROM public.hulc_captures
+              WHERE id = pg_temp.capval('att4', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_reconnect_requests
+              WHERE person_id = '40000000-0000-4000-8000-000000000440')
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses
+              WHERE person_id = '40000000-0000-4000-8000-000000000440')
+  || '/' || (SELECT (side_state = 'opted_out')::text FROM public.hulc_people
+              WHERE id = '40000000-0000-4000-8000-000000000440'),
+  'false/false/true/0/0/true');
+
+SELECT pg_temp.expect('ATT4 attestation does not bypass minor rules (HU005)',
+  pg_temp.cap('att4b', format($j$ {"idempotency_key":"capture-key-0000219","source":"host_added","night_id":%s,"first_name":"KidAttest","is_minor":true,"whatsapp_e164":"+27710000451","consent_attested_by_host":true,"attested_by":"a0000000-0000-4000-8000-00000000000a","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json(:n5::text))), 'err HU005');
+
+SELECT pg_temp.expect('ATT5 CHECK refuses attestation on a connect_card row',
+  pg_temp.exec('service', $$INSERT INTO public.hulc_captures (person_id, source, idempotency_key, consent_attested_by_host, attested_by)
+    VALUES ('40000000-0000-4000-8000-000000000402', 'connect_card', 'capture-key-0000220', true, 'a0000000-0000-4000-8000-00000000000a')$$), 'err 23514');
 
 -- ── Report ────────────────────────────────────────────────
 DO $$
