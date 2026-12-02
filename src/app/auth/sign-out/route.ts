@@ -1,5 +1,6 @@
 import { createServerClient } from "@supabase/ssr";
 import { NextResponse, type NextRequest } from "next/server";
+import { callerHasLiveHulcRole } from "@/lib/hulc/viewer";
 
 // Sign-out has to clear the cookies on the response that sends the browser
 // to /login. The sidebar used to call the browser client and then
@@ -34,6 +35,14 @@ export async function POST(request: NextRequest) {
     }
   );
 
+  // HULC volunteers share phones: ask the browser to drop this site's cached pages
+  // and storage (the HULC service worker's page cache, its offline outbox in
+  // IndexedDB, localStorage) as they sign out. Only for someone with a live HULC
+  // role, and only while HULC_FOLLOW_UP_ENABLED is on (callerHasLiveHulcRole is
+  // false otherwise), so nobody else's sign-out changes. Read BEFORE signOut,
+  // while the session still exists. Never blocks the sign-out.
+  const clearHulcData = await callerHasLiveHulcRole(supabase);
+
   const { error } = await supabase.auth.signOut();
   if (error) {
     // Global revoke failed. Drop the local session anyway.
@@ -53,5 +62,9 @@ export async function POST(request: NextRequest) {
       }
     }
   }
+  // "cache" + "storage" (which includes IndexedDB and unregisters service
+  // workers). Not "cookies": the session cookies are already cleared above, and
+  // "cookies" would also wipe unrelated site cookies.
+  if (clearHulcData) response.headers.set("Clear-Site-Data", '"cache", "storage"');
   return response;
 }

@@ -1,18 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
+import { createFakeSupabase, filterValue, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
   addNightHost,
   assignOwner,
+  attachHeldCapture,
+  confirmReconnect,
+  listNightHeldCaptures,
   bumpNightCount,
   capturePerson,
   findLiveGrant,
+  findUserByEmailPattern,
   linkPersonContact,
   listReconnectRequests,
   listHostNightPeople,
   logAccess,
+  readAcceptance,
+  readConnectCard,
   readNightState,
+  recordAcceptance,
   resolveConnectLink,
   revokeGrant,
+  unassignAsOwner,
   type CaptureInput,
 } from "./store";
 
@@ -182,6 +190,21 @@ describe("listReconnectRequests", () => {
     expect(rows.data).toHaveLength(1);
     expect(fake.queries[0]?.table).toBe("hulc_reconnect_requests");
   });
+
+  it("N-c: one row per person while a request is open (the oldest), oldest first; resubmits can't push others past the cap", async () => {
+    const mk = (id: string, person: string, at: string) => ({ id, person_id: person, created_at: at, person: { first_name: person, last_name: null, campus_id: "c1" } });
+    const rows = [mk("r1", "p1", "2026-12-01T10:00:00Z"), mk("r2", "p1", "2026-12-01T10:05:00Z"), mk("r3", "p2", "2026-12-01T10:06:00Z"), mk("r4", "p1", "2026-12-01T10:07:00Z")];
+    const fake = createFakeSupabase({ resolve: () => ({ data: rows }) });
+    const out = await listReconnectRequests(fake.client, "c1");
+    expect(out.data!.map((r) => r.id)).toEqual(["r1", "r3"]);
+    const q = fake.queries[0]!;
+    expect(q.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
+    expect(q.filters).toContainEqual({ op: "limit", args: [1000] });
+    // 150 distinct people: capped to 100, oldest first
+    const many = Array.from({ length: 150 }, (_, i) => mk(`r${i}`, `p${i}`, `2026-12-01T10:${String(i % 60).padStart(2, "0")}:00Z`));
+    const big = createFakeSupabase({ resolve: () => ({ data: many }) });
+    expect((await listReconnectRequests(big.client, "c1")).data).toHaveLength(100);
+  });
 });
 
 describe("night counts and host reads (483)", () => {
@@ -256,8 +279,83 @@ describe("grants and access log (service role / session)", () => {
     expect(await findLiveGrant(fake.client, { user_id: "u1", role: "host", scope_type: "campus", region_id: null, campus_id: "c1" })).toMatchObject({ data: { id: "r1" } });
   });
 
+  it("nit 6: findUserByEmailPattern is deterministic: oldest account first", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
+    await findUserByEmailPattern(fake.client, "thandi@example.com");
+    const q = fake.queries.find((x) => x.table === "users");
+    expect(q?.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
+  });
+
   it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
     const fake = createFakeSupabase({ resolve: (q) => (q.table === "rpc:hulc_log_access" ? { error: { code: "42501", message: "no" } } : { data: null }) });
     expect(await logAccess(fake.client, "p1", "view_contact")).toMatchObject({ error: { code: "42501" } });
+  });
+});
+
+describe("delta 3 store reads and writes", () => {
+  it("unassignAsOwner: only the owner's own live person, only owner_user_id, attributed to them", async () => {
+    const fake = admin((q) => (q.table === "hulc_people" ? { data: { id: "p1", campus_id: "c1", owner_user_id: null, stage: "new" } } : undefined));
+    const res = await unassignAsOwner(fake.client, "p1", "me");
+    expect(res.error).toBeNull();
+    const q = fake.queries.find((x) => x.table === "hulc_people")!;
+    expect(q.action).toBe("update");
+    expect(q.payload).toEqual({ owner_user_id: null, updated_by: "me" });
+    // The UPDATE repeats the predicates: this person, still theirs, not merged, not opted out.
+    expect(filterValue(q, "eq", "id")).toBe("p1");
+    expect(filterValue(q, "eq", "owner_user_id")).toBe("me");
+    expect(q.filters.filter((f) => f.op === "is").map((f) => f.args[0]).sort()).toEqual(["merged_into", "opted_out_at"]);
+  });
+
+  it("unassignAsOwner: no matching row (not theirs any more, opted out, merged) is not_found", async () => {
+    const res = await unassignAsOwner(admin((q) => (q.table === "hulc_people" ? { data: null } : undefined)).client, "p1", "me");
+    expect(res.error?.code).toBe("P0002");
+  });
+
+  it("readConnectCard: names only, night name falls back to the type, a closed night is not accepting", async () => {
+    const row = (night: object | null, revoked: string | null = null) => ({
+      data: { revoked_at: revoked, campus: { name: "Wits", is_active: true }, night },
+    });
+    const card = async (r: { data: object }) => (await readConnectCard(admin((q) => (q.table === "hulc_connect_links" ? r : undefined)).client, "tok")).data;
+    expect(await card(row({ title: null, starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: { name: "Jesus Night" } }))).toEqual({
+      campus_name: "Wits", night_name: "Jesus Night", night_date: "2026-12-05T17:00:00Z", accepting: true,
+    });
+    expect((await card(row({ title: " Freshers ", starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: [{ name: "Jesus Night" }] })))?.night_name).toBe("Freshers");
+    expect(await card(row(null))).toMatchObject({ night_name: null, night_date: null, accepting: true });
+    expect((await card(row({ title: null, starts_at: "x", status: "closed", night_type: null })))?.accepting).toBe(false);
+    expect((await card(row(null, "2026-12-01T00:00:00Z")))?.accepting).toBe(false);
+  });
+
+  it("agreement: reads own acceptance of a version; records with a no-op on repeat", async () => {
+    const seen = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [{ version: "v1" }] } : undefined));
+    expect((await readAcceptance(seen.client, "me", "v1")).data).toBe(true);
+    const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
+    expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
+    const rec = admin();
+    expect((await recordAcceptance(rec.client, "me", "v1")).error).toBeNull();
+    const q = rec.queries.find((x) => x.table === "hulc_confidentiality_acceptances")!;
+    expect(JSON.stringify(q)).toContain('"user_id":"me"');
+  });
+});
+
+describe("Data efef1b18 RPCs", () => {
+  it("confirmReconnect and attachHeldCapture send the right args, retry once on 40001 and surface errors", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: { id: "p1" } }) });
+    expect(await confirmReconnect(fake.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_confirm_reconnect", rpc: { args: { p_request_id: "req-1", p_reason: "why" } } });
+    expect(await attachHeldCapture(fake.client, "cap-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[1]).toMatchObject({ table: "rpc:hulc_attach_held_capture", rpc: { args: { p_capture_id: "cap-1", p_reason: "why" } } });
+    let first = true;
+    const busy = createFakeSupabase({ resolve: () => { if (first) { first = false; return { error: { code: "40001", message: "x" } }; } return { data: null }; } });
+    expect(await confirmReconnect(busy.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(busy.queries).toHaveLength(2);
+    const bad = createFakeSupabase({ resolve: () => ({ error: { code: "42501", message: "no" } }) });
+    expect(await confirmReconnect(bad.client, "r", "w")).toMatchObject({ error: { code: "42501" } });
+    expect(await attachHeldCapture(bad.client, "c", "w")).toMatchObject({ error: { code: "42501" } });
+  });
+
+  it("listNightHeldCaptures is hulc_night_held_captures with the night id", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ capture_id: "c1" }] }) });
+    expect(await listNightHeldCaptures(fake.client, "n1")).toMatchObject({ data: [{ capture_id: "c1" }] });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_night_held_captures", rpc: { args: { p_night_id: "n1" } } });
   });
 });

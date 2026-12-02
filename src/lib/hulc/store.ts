@@ -22,7 +22,9 @@ import type {
   HulcGapReason,
   HulcGuardianRelationship,
   HulcHostPerson,
+  HulcNightHeldCapture,
   HulcNightStatus,
+  HulcNightTypeRow,
   HulcPersonRow,
   HulcResponse,
   HulcRoleRow,
@@ -289,6 +291,10 @@ export async function linkPersonContact(admin: Client, personId: string, contact
 
 /* ----------------------- reconnect requests (D-reconnect) ----------------------- */
 
+// Read more rows than are shown, so repeated resubmits for one person can't push others out.
+const RECONNECT_FETCH_LIMIT = 1000;
+const RECONNECT_SHOW_LIMIT = 100;
+
 export type ReconnectRequestRow = {
   id: string;
   person_id: string;
@@ -308,9 +314,18 @@ export async function listReconnectRequests(user: Client, campusId: string): Pro
     .eq("person.campus_id", campusId)
     .is("resolved_at", null)
     .order("created_at", { ascending: true })
-    .limit(100);
+    .limit(RECONNECT_FETCH_LIMIT);
   if (error) return fail(error);
-  return ok((data ?? []) as unknown as ReconnectRequestRow[]);
+  // One row per person while a request is open (resubmits stack in the table):
+  // keep the oldest unresolved one, oldest first, then cap what the inbox shows.
+  const seen = new Set<string>();
+  const unique: ReconnectRequestRow[] = [];
+  for (const row of (data ?? []) as unknown as ReconnectRequestRow[]) {
+    if (seen.has(row.person_id)) continue;
+    seen.add(row.person_id);
+    unique.push(row);
+  }
+  return ok(unique.slice(0, RECONNECT_SHOW_LIMIT));
 }
 
 /* -------------------------------- nights ------------------------------- */
@@ -623,12 +638,18 @@ export async function readPrayerNeeds(user: Client, personId: string): Promise<R
   return ok((data ?? []) as Array<{ body: string; created_at: string }>);
 }
 
-export type TimelineEntry = { kind: string; from_value: string | null; to_value: string | null; created_at: string };
+export type TimelineEntry = {
+  kind: string;
+  from_value: string | null;
+  to_value: string | null;
+  created_at: string;
+  actor_user_id: string | null;
+};
 
 export async function readTimeline(user: Client, personId: string): Promise<Result<TimelineEntry[]>> {
   const { data, error } = await user
     .from("hulc_timeline")
-    .select("kind, from_value, to_value, created_at")
+    .select("kind, from_value, to_value, created_at, actor_user_id")
     .eq("person_id", personId)
     .order("created_at", { ascending: false })
     .limit(100);
@@ -792,9 +813,215 @@ export type HubUser = { id: string; email: string | null; first_name: string | n
 export async function findUserByEmailPattern(admin: Client, ilikePattern: string): Promise<Result<HubUser | null>> {
   // ilike is case-insensitive. Two accounts that differ only in case must not
   // error the invite: prefer the all-lower-case row, else the oldest active one.
-  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).limit(5);
+  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).order("created_at", { ascending: true }).limit(5);
   if (error) return fail(error);
   const rows = (data ?? []) as HubUser[];
   const pick = rows.find((r) => r.email != null && r.email === r.email.toLowerCase() && r.is_active) ?? rows.find((r) => r.is_active) ?? rows[0] ?? null;
   return ok(pick);
+}
+
+/* ------------------------------- delta 3 ------------------------------- */
+
+export type UserCard = { name: string; email: string | null };
+
+/**
+ * Display names (and emails) for exactly these user ids. Service role: the
+ * staff-only users RLS would hide them from a core-team or captain session.
+ * Callers decide who may be shown the email.
+ */
+export async function userCards(admin: Client, ids: readonly string[]): Promise<Result<Map<string, UserCard>>> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return ok(new Map());
+  const { data, error } = await admin.from("users").select("id, display_name, first_name, last_name, email").in("id", unique);
+  if (error) return fail(error);
+  const out = new Map<string, UserCard>();
+  for (const u of (data ?? []) as { id: string; display_name: string | null; first_name: string | null; last_name: string | null; email: string | null }[]) {
+    const name = (u.display_name || [u.first_name, u.last_name].filter(Boolean).join(" ")).trim() || "Team member";
+    out.set(u.id, { name, email: u.email });
+  }
+  return ok(out);
+}
+
+/* campuses and night types (pickers): RLS lets any HULC role holder read all of them, so the caller's grants narrow the list in the route. */
+
+export type CampusListRow = Pick<HulcCampusRow, "id" | "name" | "region_id" | "city">;
+
+export async function listActiveCampuses(user: Client): Promise<Result<CampusListRow[]>> {
+  const { data, error } = await user
+    .from("hulc_campuses")
+    .select("id, name, region_id, city")
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true })
+    .limit(500);
+  if (error) return fail(error);
+  return ok((data ?? []) as CampusListRow[]);
+}
+
+export type NightTypeRow = Pick<HulcNightTypeRow, "id" | "slug" | "name" | "counts_responses">;
+
+export async function listNightTypes(user: Client): Promise<Result<NightTypeRow[]>> {
+  const { data, error } = await user
+    .from("hulc_night_types")
+    .select("id, slug, name, counts_responses")
+    .eq("is_active", true)
+    .order("sort_order", { ascending: true })
+    .order("name", { ascending: true })
+    .limit(100);
+  if (error) return fail(error);
+  return ok((data ?? []) as NightTypeRow[]);
+}
+
+/* my people (core team): session client, RLS decides what the owner may read */
+
+export type MyPersonRow = InboxPersonRow & {
+  owner_assigned_at: string | null;
+  next_step: string | null;
+  next_step_at: string | null;
+};
+
+export async function listMyPeople(user: Client, userId: string): Promise<Result<MyPersonRow[]>> {
+  const { data, error } = await user
+    .from("hulc_people")
+    .select(
+      "id, campus_id, first_name, last_name, stage, side_state, first_source, created_at, is_minor, owner_user_id, owner_assigned_at, next_step, next_step_at, responses:hulc_person_responses(response), captures:hulc_captures(night:hulc_nights(night_type:hulc_night_types(name)))"
+    )
+    .eq("owner_user_id", userId)
+    .is("merged_into", null)
+    .is("opted_out_at", null)
+    .order("owner_assigned_at", { ascending: false, nullsFirst: false })
+    .limit(200);
+  if (error) return fail(error);
+  return ok((data ?? []) as MyPersonRow[]);
+}
+
+/* unassign: Data's RPC covers captains / admins; an owner letting go of their own person has no RPC yet */
+
+/**
+ * NARROW service-role fallback for "the current owner lets their person go
+ * back to the inbox" (hulc_assign_owner refuses a non-manager's NULL). Only
+ * ever called after the session read showed owner_user_id = the caller. The
+ * UPDATE itself repeats that predicate (and not opted out / merged), sets
+ * updated_by to the caller so Data's triggers attribute the timeline row, and
+ * touches nothing but owner_user_id. Remove when Data allows it (see
+ * to-hub-data-delta3.md).
+ */
+export async function unassignAsOwner(admin: Client, personId: string, ownerUserId: string): Promise<Result<PersonOwnerRow>> {
+  const { data, error } = await admin
+    .from("hulc_people")
+    .update({ owner_user_id: null, updated_by: ownerUserId })
+    .eq("id", personId)
+    .eq("owner_user_id", ownerUserId)
+    .is("merged_into", null)
+    .is("opted_out_at", null)
+    .select("id, campus_id, owner_user_id, stage")
+    .maybeSingle();
+  if (error) return fail(error);
+  if (!data) return fail({ code: "P0002", message: "not_found" });
+  return ok(data as PersonOwnerRow);
+}
+
+/* host QR: hulc_connect_links is service role only */
+
+export type NightLinkRow = { id: string; token: string; campus_id: string; night_id: string; created_at: string };
+const LINK_COLUMNS = "id, token, campus_id, night_id, created_at";
+
+export async function getLiveNightLink(admin: Client, nightId: string): Promise<Result<NightLinkRow | null>> {
+  const { data, error } = await admin.from("hulc_connect_links").select(LINK_COLUMNS).eq("night_id", nightId).is("revoked_at", null).maybeSingle();
+  if (error) return fail(error);
+  return ok((data ?? null) as NightLinkRow | null);
+}
+
+export async function insertNightLink(
+  admin: Client,
+  row: { token: string; campus_id: string; night_id: string; created_by: string }
+): Promise<Result<NightLinkRow>> {
+  const { data, error } = await admin.from("hulc_connect_links").insert(row).select(LINK_COLUMNS).single();
+  if (error) return fail(error);
+  return ok(data as NightLinkRow);
+}
+
+export async function setLinkRevoked(admin: Client, linkId: string, revoked: boolean): Promise<Result<true>> {
+  const { error } = await admin
+    .from("hulc_connect_links")
+    .update({ revoked_at: revoked ? new Date().toISOString() : null })
+    .eq("id", linkId);
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/* public card header */
+
+export type ConnectCardRow = { campus_name: string; night_name: string | null; night_date: string | null; accepting: boolean };
+
+/** Names only. Service role (the link table is). Null for an unknown token. */
+export async function readConnectCard(admin: Client, token: string): Promise<Result<ConnectCardRow | null>> {
+  const { data, error } = await admin
+    .from("hulc_connect_links")
+    .select("revoked_at, campus:hulc_campuses(name, is_active), night:hulc_nights(title, starts_at, status, night_type:hulc_night_types(name))")
+    .eq("token", token)
+    .maybeSingle();
+  if (error) return fail(error);
+  if (!data) return ok(null);
+  const one = <T,>(v: T | T[] | null | undefined): T | null => (Array.isArray(v) ? (v[0] ?? null) : (v ?? null));
+  const campus = one(data.campus) as { name: string; is_active: boolean } | null;
+  const night = one(data.night) as { title: string | null; starts_at: string; status: HulcNightStatus; night_type: { name: string } | { name: string }[] | null } | null;
+  if (!campus) return ok(null);
+  const type = one(night?.night_type ?? null);
+  return ok({
+    campus_name: campus.name,
+    night_name: night ? night.title?.trim() || type?.name || null : null,
+    night_date: night ? night.starts_at : null,
+    accepting: !data.revoked_at && campus.is_active && (!night || night.status !== "closed"),
+  });
+}
+
+/* volunteer agreement (storage is Data's ask: hulc_confidentiality_acceptances) */
+
+export const HULC_AGREEMENT_TABLE = "hulc_confidentiality_acceptances";
+
+/** True when the table is not there yet (not applied): the gate must not pretend. */
+export function agreementStorageMissing(error: DbError | null | undefined): boolean {
+  return error?.code === "42P01" || error?.code === "PGRST205" || error?.code === "PGRST200";
+}
+
+/** Own row only (RLS: a user reads their own acceptances). */
+export async function readAcceptance(user: Client, userId: string, version: string): Promise<Result<boolean>> {
+  const { data, error } = await user.from(HULC_AGREEMENT_TABLE).select("version").eq("user_id", userId).eq("version", version).limit(1);
+  if (error) return fail(error);
+  return ok((data ?? []).length > 0);
+}
+
+/** Service role insert after the caller is known; a repeat is a no-op. */
+export async function recordAcceptance(admin: Client, userId: string, version: string): Promise<Result<true>> {
+  const { error } = await admin.from(HULC_AGREEMENT_TABLE).upsert({ user_id: userId, version }, { onConflict: "user_id,version", ignoreDuplicates: true });
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/* ----------------- reconnect and held answers (Data, efef1b18) ----------------- */
+
+/** hulc_confirm_reconnect (by request id), with the caller's session. One retry on 40001. */
+export async function confirmReconnect(user: Client, requestId: string, reason: string): Promise<Result<true>> {
+  const args: HulcRpcs["hulc_confirm_reconnect"]["args"] = { p_request_id: requestId, p_reason: reason };
+  let { error } = await user.rpc("hulc_confirm_reconnect", args);
+  if (error?.code === "40001") ({ error } = await user.rpc("hulc_confirm_reconnect", args));
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/** hulc_attach_held_capture, with the caller's session. One retry on 40001. */
+export async function attachHeldCapture(user: Client, captureId: string, reason: string): Promise<Result<true>> {
+  const args: HulcRpcs["hulc_attach_held_capture"]["args"] = { p_capture_id: captureId, p_reason: reason };
+  let { error } = await user.rpc("hulc_attach_held_capture", args);
+  if (error?.code === "40001") ({ error } = await user.rpc("hulc_attach_held_capture", args));
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/** hulc_night_held_captures (D4b): captain / national admin / FFSA admin of the night's campus. */
+export async function listNightHeldCaptures(user: Client, nightId: string): Promise<Result<HulcNightHeldCapture[]>> {
+  const { data, error } = await user.rpc("hulc_night_held_captures", { p_night_id: nightId } satisfies HulcRpcs["hulc_night_held_captures"]["args"]);
+  if (error) return fail(error);
+  return ok((data ?? []) as HulcNightHeldCapture[]);
 }

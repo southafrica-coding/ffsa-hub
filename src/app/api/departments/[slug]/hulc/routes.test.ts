@@ -309,6 +309,19 @@ describe("HULC routes: nights", () => {
     expect(store.linkPersonContact).not.toHaveBeenCalled();
   });
 
+  it("nit 4: Data refusing the attestation (42501: not a host of the night / covering captain) is a forbidden with a clear message on the number field", async () => {
+    store.capturePerson.mockResolvedValueOnce(sqlstate("42501"));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
+    expect(res).toMatchObject({ status: 403, body: { code: "forbidden", fieldErrors: { whatsapp: expect.stringContaining("host of this night, a captain or an admin") } } });
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+  });
+
+  it("nit 3: a first name of only zero-width characters is a 400 before anything is captured", async () => {
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "\u200B\u200D\uFEFF" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(400);
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
   it("a guest with no number needs no consent and gets no CRM row", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo" }), params({ nightId: NIGHT }));
@@ -376,17 +389,35 @@ describe("HULC routes: nights", () => {
       ok([{ person_id: PERSON, capture_id: "c1", first_name: "Thabo", campus_id: CAMPUS, night_id: NIGHT, stage: "new", source: "host_added", captured_at: "2026-12-02T18:00:00Z" }])
     );
     const res = await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })));
-    expect(res).toEqual({ status: 200, body: { guests: [{ personId: PERSON, firstName: "Thabo", stage: "new", source: "host_added", capturedAt: "2026-12-02T18:00:00Z" }] } });
+    expect(res).toEqual({ status: 200, body: { guests: [{ captureId: "c1", firstName: "Thabo", source: "host_added", capturedAt: "2026-12-02T18:00:00Z" }] } });
     expect(store.listHostNightPeople).toHaveBeenCalledWith(USER, NIGHT);
-    // Out-of-scope match: the typed name, no person id, no stage.
+    // Out-of-scope match: the typed name, same shape (F1b: no person id, no stage for anyone).
     store.listHostNightPeople.mockResolvedValueOnce(
       ok([{ person_id: null, capture_id: "c2", first_name: "Typed", campus_id: CAMPUS, night_id: NIGHT, stage: null, source: "connect_card", captured_at: "2026-12-02T18:05:00Z" }])
     );
     expect((await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })))).body).toEqual({
-      guests: [{ personId: null, firstName: "Typed", stage: null, source: "connect_card", capturedAt: "2026-12-02T18:05:00Z" }],
+      guests: [{ captureId: "c2", firstName: "Typed", source: "connect_card", capturedAt: "2026-12-02T18:05:00Z" }],
     });
     store.listHostNightPeople.mockResolvedValueOnce(sqlstate("42501"));
     expect((await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT }))).status).toBe(403);
+  });
+
+  it("F1b: new, same-campus, other-campus and opted-out captures give the SAME shape: capture id, name, source and time only; no person id, stage or campus", async () => {
+    const row = (over: Record<string, unknown>) => ({ person_id: null, capture_id: "c", first_name: "Zed", campus_id: CAMPUS, night_id: NIGHT, stage: null, source: "host_added", captured_at: "2026-12-02T18:00:00Z", ...over });
+    store.listHostNightPeople.mockResolvedValueOnce(
+      ok([
+        row({ capture_id: "c-new", person_id: PERSON, stage: "new" }), // new person
+        row({ capture_id: "c-same", first_name: "Owned", person_id: OTHER, stage: "assigned" }), // known at this campus (today's Data)
+        row({ capture_id: "c-other", person_id: null, stage: null }), // known at another campus
+        row({ capture_id: "c-opted", person_id: null, stage: null, campus_id: null }), // opted-out capture (Data's D5: typed row, person_id NULL)
+      ])
+    );
+    const { status, body } = await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })));
+    expect(status).toBe(200);
+    const guests = (body as { guests: Record<string, unknown>[] }).guests;
+    expect(guests.map((g) => g.captureId)).toEqual(["c-new", "c-same", "c-other", "c-opted"]);
+    for (const g of guests) expect(Object.keys(g).sort()).toEqual(["captureId", "capturedAt", "firstName", "source"]);
+    expect(JSON.stringify(body)).not.toMatch(new RegExp(`${PERSON}|${OTHER}|assigned|"stage"|personId|campus`));
   });
 
   it("counts: { delta } bumps atomically, { value } sets (replays); not both, never zero", async () => {

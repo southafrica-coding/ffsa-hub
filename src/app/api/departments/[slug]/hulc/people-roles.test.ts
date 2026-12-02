@@ -44,6 +44,7 @@ const store = vi.hoisted(() => ({
   revokeGrant: vi.fn(),
   setNextStep: vi.fn(),
   setStage: vi.fn(),
+  userCards: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/hulc/store")>()),
@@ -108,7 +109,19 @@ beforeEach(() => {
   store.readPerson.mockResolvedValue(ok(personRow()));
   store.readPersonContact.mockResolvedValue(ok(contactRow));
   store.readPrayerNeeds.mockResolvedValue(ok([{ body: "For my family", created_at: "2026-12-02T18:00:00Z" }]));
-  store.readTimeline.mockResolvedValue(ok([{ kind: "stage_changed", from_value: "new", to_value: "assigned", created_at: "2026-12-02T18:05:00Z" }]));
+  store.readTimeline.mockResolvedValue(
+    ok([
+      { kind: "stage_changed", from_value: "new", to_value: "assigned", created_at: "2026-12-02T18:05:00Z", actor_user_id: ME },
+      { kind: "owner_changed", from_value: null, to_value: ME, created_at: "2026-12-02T18:04:00Z", actor_user_id: null },
+    ])
+  );
+  store.userCards.mockImplementation(async (_c: unknown, ids: string[]) => {
+    const all = new Map([
+      [ME, { name: "Jack Kilman", email: "jack@example.com" }],
+      [NEWBIE, { name: "Naledi Dube", email: "naledi@example.com" }],
+    ]);
+    return ok(new Map([...all].filter(([id]) => ids.includes(id))));
+  });
   store.logAccess.mockResolvedValue(ok(true));
   store.ownerName.mockResolvedValue("Jack Kilman");
   limiter.hit.mockResolvedValue({ allowed: true, remaining: 29, resetAt: new Date(Date.now() + 60_000) });
@@ -137,7 +150,15 @@ describe("GET /people/:id", () => {
     expect(person).toMatchObject({ access: "full", lastName: "Mokoena", responses: ["gave_life"], contact: { whatsapp: "+27825550101" } });
     expect(String(person.whatsappLink)).toMatch(/^https:\/\/wa\.me\/27825550101\?text=.*Jack.*PLACEHOLDER/);
     expect(person.prayerNeeds).toEqual([{ body: "For my family", createdAt: "2026-12-02T18:00:00Z" }]);
-    expect(person.timeline).toHaveLength(1);
+    expect(person.timeline).toHaveLength(2);
+    // Names: campus, owner, and who did each thing (system rows have no actor).
+    expect(person).toMatchObject({ campusName: "Wits", ownerName: "Jack Kilman" });
+    expect(person.timeline).toMatchObject([
+      { kind: "stage_changed", actorName: "Jack Kilman", fromName: null, toName: null },
+      { kind: "owner_changed", actorName: null, fromName: null, toName: "Jack Kilman" },
+    ]);
+    // Only the ids on this timeline and the owner are looked up.
+    expect([...new Set(store.userCards.mock.calls[0]![1] as string[])]).toEqual([ME]);
     expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person", "view_contact", "view_private"]);
     expect(store.logAccess.mock.calls[0]![0]).toBe(USER);
   });
@@ -157,7 +178,8 @@ describe("GET /people/:id", () => {
   it("inbox / host access: initial only, no contact, prayer or timeline reads", async () => {
     store.personAccess.mockResolvedValueOnce(ok("inbox"));
     const person = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
-    expect(person).toMatchObject({ access: "inbox", lastName: "M.", contact: null, prayerNeeds: null, timeline: null, whatsappLink: null });
+    expect(person).toMatchObject({ access: "inbox", lastName: "M.", contact: null, prayerNeeds: null, timeline: null, whatsappLink: null, campusName: "Wits", ownerName: null });
+    expect(store.userCards).not.toHaveBeenCalled();
     expect(store.readPersonContact).not.toHaveBeenCalled();
     expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person"]);
   });
@@ -295,8 +317,8 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, createdAuth: true, createdRow: true, needsSetup: true });
   });
 
-  it("MF2: any grant failure (CHECK, FK, already granted) rolls back and sends no email", async () => {
-    for (const code of ["23514", "23503", "23505"]) {
+  it("MF2: a grant failure (CHECK, FK) rolls back and sends no email", async () => {
+    for (const code of ["23514", "23503"]) {
       invite.sendInviteEmail.mockClear();
       invite.rollbackInvitee.mockClear();
       store.insertGrant.mockResolvedValueOnce(sqlstate(code));
@@ -307,7 +329,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
   });
 
   it("MF2: account preparation failing (users insert) is a 500 with no grant and no email", async () => {
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: false });
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "failed" });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
     expect(store.insertGrant).not.toHaveBeenCalled();
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
@@ -328,12 +350,36 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
   });
 
-  it("an existing account that already holds the role is refused before anything is created", async () => {
+  it("MF3: an existing account that already holds the role: 200 (not 201), no new grant, setup email resent if setup isn't finished", async () => {
     invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: EXISTING });
-    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow()));
-    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "already_granted" } });
-    expect(invite.prepareInvitee).not.toHaveBeenCalled();
+    store.findLiveGrant.mockResolvedValue(ok(roleRow()));
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: true } });
+    const resent = await json(await rolesPOST(post("/roles", body()), params({})));
+    expect(resent).toMatchObject({ status: 200, body: { grant: { id: ROLE, role: "core_team" }, invite: { status: "invited" } } });
+    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).toHaveBeenCalledTimes(1);
+    expect(invite.sendInviteEmail).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ userId: NEWBIE, roleLabel: "core team" }));
+    invite.sendInviteEmail.mockClear();
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: false } });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(200);
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+  });
+
+  it("existing login the flow did not make (e.g. a Store buyer): 409 existing_login_needs_admin_link; no grant, no email, no rollback", async () => {
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "needs_admin_link" });
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "existing_login_needs_admin_link" } });
+    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).not.toHaveBeenCalled();
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+  });
+
+  it("nit 3: a first name made only of zero-width characters is a 400, nothing created", async () => {
+    for (const firstName of ["\u200B\u200B", "\uFEFF \u2060"]) {
+      expect(await json(await rolesPOST(post("/roles", body({ firstName })), params({})))).toMatchObject({ status: 400 });
+    }
+    expect(invite.lookupInvitee).not.toHaveBeenCalled();
+    expect(invite.prepareInvitee).not.toHaveBeenCalled();
   });
 
   it("a host whose night add fails keeps the grant, creates nothing more and sends no email (a re-invite completes it)", async () => {
@@ -385,16 +431,26 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.prepareInvitee).toHaveBeenCalledTimes(1);
   });
 
-  it("already live (race): 409 already_granted; a host for another night keeps the later expiry", async () => {
+  it("N1: a 23505 on insert (concurrent invite) NEVER rolls back: it re-reads the live grant and answers 200; a host for another night keeps the later expiry", async () => {
     store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
-    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "already_granted" } });
+    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow()));
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 200, body: { grant: { id: ROLE } } });
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
 
     store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
     store.findLiveGrant.mockResolvedValueOnce(ok(roleRow({ role: "host", expires_at: "2026-12-01T00:00:00Z" })));
     store.extendGrant.mockImplementationOnce(async (_c: unknown, id: string, expiresAt: string | null) => ok(roleRow({ id, role: "host", expires_at: expiresAt })));
     const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
-    expect(res).toMatchObject({ status: 201, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
+    expect(res).toMatchObject({ status: 200, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
     expect(store.extendGrant).toHaveBeenCalledWith(ADMIN, ROLE, "2026-12-09T17:00:00.000Z");
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+
+    // the winner can't be re-read: an error, still no rollback
+    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
+    store.findLiveGrant.mockResolvedValueOnce(ok(null));
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).toHaveBeenCalledTimes(2);
   });
 
   it("invite failures: bad email 400, deactivated 400 (neutral text), other 500; nothing created", async () => {
@@ -424,6 +480,32 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     expect((await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({}))).status).toBe(403);
     expect((await rolesGET(get("/roles"), params({}))).status).toBe(400);
+  });
+
+  it("list: name and email only on grants the caller may manage (item 7)", async () => {
+    const OTHER = "99999999-9999-4999-8999-999999999999";
+    store.listGrantsForCampus.mockResolvedValueOnce(
+      ok([roleRow(), roleRow({ id: OTHER, user_id: ME, role: "captain" }), roleRow({ id: "88888888-8888-4888-8888-888888888888", user_id: NEWBIE, role: "national_admin", scope_type: "national", campus_id: null })])
+    );
+    const res = await json(await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({})));
+    const grants = res.body.grants as Array<{ id: string; grantee: unknown }>;
+    // A campus captain manages core team (named) but not another captain or a national admin (no name, no email).
+    expect(grants.map((g) => g.grantee)).toEqual([{ displayName: "Naledi Dube", email: "naledi@example.com" }, null, null]);
+    // Names are looked up only for the manageable grant's user.
+    expect(store.userCards.mock.calls[0]![1]).toEqual([NEWBIE]);
+    // A national admin sees all three named.
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("national_admin", "national", null)]));
+    store.listGrantsForCampus.mockResolvedValueOnce(ok([roleRow({ id: OTHER, user_id: ME, role: "captain" })]));
+    const all = await json(await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({})));
+    expect((all.body.grants as Array<{ grantee: unknown }>)[0]!.grantee).toEqual({ displayName: "Jack Kilman", email: "jack@example.com" });
+  });
+
+  it("a names failure is not fatal for the list", async () => {
+    store.userCards.mockResolvedValueOnce({ data: null, error: { code: "XX000" } });
+    store.listGrantsForCampus.mockResolvedValueOnce(ok([roleRow()]));
+    const res = await json(await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({})));
+    expect(res.status).toBe(200);
+    expect((res.body.grants as Array<{ grantee: unknown }>)[0]!.grantee).toBeNull();
   });
 
   it("revoke: who could grant it may revoke it; others get 404", async () => {

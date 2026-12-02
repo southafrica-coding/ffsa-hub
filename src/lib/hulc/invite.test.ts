@@ -12,6 +12,7 @@ const ORPHAN_ID = "22222222-2222-4222-8222-222222222222";
 
 type Auth = {
   createUser: ReturnType<typeof vi.fn>;
+  listUsers: ReturnType<typeof vi.fn>;
   generateLink: ReturnType<typeof vi.fn>;
   deleteUser: ReturnType<typeof vi.fn>;
 };
@@ -20,6 +21,7 @@ function admin(resolve: (q: FakeQuery) => FakeResult | undefined = () => undefin
   const fake = createFakeSupabase({ resolve: (q) => resolve(q) ?? { data: null } });
   const full: Auth = {
     createUser: vi.fn(async () => ({ data: { user: { id: NEW_ID } }, error: null })),
+    listUsers: vi.fn(async () => ({ data: { users: [] }, error: null })),
     generateLink: vi.fn(async () => ({ data: { user: { id: ORPHAN_ID } }, error: null })),
     deleteUser: vi.fn(async () => ({ error: null })),
     ...auth,
@@ -74,30 +76,83 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   it("a new address: auth user (confirmed, no password) then users row; NO email is sent here", async () => {
     const fake = admin();
     expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true } });
-    expect(fake.createUser).toHaveBeenCalledWith({ email: "thandi@example.com", email_confirm: true, user_metadata: { first_name: "Thandi", last_name: null } });
+    expect(fake.createUser).toHaveBeenCalledWith({ email: "thandi@example.com", email_confirm: true, user_metadata: { first_name: "Thandi", last_name: null, hulc_invite: true } });
     expect(fake.queries.find((q) => q.table === "users" && q.action === "insert")?.payload).toMatchObject({ id: NEW_ID, email: "thandi@example.com", status: "active" });
     expect(setup.sendSetupLink).not.toHaveBeenCalled();
   });
 
-  it("MF2: a users-row failure deletes the auth user made here, so nothing is left behind", async () => {
-    const fake = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "23505", message: "dup" } } : undefined));
-    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false });
+  it("MF2: a users-row failure (not a duplicate) deletes the auth user made here, so nothing is left behind", async () => {
+    const fake = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined));
+    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false, reason: "failed" });
     expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
   });
 
-  it("MF2: an orphaned auth user from an earlier failure is REUSED (found by generateLink), and kept if the users row fails again", async () => {
-    const exists = vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
-    const ok = admin(undefined, { createUser: exists });
+  it("N1: a users-row 23505 deletes NOTHING and carries on as the existing account that won the race", async () => {
+    const fake = admin((q) => {
+      if (q.table === "users" && q.action === "insert") return { error: { code: "23505", message: "dup" } };
+      if (q.table === "users" && q.action === "select") return { data: [row({ id: "u-winner" })] };
+      if (q.table === "onboarding_invites") return { data: [] };
+      return undefined;
+    });
+    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: "u-winner", createdAuth: false, createdRow: false, needsSetup: true } });
+    expect(fake.deleteUser).not.toHaveBeenCalled();
+    expect(fake.queries.some((q) => q.action === "delete")).toBe(false);
+    // and if the winner can't be re-read either: a failure, still nothing deleted
+    const lost = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "23505", message: "dup" } } : undefined));
+    expect(await prepareInvitee(lost.client, args)).toEqual({ ok: false, reason: "failed" });
+    expect(lost.deleteUser).not.toHaveBeenCalled();
+  });
+
+  const exists = () => vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
+
+  it("an orphan auth user THIS FLOW made (user_metadata.hulc_invite) is reused, found by listing, never by generateLink; kept if the users row fails again", async () => {
+    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "x", email: "other@example.com" }, { id: ORPHAN_ID, email: "Thandi@Example.com", user_metadata: { hulc_invite: true } }] }, error: null }));
+    const ok = admin(undefined, { createUser: exists(), listUsers });
     expect(await prepareInvitee(ok.client, args)).toEqual({ ok: true, invitee: { userId: ORPHAN_ID, createdAuth: false, createdRow: true, needsSetup: true } });
-    expect(ok.generateLink).toHaveBeenCalledWith({ type: "magiclink", email: "thandi@example.com" });
-    const fails = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined), { createUser: exists });
-    expect(await prepareInvitee(fails.client, args)).toEqual({ ok: false });
+    expect(ok.generateLink).not.toHaveBeenCalled();
+    const fails = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined), { createUser: exists(), listUsers });
+    expect(await prepareInvitee(fails.client, args)).toEqual({ ok: false, reason: "failed" });
     expect(fails.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it("an existing login the invite flow did NOT make (a Store buyer) is never converted: needs_admin_link, no users row, no link, no delete", async () => {
+    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "buyer-1", email: "thandi@example.com", user_metadata: { first_name: "T" } }] }, error: null }));
+    const fake = admin(undefined, { createUser: exists(), listUsers });
+    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
+    expect(fake.generateLink).not.toHaveBeenCalled();
+    expect(fake.deleteUser).not.toHaveBeenCalled();
+    expect(fake.queries.some((q) => q.table === "users" && q.action !== "select")).toBe(false);
+    // user_metadata is not trusted as a boolean-ish: only the literal true counts
+    const stringy = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "b", email: "thandi@example.com", user_metadata: { hulc_invite: "true" } }] }, error: null })) });
+    expect(await prepareInvitee(stringy.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
+  });
+
+  it("an 'already registered' login that can't be found (list failed or empty) is a failure, not a conversion", async () => {
+    const gone = admin(undefined, { createUser: exists() });
+    expect(await prepareInvitee(gone.client, args)).toEqual({ ok: false, reason: "failed" });
+    const broken = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: null, error: { message: "x" } })) });
+    expect(await prepareInvitee(broken.client, args)).toEqual({ ok: false, reason: "failed" });
+    expect(broken.queries.some((q) => q.table === "users" && q.action === "insert")).toBe(false);
+  });
+
+  it("the auth list is paged (found on page 2) and bounded", async () => {
+    const full = Array.from({ length: 1000 }, (_, i) => ({ id: `n${i}`, email: `n${i}@example.com` }));
+    const listUsers = vi.fn(async ({ page }: { page: number }) => ({
+      data: { users: page === 1 ? full : [{ id: ORPHAN_ID, email: "thandi@example.com", user_metadata: { hulc_invite: true } }] },
+      error: null,
+    }));
+    const fake = admin(undefined, { createUser: exists(), listUsers });
+    expect(await prepareInvitee(fake.client, args)).toMatchObject({ ok: true, invitee: { userId: ORPHAN_ID } });
+    expect(listUsers).toHaveBeenCalledTimes(2);
+    const endless = vi.fn(async () => ({ data: { users: full }, error: null }));
+    const bounded = admin(undefined, { createUser: exists(), listUsers: endless });
+    expect(await prepareInvitee(bounded.client, args)).toEqual({ ok: false, reason: "failed" });
+    expect(endless).toHaveBeenCalledTimes(10);
   });
 
   it("any other auth failure is a failure with no users row", async () => {
     const fake = admin(undefined, { createUser: vi.fn(async () => ({ data: { user: null }, error: { status: 500, message: "boom" } })) });
-    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false });
+    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false, reason: "failed" });
     expect(fake.queries.some((q) => q.table === "users" && q.action === "insert")).toBe(false);
   });
 });
@@ -118,6 +173,17 @@ describe("rollbackInvitee (only what this request created)", () => {
     await rollbackInvitee(existing.client, { userId: "u-1", createdAuth: false, createdRow: false, needsSetup: false });
     expect(existing.queries).toHaveLength(0);
     expect(existing.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it("N1: an account that already holds a hulc_roles row (a concurrent invite granted it) is NOT rolled back; neither is one when the check fails", async () => {
+    const held = admin((q) => (q.table === "hulc_roles" ? { data: [{ id: "r1" }] } : undefined));
+    await rollbackInvitee(held.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
+    expect(held.queries.some((q) => q.action === "delete")).toBe(false);
+    expect(held.deleteUser).not.toHaveBeenCalled();
+    const unsure = admin((q) => (q.table === "hulc_roles" ? { error: { code: "XX000", message: "x" } } : undefined));
+    await rollbackInvitee(unsure.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
+    expect(unsure.queries.some((q) => q.action === "delete")).toBe(false);
+    expect(unsure.deleteUser).not.toHaveBeenCalled();
   });
 
   it("if the users row can't be deleted the auth user stays (a re-invite reuses both)", async () => {
