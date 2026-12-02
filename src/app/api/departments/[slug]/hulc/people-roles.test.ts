@@ -473,6 +473,16 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
   });
 
+  it("hulc_invite_grant 22023 when the users-row email differs is also 400 invalid_input", async () => {
+    invite.writeInviteGrant.mockResolvedValueOnce({
+      data: null,
+      error: { code: "22023", message: "invalid_input: email does not match the existing users row" },
+    });
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 400, body: { code: "invalid_input" } });
+    expect(invite.rollbackInvitee).toHaveBeenCalled();
+    expect(invite.sendInviteEmail).not.toHaveBeenCalled();
+  });
+
   it("invite failures: bad email 400, deactivated 400 (neutral text), other 500; nothing created", async () => {
     invite.lookupInvitee.mockResolvedValueOnce({ ok: false, reason: "invalid_email" });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(400);
