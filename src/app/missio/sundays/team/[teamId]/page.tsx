@@ -3,6 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { MissioSundayTeam } from "@/components/missio/sundays-team";
 import { loadMissioSundayTeamRoster } from "@/components/missio/sundays-data";
 import { sundayTeamNotFound } from "@/components/missio/sundays-types";
+import { loginRedirectHref } from "@/components/missio/sundays-module/login-redirect";
 import { isPcoSundaysEnabled } from "@/lib/missio/serve-join/flags";
 
 export const dynamic = "force-dynamic";
@@ -34,7 +35,7 @@ export default async function MissioSundayTeamPage({
   const result = await loadMissioSundayTeamRoster({ teamId, planId });
 
   if ("response" in result) {
-    if (result.response.status === 401) redirect("/login");
+    if (result.response.status === 401) redirect(loginRedirectHref(`/missio/sundays/team/${teamId}`, query));
     return <MissioSundayTeam enabled accessDenied canViewContacts={false} />;
   }
 

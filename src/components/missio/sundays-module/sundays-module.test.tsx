@@ -1,5 +1,5 @@
 /** @vitest-environment happy-dom */
-import { act } from "react";
+import { act, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -15,7 +15,8 @@ import { RunSheetView } from "./run-sheet-view";
 import { EXAMPLE_RUN_SHEET } from "./run-sheet.fixtures";
 import type { RunSheetState } from "./run-sheet-state";
 import { SundaysTabs } from "./sundays-tabs";
-import { activeSundaysTab, sundaysTabsFor } from "./tabs-model";
+import { SundaysShell } from "./sundays-shell";
+import { activeSundaysTab, firstSearchParam, sundaysPersistedTab, sundaysTabsFor, volunteersFeedbackRedirect } from "./tabs-model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -182,5 +183,84 @@ describe("OpenLinkCard", () => {
     const note = host.querySelector("[data-testid=open-link-copy-note]")?.textContent ?? "";
     const copied = host.querySelector("[data-testid=open-link-copy]")?.textContent === "Copied";
     expect(copied || note.includes("Couldn’t copy")).toBe(true);
+  });
+});
+
+describe("volunteers ?tab=feedback redirect", () => {
+  it("unwraps a string[] search param the same way a string is handled", () => {
+    expect(firstSearchParam("feedback")).toBe("feedback");
+    expect(firstSearchParam(["feedback"])).toBe("feedback");
+    expect(firstSearchParam(["feedback", "signups"])).toBe("feedback");
+    expect(firstSearchParam(["signups", "feedback"])).toBe("signups");
+    expect(firstSearchParam(undefined)).toBeUndefined();
+    expect(volunteersFeedbackRedirect("feedback")).toBe("/missio/sundays/feedback");
+    expect(volunteersFeedbackRedirect(["feedback"])).toBe("/missio/sundays/feedback");
+    expect(volunteersFeedbackRedirect(["feedback", "signups"])).toBe("/missio/sundays/feedback");
+    expect(volunteersFeedbackRedirect(["signups"])).toBeNull();
+    expect(volunteersFeedbackRedirect("signups")).toBeNull();
+    expect(volunteersFeedbackRedirect(undefined)).toBeNull();
+  });
+});
+
+describe("sundaysPersistedTab", () => {
+  it("persists only the Volunteers and Feedback tab roots, not form settings or the roster", () => {
+    expect(sundaysPersistedTab("/missio/sundays/volunteers")).toBe("volunteers");
+    expect(sundaysPersistedTab("/missio/sundays/volunteers/")).toBe("volunteers");
+    expect(sundaysPersistedTab("/missio/sundays/feedback")).toBe("feedback");
+    expect(sundaysPersistedTab("/missio/sundays/volunteers/form")).toBeNull();
+    expect(sundaysPersistedTab("/missio/sundays/team/abc")).toBeNull();
+    expect(sundaysPersistedTab("/missio/sundays")).toBeNull();
+    expect(sundaysPersistedTab("/missio/sundays/run-sheet")).toBeNull();
+  });
+});
+
+function Counter({ label }: { label: string }) {
+  const [n, setN] = useState(0);
+  return (
+    <button type="button" data-testid={`count-${label}`} onClick={() => setN((x) => x + 1)}>
+      {label}:{n}
+    </button>
+  );
+}
+
+describe("SundaysShell", () => {
+  it("keeps Volunteers and Feedback UI state when switching tabs", async () => {
+    const tabs = ["this-sunday", "run-sheet", "volunteers", "feedback"] as const;
+    function Host({ path }: { path: string }) {
+      nav.pathname = path;
+      let children: ReactNode = <div data-testid="other">other</div>;
+      if (path === "/missio/sundays/volunteers") children = <Counter label="vol" />;
+      if (path === "/missio/sundays/feedback") children = <Counter label="fb" />;
+      return <SundaysShell tabs={tabs}>{children}</SundaysShell>;
+    }
+
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    await act(async () => root.render(<Host path="/missio/sundays/volunteers" />));
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=count-vol]")!.click());
+    expect(host.querySelector("[data-testid=count-vol]")?.textContent).toBe("vol:1");
+    expect(host.querySelector<HTMLElement>("[data-testid=sundays-panel-volunteers]")?.hidden).toBe(false);
+
+    await act(async () => root.render(<Host path="/missio/sundays/feedback" />));
+    expect(host.querySelector<HTMLElement>("[data-testid=sundays-panel-volunteers]")?.hidden).toBe(true);
+    expect(host.querySelector("[data-testid=count-vol]")?.textContent).toBe("vol:1");
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=count-fb]")!.click());
+    expect(host.querySelector("[data-testid=count-fb]")?.textContent).toBe("fb:1");
+
+    await act(async () => root.render(<Host path="/missio/sundays/run-sheet" />));
+    expect(host.querySelector("[data-testid=other]")?.textContent).toBe("other");
+    expect(host.querySelector<HTMLElement>("[data-testid=sundays-panel-volunteers]")?.hidden).toBe(true);
+    expect(host.querySelector<HTMLElement>("[data-testid=sundays-panel-feedback]")?.hidden).toBe(true);
+    expect(host.querySelector("[data-testid=count-vol]")?.textContent).toBe("vol:1");
+    expect(host.querySelector("[data-testid=count-fb]")?.textContent).toBe("fb:1");
+
+    await act(async () => root.render(<Host path="/missio/sundays/volunteers" />));
+    expect(host.querySelector<HTMLElement>("[data-testid=sundays-panel-volunteers]")?.hidden).toBe(false);
+    expect(host.querySelector("[data-testid=count-vol]")?.textContent).toBe("vol:1");
+    expect(host.querySelector("[data-testid=count-fb]")?.textContent).toBe("fb:1");
+
+    await act(async () => root.unmount());
+    host.remove();
   });
 });

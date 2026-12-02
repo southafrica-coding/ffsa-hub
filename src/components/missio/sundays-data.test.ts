@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const loadMissioSundayPlan = vi.fn();
@@ -95,5 +97,25 @@ describe("Sundays flag and Backend loader wiring", () => {
     const out = await loadMissioSundayTeamRoster({ teamId: "1", planId: "2" });
     expect(loadRoster).toHaveBeenCalledWith({ teamId: "1", planId: "2" });
     expect(out).toEqual({ roster });
+  });
+});
+
+describe("ungated loadRunSheet stays off HTTP and off this barrel", () => {
+  it("does not re-export the ungated loadRunSheet", async () => {
+    const mod = await import("./sundays-data");
+    expect(mod).not.toHaveProperty("loadRunSheet");
+    expect(mod).toHaveProperty("loadMissioSundayRunSheet");
+  });
+
+  it("HTTP surfaces import only the gated loader", () => {
+    const files = [
+      "src/app/api/missio/sundays/run-sheet/route.ts",
+      "src/app/missio/sundays/run-sheet/page.tsx",
+    ];
+    for (const file of files) {
+      const src = readFileSync(resolve(file), "utf8");
+      expect(src, file).not.toMatch(/\bloadRunSheet\b/);
+      expect(src, file).toMatch(/\bloadMissioSundayRunSheet\b/);
+    }
   });
 });

@@ -65,6 +65,33 @@ export const SECTION_LABELS: Record<RunSheetServicePosition, string> = {
 /** Plan-note categories lifted into chips under the title (Jack: no others). */
 export const FACT_CATEGORIES = ["rooms", "rows"];
 
+const HTML_TAG = /<\/?[^>]+>/g;
+const EMAIL = /\b\S+@\S+\.\S+\b/g;
+const PHONE = /(?:\+?\d[\d\s().-]{6,}\d)/g;
+const CONTACT_URL = /https?:\/\/[^\s]+|www\.[^\s]+|wa\.me\/[^\s]+/gi;
+
+/**
+ * Render-time scrub for a PCO note category. Content is already scrubbed in
+ * the loader; the category field was not. Strips HTML, emails, phones and
+ * contact URLs, then falls back to "Note". Safe to call from the client view.
+ */
+export function sanitizeNoteCategory(value: string | null | undefined): string {
+  const plain = String(value ?? "")
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, " ")
+    .replace(HTML_TAG, " ")
+    .replace(/&[#\w]+;/g, " ")
+    .replace(CONTACT_URL, " ")
+    .replace(EMAIL, " ")
+    .replace(PHONE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  return plain && plain.length <= 48 ? plain : "Note";
+}
+
+function sanitizeNotes(notes: readonly RunSheetNote[]): RunSheetNote[] {
+  return notes.map((note) => ({ ...note, category: sanitizeNoteCategory(note.category) }));
+}
+
 const clockFormat = new Intl.DateTimeFormat("en-GB", {
   timeZone: SAST,
   hour: "2-digit",
@@ -222,7 +249,7 @@ export function buildRunSheetModel(sheet: RunSheet): RunSheetModel {
               songKey: item.kind === "song" ? item.song?.key?.trim() || null : null,
               lengthLabel: lengthLabel(item.lengthSeconds),
               clock: clocks.get(item.id) ?? null,
-              notes: item.notes,
+              notes: sanitizeNotes(item.notes),
             }
       ),
     });
@@ -234,8 +261,8 @@ export function buildRunSheetModel(sheet: RunSheet): RunSheetModel {
     seriesTitle: plan.title?.trim() ? plan.seriesTitle?.trim() || null : null,
     times: timeLines(plan.times, plan.serviceDate),
     serviceMinutes: serviceMinutes(items),
-    facts: plan.notes.filter((note) => FACT_CATEGORIES.includes(note.category.trim().toLowerCase())),
-    planNotes: plan.notes,
+    facts: sanitizeNotes(plan.notes).filter((note) => FACT_CATEGORIES.includes(note.category.trim().toLowerCase())),
+    planNotes: sanitizeNotes(plan.notes),
     anyApprox,
     sections,
     updatedLabel: stampLabel(plan.updatedAt),

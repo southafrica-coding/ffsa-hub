@@ -43,3 +43,27 @@ export function activeSundaysTab(pathname: string): SundaysTabKey | null {
   if (head === "feedback") return "feedback";
   return null;
 }
+
+/** First value of a Next.js search param, which may arrive as a string[]. */
+export function firstSearchParam(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
+}
+
+/**
+ * Old /missio/volunteers?tab=feedback links (and a doubled ?tab= query) bounce
+ * to the Feedback tab. Uses the first value, same as the roster page's plan id.
+ */
+export function volunteersFeedbackRedirect(tab: string | string[] | undefined): string | null {
+  return firstSearchParam(tab) === "feedback" ? SUNDAYS_FEEDBACK_HREF : null;
+}
+
+/**
+ * Volunteers and Feedback keep their UI state when you leave the tab.
+ * Subpaths (Form settings, a team roster) are not persisted panels.
+ */
+export function sundaysPersistedTab(pathname: string): "volunteers" | "feedback" | null {
+  const path = (pathname.split("?")[0] ?? "").replace(/\/+$/, "") || "/";
+  if (path === SUNDAYS_VOLUNTEERS_HREF) return "volunteers";
+  if (path === SUNDAYS_FEEDBACK_HREF) return "feedback";
+  return null;
+}
