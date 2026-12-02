@@ -8,12 +8,16 @@
  * no Instagram. Labels are keyed by the contract's enums (@/lib/hulc/contract).
  */
 import type {
+  HulcCaptureSource,
+  HulcContactLogBody,
   HulcCountKind,
   HulcGapKind,
   HulcGapReason,
   HulcGuardianRelationship,
+  HulcInviteResult,
   HulcResponse,
   HulcRole,
+  HulcSideState,
   HulcStage,
 } from "@/lib/hulc/contract";
 import type { HulcTab } from "./roles";
@@ -147,10 +151,13 @@ export const CONNECT = {
     "We keep things short for under 18s. We’ll only keep your name and school. We won’t ask about tonight or take your number. A leader will say hello at the next night.",
   school: "School or campus",
   guardianTitle: "Parent or guardian",
-  guardianHint: "Optional. Add both the name and the number, or neither. Only a captain sees this.",
+  guardianHint: "Optional. If you add one, give their name and WhatsApp number. Only a captain sees this.",
   guardianName: "Parent or guardian’s name",
   guardianWhatsapp: "Parent or guardian’s WhatsApp number",
   guardianRelationship: "They are my…",
+  /** PLACEHOLDER: provisional until POPIA sign-off. Optional tick, never required. */
+  guardianAware: "My parent or guardian knows I’m filling this in",
+  guardianAwareDraftNote: "Draft wording",
   honeypot: "Leave this empty",
 };
 
@@ -190,6 +197,16 @@ export const HOST = {
   addedTotal: "People added",
   addedCard: "Scanned the card",
   addedHost: "Added by a host",
+  guestsTitle: "Added tonight",
+  guestsEmpty: "Nobody added yet. Cards and guests show up here.",
+  guestsNote: "First names only. Under-18s aren’t listed.",
+};
+
+/** How a person came in (HulcCaptureSource). */
+export const SOURCE_LABEL: Record<HulcCaptureSource, string> = {
+  connect_card: "Scanned the card",
+  host_added: "Added by a host",
+  after_the_night: "Added after the night",
 };
 
 export const GUEST = {
@@ -199,8 +216,11 @@ export const GUEST = {
   firstName: "Their first name",
   surname: "Their surname",
   whatsapp: "Their WhatsApp number",
+  email: "Their email",
   tonightTitle: "Tonight they…",
+  /** PLACEHOLDER: provisional until POPIA sign-off (the consent text is read to them). */
   consent: "They agreed we can contact them",
+  consentDraftNote: "Draft wording",
   noContact: "They’d rather not share a number",
   noContactBanner: "No number? That’s fine. They count toward tonight’s numbers, and you can add a number later.",
   save: (firstName: string) => (firstName ? `Add ${firstName}` : "Add guest"),
@@ -212,9 +232,8 @@ export const GUEST = {
   queuedBody: "No signal right now. They send by themselves when signal returns.",
   addAnother: "+ Add another",
   backToNight: "Back to the counter",
-  matchedTitle: (name: string) => `${name} has been to a night before`,
-  matchedOwner: (owner: string) => `We’ve added tonight to their story. ${owner} follows them up.`,
-  matchedNoOwner: "We’ve added tonight to their story. You don’t need to do anything else.",
+  /** outcome already_connected: neutral on purpose. No name, no owner, no link. */
+  alreadyConnected: "Already connected. Thanks!",
 };
 
 export const CLOSE = {
@@ -278,51 +297,102 @@ export const CORE = {
   errorLastSaved: (when: string) => `Last saved on this phone · ${when}`,
 };
 
+export const SIDE_STATE_LABEL: Record<HulcSideState, string> = {
+  meetup_needed: "Needs a meet-up",
+  unreachable: "Can’t reach them",
+  not_now: "Not now",
+  moved: "Moved away",
+  already_rooted: "Already in a church",
+  opted_out: "Asked us to stop",
+};
+
+export const CHANNEL_LABEL: Record<HulcContactLogBody["channel"], string> = {
+  whatsapp: "WhatsApp",
+  call: "Call",
+  sms: "SMS",
+  in_person: "In person",
+  other: "Other",
+};
+
+/** hulc_timeline kinds (migration 481's CHECK). Anything else gets a plain "Updated". */
+export const TIMELINE_LABEL: Record<string, string> = {
+  captured: "Came to a night",
+  stage_changed: "Stage changed",
+  side_state_changed: "Status changed",
+  owner_changed: "Owner changed",
+  next_step_changed: "Next step changed",
+  contact_logged: "Contact logged",
+  opt_out_reversed: "Opt-out reversed",
+};
+
 export const PERSON = {
+  eyebrow: "Follow-up",
   stage: "Stage",
   stageOf: (n: number, total: number, label: string) => `Stage ${n} of ${total} · ${label}`,
   whatsapp: "WhatsApp",
   whatsappOff: "WhatsApp is turned off",
   logContact: "Log contact",
-  more: "More…",
+  more: "Change stage",
   nextStep: "Next step",
+  nextStepEmpty: "No next step yet.",
+  editNextStep: "Change next step",
+  addNextStep: "Add a next step",
   number: "WhatsApp",
-  owner: "Owner",
+  email: "Email",
   prayerTitle: "Prayer need",
   prayerReveal: "Tap to show. This view is logged.",
   prayerHide: "Hide",
   story: "Their story",
   storyEmpty: "Nothing logged yet.",
+  storyUpdated: "Updated",
   tonight: "Tonight they…",
+  school: "School or campus",
   privacy: "Only you, your captain and FFSA admins can see this. Every view is logged.",
   optedOutBanner:
     "Do not contact. They asked us to stop. No messages, reminders or lists include them. We keep only what we need to remember not to contact them.",
-  kept: "Kept",
-  deleted: "Deleted",
   noContactBanner: "No number yet.",
-  addNumber: "Add a number",
+  inboxOnly: "Their number and story show once they’re yours. Take them from the inbox.",
   under18Banner:
     "Kept to the minimum. No answers from the night are saved, and there is no phone number for them. Only the captain sees this record.",
   under18Hidden: "This person is under 18. Only a captain can see them.",
   guardian: "Parent or guardian",
   whatsappSheetTitle: (name: string) => `First message to ${name}`,
-  whatsappSheetBody: "WhatsApp opens with this message ready. Change it if you like, then tap send there.",
+  whatsappSheetBody: "WhatsApp opens with a message ready. Change it if you like, then tap send there.",
   placeholderLabel: "Placeholder wording",
   openWhatsapp: "Open WhatsApp",
   didYouTitle: (name: string) => `Did you message ${name}?`,
   didYouBody: "We’ll move them to Contacted and note the time.",
   didYouYes: "Yes, I sent it",
   didYouNo: "Not yet",
+  // Sheets
+  save: "Save",
+  saving: "Saving…",
+  saved: "Saved.",
+  stageTitle: (name: string) => `Where is ${name} at?`,
+  sideStateTitle: "Anything else?",
+  sideStateKeep: "Leave as it is",
+  sideStateClear: "Nothing else",
+  nextStepTitle: "Next step",
+  nextStepLabel: "What’s next?",
+  nextStepWhen: "When",
+  nextStepClear: "Remove next step",
+  logTitle: (name: string) => `How were you in touch with ${name}?`,
+  logChannel: "How",
+  logNote: "Note",
+  logMarkContacted: "Move them to Contacted",
+  reverse: "Undo opt-out",
+  reverseTitle: (name: string) => `Undo ${name}’s opt-out`,
+  reverseBody: "Only do this if they asked to hear from us again. Your reason goes in their story.",
+  reverseReason: "Why?",
 };
 
 /**
- * The first WhatsApp message. PLACEHOLDER until Jack approves the real wording.
- * The screen shows PERSON.placeholderLabel beside it while `status` is PLACEHOLDER.
+ * The first WhatsApp message is built by Backend (PersonDetail.whatsappLink), with
+ * PLACEHOLDER opening text until Jack approves the real wording. The screen shows
+ * PERSON.placeholderLabel beside the button while `status` is PLACEHOLDER.
  */
 export const WHATSAPP_FIRST_MESSAGE = {
   status: PLACEHOLDER,
-  text: (firstName: string, senderName: string, campusName: string) =>
-    `Hi ${firstName}, it’s ${senderName} from ${campusName}. So good to meet you this week! [${PLACEHOLDER}: final wording to come]`,
 };
 
 export const INBOX = {
@@ -365,30 +435,61 @@ export const HOME = {
   nightEnded: "Needs closing",
   nothingTitle: "Nothing here for your role yet",
   nothingBody: "The inbox is for captains and core team. Hosts see their nights here.",
+  team: "Team and invites",
 };
 
 export const INVITE = {
   eyebrow: "Access",
   title: "Invite someone",
-  lede: "They get a WhatsApp link to set up a login. No newcomer ever needs one.",
+  lede: "We email them a link to set up a login. No newcomer ever needs one.",
   role: "Their role",
   name: "First name",
-  whatsapp: "WhatsApp number",
+  surname: "Surname",
   email: "Email",
   emailHint: "They must sign in with this email address.",
   campus: "Campus or town",
   night: "Which night",
   nightPick: "Choose a night",
-  send: "Create invite",
-  sending: "Creating…",
-  sentTitle: "Invite ready",
-  sentBody: "Send them this on WhatsApp.",
-  expires: (when: string) => `The link works until ${when}.`,
-  copyLink: "Copy link",
-  copied: "Copied",
-  message: "Message",
-  openWhatsapp: "Send on WhatsApp",
+  nightsNone: "No open or upcoming nights on this campus. Set one up first.",
+  send: "Send invite",
+  sending: "Sending…",
+  sentTitle: (name: string) => `${name} is invited`,
+  sentRole: (role: string, campus: string) => `${role} at ${campus}.`,
+  expires: (when: string) => `Their access ends ${when}.`,
+  /** HulcInviteResult, in plain words. */
+  sentBody: (invite: HulcInviteResult) =>
+    invite.emailSent
+      ? invite.createdAccount
+        ? "We’ve emailed them a link to set up a login."
+        : "They already have a Hub login. We’ve emailed them to say so."
+      : invite.suppressed
+        ? "We can’t email that address, so let them know yourself. They sign in with that email."
+        : invite.createdAccount
+          ? "Their login is ready, but the email didn’t go. Let them know to sign in with that email."
+          : "They already have a Hub login. Let them know they can sign in now.",
+  another: "Invite someone else",
   done: "Done",
+};
+
+export const TEAM = {
+  eyebrow: (campusName: string) => `Team · ${campusName}`,
+  eyebrowPlain: "Team",
+  title: "Who has access",
+  invite: "+ Invite someone",
+  empty: "Nobody has a role here yet.",
+  pickCampus: "Choose a campus",
+  noCampus: "Your role doesn’t cover a campus with nights yet, so there’s nobody to invite here.",
+  /** HulcGrant has no name yet: rows say the role and when access ends. */
+  person: (n: number) => `Person ${n}`,
+  ends: (when: string) => `Ends ${when}`,
+  noEnd: "No end date",
+  revoke: "Remove",
+  revokeTitle: (role: string) => `Remove this ${role.toLowerCase()}?`,
+  revokeBody: "They lose access straight away. You can invite them again later.",
+  revokeConfirm: "Yes, remove",
+  revoking: "Removing…",
+  revoked: "Removed.",
+  back: "Back to Follow-up",
 };
 
 export const SETUP = {

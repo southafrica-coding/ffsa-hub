@@ -17,16 +17,26 @@ import {
   type HulcAssignBody,
   type HulcAssignResult,
   type HulcCloseResult,
-  type HulcConnectBody,
-  type HulcCountBody,
+  type HulcContactLogBody,
+  type HulcCountKind,
   type HulcCounts,
+  type HulcConnectBody,
   type HulcCreateNightBody,
   type HulcExplainGapBody,
   type HulcGapLine,
+  type HulcGrant,
+  type HulcGrantBody,
   type HulcInbox,
+  type HulcInviteResult,
+  type HulcNextStepBody,
   type HulcNightDetail,
+  type HulcNightGuest,
   type HulcNightStatus,
   type HulcNightSummary,
+  type HulcPersonDetail,
+  type HulcPersonState,
+  type HulcReverseOptOutBody,
+  type HulcStageBody,
 } from "@/lib/hulc/contract";
 import { errorCodeFromResponse, errorCodeFromStatus, fieldKeysFromResponse, type HulcUiCode } from "./errors";
 
@@ -91,11 +101,34 @@ const unwrapNight = field<HulcNightDetail>("night", (v) => isRecord(v) && typeof
 const unwrapNightSummary = field<HulcNightSummary>("night", (v) => isRecord(v) && typeof v.id === "string");
 const unwrapNights = field<HulcNightSummary[]>("nights", Array.isArray);
 const unwrapCounts = field<HulcCounts>("counts", isCounts);
-const unwrapGuest = field<HulcAddGuestResult>(
-  "guest",
-  (v) => isRecord(v) && (v.outcome === "created" || v.outcome === "matched") && typeof v.noContact === "boolean"
-);
+const GUEST_OUTCOMES: readonly unknown[] = ["created", "already_connected", "already_saved"] satisfies HulcAddGuestResult["outcome"][];
+/** Only the three contract fields are kept; anything else in the body is dropped. */
+const unwrapGuest: Unwrap<HulcAddGuestResult> = (body) => {
+  const v = isRecord(body) ? body.guest : undefined;
+  if (!isRecord(v) || !GUEST_OUTCOMES.includes(v.outcome) || typeof v.noContact !== "boolean") return undefined;
+  const personId = typeof v.personId === "string" ? v.personId : null;
+  return { personId, outcome: v.outcome as HulcAddGuestResult["outcome"], noContact: v.noContact };
+};
+const unwrapGuests = field<HulcNightGuest[]>("guests", Array.isArray);
 const unwrapPerson = field<HulcAssignResult>("person", (v) => isRecord(v) && typeof v.id === "string");
+const unwrapPersonState = field<HulcPersonState>("person", (v) => isRecord(v) && typeof v.id === "string" && typeof v.stage === "string");
+const unwrapPersonDetail = field<HulcPersonDetail>(
+  "person",
+  (v) => isRecord(v) && typeof v.id === "string" && typeof v.firstName === "string" && typeof v.access === "string"
+);
+const unwrapContactLog: Unwrap<{ contactLogId: string; person: HulcPersonState | null }> = (body) => {
+  if (!isRecord(body) || typeof body.contactLogId !== "string") return undefined;
+  return { contactLogId: body.contactLogId, person: unwrapPersonState(body) ?? null };
+};
+const unwrapGrants = field<HulcGrant[]>("grants", Array.isArray);
+const unwrapGrant = field<HulcGrant>("grant", (v) => isRecord(v) && typeof v.id === "string");
+const unwrapGrantResult: Unwrap<{ grant: HulcGrant; invite: HulcInviteResult }> = (body) => {
+  const grant = unwrapGrant(body);
+  if (!grant || !isRecord(body) || !isRecord(body.invite)) return undefined;
+  const { createdAccount, emailSent, suppressed } = body.invite;
+  if (![createdAccount, emailSent, suppressed].every((b) => typeof b === "boolean")) return undefined;
+  return { grant, invite: { createdAccount, emailSent, suppressed } as HulcInviteResult };
+};
 const unwrapInbox: Unwrap<HulcInbox> = (body) =>
   isRecord(body) && Array.isArray(body.people) && Array.isArray(body.owners) && isRecord(body.viewer)
     ? (body as unknown as HulcInbox)
@@ -150,7 +183,9 @@ export function createHulcApi(options: HulcApiOptions = {}) {
 
     let code = errorCodeFromResponse(parsed);
     if (code === "unknown") code = errorCodeFromStatus(response.status);
-    const failure: ApiFailure = { ok: false, code, retryable: retryableStatus(response.status), status: response.status };
+    // busy (409 after the server's own retry): nothing was saved, so trying again is safe.
+    const retryable = retryableStatus(response.status) || code === "busy";
+    const failure: ApiFailure = { ok: false, code, retryable, status: response.status };
     const fieldKeys = fieldKeysFromResponse(parsed);
     if (fieldKeys.length > 0) failure.fieldKeys = fieldKeys;
     if (code === "gap_unresolved" && isRecord(parsed)) failure.gaps = cleanGapLines(parsed.gaps);
@@ -158,9 +193,12 @@ export function createHulcApi(options: HulcApiOptions = {}) {
   }
 
   const night = (nightId: string) => `${base}/nights/${encodeURIComponent(nightId)}`;
+  const person = (personId: string) => `${base}/people/${encodeURIComponent(personId)}`;
 
   return {
-    /** Public connect card. 201 { ok: true } (also for a repeat idempotency key). */
+    /**
+     * Public connect card. 201 { ok: true } (also for a repeat idempotency key).
+     */
     connect: (body: HulcConnectBody) => call("POST", HULC_CONNECT_API, unwrapOk, body),
 
     listNights: (query: { status?: HulcNightStatus; campusId?: string } = {}) => {
@@ -172,16 +210,33 @@ export function createHulcApi(options: HulcApiOptions = {}) {
     },
     createNight: (body: HulcCreateNightBody) => call("POST", `${base}/nights`, unwrapNightSummary, body),
     getNight: (nightId: string) => call("GET", night(nightId), unwrapNight),
-    /** Absolute value: send the number the screen shows. */
-    setCount: (nightId: string, body: HulcCountBody) => call("POST", `${night(nightId)}/counts`, unwrapCounts, body),
+    /** Absolute value (idempotent). Only the outbox uses it, to replay the number the screen showed. */
+    setCount: (nightId: string, body: { kind: HulcCountKind; value: number }) =>
+      call("POST", `${night(nightId)}/counts`, unwrapCounts, { kind: body.kind, value: body.value }),
+    /** Tap-to-add (atomic, NOT idempotent). Live taps only; never replayed. */
+    bumpCount: (nightId: string, body: { kind: HulcCountKind; delta: number }) =>
+      call("POST", `${night(nightId)}/counts`, unwrapCounts, { kind: body.kind, delta: body.delta }),
+    listGuests: (nightId: string) => call("GET", `${night(nightId)}/guests`, unwrapGuests),
     addGuest: (nightId: string, body: HulcAddGuestBody) => call("POST", `${night(nightId)}/guests`, unwrapGuest, body),
     explainGap: (nightId: string, body: HulcExplainGapBody) => call("POST", `${night(nightId)}/gaps`, unwrapNight, body),
     closeNight: (nightId: string) => call("POST", `${night(nightId)}/close`, unwrapClose, {}),
 
     getInbox: (campusId?: string | null) =>
       call("GET", `${base}/inbox${campusId ? `?campusId=${encodeURIComponent(campusId)}` : ""}`, unwrapInbox),
-    assign: (personId: string, body: HulcAssignBody) =>
-      call("POST", `${base}/people/${encodeURIComponent(personId)}/assign`, unwrapPerson, body),
+    assign: (personId: string, body: HulcAssignBody) => call("POST", `${person(personId)}/assign`, unwrapPerson, body),
+
+    getPerson: (personId: string) => call("GET", person(personId), unwrapPersonDetail),
+    setStage: (personId: string, body: HulcStageBody) => call("POST", `${person(personId)}/stage`, unwrapPersonState, body),
+    setNextStep: (personId: string, body: HulcNextStepBody) =>
+      call("POST", `${person(personId)}/next-step`, unwrapPersonState, body),
+    logContact: (personId: string, body: HulcContactLogBody) =>
+      call("POST", `${person(personId)}/contact-log`, unwrapContactLog, body),
+    reverseOptOut: (personId: string, body: HulcReverseOptOutBody) =>
+      call("POST", `${person(personId)}/reverse-opt-out`, unwrapPersonState, body),
+
+    listGrants: (campusId: string) => call("GET", `${base}/roles?campusId=${encodeURIComponent(campusId)}`, unwrapGrants),
+    grantRole: (body: HulcGrantBody) => call("POST", `${base}/roles`, unwrapGrantResult, body),
+    revokeRole: (roleId: string) => call("POST", `${base}/roles/${encodeURIComponent(roleId)}/revoke`, unwrapGrant, {}),
   };
 }
 

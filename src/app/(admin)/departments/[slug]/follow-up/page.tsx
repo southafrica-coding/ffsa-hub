@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { FollowUpHome } from "@/components/departments/hulc/follow-up-home";
 import { isUuid, requireHulcFollowUp } from "@/components/departments/hulc/follow-up-gate";
-import { canRunNights, canSeeInbox } from "@/components/departments/hulc/roles";
+import { canRunNights, canSeeInbox, isCaptainOrAbove } from "@/components/departments/hulc/roles";
 import { HulcServiceWorker } from "@/components/departments/hulc/service-worker";
 import { HULC_FOLLOW_UP_SW_SCOPE } from "@/components/departments/hulc/sw";
 
@@ -28,7 +28,12 @@ export default async function HulcFollowUpPage({
   );
   return (
     <>
-      <FollowUpHome showInbox={canSeeInbox(viewer)} showNights={canRunNights(viewer)} campusId={campusId} />
+      <FollowUpHome
+        showInbox={canSeeInbox(viewer)}
+        showNights={canRunNights(viewer)}
+        showTeam={isCaptainOrAbove(viewer)}
+        campusId={campusId}
+      />
       <HulcServiceWorker scope={HULC_FOLLOW_UP_SW_SCOPE} />
     </>
   );

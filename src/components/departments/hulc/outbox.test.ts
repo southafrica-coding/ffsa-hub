@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { HulcAddGuestBody, HulcConnectBody } from "@/lib/hulc/contract";
+import type { HulcAddGuestBody, HulcConnectAdultBody as HulcConnectBody, HulcCounts } from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
 import {
   counterItemId,
@@ -9,6 +9,7 @@ import {
   isIdempotencyKey,
   newIdempotencyKey,
   sendWithApi,
+  tapCounter,
   type OutboxItem,
   type OutboxSend,
   type SendResult,
@@ -400,6 +401,98 @@ describe("sendWithApi", () => {
     const result = await outbox.flush();
     expect(result.stopped).toBe(true);
     expect((await outbox.list())[0]).toMatchObject({ lastErrorCode: "offline" });
+  });
+});
+
+describe("counters: live delta, replayed value", () => {
+  const COUNTS: HulcCounts = { in_room: 41, gave_life: 3, recommitted: 2, healed: 1, need_prayer: 4 };
+  const okCounts = async (): Promise<ApiResult<HulcCounts>> => ({ ok: true, data: COUNTS });
+  const offline = async (): Promise<ApiResult<HulcCounts>> => ({ ok: false, code: "offline", retryable: true });
+
+  function setup(bump: (nightId: string, body: { kind: string; delta: number }) => Promise<ApiResult<HulcCounts>>) {
+    const unused = async (): Promise<ApiResult<never>> => ({ ok: true, data: undefined as never });
+    const api = { connect: vi.fn(unused), addGuest: vi.fn(unused), setCount: vi.fn(okCounts), bumpCount: vi.fn(bump) };
+    const outbox = createOutbox({ store: createMemoryOutboxStore(), send: sendWithApi(api) });
+    return { api, outbox };
+  }
+
+  it("a live tap sends {kind, delta} and queues nothing", async () => {
+    const { api, outbox } = setup(okCounts);
+    const result = await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => 41 });
+    expect(result).toEqual({ via: "live", ok: true, value: 41 });
+    expect(api.bumpCount).toHaveBeenCalledWith(NIGHT, { kind: "in_room", delta: 1 });
+    expect(api.setCount).not.toHaveBeenCalled();
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("a failed live delta becomes a VALUE item holding the number the screen shows", async () => {
+    const { api, outbox } = setup(offline);
+    const result = await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => 42 });
+    expect(result).toEqual({ via: "outbox", value: 42 });
+    const [item] = await outbox.list();
+    expect(item).toMatchObject({ id: counterItemId(NIGHT, "in_room"), kind: "counter", payload: { nightId: NIGHT, kind: "in_room", value: 42 } });
+    expect(item!.payload).not.toHaveProperty("delta");
+  });
+
+  it("the shown number is read when the delta fails, so a later tap's number wins", async () => {
+    let shown = 42;
+    const { api, outbox } = setup(async () => {
+      shown = 44; // two more taps landed on screen while this one was in flight
+      return { ok: false, code: "network", retryable: true };
+    });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => shown });
+    expect((await outbox.list())[0]!.payload).toMatchObject({ value: 44 });
+  });
+
+  it("while a value is waiting, taps skip the live call and coalesce into that one value", async () => {
+    const { api, outbox } = setup(offline);
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "healed", delta: 1, shownValue: () => 2 });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "healed", delta: 1, shownValue: () => 3 });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "healed", delta: -1, shownValue: () => 2 });
+    expect(api.bumpCount).toHaveBeenCalledTimes(1);
+    const items = await outbox.list();
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({ payload: { kind: "healed", value: 2 }, rev: 2 });
+  });
+
+  it("replays send {kind, value}, never a delta, and only the latest value", async () => {
+    const { api, outbox } = setup(offline);
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => 42 });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => 43 });
+    await outbox.flush();
+    expect(api.setCount).toHaveBeenCalledTimes(1);
+    expect(api.setCount).toHaveBeenCalledWith(NIGHT, { kind: "in_room", value: 43 });
+    expect(api.bumpCount).toHaveBeenCalledTimes(1);
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("busy, 429 and 5xx also fall back to a value; a refusal for good queues nothing", async () => {
+    for (const code of ["busy", "rate_limited", "server_error"] as const) {
+      const { api, outbox } = setup(async () => ({ ok: false, code, retryable: true }));
+      expect(await tapCounter({ api, outbox, nightId: NIGHT, kind: "gave_life", delta: 1, shownValue: () => 4 }), code).toEqual({
+        via: "outbox",
+        value: 4,
+      });
+    }
+    const { api, outbox } = setup(async () => ({ ok: false, code: "night_closed", retryable: false, status: 409 }));
+    expect(await tapCounter({ api, outbox, nightId: NIGHT, kind: "gave_life", delta: 1, shownValue: () => 4 })).toEqual({
+      via: "live",
+      ok: false,
+      code: "night_closed",
+    });
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("different counters and nights stay separate", async () => {
+    const { api, outbox } = setup(offline);
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1, shownValue: () => 5 });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "healed", delta: 1, shownValue: () => 1 });
+    await tapCounter({ api, outbox, nightId: "22222222-2222-4222-8222-222222222222", kind: "in_room", delta: 1, shownValue: () => 9 });
+    expect((await outbox.list()).map((i) => i.payload)).toEqual([
+      { nightId: NIGHT, kind: "in_room", value: 5 },
+      { nightId: NIGHT, kind: "healed", value: 1 },
+      { nightId: "22222222-2222-4222-8222-222222222222", kind: "in_room", value: 9 },
+    ]);
   });
 });
 

@@ -18,6 +18,14 @@ import type { HulcUiCode } from "./errors";
 export const NAME_MAX = 80;
 export const SCHOOL_MAX = 120;
 export const PRAYER_MAX = 2000;
+export const EMAIL_MAX = 320;
+
+/** A light check only; the server decides. */
+export function emailLooksOk(value: string): boolean {
+  const trimmed = value.trim();
+  const at = trimmed.indexOf("@");
+  return at > 0 && trimmed.indexOf("@", at + 1) === -1 && trimmed.slice(at + 1).includes(".") && !/\s/.test(trimmed);
+}
 
 export type PhoneResult = { ok: true; e164: string } | { ok: false; code: HulcUiCode };
 
@@ -78,6 +86,8 @@ export interface ConnectDraft {
   guardianName: string;
   guardianWhatsapp: string;
   guardianRelationship: HulcGuardianRelationship | "";
+  /** "My parent / guardian is aware". Optional, never required. PROVISIONAL wording. */
+  guardianAware: boolean;
   /** Honeypot. A person never sees it, so it stays empty. */
   website: string;
 }
@@ -124,8 +134,14 @@ export function emptyConnectDraft(): ConnectDraft {
     guardianName: "",
     guardianWhatsapp: "",
     guardianRelationship: "",
+    guardianAware: false,
     website: "",
   };
+}
+
+/** Any guardian detail typed or picked (the aware tick doesn't count). */
+export function hasGuardianDetail(draft: Pick<ConnectDraft, "guardianName" | "guardianWhatsapp" | "guardianRelationship">): boolean {
+  return !!clean(draft.guardianName) || !!draft.guardianWhatsapp.trim() || !!draft.guardianRelationship;
 }
 
 export function validateConnect(draft: ConnectDraft): FieldErrors<ConnectField> {
@@ -135,15 +151,16 @@ export function validateConnect(draft: ConnectDraft): FieldErrors<ConnectField> 
 
   if (draft.isAdult === "no") {
     if (!clean(draft.school)) errors.school = "missing_school";
-    // Guardian name and number: both or neither (contract).
-    const hasName = !!clean(draft.guardianName);
-    const hasPhone = !!draft.guardianWhatsapp.trim();
-    if (hasPhone) {
-      const phone = normaliseZaMobile(draft.guardianWhatsapp);
-      if (!phone.ok) errors.guardianWhatsapp = phone.code;
+    // The guardian is optional. Once a name, number or relationship is given, the name and
+    // the WhatsApp number are both needed (as the server checks).
+    if (hasGuardianDetail(draft)) {
+      if (!clean(draft.guardianName)) errors.guardianName = "missing_guardian_name";
+      if (!draft.guardianWhatsapp.trim()) errors.guardianWhatsapp = "missing_guardian_phone";
+      else {
+        const phone = normaliseZaMobile(draft.guardianWhatsapp);
+        if (!phone.ok) errors.guardianWhatsapp = phone.code;
+      }
     }
-    if (hasName && !hasPhone) errors.guardianWhatsapp = "guardian_pair";
-    if (hasPhone && !hasName) errors.guardianName = "guardian_pair";
     return errors;
   }
 
@@ -161,20 +178,14 @@ export interface CardKeys {
 }
 
 /**
- * The contract body for a valid draft, or null. An under-18 body never carries the young
- * person's own number, tonight's responses, a prayer need or consent. campusId is left out:
- * the server uses the token's campus.
+ * The request body for a valid draft, or null. An under-18 body never carries the young
+ * person's own number, tonight's responses, a prayer need or consent, and carries guardian
+ * fields only when they were filled in (the aware tick only when ticked). campusId is left
+ * out: the server uses the token's campus.
  */
 export function toConnectBody(draft: ConnectDraft, keys: CardKeys): HulcConnectBody | null {
   if (hasErrors(validateConnect(draft))) return null;
   if (draft.isAdult === "no") {
-    const guardianName = orNull(draft.guardianName);
-    const phone = draft.guardianWhatsapp.trim() ? normaliseZaMobile(draft.guardianWhatsapp) : null;
-    const guardianWhatsapp = phone && phone.ok ? phone.e164 : null;
-    const withGuardian = !!guardianName && !!guardianWhatsapp;
-    const relationship = (HULC_GUARDIAN_RELATIONSHIPS as readonly string[]).includes(draft.guardianRelationship)
-      ? (draft.guardianRelationship as HulcGuardianRelationship)
-      : null;
     const body: HulcConnectMinorBody = {
       token: keys.token,
       idempotencyKey: keys.idempotencyKey,
@@ -182,11 +193,19 @@ export function toConnectBody(draft: ConnectDraft, keys: CardKeys): HulcConnectB
       firstName: clean(draft.firstName).slice(0, NAME_MAX),
       lastName: orNull(draft.lastName)?.slice(0, NAME_MAX) ?? null,
       school: clean(draft.school).slice(0, SCHOOL_MAX),
-      guardianName: withGuardian ? guardianName!.slice(0, NAME_MAX) : null,
-      guardianWhatsapp: withGuardian ? guardianWhatsapp : null,
-      guardianRelationship: withGuardian ? relationship : null,
       website: draft.website,
     };
+    if (hasGuardianDetail(draft)) {
+      // Validation above guarantees both the name and a valid number here.
+      const phone = normaliseZaMobile(draft.guardianWhatsapp);
+      if (!phone.ok) return null;
+      body.guardianName = clean(draft.guardianName).slice(0, NAME_MAX);
+      body.guardianWhatsapp = phone.e164;
+      if ((HULC_GUARDIAN_RELATIONSHIPS as readonly string[]).includes(draft.guardianRelationship)) {
+        body.guardianRelationship = draft.guardianRelationship as HulcGuardianRelationship;
+      }
+    }
+    if (draft.guardianAware) body.guardianAware = true;
     return body;
   }
   const phone = normaliseZaMobile(draft.whatsapp);
@@ -215,18 +234,20 @@ export interface GuestDraft {
   firstName: string;
   lastName: string;
   whatsapp: string;
+  /** Optional, only alongside a number. */
+  email: string;
   noContact: boolean;
   responses: HulcResponse[];
-  /** The host confirms the guest agreed to be contacted. Not sent: the contract has no field for it. */
+  /** The host confirms the guest agreed to the consent text read to them. Sent as consentConfirmed. */
   consent: boolean;
 }
 
-export type GuestField = "firstName" | "lastName" | "whatsapp" | "responses" | "consent";
+export type GuestField = "firstName" | "lastName" | "whatsapp" | "email" | "responses" | "consent";
 
-export const GUEST_FIELD_ORDER: readonly GuestField[] = ["firstName", "lastName", "whatsapp", "responses", "consent"];
+export const GUEST_FIELD_ORDER: readonly GuestField[] = ["firstName", "lastName", "whatsapp", "email", "responses", "consent"];
 
 export function emptyGuestDraft(): GuestDraft {
-  return { firstName: "", lastName: "", whatsapp: "", noContact: false, responses: [], consent: false };
+  return { firstName: "", lastName: "", whatsapp: "", email: "", noContact: false, responses: [], consent: false };
 }
 
 export function validateGuest(draft: GuestDraft): FieldErrors<GuestField> {
@@ -235,19 +256,33 @@ export function validateGuest(draft: GuestDraft): FieldErrors<GuestField> {
   if (!draft.noContact) {
     const phone = normaliseZaMobile(draft.whatsapp);
     if (!phone.ok) errors.whatsapp = phone.code;
+    if (draft.email.trim() && !emailLooksOk(draft.email)) errors.email = "invalid_email";
+    // A number needs the host's consent tick (contract: consentConfirmed).
     if (!draft.consent) errors.consent = "missing_consent";
   }
   return errors;
 }
 
+/**
+ * HulcAddGuestBody for a valid draft, or null. With a number: consentConfirmed true (and the
+ * email, if given). No contact: no number, no email, and no consentConfirmed at all.
+ */
 export function toGuestBody(draft: GuestDraft, idempotencyKey: string): HulcAddGuestBody | null {
   if (hasErrors(validateGuest(draft))) return null;
-  const phone = draft.noContact ? null : normaliseZaMobile(draft.whatsapp);
-  return {
+  const body: HulcAddGuestBody = {
     idempotencyKey,
     firstName: clean(draft.firstName).slice(0, NAME_MAX),
     lastName: orNull(draft.lastName)?.slice(0, NAME_MAX) ?? null,
-    whatsapp: phone && phone.ok ? phone.e164 : null,
+    whatsapp: null,
     responses: [...new Set(draft.responses)],
   };
+  if (!draft.noContact) {
+    const phone = normaliseZaMobile(draft.whatsapp);
+    if (!phone.ok) return null;
+    body.whatsapp = phone.e164;
+    const email = draft.email.trim().toLowerCase();
+    if (email) body.email = email.slice(0, EMAIL_MAX);
+    body.consentConfirmed = true;
+  }
+  return body;
 }

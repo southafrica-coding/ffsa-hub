@@ -7,6 +7,9 @@
  * Sends straight away first. A retryable failure (offline, network, 429, 5xx) puts the card
  * in the outbox under its idempotency key and shows "waiting to send"; the outbox sends it
  * when signal returns (a repeat is answered 201 by the server, so it is never saved twice).
+ *
+ * card_closed, not_found and consent_unavailable (no active consent text yet) all show the
+ * one friendly closed state.
  */
 import { useEffect, useState } from "react";
 import type { HulcConnectBody } from "@/lib/hulc/contract";
@@ -18,6 +21,12 @@ import { createIdbOutboxStore, createOutbox, newIdempotencyKey, sendWithApi, typ
 import { useOutboxCount } from "./use-outbox";
 
 type Phase = "form" | "sending" | "sent" | "queued" | "closed";
+
+const CLOSED_CODES: ReadonlySet<HulcUiCode | undefined> = new Set<HulcUiCode | undefined>([
+  "card_closed",
+  "not_found",
+  "consent_unavailable",
+]);
 
 export interface ConnectFlowProps {
   /** Null when the link isn't a card link: the closed state shows. */
@@ -51,7 +60,7 @@ export function ConnectFlow({ token, api: injectedApi, outbox: injectedOutbox }:
       if (!mine) return setPhase("sent");
       if (mine.status !== "failed") return;
       void outbox.discard(mine.id);
-      if (mine.lastErrorCode === "card_closed" || mine.lastErrorCode === "not_found") return setPhase("closed");
+      if (CLOSED_CODES.has(mine.lastErrorCode)) return setPhase("closed");
       setErrorCode(mine.lastErrorCode ?? "unknown");
       setIdempotencyKey(newIdempotencyKey());
       setPhase("form");
@@ -69,7 +78,7 @@ export function ConnectFlow({ token, api: injectedApi, outbox: injectedOutbox }:
     setSentAs({ firstName: body.firstName, under18: !body.isAdult });
     const result = await api.connect(body);
     if (result.ok) return setPhase("sent");
-    if (result.code === "card_closed" || result.code === "not_found") return setPhase("closed");
+    if (CLOSED_CODES.has(result.code)) return setPhase("closed");
     if (result.retryable) {
       await outbox.enqueueConnect(body);
       return setPhase("queued");

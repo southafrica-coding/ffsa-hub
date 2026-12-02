@@ -9,11 +9,13 @@
  *   - false (core team): "Take <first name>" assigns the person to themselves ("me").
  *     Under-18s are a captain's call: no action.
  */
+import Link from "next/link";
 import { useState } from "react";
 import type { HulcInbox, HulcInboxPerson, HulcOwnerOption } from "@/lib/hulc/contract";
 import { COMMON, INBOX, ROLE_LABEL } from "./copy";
 import type { ErrorContext } from "./errors";
 import { firstNameOf } from "./format";
+import { personHref } from "./hrefs";
 import { OwnerChooser, ownerLoadLabel } from "./owner-chooser";
 import { ErrorBanner, Masthead, Pill, Tile, cx } from "./parts";
 import { eligibleOwners, isOwnerFull } from "./roles";
@@ -112,7 +114,9 @@ export function CampusInbox({
               <article key={person.id} className={styles.inboxCard} data-person={person.id}>
                 <div className={styles.inboxHead}>
                   <div className={styles.rowMain}>
-                    <span className={styles.rowName}>{person.displayName}</span>
+                    <Link className={styles.rowName} href={personHref(person.id)}>
+                      {person.displayName}
+                    </Link>
                     <span className={styles.rowMeta}>
                       {person.summary ? `${person.summary} · ` : ""}
                       {INBOX.waited(person.waitingHours)}

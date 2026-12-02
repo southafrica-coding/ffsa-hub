@@ -6,13 +6,17 @@
  *
  * - Connect cards and added guests are one item each, keyed by the body's idempotencyKey, so a
  *   repeat after a lost reply is answered "already saved" (201) by the server.
- * - Counters COALESCE by (nightId, kind): a newer value replaces the pending one. Values are
- *   absolute (the number the host sees), never deltas, so only the latest one matters.
+ * - Counters: a live tap is sent straight away as {kind, delta} (atomic on the server, but NOT
+ *   idempotent), see tapCounter. Only when that fails for want of signal does the counter go
+ *   in the outbox, as the ABSOLUTE number the screen shows, and it is replayed as
+ *   {kind, value}. Deltas are never stored or replayed. Items COALESCE by (nightId, kind): a
+ *   newer value replaces the pending one, so only the latest number is sent.
  */
 import type { HulcAddGuestBody, HulcConnectBody, HulcCountKind } from "@/lib/hulc/contract";
 import type { ApiResult, HulcApi } from "./api";
 import { RETRYABLE_CODES, type HulcUiCode } from "./errors";
 
+/** Always an absolute value. Never a delta. */
 export type CounterPayload = { nightId: string; kind: HulcCountKind; value: number };
 export type GuestPayload = { nightId: string; body: HulcAddGuestBody };
 
@@ -220,7 +224,10 @@ function toSendResult(result: ApiResult<unknown>): SendResult {
   return result.ok ? { ok: true } : { ok: false, code: result.code, retryable: result.retryable };
 }
 
-/** The outbox's `send`, wired to the HULC API client. A 201 repeat is a success like any other. */
+/**
+ * The outbox's `send`, wired to the HULC API client. A 201 repeat is a success like any other.
+ * Counters replay as {kind, value} (idempotent), never as a delta.
+ */
 export function sendWithApi(api: Pick<HulcApi, "connect" | "addGuest" | "setCount">): OutboxSend {
   return async (item) => {
     switch (item.kind) {
@@ -234,6 +241,48 @@ export function sendWithApi(api: Pick<HulcApi, "connect" | "addGuest" | "setCoun
         );
     }
   };
+}
+
+// ---------------------------------------------------------------------------
+// A live counter tap
+// ---------------------------------------------------------------------------
+
+export type CounterTapResult =
+  /** Sent live; `value` is the server's new count for that kind. */
+  | { via: "live"; ok: true; value: number }
+  /** Refused for good (night_closed, forbidden, …). Nothing was queued. */
+  | { via: "live"; ok: false; code: HulcUiCode }
+  /** No signal (or a value is already waiting): the shown number is in the outbox. */
+  | { via: "outbox"; value: number };
+
+export interface CounterTap {
+  api: Pick<HulcApi, "bumpCount">;
+  outbox: Pick<Outbox, "list" | "enqueueCounter">;
+  nightId: string;
+  kind: HulcCountKind;
+  /** +1 or -1 from a tap. */
+  delta: number;
+  /** The number the screen shows for this kind NOW (read when it's needed, so it's the latest). */
+  shownValue: () => number;
+}
+
+/**
+ * One tap. Sends {kind, delta} live. If that fails for want of signal (or a 5xx / 429 / busy),
+ * the number the screen shows is queued as an absolute value instead; the delta is dropped,
+ * never stored. While a value for this counter is already waiting, the tap goes straight to
+ * the outbox too, so a live delta can't land between two absolute values.
+ */
+export async function tapCounter({ api, outbox, nightId, kind, delta, shownValue }: CounterTap): Promise<CounterTapResult> {
+  const id = counterItemId(nightId, kind);
+  const waiting = (await outbox.list()).some((item) => item.id === id && item.status === "pending");
+  if (!waiting) {
+    const result = await api.bumpCount(nightId, { kind, delta });
+    if (result.ok) return { via: "live", ok: true, value: result.data[kind] };
+    if (!(result.retryable || RETRYABLE_CODES.has(result.code))) return { via: "live", ok: false, code: result.code };
+  }
+  const value = Math.max(0, Math.floor(shownValue()));
+  await outbox.enqueueCounter(nightId, kind, value);
+  return { via: "outbox", value };
 }
 
 // ---------------------------------------------------------------------------

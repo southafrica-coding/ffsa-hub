@@ -1,18 +1,25 @@
 "use client";
 
 /**
- * The public connect card. It builds the contract body (HulcConnectAdultBody /
+ * The public connect card. It builds the request body (HulcConnectAdultBody /
  * HulcConnectMinorBody) and hands it to onSubmit; it never fetches.
  *
  * Under 18 ("No" to the age question) switches to a short form: name, optional surname,
- * school or campus, and an optional parent / guardian (name and number both or neither).
- * No "Tonight I…" answers, no prayer field and no consent for under-18s.
+ * school or campus, and an OPTIONAL parent / guardian. With nothing entered the card
+ * still sends; once a guardian name, number or relationship is entered, their name and
+ * WhatsApp number are both needed. The "my parent / guardian is aware" tick is optional and its wording
+ * is a placeholder. No "Tonight I…" answers, no prayer field and no consent for under-18s.
  *
  * There is no campus picker: nothing returns the campuses for a token yet, so campusId is
  * left out and the server uses the token's campus.
  */
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { HULC_GUARDIAN_RELATIONSHIPS, HULC_RESPONSES, type HulcConnectBody, type HulcResponse } from "@/lib/hulc/contract";
+import {
+  HULC_GUARDIAN_RELATIONSHIPS,
+  HULC_RESPONSES,
+  type HulcConnectBody,
+  type HulcResponse,
+} from "@/lib/hulc/contract";
 import {
   CONNECT_FIELD_ORDER,
   emptyConnectDraft,
@@ -241,6 +248,19 @@ export function ConnectCard({ token, idempotencyKey, onSubmit, sending = false, 
                   </div>
                   <FieldError id={`${ids.guardianRelationship}-error`} code={shown.guardianRelationship} />
                 </fieldset>
+                <label className={styles.check} htmlFor={`${uid}-guardian-aware`}>
+                  <input
+                    id={`${uid}-guardian-aware`}
+                    type="checkbox"
+                    checked={draft.guardianAware}
+                    onChange={(e) => update({ guardianAware: e.target.checked })}
+                  />
+                  <span className={styles.checkText}>
+                    {CONNECT.guardianAware}
+                    <span className={styles.optional}>({COMMON.optional})</span>{" "}
+                    <span className={styles.placeholderTag}>{CONNECT.guardianAwareDraftNote}</span>
+                  </span>
+                </label>
               </div>
             </fieldset>
           </>

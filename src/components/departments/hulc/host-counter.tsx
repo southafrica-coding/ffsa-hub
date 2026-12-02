@@ -1,16 +1,17 @@
 "use client";
 
 /**
- * The host's night: five counters (HulcCounts), sync status from the outbox, and the night's
- * actions. A tap calls onSet with the new ABSOLUTE value; the parent shows it at once and
- * queues it in the outbox (which keeps only the latest value per counter).
+ * The host's night: five counters (HulcCounts), sync status from the outbox, tonight's added
+ * people (first names only), and the night's actions. A tap calls onTap with +1 or -1; the
+ * parent shows the new number at once and sends the delta live (or, with no signal, queues
+ * the shown number in the outbox).
  *
  * There is no "Show QR" button: the contract gives the host no card token for the night.
  */
-import { HULC_COUNT_KINDS, type HulcCountKind, type HulcCounts, type HulcNightDetail } from "@/lib/hulc/contract";
-import { COUNTER_LABEL, HOST } from "./copy";
-import { nightLabel } from "./format";
-import { Masthead, Tile, cx } from "./parts";
+import { HULC_COUNT_KINDS, type HulcCountKind, type HulcCounts, type HulcNightDetail, type HulcNightGuest } from "@/lib/hulc/contract";
+import { COUNTER_LABEL, HOST, SOURCE_LABEL } from "./copy";
+import { nightLabel, shortTime } from "./format";
+import { ErrorBanner, Masthead, Tile, cx } from "./parts";
 import styles from "./hulc.module.css";
 
 export interface HostCounterProps {
@@ -22,12 +23,28 @@ export interface HostCounterProps {
   /** Changes that failed for good (e.g. night_closed, forbidden). */
   failedCount?: number;
   online: boolean;
-  onSet: (kind: HulcCountKind, value: number) => void;
+  /** Tonight's added people (GET nights/:id/guests). Null while loading or when it failed. */
+  guests?: HulcNightGuest[] | null;
+  guestsErrorCode?: unknown;
+  onRetryGuests?: () => void;
+  onTap: (kind: HulcCountKind, delta: 1 | -1) => void;
   onAddGuest: () => void;
   onFinish: () => void;
 }
 
-export function HostCounter({ night, counts, pendingCount, failedCount = 0, online, onSet, onAddGuest, onFinish }: HostCounterProps) {
+export function HostCounter({
+  night,
+  counts,
+  pendingCount,
+  failedCount = 0,
+  online,
+  guests = null,
+  guestsErrorCode,
+  onRetryGuests,
+  onTap,
+  onAddGuest,
+  onFinish,
+}: HostCounterProps) {
   const pending = pendingCount > 0;
   const closed = night.status === "closed";
   return (
@@ -73,7 +90,7 @@ export function HostCounter({ night, counts, pendingCount, failedCount = 0, onli
                   className={styles.counterButton}
                   aria-label={HOST.minus(label)}
                   disabled={closed || value <= 0}
-                  onClick={() => onSet(kind, Math.max(0, value - 1))}
+                  onClick={() => onTap(kind, -1)}
                 >
                   −
                 </button>
@@ -85,7 +102,7 @@ export function HostCounter({ night, counts, pendingCount, failedCount = 0, onli
                   className={styles.counterButton}
                   aria-label={HOST.plus(label)}
                   disabled={closed}
-                  onClick={() => onSet(kind, value + 1)}
+                  onClick={() => onTap(kind, 1)}
                 >
                   +
                 </button>
@@ -113,6 +130,32 @@ export function HostCounter({ night, counts, pendingCount, failedCount = 0, onli
             </button>
           </>
         )}
+
+        <section className={styles.stackTight} aria-labelledby="hulc-guests" data-testid="guests">
+          <h2 id="hulc-guests" className={styles.sectionTitle}>
+            {HOST.guestsTitle}
+          </h2>
+          {guestsErrorCode ? <ErrorBanner code={guestsErrorCode} onRetry={onRetryGuests} /> : null}
+          {guests && guests.length === 0 ? <p className={styles.muted}>{HOST.guestsEmpty}</p> : null}
+          {guests && guests.length > 0 ? (
+            <>
+              <ul className={styles.list}>
+                {guests.map((guest) => (
+                  <li key={guest.personId} className={styles.row} data-guest={guest.personId}>
+                    <span className={styles.rowMain}>
+                      {/* First name only: hosts never see more (contract HulcNightGuest). */}
+                      <span className={styles.rowName}>{guest.firstName}</span>
+                      <span className={styles.rowMeta}>
+                        {SOURCE_LABEL[guest.source] ?? ""} · {shortTime(guest.capturedAt)}
+                      </span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className={styles.hint}>{HOST.guestsNote}</p>
+            </>
+          ) : null}
+        </section>
       </div>
     </main>
   );

@@ -71,11 +71,25 @@ describe("validateConnect", () => {
     expect(validateConnect(minor())).toEqual({});
   });
 
-  it("under 18: guardian name and number are both-or-neither, and the number must be valid", () => {
-    expect(validateConnect(minor({ guardianName: "Mrs N." }))).toEqual({ guardianWhatsapp: "guardian_pair" });
-    expect(validateConnect(minor({ guardianWhatsapp: "083 555 0101" }))).toEqual({ guardianName: "guardian_pair" });
+  it("under 18 with no guardian at all can still be sent (Lead decision 2 Dec: guardian optional)", () => {
+    expect(validateConnect(minor())).toEqual({});
+    expect(validateConnect(minor({ guardianName: "  ", guardianWhatsapp: " " }))).toEqual({});
+  });
+
+  it("under 18: any guardian detail needs both the guardian's name and WhatsApp number", () => {
+    expect(validateConnect(minor({ guardianName: "Mrs N." }))).toEqual({ guardianWhatsapp: "missing_guardian_phone" });
+    expect(validateConnect(minor({ guardianWhatsapp: "083 555 0101" }))).toEqual({ guardianName: "missing_guardian_name" });
+    expect(validateConnect(minor({ guardianRelationship: "parent" }))).toEqual({
+      guardianName: "missing_guardian_name",
+      guardianWhatsapp: "missing_guardian_phone",
+    });
     expect(validateConnect(minor({ guardianName: "Mrs N.", guardianWhatsapp: "12" }))).toEqual({ guardianWhatsapp: "phone_too_short" });
     expect(validateConnect(minor({ guardianName: "Mrs N.", guardianWhatsapp: "083 555 0101" }))).toEqual({});
+  });
+
+  it("under 18: the aware tick is never required, and on its own needs no guardian", () => {
+    expect(validateConnect(minor({ guardianAware: false }))).toEqual({});
+    expect(validateConnect(minor({ guardianAware: true }))).toEqual({});
   });
 });
 
@@ -111,7 +125,7 @@ describe("toConnectBody", () => {
     expect(toConnectBody(adult({ website: "spam" }), KEYS)).toMatchObject({ website: "spam" });
   });
 
-  it("an under-18 body never carries their number, responses, prayer or consent", () => {
+  it("an under-18 body never carries their number, responses, prayer or consent, and no guardian keys when none was given", () => {
     const body = toConnectBody(
       minor({ whatsapp: "082 555 0100", responses: ["gave_life"], prayerNeed: "x", consent: true }),
       KEYS
@@ -122,21 +136,43 @@ describe("toConnectBody", () => {
       firstName: "Thabo",
       lastName: null,
       school: "Example High",
-      guardianName: null,
-      guardianWhatsapp: null,
-      guardianRelationship: null,
+      website: "",
+    });
+    for (const key of ["guardianName", "guardianWhatsapp", "guardianRelationship", "guardianAware", "whatsapp", "consent"]) {
+      expect(body).not.toHaveProperty(key);
+    }
+  });
+
+  it("under 18 with a guardian sends the name, the number and the relationship", () => {
+    expect(
+      toConnectBody(minor({ guardianName: " Mrs  N. ", guardianWhatsapp: "083 555 0101", guardianRelationship: "guardian" }), KEYS)
+    ).toEqual({
+      ...KEYS,
+      isAdult: false,
+      firstName: "Thabo",
+      lastName: null,
+      school: "Example High",
+      guardianName: "Mrs N.",
+      guardianWhatsapp: "+27835550101",
+      guardianRelationship: "guardian",
       website: "",
     });
   });
 
-  it("under 18 with a guardian sends both, and the relationship", () => {
-    expect(
-      toConnectBody(minor({ guardianName: "Mrs N.", guardianWhatsapp: "083 555 0101", guardianRelationship: "guardian" }), KEYS)
-    ).toMatchObject({ guardianName: "Mrs N.", guardianWhatsapp: "+27835550101", guardianRelationship: "guardian" });
+  it("the relationship is left out when not picked", () => {
+    const body = toConnectBody(minor({ guardianName: "Mrs N.", guardianWhatsapp: "083 555 0101" }), KEYS);
+    expect(body).not.toHaveProperty("guardianRelationship");
+    expect(body).not.toHaveProperty("guardianAware");
   });
 
-  it("a relationship with no guardian is dropped", () => {
-    expect(toConnectBody(minor({ guardianRelationship: "parent" }), KEYS)).toMatchObject({ guardianRelationship: null });
+  it("guardianAware is sent only when ticked, and only as true", () => {
+    expect(toConnectBody(minor({ guardianAware: true }), KEYS)).toMatchObject({ guardianAware: true });
+    expect(toConnectBody(minor({ guardianAware: false }), KEYS)).not.toHaveProperty("guardianAware");
+  });
+
+  it("a partial guardian builds no body", () => {
+    expect(toConnectBody(minor({ guardianName: "Mrs N." }), KEYS)).toBeNull();
+    expect(toConnectBody(minor({ guardianRelationship: "parent" }), KEYS)).toBeNull();
   });
 });
 
@@ -155,19 +191,31 @@ describe("guest", () => {
     expect(validateGuest(guest())).toEqual({});
   });
 
-  it("no-contact needs neither number nor consent, and drops any typed number", () => {
-    const draft = guest({ noContact: true, consent: false });
+  it("no-contact needs neither number nor consent, drops any typed number and email, and sends no consentConfirmed", () => {
+    const draft = guest({ noContact: true, consent: false, email: "sipho@example.com" });
     expect(validateGuest(draft)).toEqual({});
-    expect(toGuestBody(draft, KEYS.idempotencyKey)).toMatchObject({ whatsapp: null });
+    const body = toGuestBody(draft, KEYS.idempotencyKey);
+    expect(body).toMatchObject({ whatsapp: null });
+    expect(body).not.toHaveProperty("consentConfirmed");
+    expect(body).not.toHaveProperty("email");
   });
 
-  it("builds HulcAddGuestBody (adults only: no age, no consent field)", () => {
+  it("with a number, the consent tick is required and is sent as consentConfirmed: true", () => {
+    expect(validateGuest(guest({ consent: false }))).toEqual({ consent: "missing_consent" });
+    expect(toGuestBody(guest({ consent: false }), KEYS.idempotencyKey)).toBeNull();
     expect(toGuestBody(guest({ lastName: "D", responses: ["healed", "healed"] }), KEYS.idempotencyKey)).toEqual({
       idempotencyKey: KEYS.idempotencyKey,
       firstName: "Sipho",
       lastName: "D",
       whatsapp: "+27825550100",
       responses: ["healed"],
+      consentConfirmed: true,
     });
+  });
+
+  it("email is optional, checked when given, and sent lower-case", () => {
+    expect(validateGuest(guest({ email: "nope" }))).toEqual({ email: "invalid_email" });
+    expect(toGuestBody(guest({ email: " Sipho@Example.com " }), KEYS.idempotencyKey)).toMatchObject({ email: "sipho@example.com" });
+    expect(toGuestBody(guest(), KEYS.idempotencyKey)).not.toHaveProperty("email");
   });
 });

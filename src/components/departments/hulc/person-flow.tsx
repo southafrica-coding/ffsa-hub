@@ -1,0 +1,131 @@
+"use client";
+
+/**
+ * The person page, client side.
+ *
+ *   GET  people/:id                  HulcPersonDetail (the server logs the view)
+ *   POST people/:id/stage            {stage, sideState?}: left out keeps it, "clear" clears it;
+ *                                    409 opt_out_locked for someone who opted out
+ *   POST people/:id/next-step        {nextStep, nextStepAt?}
+ *   POST people/:id/contact-log      {channel, note?, markContacted?} → 201
+ *   POST people/:id/reverse-opt-out  {reason}: captains / national admins only
+ *
+ * Writes answer with HulcPersonState; it is merged into the detail on screen rather than
+ * reloading (each GET writes another access-log row). Undoing an opt-out reloads, because
+ * only the server can give back the WhatsApp link.
+ */
+import Link from "next/link";
+import { useCallback, useEffect, useState } from "react";
+import { HULC_FOLLOW_UP_HREF, type HulcPersonDetail, type HulcPersonState } from "@/lib/hulc/contract";
+import { createHulcApi, type ApiResult, type HulcApi } from "./api";
+import { COMMON, PERSON } from "./copy";
+import type { HulcUiCode } from "./errors";
+import { ErrorBanner, Masthead } from "./parts";
+import { PersonScreen } from "./person-screen";
+import styles from "./hulc.module.css";
+
+type Api = Pick<HulcApi, "getPerson" | "setStage" | "setNextStep" | "logContact" | "reverseOptOut">;
+
+export interface PersonFlowProps {
+  personId: string;
+  /** Captain, national admin or FFSA admin. Decided on the server; only the boolean comes here. */
+  isCaptain: boolean;
+  /** Injected in tests and the harness. */
+  api?: Api;
+}
+
+/** The new state on top of the detail. An opted-out person loses the WhatsApp link at once. */
+export function mergePersonState(detail: HulcPersonDetail, state: HulcPersonState): HulcPersonDetail {
+  const optedOut = state.sideState === "opted_out";
+  return {
+    ...detail,
+    stage: state.stage,
+    sideState: state.sideState,
+    ownerUserId: state.ownerUserId,
+    nextStep: state.nextStep,
+    nextStepAt: state.nextStepAt,
+    optedOut,
+    whatsappLink: optedOut ? null : detail.whatsappLink,
+  };
+}
+
+export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowProps) {
+  const [api] = useState<Api>(() => injected ?? createHulcApi());
+  const [person, setPerson] = useState<HulcPersonDetail | null>(null);
+  const [loadError, setLoadError] = useState<HulcUiCode | null>(null);
+  const [errorCode, setErrorCode] = useState<HulcUiCode | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoadError(null);
+    const result = await api.getPerson(personId);
+    if (result.ok) setPerson(result.data);
+    else setLoadError(result.code);
+  }, [api, personId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  async function act(run: () => Promise<ApiResult<HulcPersonState | null>>): Promise<boolean> {
+    setErrorCode(null);
+    setNotice(null);
+    const result = await run();
+    if (!result.ok) {
+      setErrorCode(result.code);
+      return false;
+    }
+    const next = result.data;
+    if (next) setPerson((current) => (current ? mergePersonState(current, next) : current));
+    setNotice(PERSON.saved);
+    return true;
+  }
+
+  if (!person) {
+    return (
+      <main className={styles.screen} aria-busy={!loadError || undefined}>
+        <div className={styles.stack}>
+          <Masthead eyebrow={PERSON.eyebrow} title={COMMON.loading} />
+          {loadError ? (
+            <>
+              <ErrorBanner code={loadError} onRetry={loadError === "not_found" ? undefined : () => void load()} />
+              <Link className={styles.secondary} href={HULC_FOLLOW_UP_HREF}>
+                {COMMON.back}
+              </Link>
+            </>
+          ) : (
+            <>
+              <p className={styles.visuallyHidden} role="status">
+                {COMMON.loading}
+              </p>
+              <div className={styles.skeleton} />
+              <div className={styles.skeleton} />
+            </>
+          )}
+        </div>
+      </main>
+    );
+  }
+
+  return (
+    <PersonScreen
+      person={person}
+      isCaptain={isCaptain}
+      errorCode={errorCode ?? undefined}
+      notice={notice}
+      onStage={(body) => act(() => api.setStage(personId, body))}
+      onNextStep={(body) => act(() => api.setNextStep(personId, body))}
+      onLogContact={(body) =>
+        act(async () => {
+          const result = await api.logContact(personId, body);
+          return result.ok ? { ok: true, data: result.data.person } : result;
+        })
+      }
+      onReverseOptOut={async (reason) => {
+        const done = await act(() => api.reverseOptOut(personId, { reason }));
+        if (done) await load();
+        return done;
+      }}
+    />
+  );
+}

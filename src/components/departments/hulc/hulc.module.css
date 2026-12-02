@@ -605,6 +605,13 @@
   overflow-wrap: anywhere;
 }
 
+/* The inbox name is a link (campus-inbox.tsx): give it a 44px tap target. */
+a.rowName {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
 .rowMeta {
   font-size: 13px;
   color: var(--text-secondary, #55524a);

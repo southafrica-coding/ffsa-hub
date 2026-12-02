@@ -5,13 +5,20 @@
  * wording throughout. "They'd rather not share a number" disables the number field: the
  * guest counts for the night but does not reach the inbox.
  *
- * After saving: HulcAddGuestResult decides the screen. outcome "matched" is the
- * "already known" banner (with the owner's name when there is one); noContact says they
- * won't reach the inbox. "queued" is the outbox (no signal).
+ * A number needs the host's consent tick (sent as consentConfirmed: true); with no number
+ * there is no tick and nothing is sent for it. Email is optional, beside a number.
+ *
+ * After saving: HulcAddGuestResult decides the screen.
+ *   created / already_saved (an offline retry that had already landed): the normal saved
+ *     state; noContact says they won't reach the inbox.
+ *   already_connected: the neutral "Already connected. Thanks!": no name, no owner, no link
+ *     (a host never learns who else holds a number).
+ * "queued" is the outbox (no signal).
  */
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { HULC_RESPONSES, type HulcAddGuestBody, type HulcAddGuestResult, type HulcResponse } from "@/lib/hulc/contract";
 import {
+  EMAIL_MAX,
   GUEST_FIELD_ORDER,
   NAME_MAX,
   emptyGuestDraft,
@@ -49,9 +56,15 @@ export interface AddGuestProps {
 const OPTIONS = HULC_RESPONSES.map((key) => ({ key, label: TONIGHT_LABEL_THEY[key] }));
 const FIELDS: ReadonlySet<string> = new Set(GUEST_FIELD_ORDER);
 
+/** The server names the tick consentConfirmed; the form calls it consent. */
+const SERVER_FIELD: Record<string, GuestField> = { consentConfirmed: "consent" };
+
 function serverErrors(keys: readonly string[] | undefined): FieldErrors<GuestField> {
   const out: FieldErrors<GuestField> = {};
-  for (const key of keys ?? []) if (FIELDS.has(key)) out[key as GuestField] = fieldErrorCode(key);
+  for (const key of keys ?? []) {
+    const field = SERVER_FIELD[key] ?? key;
+    if (FIELDS.has(field)) out[field as GuestField] = fieldErrorCode(key);
+  }
   return out;
 }
 
@@ -77,27 +90,20 @@ export function AddGuest({
   }, [serverFieldKeys]);
 
   if (state === "saved" || state === "queued") {
-    const matched = state === "saved" && result?.outcome === "matched";
-    const title =
-      state === "queued" ? GUEST.queuedTitle(savedName) : matched ? GUEST.matchedTitle(savedName) : GUEST.savedTitle(savedName);
-    const body =
-      state === "queued"
-        ? GUEST.queuedBody
-        : matched
-          ? result?.ownerName
-            ? GUEST.matchedOwner(result.ownerName)
-            : GUEST.matchedNoOwner
-          : result?.noContact
-            ? GUEST.savedNoContact
-            : GUEST.savedBody;
-    const tone = state === "queued" || matched ? styles.bannerWarn : styles.bannerGood;
+    const connected = state === "saved" && result?.outcome === "already_connected";
+    // already_connected: one neutral line and nothing else (no name, owner or link).
+    const title = state === "queued" ? GUEST.queuedTitle(savedName) : connected ? GUEST.alreadyConnected : GUEST.savedTitle(savedName);
+    const body = state === "queued" ? GUEST.queuedBody : connected ? null : result?.noContact ? GUEST.savedNoContact : GUEST.savedBody;
+    const tone = state === "queued" ? styles.bannerWarn : styles.bannerGood;
     return (
-      <main className={styles.screen} data-state={matched ? "matched" : state}>
+      <main className={styles.screen} data-state={connected ? "already_connected" : state}>
         <div className={styles.stack}>
           <Masthead eyebrow={GUEST.eyebrow} title={title} />
-          <p className={cx(styles.banner, tone)} role="status">
-            {body}
-          </p>
+          {body ? (
+            <p className={cx(styles.banner, tone)} role="status">
+              {body}
+            </p>
+          ) : null}
           <button
             type="button"
             className={styles.primary}
@@ -124,6 +130,7 @@ export function AddGuest({
     firstName: `${uid}-first`,
     lastName: `${uid}-last`,
     whatsapp: `${uid}-phone`,
+    email: `${uid}-email`,
     responses: `${uid}-responses`,
     consent: `${uid}-consent`,
     noContact: `${uid}-no-contact`,
@@ -210,19 +217,36 @@ export function AddGuest({
           errorCode={draft.noContact ? undefined : shown.whatsapp}
         />
         {!draft.noContact ? (
-          <div className={styles.field}>
-            <label className={styles.check} htmlFor={ids.consent}>
-              <input
-                id={ids.consent}
-                type="checkbox"
-                checked={draft.consent}
-                aria-invalid={shown.consent ? true : undefined}
-                onChange={(e) => update({ consent: e.target.checked })}
-              />
-              <span className={styles.checkText}>{GUEST.consent}</span>
-            </label>
-            <FieldError id={`${ids.consent}-error`} code={shown.consent} />
-          </div>
+          <>
+            <TextField
+              id={ids.email}
+              label={GUEST.email}
+              optional
+              type="email"
+              inputMode="email"
+              autoComplete="off"
+              maxLength={EMAIL_MAX}
+              value={draft.email}
+              onChange={(email) => update({ email })}
+              errorCode={shown.email}
+            />
+            <div className={styles.field}>
+              <label className={styles.check} htmlFor={ids.consent}>
+                <input
+                  id={ids.consent}
+                  type="checkbox"
+                  checked={draft.consent}
+                  aria-invalid={shown.consent ? true : undefined}
+                  aria-describedby={shown.consent ? `${ids.consent}-error` : undefined}
+                  onChange={(e) => update({ consent: e.target.checked })}
+                />
+                <span className={styles.checkText}>
+                  {GUEST.consent} <span className={styles.placeholderTag}>{GUEST.consentDraftNote}</span>
+                </span>
+              </label>
+              <FieldError id={`${ids.consent}-error`} code={shown.consent} />
+            </div>
+          </>
         ) : null}
 
         {errorCode ? <ErrorBanner code={errorCode} /> : null}

@@ -3,8 +3,9 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { INVITE, SETUP } from "./copy";
-import { InviteForm, InviteSentView, SetupView, emailLooksOk, toInviteDraft, validateInvite } from "./invite-setup";
+import { INVITE, SETUP, TEAM } from "./copy";
+import { TeamFlow } from "./team-flow";
+import { InviteForm, InviteSentView, SetupView, emailLooksOk, toGrantBody, validateInvite } from "./invite-setup";
 import type { SetupInfo } from "./view-models";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -101,18 +102,17 @@ describe("SetupView", () => {
 describe("invite validation", () => {
   const base = {
     role: "core_team" as const,
-    name: "Thabo N.",
-    phone: "082 555 0100",
+    firstName: " Thabo ",
+    lastName: "",
     email: " Thabo@Example.com ",
     campusId: "c1",
     nightId: "",
   };
 
-  it("checks every field", () => {
-    expect(validateInvite({ role: null, name: "", phone: "", email: "x", campusId: "", nightId: "" })).toEqual({
+  it("checks every field (no phone: the invite is by email)", () => {
+    expect(validateInvite({ role: null, firstName: "", lastName: "", email: "x", campusId: "", nightId: "" })).toEqual({
       role: "missing_role",
-      name: "missing_name",
-      phone: "missing_phone",
+      firstName: "missing_name",
       email: "invalid_email",
       campusId: "missing_campus",
     });
@@ -123,15 +123,21 @@ describe("invite validation", () => {
     expect(validateInvite({ ...base, role: "host", nightId: "n1" })).toEqual({});
   });
 
-  it("builds the draft", () => {
-    expect(toInviteDraft(base)).toEqual({
-      role: "core_team",
-      name: "Thabo N.",
-      phoneE164: "+27825550100",
+  it("builds HulcGrantBody: campus scope, lower-case email, no night unless a host", () => {
+    expect(toGrantBody(base)).toEqual({
       email: "thabo@example.com",
+      firstName: "Thabo",
+      lastName: null,
+      role: "core_team",
+      scopeType: "campus",
       campusId: "c1",
-      nightId: null,
     });
+    expect(toGrantBody({ ...base, role: "host", nightId: "n1", lastName: " N. " })).toMatchObject({
+      role: "host",
+      nightId: "n1",
+      lastName: "N.",
+    });
+    expect(toGrantBody({ ...base, role: null })).toBeNull();
   });
 
   it("emailLooksOk", () => {
@@ -143,38 +149,170 @@ describe("invite validation", () => {
 });
 
 describe("InviteForm", () => {
-  it("shows the night picker only for hosts", () => {
-    const host = render(
-      <InviteForm
-        campuses={[{ id: "c1", name: "Example Campus", colour: "#000" }]}
-        nights={[{ id: "n1", label: "Thu 4 Dec" }]}
-        defaultCampusId="c1"
-        onSubmit={vi.fn()}
-      />
-    );
+  const campuses = [
+    { id: "c1", name: "Example Campus", colour: "" },
+    { id: "c2", name: "Other Campus", colour: "" },
+  ];
+  const nights = [
+    { id: "n1", campusId: "c1", label: "Thu 4 Dec" },
+    { id: "n2", campusId: "c2", label: "Fri 5 Dec" },
+  ];
+
+  it("shows the night picker only for hosts, with only the chosen campus's nights; no WhatsApp field", () => {
+    const host = render(<InviteForm campuses={campuses} nights={nights} defaultCampusId="c1" onSubmit={vi.fn()} />);
     expect(host.textContent).not.toContain(INVITE.night);
+    expect(host.querySelector('input[type="tel"]')).toBeNull();
     const hostRadio = host.querySelector<HTMLInputElement>('input[value="host"]')!;
     expect(hostRadio.checked).toBe(false);
     act(() => hostRadio.click());
     expect(host.textContent).toContain(INVITE.night);
     expect(host.textContent).toContain(INVITE.emailHint);
+    const options = Array.from(host.querySelectorAll("select")[1]!.querySelectorAll("option")).map((o) => o.value);
+    expect(options).toEqual(["", "n1"]);
+  });
+
+  it("server field errors and already_granted show our copy", () => {
+    const host = render(
+      <InviteForm campuses={campuses} nights={nights} defaultCampusId="c1" onSubmit={vi.fn()} errorCode="already_granted" serverFieldKeys={["email"]} />
+    );
+    expect(host.textContent).toContain("They already have this role here.");
+    expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(INVITE_EMAIL_ERROR);
+  });
+});
+
+const INVITE_EMAIL_ERROR = "That email doesn’t look right.";
+
+describe("TeamFlow", () => {
+  const C1 = "11111111-1111-4111-8111-111111111111";
+  const NIGHT = { id: "n1", campusId: C1, campusName: "Example Campus", nightTypeName: "Jesus Night", title: null, location: null, startsAt: "2026-12-04T17:00:00.000Z", status: "open" as const };
+  const GRANT = { id: "r1", userId: "u1", role: "core_team" as const, scopeType: "campus" as const, regionId: null, campusId: C1, expiresAt: null };
+
+  async function settle() {
+    for (let i = 0; i < 10; i++) {
+      await act(async () => {
+        await Promise.resolve();
+      });
+    }
+  }
+
+  function setValue(el: HTMLInputElement, value: string) {
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  function teamApi(overrides: Record<string, ReturnType<typeof vi.fn>> = {}) {
+    return {
+      listNights: vi.fn(async () => ({ ok: true, data: [NIGHT] })),
+      listGrants: vi.fn(async () => ({ ok: true, data: [GRANT] })),
+      grantRole: vi.fn(async () => ({
+        ok: true,
+        data: { grant: { ...GRANT, id: "r2", role: "host", expiresAt: "2026-12-11T17:00:00.000Z" }, invite: { createdAccount: true, emailSent: true, suppressed: false } },
+      })),
+      revokeRole: vi.fn(async () => ({ ok: true, data: GRANT })),
+      ...overrides,
+    } as never as Parameters<typeof TeamFlow>[0]["api"] & Record<string, ReturnType<typeof vi.fn>>;
+  }
+
+  it("lists the campus's grants from GET roles", async () => {
+    const api = teamApi();
+    const host = render(<TeamFlow api={api} />);
+    await settle();
+    expect(api!.listGrants).toHaveBeenCalledWith(C1);
+    expect(host.querySelector('[data-grant="r1"]')!.textContent).toContain("Core team");
+  });
+
+  it("invites a host: POST roles with the night, then the sent view", async () => {
+    const api = teamApi();
+    const host = render(<TeamFlow api={api} startInviting />);
+    await settle();
+    act(() => host.querySelector<HTMLInputElement>('input[value="host"]')!.click());
+    const texts = host.querySelectorAll<HTMLInputElement>('input[type="text"]');
+    setValue(texts[0]!, "Thabo");
+    setValue(host.querySelector<HTMLInputElement>('input[type="email"]')!, "thabo@example.com");
+    const night = host.querySelectorAll("select")[1]!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(night, "n1");
+      night.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await act(async () => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(api!.grantRole).toHaveBeenCalledWith({
+      email: "thabo@example.com",
+      firstName: "Thabo",
+      lastName: null,
+      role: "host",
+      scopeType: "campus",
+      campusId: C1,
+      nightId: "n1",
+    });
+    expect(host.querySelector("h1")!.textContent).toBe(INVITE.sentTitle("Thabo"));
+  });
+
+  it("409 already_granted keeps the form and shows our copy", async () => {
+    const api = teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "already_granted", retryable: false, status: 409 })) });
+    const host = render(<TeamFlow api={api} startInviting />);
+    await settle();
+    act(() => host.querySelector<HTMLInputElement>('input[value="core_team"]')!.click());
+    setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Anri");
+    setValue(host.querySelector<HTMLInputElement>('input[type="email"]')!, "anri@example.com");
+    await act(async () => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(host.textContent).toContain("They already have this role here.");
+  });
+
+  it("removing a role asks first, then POSTs roles/:id/revoke", async () => {
+    const api = teamApi();
+    const host = render(<TeamFlow api={api} />);
+    await settle();
+    act(() => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === TEAM.revoke)!.click());
+    expect(api!.revokeRole).not.toHaveBeenCalled();
+    await act(async () => {
+      Array.from(document.querySelectorAll('[role="dialog"] button')).find((b) => b.textContent === TEAM.revokeConfirm)!.dispatchEvent(
+        new MouseEvent("click", { bubbles: true })
+      );
+    });
+    await settle();
+    expect(api!.revokeRole).toHaveBeenCalledWith("r1");
+    expect(host.querySelector('[data-grant="r1"]')).toBeNull();
   });
 });
 
 describe("InviteSentView", () => {
-  it("shows the message, a WhatsApp link and Copy link", () => {
-    const onCopyLink = vi.fn();
+  const grant = { role: "host" as const, expiresAt: "2026-12-11T17:00:00.000Z" };
+
+  it("says who was invited, as what and where, and when a host's access ends", () => {
     const host = render(
       <InviteSentView
-        invite={{ name: "Thabo", link: "https://example.test/setup?t=abc", message: "Hi Thabo, here's your link", expiresLabel: "Fri 12 Dec" }}
-        phoneE164="+27825550100"
-        onCopyLink={onCopyLink}
+        firstName="Thabo"
+        campusName="Example Campus"
+        grant={grant}
+        invite={{ createdAccount: true, emailSent: true, suppressed: false }}
+        onAnother={vi.fn()}
         onDone={vi.fn()}
       />
     );
-    expect(host.textContent).toContain("Hi Thabo, here's your link");
-    expect(host.querySelector("a")!.getAttribute("href")).toMatch(/^https:\/\/wa\.me\/27825550100\?text=/);
-    act(() => Array.from(host.querySelectorAll("button")).find((b) => b.textContent === INVITE.copyLink)!.click());
-    expect(onCopyLink).toHaveBeenCalledWith("https://example.test/setup?t=abc");
+    expect(host.querySelector("h1")!.textContent).toBe(INVITE.sentTitle("Thabo"));
+    expect(host.textContent).toContain("Host at Example Campus.");
+    expect(host.textContent).toContain("We’ve emailed them a link to set up a login.");
+    expect(host.textContent).toContain("Their access ends Fri 11 Dec, 19:00.");
+    expect(host.querySelector("a")).toBeNull();
+  });
+
+  it("each invite result has its own plain sentence", () => {
+    const results = [
+      { createdAccount: true, emailSent: true, suppressed: false },
+      { createdAccount: false, emailSent: true, suppressed: false },
+      { createdAccount: true, emailSent: false, suppressed: true },
+      { createdAccount: true, emailSent: false, suppressed: false },
+      { createdAccount: false, emailSent: false, suppressed: false },
+    ];
+    expect(new Set(results.map((r) => INVITE.sentBody(r))).size).toBe(results.length);
   });
 });

@@ -45,6 +45,22 @@ describe("hulcErrorMessage", () => {
     );
   });
 
+  it("the #845 codes have plain copy of their own", () => {
+    expect(hulcErrorMessage("already_granted")).toBe("They already have this role here.");
+    expect(hulcErrorMessage("consent_unavailable")).toBe("Sign-up isn’t open yet. Ask your captain.");
+    expect(hulcErrorMessage("opt_out_locked")).toBe(
+      "This person asked us not to contact them. Only a captain can undo that, with a reason."
+    );
+    expect(hulcErrorMessage("busy")).toBe("Please try again.");
+    const all = ["already_granted", "consent_unavailable", "opt_out_locked", "busy"].map((c) => hulcErrorMessage(c));
+    expect(new Set(all).size).toBe(4);
+  });
+
+  it("under-18 guardian field errors are plain sentences", () => {
+    expect(hulcErrorMessage("missing_guardian_name")).toBe("Add the parent or guardian’s name.");
+    expect(hulcErrorMessage("missing_guardian_phone")).toBe("Add the parent or guardian’s WhatsApp number.");
+  });
+
   it("gives the generic sentence for unknown or non-string codes", () => {
     for (const value of ["nope", "", 42, null, undefined, {}, ["card_closed"]]) {
       expect(hulcErrorMessage(value)).toBe(GENERIC);
@@ -121,7 +137,9 @@ describe("field errors", () => {
 
   it("maps each contract field to our own sentence, and anything else to the general one", () => {
     expect(fieldErrorCode("whatsapp")).toBe("invalid_phone");
-    expect(fieldErrorCode("guardianName")).toBe("guardian_pair");
+    expect(fieldErrorCode("guardianName")).toBe("missing_guardian_name");
+    expect(fieldErrorCode("consentConfirmed")).toBe("missing_consent");
+    expect(fieldErrorCode("nextStep")).toBe("check_next_step");
     expect(fieldErrorCode("school")).toBe("missing_school");
     expect(fieldErrorCode("token")).toBe("invalid_input");
     expect(fieldErrorCode("constructor")).toBe("invalid_input");
@@ -134,7 +152,7 @@ describe("codes", () => {
     expect(isHulcServerCode("offline")).toBe(false);
   });
 
-  it("only no-signal, 429 and 5xx codes are retryable", () => {
-    expect([...RETRYABLE_CODES].sort()).toEqual(["network", "offline", "rate_limited", "server_error"]);
+  it("only no-signal, 429, 5xx and busy codes are retryable", () => {
+    expect([...RETRYABLE_CODES].sort()).toEqual(["busy", "network", "offline", "rate_limited", "server_error"]);
   });
 });

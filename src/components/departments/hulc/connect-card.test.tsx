@@ -3,8 +3,8 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HulcConnectBody } from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
+import type { HulcConnectBody } from "@/lib/hulc/contract";
 import { ConnectCard } from "./connect-card";
 import { ConnectFlow } from "./connect-flow";
 import { ConnectSent } from "./connect-sent";
@@ -180,7 +180,43 @@ describe("ConnectCard", () => {
     expect(host.textContent).not.toContain(CONNECT.consent);
   });
 
-  it("sends HulcConnectMinorBody with the guardian, never their own number", () => {
+  it("under 18 with no guardian can still be sent, with no guardian keys at all", () => {
+    const onSubmit = vi.fn();
+    const host = render(card({ onSubmit }));
+    setValue(inputByLabel(host, CONNECT.firstName), "Thabo");
+    click(radio(host, "no"));
+    setValue(inputByLabel(host, CONNECT.school), "Example High");
+    submit(host);
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    expect(onSubmit.mock.calls[0]![0]).toEqual({
+      token: TOKEN,
+      idempotencyKey: KEY,
+      isAdult: false,
+      firstName: "Thabo",
+      lastName: null,
+      school: "Example High",
+      website: "",
+    });
+  });
+
+  it("the guardian-aware tick is optional, tagged as draft wording, and sent only when ticked", () => {
+    const onSubmit = vi.fn();
+    const host = render(card({ onSubmit }));
+    setValue(inputByLabel(host, CONNECT.firstName), "Thabo");
+    click(radio(host, "no"));
+    setValue(inputByLabel(host, CONNECT.school), "Example High");
+    const guardian = host.querySelector('[data-testid="guardian-fields"]')!;
+    expect(guardian.textContent).toContain(CONNECT.guardianAware);
+    expect(guardian.textContent).toContain(CONNECT.guardianAwareDraftNote);
+    const aware = guardian.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(aware.checked).toBe(false);
+    click(aware);
+    submit(host);
+    expect(onSubmit.mock.calls[0]![0]).toMatchObject({ guardianAware: true });
+    expect(onSubmit.mock.calls[0]![0]).not.toHaveProperty("guardianName");
+  });
+
+  it("sends the under-18 body with the guardian, never their own number", () => {
     const onSubmit = vi.fn();
     const host = render(card({ onSubmit }));
     setValue(inputByLabel(host, CONNECT.firstName), "Thabo");
@@ -207,7 +243,7 @@ describe("ConnectCard", () => {
     expect(JSON.stringify(body)).not.toContain("825550100");
   });
 
-  it("guardian name and number: both or neither", () => {
+  it("a guardian name with no number: a plain field error on the number, nothing sent", () => {
     const onSubmit = vi.fn();
     const host = render(card({ onSubmit }));
     setValue(inputByLabel(host, CONNECT.firstName), "Thabo");
@@ -216,7 +252,22 @@ describe("ConnectCard", () => {
     setValue(inputByLabel(host, CONNECT.guardianName), "Mrs N.");
     submit(host);
     expect(onSubmit).not.toHaveBeenCalled();
-    expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(hulcErrorMessage("guardian_pair"));
+    expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(hulcErrorMessage("missing_guardian_phone"));
+    expect(inputByLabel(host, CONNECT.guardianWhatsapp).getAttribute("aria-invalid")).toBe("true");
+  });
+
+  it("only a relationship picked: both the guardian's name and number are needed", () => {
+    const onSubmit = vi.fn();
+    const host = render(card({ onSubmit }));
+    setValue(inputByLabel(host, CONNECT.firstName), "Thabo");
+    click(radio(host, "no"));
+    setValue(inputByLabel(host, CONNECT.school), "Example High");
+    click(radio(host, "parent"));
+    submit(host);
+    expect(onSubmit).not.toHaveBeenCalled();
+    const summary = host.querySelector('[data-testid="error-summary"]')!.textContent;
+    expect(summary).toContain(hulcErrorMessage("missing_guardian_name"));
+    expect(summary).toContain(hulcErrorMessage("missing_guardian_phone"));
   });
 
   it("shows an error summary instead of submitting an empty card", () => {
@@ -327,14 +378,20 @@ describe("ConnectFlow", () => {
     expect(host.textContent).toContain("Thank you, Lerato!");
   });
 
-  it("404 card_closed shows the closed state", async () => {
-    const { api, outbox } = flow({ ok: false, code: "card_closed", retryable: false, status: 404 });
-    const host = render(<ConnectFlow token={TOKEN} api={api} outbox={outbox} />);
-    await settle();
-    fillAdult(host);
-    submit(host);
-    await settle();
-    expect(host.textContent).toContain(SENT.closedTitle);
+  it("404 card_closed and 409 consent_unavailable show the friendly closed state", async () => {
+    for (const [code, status] of [
+      ["card_closed", 404],
+      ["consent_unavailable", 409],
+    ] as const) {
+      const { api, outbox } = flow({ ok: false, code, retryable: false, status });
+      const host = render(<ConnectFlow token={TOKEN} api={api} outbox={outbox} />);
+      await settle();
+      fillAdult(host);
+      submit(host);
+      await settle();
+      expect(host.textContent, code).toContain(SENT.closedTitle);
+      expect(host.querySelector("form"), code).toBeNull();
+    }
   });
 
   it("offline puts the card in the outbox and shows the queued screen; it sends when signal returns", async () => {

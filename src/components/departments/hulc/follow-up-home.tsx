@@ -5,10 +5,12 @@
  *   - inbox roles (captain, core team, national admin) and FFSA admins: the campus inbox
  *     (GET inbox, POST people/:id/assign);
  *   - people who run nights (host, captain, national admin, FFSA admin): their open,
- *     scheduled and not-yet-closed nights (GET nights), each linking to the night page.
+ *     scheduled and not-yet-closed nights (GET nights), each linking to the night page;
+ *   - captains and above: a link to Team and invites (GET / POST roles).
+ * Inbox rows link to the person screen (GET people/:id).
  *
- * NOT WIRED (no endpoint in phase 1): the core team "my people" home (core-home.tsx) and the
- * person screen (person-screen.tsx). Nothing here fakes them.
+ * NOT WIRED (no endpoint in phase 1): the core team "my people" home (core-home.tsx).
+ * Nothing here fakes it.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
@@ -18,22 +20,23 @@ import { CampusInbox, type AssignedBanner, type CampusInboxState } from "./campu
 import { COMMON, HOME, INBOX } from "./copy";
 import type { ErrorContext, HulcUiCode } from "./errors";
 import { nightLabel, shortTime } from "./format";
+import { nightHref, teamHref } from "./hrefs";
 import { ErrorBanner, Masthead, Pill } from "./parts";
 import styles from "./hulc.module.css";
+
+export { nightHref };
 
 type Api = Pick<HulcApi, "getInbox" | "assign" | "listNights">;
 
 export interface FollowUpHomeProps {
   showInbox: boolean;
   showNights: boolean;
+  /** Captains and above: the Team and invites link. */
+  showTeam?: boolean;
   /** ?campusId= from the URL, for viewers whose inbox covers more than one campus. */
   campusId?: string | null;
   /** Injected in tests and the harness. */
   api?: Api;
-}
-
-export function nightHref(nightId: string): string {
-  return `${HULC_FOLLOW_UP_HREF}/nights/${encodeURIComponent(nightId)}`;
 }
 
 /** Open first, then ended (needs closing), then scheduled; soonest first within each. */
@@ -44,7 +47,7 @@ export function activeNights(nights: readonly HulcNightSummary[]): HulcNightSumm
     .sort((a, b) => order[a.status] - order[b.status] || Date.parse(a.startsAt) - Date.parse(b.startsAt));
 }
 
-export function FollowUpHome({ showInbox, showNights, campusId = null, api: injected }: FollowUpHomeProps) {
+export function FollowUpHome({ showInbox, showNights, showTeam = false, campusId = null, api: injected }: FollowUpHomeProps) {
   const [api] = useState<Api>(() => injected ?? createHulcApi());
   const [nights, setNights] = useState<HulcNightSummary[] | null>(null);
   const [nightsError, setNightsError] = useState<HulcUiCode | null>(null);
@@ -76,6 +79,11 @@ export function FollowUpHome({ showInbox, showNights, campusId = null, api: inje
         {showInbox ? <InboxSection api={api} campusId={campusId} campusChoices={campusChoices} /> : null}
         {showNights ? (
           <NightsSection nights={nights} errorCode={nightsError} onRetry={() => void loadNights()} />
+        ) : null}
+        {showTeam ? (
+          <Link className={styles.secondary} href={teamHref(campusId)} data-testid="team-link">
+            {HOME.team}
+          </Link>
         ) : null}
       </div>
     </main>

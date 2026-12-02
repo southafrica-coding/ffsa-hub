@@ -1,18 +1,22 @@
 "use client";
 
 /**
- * Invites: the captain's invite form, the invite-sent view with the WhatsApp message,
- * and the invited person's first sign-in (/setup) with email + password.
+ * Invites: the captain's invite form (POST roles: HulcGrantBody), the invite-sent view
+ * (HulcInviteResult: email invite only, no link or WhatsApp message comes back), and the
+ * invited person's first sign-in (/setup) with email + password.
  * The Google button is off by default and renders nothing until showGoogle is true.
  */
-import { useId, useState, type FormEvent } from "react";
-import { normaliseZaMobile, type FieldErrors } from "./connect-validate";
+import { useEffect, useId, useState, type FormEvent } from "react";
+import type { HulcGrant, HulcGrantBody, HulcInviteResult } from "@/lib/hulc/contract";
+import { EMAIL_MAX, NAME_MAX, emailLooksOk, type FieldErrors } from "./connect-validate";
 import { INVITE, ROLE_HINT, ROLE_LABEL, SETUP } from "./copy";
-import type { HulcUiCode as HulcErrorCode } from "./errors";
-import { ErrorBanner, ErrorSummary, FieldError, Masthead, PhoneField, TextField, cx } from "./parts";
+import { fieldErrorCode, type HulcUiCode as HulcErrorCode } from "./errors";
+import { dayAndTime } from "./format";
+import { ErrorBanner, ErrorSummary, FieldError, Masthead, TextField, cx } from "./parts";
 import styles from "./hulc.module.css";
-import { waLink } from "./whatsapp";
-import type { CampusOption, InviteDraft, InviteRole, InviteSent, NightOption, SetupInfo } from "./view-models";
+import type { CampusOption, InviteRole, NightOption, SetupInfo } from "./view-models";
+
+export { emailLooksOk };
 
 const INVITE_ROLES: readonly InviteRole[] = ["host", "core_team", "follow_up_helper"];
 
@@ -22,45 +26,40 @@ const INVITE_ROLES: readonly InviteRole[] = ["host", "core_team", "follow_up_hel
 
 export interface InviteFormDraft {
   role: InviteRole | null;
-  name: string;
-  phone: string;
+  firstName: string;
+  lastName: string;
   email: string;
   campusId: string;
   nightId: string;
 }
 
-export type InviteField = "role" | "name" | "phone" | "email" | "campusId" | "nightId";
-
-export function emailLooksOk(value: string): boolean {
-  const trimmed = value.trim();
-  const at = trimmed.indexOf("@");
-  return at > 0 && trimmed.indexOf("@", at + 1) === -1 && trimmed.slice(at + 1).includes(".") && !/\s/.test(trimmed);
-}
+/** Field keys are the contract's (HulcGrantBody), so server field errors map onto them. */
+export type InviteField = "role" | "firstName" | "lastName" | "email" | "campusId" | "nightId";
 
 export function validateInvite(draft: InviteFormDraft): FieldErrors<InviteField> {
   const errors: FieldErrors<InviteField> = {};
   if (!draft.role) errors.role = "missing_role";
-  if (!draft.name.trim()) errors.name = "missing_name";
-  const phone = normaliseZaMobile(draft.phone);
-  if (!phone.ok) errors.phone = phone.code;
+  if (!draft.firstName.trim()) errors.firstName = "missing_name";
   if (!emailLooksOk(draft.email)) errors.email = "invalid_email";
   if (!draft.campusId) errors.campusId = "missing_campus";
   if (draft.role === "host" && !draft.nightId) errors.nightId = "missing_night";
   return errors;
 }
 
-export function toInviteDraft(draft: InviteFormDraft): InviteDraft | null {
+/** HulcGrantBody for a valid draft, or null. Campus scope; hosts carry their night. */
+export function toGrantBody(draft: InviteFormDraft): HulcGrantBody | null {
   if (Object.keys(validateInvite(draft)).length > 0 || !draft.role) return null;
-  const phone = normaliseZaMobile(draft.phone);
-  if (!phone.ok) return null;
-  return {
+  const lastName = draft.lastName.trim().replace(/\s+/g, " ");
+  const body: HulcGrantBody = {
+    email: draft.email.trim().toLowerCase().slice(0, EMAIL_MAX),
+    firstName: draft.firstName.trim().replace(/\s+/g, " ").slice(0, NAME_MAX),
+    lastName: lastName ? lastName.slice(0, NAME_MAX) : null,
     role: draft.role,
-    name: draft.name.trim(),
-    phoneE164: phone.e164,
-    email: draft.email.trim().toLowerCase(),
+    scopeType: "campus",
     campusId: draft.campusId,
-    nightId: draft.role === "host" ? draft.nightId : null,
   };
+  if (draft.role === "host") body.nightId = draft.nightId;
+  return body;
 }
 
 // ---------------------------------------------------------------------------
@@ -69,40 +68,71 @@ export function toInviteDraft(draft: InviteFormDraft): InviteDraft | null {
 
 export interface InviteFormProps {
   campuses: CampusOption[];
+  /** Open and upcoming nights; the picker shows those on the chosen campus. */
   nights: NightOption[];
   defaultCampusId: string;
-  onSubmit: (draft: InviteDraft) => void;
+  onSubmit: (body: HulcGrantBody) => void;
   sending?: boolean;
   errorCode?: unknown;
+  /** Keys of the fields the server refused. Each gets our own sentence. */
+  serverFieldKeys?: readonly string[];
 }
 
-const INVITE_ORDER: readonly InviteField[] = ["role", "name", "phone", "email", "campusId", "nightId"];
+const INVITE_ORDER: readonly InviteField[] = ["role", "firstName", "lastName", "email", "campusId", "nightId"];
+const INVITE_FIELDS: ReadonlySet<string> = new Set(INVITE_ORDER);
 
-export function InviteForm({ campuses, nights, defaultCampusId, onSubmit, sending = false, errorCode }: InviteFormProps) {
+function serverErrors(keys: readonly string[] | undefined): FieldErrors<InviteField> {
+  const out: FieldErrors<InviteField> = {};
+  for (const key of keys ?? []) if (INVITE_FIELDS.has(key)) out[key as InviteField] = fieldErrorCode(key);
+  return out;
+}
+
+export function InviteForm({
+  campuses,
+  nights,
+  defaultCampusId,
+  onSubmit,
+  sending = false,
+  errorCode,
+  serverFieldKeys,
+}: InviteFormProps) {
   const uid = useId();
   const [draft, setDraft] = useState<InviteFormDraft>({
     role: null,
-    name: "",
-    phone: "",
+    firstName: "",
+    lastName: "",
     email: "",
     campusId: defaultCampusId,
     nightId: "",
   });
   const [errors, setErrors] = useState<FieldErrors<InviteField>>({});
+  const [fromServer, setFromServer] = useState<FieldErrors<InviteField>>(() => serverErrors(serverFieldKeys));
   const [attempted, setAttempted] = useState(false);
   const ids: Record<InviteField, string> = {
     role: `${uid}-role`,
-    name: `${uid}-name`,
-    phone: `${uid}-phone`,
+    firstName: `${uid}-first`,
+    lastName: `${uid}-last`,
     email: `${uid}-email`,
     campusId: `${uid}-campus`,
     nightId: `${uid}-night`,
   };
 
+  useEffect(() => {
+    setFromServer(serverErrors(serverFieldKeys));
+  }, [serverFieldKeys]);
+
   function update(patch: Partial<InviteFormDraft>) {
     const next = { ...draft, ...patch };
+    // A night belongs to one campus: changing campus clears it.
+    if (patch.campusId !== undefined && patch.campusId !== draft.campusId) next.nightId = "";
     setDraft(next);
     if (attempted) setErrors(validateInvite(next));
+    const touched = Object.keys(patch).filter((key) => key in fromServer);
+    if (touched.length > 0) {
+      const rest = { ...fromServer };
+      for (const key of touched) delete rest[key as InviteField];
+      setFromServer(rest);
+    }
   }
 
   function submit(event: FormEvent) {
@@ -111,11 +141,13 @@ export function InviteForm({ campuses, nights, defaultCampusId, onSubmit, sendin
     setAttempted(true);
     const found = validateInvite(draft);
     setErrors(found);
-    const ready = toInviteDraft(draft);
-    if (ready) onSubmit(ready);
+    const body = toGrantBody(draft);
+    if (body) onSubmit(body);
   }
 
-  const summary = INVITE_ORDER.filter((f) => errors[f]).map((f) => ({ fieldId: ids[f], code: errors[f]! }));
+  const campusNights = nights.filter((n) => n.campusId === draft.campusId);
+  const shown: FieldErrors<InviteField> = { ...fromServer, ...errors };
+  const summary = INVITE_ORDER.filter((f) => shown[f]).map((f) => ({ fieldId: ids[f], code: shown[f]! }));
 
   return (
     <main className={styles.screen}>
@@ -142,11 +174,26 @@ export function InviteForm({ campuses, nights, defaultCampusId, onSubmit, sendin
               </label>
             ))}
           </div>
-          <FieldError id={`${ids.role}-error`} code={errors.role} />
+          <FieldError id={`${ids.role}-error`} code={shown.role} />
         </fieldset>
 
-        <TextField id={ids.name} label={INVITE.name} value={draft.name} onChange={(name) => update({ name })} errorCode={errors.name} />
-        <PhoneField id={ids.phone} label={INVITE.whatsapp} value={draft.phone} onChange={(phone) => update({ phone })} errorCode={errors.phone} />
+        <TextField
+          id={ids.firstName}
+          label={INVITE.name}
+          maxLength={NAME_MAX}
+          value={draft.firstName}
+          onChange={(firstName) => update({ firstName })}
+          errorCode={shown.firstName}
+        />
+        <TextField
+          id={ids.lastName}
+          label={INVITE.surname}
+          optional
+          maxLength={NAME_MAX}
+          value={draft.lastName}
+          onChange={(lastName) => update({ lastName })}
+          errorCode={shown.lastName}
+        />
         <TextField
           id={ids.email}
           label={INVITE.email}
@@ -154,10 +201,10 @@ export function InviteForm({ campuses, nights, defaultCampusId, onSubmit, sendin
           type="email"
           inputMode="email"
           autoComplete="off"
-          maxLength={320}
+          maxLength={EMAIL_MAX}
           value={draft.email}
           onChange={(email) => update({ email })}
-          errorCode={errors.email}
+          errorCode={shown.email}
         />
         <SelectField
           id={ids.campusId}
@@ -165,18 +212,26 @@ export function InviteForm({ campuses, nights, defaultCampusId, onSubmit, sendin
           value={draft.campusId}
           options={campuses.map((c) => ({ id: c.id, label: c.name }))}
           onChange={(campusId) => update({ campusId })}
-          errorCode={errors.campusId}
+          errorCode={shown.campusId}
         />
         {draft.role === "host" ? (
-          <SelectField
-            id={ids.nightId}
-            label={INVITE.night}
-            value={draft.nightId}
-            placeholder={INVITE.nightPick}
-            options={nights}
-            onChange={(nightId) => update({ nightId })}
-            errorCode={errors.nightId}
-          />
+          campusNights.length > 0 ? (
+            <SelectField
+              id={ids.nightId}
+              label={INVITE.night}
+              value={draft.nightId}
+              placeholder={INVITE.nightPick}
+              options={campusNights}
+              onChange={(nightId) => update({ nightId })}
+              errorCode={shown.nightId}
+            />
+          ) : (
+            <div id={ids.nightId} className={styles.field}>
+              <span className={styles.label}>{INVITE.night}</span>
+              <p className={styles.hint}>{INVITE.nightsNone}</p>
+              <FieldError id={`${ids.nightId}-error`} code={shown.nightId} />
+            </div>
+          )
         ) : null}
 
         {errorCode ? <ErrorBanner code={errorCode} /> : null}
@@ -232,38 +287,37 @@ function SelectField({
 }
 
 // ---------------------------------------------------------------------------
-// Invite sent
+// Invite sent (201 { grant, invite })
 // ---------------------------------------------------------------------------
 
 export interface InviteSentViewProps {
-  invite: InviteSent;
-  /** The invitee's number, for the "Open WhatsApp" link. */
-  phoneE164: string | null;
-  onCopyLink: (link: string) => void;
-  copied?: boolean;
+  /** The first name the captain typed (the server sends back no name). */
+  firstName: string;
+  campusName: string;
+  grant: Pick<HulcGrant, "role" | "expiresAt">;
+  invite: HulcInviteResult;
+  onAnother: () => void;
   onDone: () => void;
 }
 
-export function InviteSentView({ invite, phoneE164, onCopyLink, copied = false, onDone }: InviteSentViewProps) {
-  const href = waLink(phoneE164, invite.message);
+export function InviteSentView({ firstName, campusName, grant, invite, onAnother, onDone }: InviteSentViewProps) {
+  const ends = grant.expiresAt ? dayAndTime(grant.expiresAt) : "";
   return (
     <main className={styles.screen}>
       <div className={styles.stack}>
-        <Masthead eyebrow={INVITE.eyebrow} title={INVITE.sentTitle} lede={INVITE.sentBody} />
-        <section className={styles.stackTight}>
-          <span className={styles.label}>{INVITE.message}</span>
-          <p className={styles.messagePreview}>{invite.message}</p>
-          <p className={styles.hint}>{INVITE.expires(invite.expiresLabel)}</p>
-        </section>
-        {href ? (
-          <a className={styles.primary} href={href} target="_blank" rel="noopener noreferrer">
-            {INVITE.openWhatsapp}
-          </a>
-        ) : null}
-        <button type="button" className={styles.secondary} onClick={() => onCopyLink(invite.link)}>
-          {copied ? INVITE.copied : INVITE.copyLink}
+        <Masthead eyebrow={INVITE.eyebrow} title={INVITE.sentTitle(firstName)} lede={INVITE.sentRole(ROLE_LABEL[grant.role], campusName)} />
+        <p
+          className={cx(styles.banner, invite.emailSent ? styles.bannerGood : styles.bannerWarn)}
+          role="status"
+          data-testid="invite-result"
+        >
+          {INVITE.sentBody(invite)}
+        </p>
+        {ends ? <p className={styles.hint}>{INVITE.expires(ends)}</p> : null}
+        <button type="button" className={styles.primary} onClick={onAnother}>
+          {INVITE.another}
         </button>
-        <button type="button" className={styles.link} onClick={onDone}>
+        <button type="button" className={styles.secondary} onClick={onDone}>
           {INVITE.done}
         </button>
       </div>

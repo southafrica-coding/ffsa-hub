@@ -299,6 +299,22 @@ describe("FollowUpHome", () => {
     ]);
   });
 
+  it("each inbox row links to the person screen", async () => {
+    const host = render(<FollowUpHome showInbox showNights={false} api={homeApi()} />);
+    await settle();
+    const link = host.querySelector<HTMLAnchorElement>('[data-person="p-1"] a')!;
+    expect(link.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-1");
+  });
+
+  it("the Team and invites link shows only when asked (captains and above)", async () => {
+    const without = render(<FollowUpHome showInbox={false} showNights api={homeApi()} />);
+    await settle();
+    expect(without.querySelector('[data-testid="team-link"]')).toBeNull();
+    const withTeam = render(<FollowUpHome showInbox={false} showNights showTeam api={homeApi()} />);
+    await settle();
+    expect(withTeam.querySelector('[data-testid="team-link"]')!.getAttribute("href")).toBe("/departments/hulk/follow-up/team");
+  });
+
   it("someone with neither gets a plain line, and nothing is fetched", async () => {
     const api = homeApi();
     const host = render(<FollowUpHome showInbox={false} showNights={false} api={api} />);

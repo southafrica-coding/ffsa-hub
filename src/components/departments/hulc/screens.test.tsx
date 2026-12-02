@@ -3,17 +3,22 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  HulcAddGuestResult,
-  HulcGapLine,
-  HulcNightDetail,
-  HulcRoleGrant,
-  HulcViewer,
-} from "@/lib/hulc/contract";
+import type { HulcAddGuestResult, HulcGapLine, HulcNightDetail, HulcPersonDetail } from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
 import { AddGuest } from "./add-guest";
 import { CloseNight, mergeGapLines, unresolvedGaps, type CloseNightProps } from "./close-night";
-import { CLOSE, CORE, COUNTER_LABEL, FOLLOW_UP_CARD, GUEST, HOST, PERSON, PLACEHOLDER, WHATSAPP_FIRST_MESSAGE } from "./copy";
+import {
+  CLOSE,
+  CORE,
+  COUNTER_LABEL,
+  FOLLOW_UP_CARD,
+  GUEST,
+  HOST,
+  PERSON,
+  PLACEHOLDER,
+  TONIGHT_LABEL_THEY,
+  WHATSAPP_FIRST_MESSAGE,
+} from "./copy";
 import { CoreHome } from "./core-home";
 import { hulcErrorMessage } from "./errors";
 import { FollowUpCard } from "./follow-up-card";
@@ -21,8 +26,9 @@ import { HostCounter } from "./host-counter";
 import { HostNightFlow, overlayCounts } from "./host-night-flow";
 import { HulcChrome } from "./hulc-chrome";
 import { createMemoryOutboxStore, createOutbox, sendWithApi } from "./outbox";
+import { PersonFlow } from "./person-flow";
 import { PersonScreen } from "./person-screen";
-import type { MyPersonRow, PersonView } from "./view-models";
+import type { MyPersonRow } from "./view-models";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -70,14 +76,6 @@ async function settle() {
   }
 }
 
-function viewer(grants: HulcRoleGrant[], extra: Partial<HulcViewer> = {}): HulcViewer {
-  return { canUseHulcFollowUp: true, fieldOnly: false, isFfsaAdmin: false, grants, ...extra };
-}
-
-function grant(role: HulcRoleGrant["role"]): HulcRoleGrant {
-  return { role, scopeType: "campus", scopeId: "c-1", expiresAt: null };
-}
-
 // ---------------------------------------------------------------------------
 // Night data
 // ---------------------------------------------------------------------------
@@ -120,7 +118,7 @@ describe("HostCounter", () => {
         counts={night.counts}
         pendingCount={0}
         online
-        onSet={vi.fn()}
+        onTap={vi.fn()}
         onAddGuest={vi.fn()}
         onFinish={vi.fn()}
         {...extra}
@@ -151,15 +149,37 @@ describe("HostCounter", () => {
     ]);
   });
 
-  it("a tap sends the new ABSOLUTE value, never a delta", () => {
-    const onSet = vi.fn();
-    const host = counter({ onSet });
+  it("a tap reports +1 or -1 for its counter", () => {
+    const onTap = vi.fn();
+    const host = counter({ onTap });
     click(host.querySelector('[aria-label="One more In the room"]')!);
     click(host.querySelector('[aria-label="One less Healed"]')!);
-    expect(onSet.mock.calls).toEqual([
-      ["in_room", 43],
-      ["healed", 5],
+    expect(onTap.mock.calls).toEqual([
+      ["in_room", 1],
+      ["healed", -1],
     ]);
+  });
+
+  it("lists tonight's added people by first name and how they came in", () => {
+    const host = counter({
+      guests: [
+        { personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" },
+        { personId: "g2", firstName: "Lerato", stage: "assigned", source: "connect_card", capturedAt: "2026-12-04T18:20:00.000Z" },
+      ],
+    });
+    const list = host.querySelector('[data-testid="guests"]')!;
+    expect(Array.from(list.querySelectorAll("[data-guest]")).map((g) => g.querySelector("span span")!.textContent)).toEqual([
+      "Sipho",
+      "Lerato",
+    ]);
+    expect(list.textContent).toContain("Added by a host · 20:05");
+    expect(list.textContent).toContain(HOST.guestsNote);
+  });
+
+  it("an empty guest list says so; a failed one shows the error by code", () => {
+    expect(counter({ guests: [] }).querySelector('[data-testid="guests"]')!.textContent).toContain(HOST.guestsEmpty);
+    const failed = counter({ guests: null, guestsErrorCode: "forbidden" });
+    expect(failed.querySelector('[data-testid="guests"]')!.textContent).toContain(hulcErrorMessage("forbidden"));
   });
 
   it("disables − at zero", () => {
@@ -205,7 +225,13 @@ describe("AddGuest", () => {
     expect(host.querySelector<HTMLInputElement>('input[type="tel"]')!.disabled).toBe(true);
   });
 
-  it("saves HulcAddGuestBody with its idempotency key", () => {
+  function submitForm(host: HTMLElement) {
+    act(() => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+  }
+
+  it("saves HulcAddGuestBody with its idempotency key and consentConfirmed: true", () => {
     const onSave = vi.fn();
     const host = guest({ onSave });
     const inputs = host.querySelectorAll<HTMLInputElement>('input[type="text"]');
@@ -214,48 +240,75 @@ describe("AddGuest", () => {
     click(host.querySelector('[data-key="healed"]')!);
     const consent = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).at(-1)!;
     click(consent);
-    act(() => {
-      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
+    submitForm(host);
     expect(onSave).toHaveBeenCalledWith({
       idempotencyKey: KEY,
       firstName: "Sipho",
       lastName: null,
       whatsapp: "+27825550100",
       responses: ["healed"],
+      consentConfirmed: true,
     });
+  });
+
+  it("a number without the consent tick is not saved; the tick's wording is tagged as draft", () => {
+    const onSave = vi.fn();
+    const host = guest({ onSave });
+    setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Sipho");
+    setValue(host.querySelector<HTMLInputElement>('input[type="tel"]')!, "082 555 0100");
+    expect(host.textContent).toContain(GUEST.consentDraftNote);
+    submitForm(host);
+    expect(onSave).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(hulcErrorMessage("missing_consent"));
+  });
+
+  it("no contact: no consent tick and no email field, and no consentConfirmed in the body", () => {
+    const onSave = vi.fn();
+    const host = guest({ onSave });
+    setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Pieter");
+    click(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    expect(host.querySelectorAll('input[type="checkbox"]')).toHaveLength(1);
+    expect(host.querySelector('input[type="email"]')).toBeNull();
+    submitForm(host);
+    expect(onSave.mock.calls[0]![0]).toEqual({ idempotencyKey: KEY, firstName: "Pieter", lastName: null, whatsapp: null, responses: [] });
   });
 
   it("uses they-wording for the six responses", () => {
     expect(guest().textContent).toContain("Gave their life to Jesus");
   });
 
-  it("matched: the already-known banner with the owner's name when there is one", () => {
-    const matched: HulcAddGuestResult = { personId: "p", outcome: "matched", noContact: false, ownerName: "Anri K." };
-    const html = renderToStaticMarkup(
-      <AddGuest state="saved" idempotencyKey={KEY} result={matched} savedName="Sipho" onSave={vi.fn()} onAddAnother={vi.fn()} onBack={vi.fn()} />
-    );
-    expect(html).toContain(GUEST.matchedTitle("Sipho"));
-    expect(html).toContain("Anri K. follows them up.");
-    const noOwner = renderToStaticMarkup(
-      <AddGuest state="saved" idempotencyKey={KEY} result={{ ...matched, ownerName: null }} savedName="Sipho" onSave={vi.fn()} onAddAnother={vi.fn()} onBack={vi.fn()} />
-    );
-    expect(noOwner).toContain(GUEST.matchedNoOwner);
+  it("already_connected: exactly the neutral line, with no name, owner or link", () => {
+    const connected: HulcAddGuestResult = { personId: null, outcome: "already_connected", noContact: false };
+    const host = guest({ state: "saved", result: connected, savedName: "Sipho" });
+    expect(host.querySelector("h1")!.textContent).toBe("Already connected. Thanks!");
+    expect(host.querySelector("main")!.getAttribute("data-state")).toBe("already_connected");
+    expect(host.textContent).not.toContain("Sipho");
+    expect(host.querySelector("a")).toBeNull();
+    expect(host.querySelector('[role="status"]')).toBeNull();
   });
 
-  it("created: in the inbox, or with no contact, not", () => {
-    const created: HulcAddGuestResult = { personId: "p", outcome: "created", noContact: false, ownerName: null };
+  it("created and already_saved: the normal saved state; with no contact, not in the inbox", () => {
+    const created: HulcAddGuestResult = { personId: "p", outcome: "created", noContact: false };
     const props = { idempotencyKey: KEY, savedName: "Sipho", onSave: vi.fn(), onAddAnother: vi.fn(), onBack: vi.fn() };
     expect(renderToStaticMarkup(<AddGuest state="saved" result={created} {...props} />)).toContain(GUEST.savedBody);
+    const replay = renderToStaticMarkup(<AddGuest state="saved" result={{ personId: null, outcome: "already_saved", noContact: false }} {...props} />);
+    expect(replay).toContain(GUEST.savedTitle("Sipho"));
+    expect(replay).toContain(GUEST.savedBody);
     expect(renderToStaticMarkup(<AddGuest state="saved" result={{ ...created, noContact: true }} {...props} />)).toContain(
       GUEST.savedNoContact
     );
     expect(renderToStaticMarkup(<AddGuest state="queued" {...props} />)).toContain(GUEST.queuedBody);
   });
 
-  it("server field errors show our sentence", () => {
-    const host = guest({ errorCode: "invalid_input", serverFieldKeys: ["whatsapp"] });
-    expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(hulcErrorMessage("invalid_phone"));
+  it("server field errors show our sentence (consentConfirmed lands on the tick)", () => {
+    const host = guest({ errorCode: "invalid_input", serverFieldKeys: ["whatsapp", "consentConfirmed"] });
+    const summary = host.querySelector('[data-testid="error-summary"]')!.textContent;
+    expect(summary).toContain(hulcErrorMessage("invalid_phone"));
+    expect(summary).toContain(hulcErrorMessage("missing_consent"));
+  });
+
+  it("consent_unavailable has plain copy", () => {
+    expect(guest({ errorCode: "consent_unavailable" }).textContent).toContain("Sign-up isn’t open yet. Ask your captain.");
   });
 });
 
@@ -368,8 +421,10 @@ describe("HostNightFlow", () => {
   function flowApi(overrides: Partial<Record<keyof FlowApi, ReturnType<typeof vi.fn>>> = {}) {
     const mocks = {
       getNight: vi.fn(async () => ({ ok: true, data: night }) as ApiResult<HulcNightDetail>),
+      listGuests: vi.fn(async () => ({ ok: true, data: [] }) as ApiResult<never>),
       setCount: vi.fn(async () => ({ ok: true, data: night.counts }) as ApiResult<never>),
-      addGuest: vi.fn(async () => ({ ok: true, data: { personId: "p", outcome: "created", noContact: false, ownerName: null } }) as ApiResult<never>),
+      bumpCount: vi.fn(async () => ({ ok: true, data: night.counts }) as ApiResult<never>),
+      addGuest: vi.fn(async () => ({ ok: true, data: { personId: "p", outcome: "created", noContact: false } }) as ApiResult<never>),
       explainGap: vi.fn(async () => ({ ok: true, data: resolvedNight }) as ApiResult<HulcNightDetail>),
       closeNight: vi.fn(async () => ({ ok: true, data: { night: { ...resolvedNight, status: "closed" }, closed: { peopleAdded: 16, withOwner: 3, waitingForOwner: 13 } } }) as ApiResult<never>),
       connect: vi.fn(),
@@ -388,17 +443,76 @@ describe("HostNightFlow", () => {
     expect(overlayCounts(night.counts, items as never, NIGHT_ID)).toEqual({ ...night.counts, in_room: 50 });
   });
 
-  it("taps update the screen at once and send the latest absolute value", async () => {
-    const { api, mocks, outbox } = flowApi();
+  it("online taps update the screen at once and send {kind, delta}, never a value", async () => {
+    const { api, mocks, outbox } = flowApi({
+      bumpCount: vi.fn(async () => ({ ok: true, data: { ...night.counts, in_room: 44 } })),
+    });
     const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
     await settle();
     click(host.querySelector('[aria-label="One more In the room"]')!);
     click(host.querySelector('[aria-label="One more In the room"]')!);
     expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("44");
     await settle();
-    const values = mocks.setCount.mock.calls.map((call) => call[1] as { kind: string; value: number });
-    expect(values.at(-1)).toEqual({ kind: "in_room", value: 44 });
-    for (const value of values) expect(value.value).toBeGreaterThan(42);
+    expect(mocks.bumpCount.mock.calls.map((call) => call[1])).toEqual([
+      { kind: "in_room", delta: 1 },
+      { kind: "in_room", delta: 1 },
+    ]);
+    expect(mocks.setCount).not.toHaveBeenCalled();
+    expect(await outbox.list()).toEqual([]);
+    expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("44");
+  });
+
+  it("offline taps keep the shown number and replay it as one {kind, value} when signal returns", async () => {
+    let online = false;
+    const { api, mocks, outbox } = flowApi({
+      bumpCount: vi.fn(async () => ({ ok: false, code: "offline", retryable: true })),
+      setCount: vi.fn(async () =>
+        online ? { ok: true, data: { ...night.counts, in_room: 45 } } : { ok: false, code: "offline", retryable: true }
+      ),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    await settle();
+    for (let i = 0; i < 3; i++) click(host.querySelector('[aria-label="One more In the room"]')!);
+    await settle();
+    expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("45");
+    const queued = await outbox.list();
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.payload).toEqual({ nightId: NIGHT_ID, kind: "in_room", value: 45 });
+
+    online = true;
+    await act(async () => {
+      await outbox.flush();
+    });
+    const replays = mocks.setCount.mock.calls.map((call) => call[1]);
+    expect(replays.at(-1)).toEqual({ kind: "in_room", value: 45 });
+    for (const body of replays) expect(body).not.toHaveProperty("delta");
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("a tap refused for good (night_closed) is counted as failed and the night reloads", async () => {
+    const { api, mocks, outbox } = flowApi({
+      bumpCount: vi.fn(async () => ({ ok: false, code: "night_closed", retryable: false, status: 409 })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    await settle();
+    click(host.querySelector('[aria-label="One more In the room"]')!);
+    await settle();
+    expect(host.querySelector('[data-testid="failed-banner"]')).not.toBeNull();
+    expect(mocks.getNight).toHaveBeenCalledTimes(2);
+    expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("42");
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("shows tonight's guests from GET nights/:id/guests", async () => {
+    const { api, outbox } = flowApi({
+      listGuests: vi.fn(async () => ({
+        ok: true,
+        data: [{ personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" }],
+      })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    await settle();
+    expect(host.querySelector('[data-guest="g1"]')!.textContent).toContain("Sipho");
   });
 
   it("a night that can't be loaded shows the error, never server text", async () => {
@@ -447,11 +561,11 @@ describe("HostNightFlow", () => {
     expect(host.textContent).toContain("16 people are in follow-up");
   });
 
-  it("add guest: matched shows the known-person banner; offline queues it", async () => {
+  it("add guest: already_connected shows the neutral line; offline queues it", async () => {
     const { api, mocks, outbox } = flowApi({
       addGuest: vi
         .fn()
-        .mockResolvedValueOnce({ ok: true, data: { personId: "p", outcome: "matched", noContact: false, ownerName: "Anri K." } })
+        .mockResolvedValueOnce({ ok: true, data: { personId: null, outcome: "already_connected", noContact: false } })
         .mockResolvedValueOnce({ ok: false, code: "offline", retryable: true }),
     });
     const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
@@ -468,8 +582,8 @@ describe("HostNightFlow", () => {
 
     click(button(host, HOST.addGuest));
     await addSipho();
-    expect(host.textContent).toContain(GUEST.matchedTitle("Sipho"));
-    expect(host.textContent).toContain("Anri K. follows them up.");
+    expect(host.textContent).toContain(GUEST.alreadyConnected);
+    expect(host.textContent).not.toContain("Sipho");
 
     click(button(host, GUEST.addAnother));
     await addSipho();
@@ -531,72 +645,283 @@ describe("CoreHome (not wired)", () => {
   });
 });
 
-const person: PersonView = {
-  id: "p1",
-  firstName: "Lerato",
-  surname: "M.",
+const PERSON_ID = "22222222-2222-4222-8222-222222222222";
+/** Whatever Backend sends; the screen must use it exactly. */
+const SERVER_LINK = "https://wa.me/27825550100?text=Hi%20Lerato%20%5BPLACEHOLDER%5D";
+
+const person: HulcPersonDetail = {
+  id: PERSON_ID,
   stage: "contacted",
-  campusName: "Example Campus",
-  campusColour: "#3E7F2B",
-  ownerName: "Anri K.",
-  phoneE164: "+27825550100",
+  sideState: null,
+  ownerUserId: "u-anri",
+  nextStep: "Meet for coffee",
+  nextStepAt: "2026-12-05T08:00:00.000Z",
+  access: "full",
+  campusId: "c-1",
+  firstName: "Lerato",
+  lastName: "Mokoena",
+  isMinor: false,
+  schoolName: null,
+  residence: null,
+  yearOfStudy: null,
+  source: "connect_card",
+  createdAt: "2026-12-04T18:00:00.000Z",
   responses: ["recommitted", "need_prayer"],
-  nextStep: { label: "Meet for coffee", dueLabel: "Fri" },
-  hasPrayerNeed: true,
-  story: [{ id: "s1", whenLabel: "Thu 4 Dec", text: "Filled in a card", byName: null }],
-  flags: { optedOut: false, noContact: false, under18: false },
+  optedOut: false,
+  contact: { whatsapp: "+27825550100", email: null, guardianName: null, guardianWhatsapp: null, guardianRelationship: null },
+  whatsappLink: SERVER_LINK,
+  prayerNeeds: [{ body: "My exams", createdAt: "2026-12-04T18:00:00.000Z" }],
+  timeline: [
+    { kind: "stage_changed", from: "assigned", to: "contacted", at: "2026-12-05T07:00:00.000Z" },
+    { kind: "owner_changed", from: null, to: "u-anri", at: "2026-12-04T19:00:00.000Z" },
+  ],
 };
 
-function personScreen(p: PersonView, v: HulcViewer, extra: Partial<Parameters<typeof PersonScreen>[0]> = {}) {
+const optedOutPerson: HulcPersonDetail = { ...person, sideState: "opted_out", optedOut: true, whatsappLink: null };
+
+const minorPerson: HulcPersonDetail = {
+  ...person,
+  isMinor: true,
+  schoolName: "Example High",
+  responses: [],
+  whatsappLink: null,
+  prayerNeeds: [],
+  contact: { whatsapp: null, email: null, guardianName: "Mrs M.", guardianWhatsapp: "+27835550101", guardianRelationship: "parent" },
+};
+
+function personScreen(p: HulcPersonDetail, isCaptain: boolean, extra: Partial<Parameters<typeof PersonScreen>[0]> = {}) {
   return render(
     <PersonScreen
       person={p}
-      viewer={v}
-      senderName="Anri"
-      onRevealPrayer={vi.fn()}
-      onLogContact={vi.fn()}
-      onMore={vi.fn()}
-      onAddNumber={vi.fn()}
-      onDidMessage={vi.fn()}
+      isCaptain={isCaptain}
+      onStage={vi.fn(async () => true)}
+      onNextStep={vi.fn(async () => true)}
+      onLogContact={vi.fn(async () => true)}
+      onReverseOptOut={vi.fn(async () => true)}
       {...extra}
     />
   );
 }
 
-const core = viewer([grant("core_team")]);
-const captain = viewer([grant("captain")]);
+async function submitIn(scope: ParentNode) {
+  await act(async () => {
+    scope.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+}
 
-describe("PersonScreen (not wired)", () => {
-  it("keeps the prayer need behind a tap", () => {
-    const onRevealPrayer = vi.fn();
-    const host = personScreen(person, core, { onRevealPrayer });
-    expect(host.querySelector('[data-testid="prayer"]')!.textContent).toContain(PERSON.prayerReveal);
-    click(button(host, PERSON.prayerReveal));
-    expect(onRevealPrayer).toHaveBeenCalled();
+describe("PersonScreen", () => {
+  it("shows the full name, the stage, the number and the story", () => {
+    const host = personScreen(person, false);
+    expect(host.querySelector("h1")!.textContent).toBe("Lerato Mokoena");
+    expect(host.querySelector('[data-testid="contact"]')!.textContent).toContain("+27 82 555 0100");
+    expect(host.querySelector('[data-testid="story"]')!.textContent).toContain("Stage changed · Assigned → Contacted");
+    // Ids in the timeline never show.
+    expect(host.textContent).not.toContain("u-anri");
   });
 
-  it("the WhatsApp sheet shows the placeholder message with its label and a wa.me link", () => {
+  it("keeps the prayer need behind a tap", () => {
+    const host = personScreen(person, false);
+    expect(host.querySelector('[data-testid="prayer"]')!.textContent).not.toContain("My exams");
+    click(button(host, PERSON.prayerReveal));
+    expect(host.querySelector('[data-testid="prayer"]')!.textContent).toContain("My exams");
+  });
+
+  it("the WhatsApp button opens Backend's link exactly as given, with the placeholder label", () => {
     expect(WHATSAPP_FIRST_MESSAGE.status).toBe(PLACEHOLDER);
-    const host = personScreen(person, core);
+    const host = personScreen(person, false);
     click(button(host, PERSON.whatsapp));
     const dialog = document.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('[data-testid="placeholder-label"]')!.textContent).toBe(PERSON.placeholderLabel);
-    expect(dialog.querySelector("a")!.getAttribute("href")).toMatch(/^https:\/\/wa\.me\/27825550100\?text=Hi%20Lerato/);
+    expect(dialog.querySelector("a")!.getAttribute("href")).toBe(SERVER_LINK);
   });
 
-  it("opted out: do-not-contact banner, WhatsApp off, no number", () => {
-    const host = personScreen({ ...person, flags: { optedOut: true, noContact: false, under18: false } }, core);
-    expect(host.querySelector('[data-testid="do-not-contact"]')).not.toBeNull();
-    expect(button(host, PERSON.whatsapp).disabled).toBe(true);
-    expect(host.textContent).not.toContain("+27 82 555 0100");
+  it("after WhatsApp, 'Yes, I sent it' logs a WhatsApp contact", async () => {
+    const onLogContact = vi.fn(async () => true);
+    const host = personScreen(person, false, { onLogContact });
+    click(button(host, PERSON.whatsapp));
+    const link = document.querySelector<HTMLAnchorElement>('[role="dialog"] a')!;
+    // No navigation (and no network) from the test.
+    link.addEventListener("click", (event) => event.preventDefault());
+    click(link);
+    await act(async () => {
+      button(document.querySelector('[role="dialog"]')!, PERSON.didYouYes).click();
+    });
+    expect(onLogContact).toHaveBeenCalledWith({ channel: "whatsapp", markContacted: true });
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
   });
 
-  it("under 18: hidden from core team; captains see the guardian, no answers, no prayer", () => {
-    const minorPerson = { ...person, phoneE164: null, flags: { optedOut: false, noContact: false, under18: true }, guardian: { name: "Mrs M.", phoneE164: "+27835550101" } };
-    expect(personScreen(minorPerson, core).textContent).toContain(PERSON.under18Hidden);
-    const host = personScreen(minorPerson, captain);
-    expect(host.querySelector('[data-testid="guardian"]')!.textContent).toContain("+27 83 555 0101");
+  it("whatsappLink null: no WhatsApp button; no number shows the no-contact state", () => {
+    const host = personScreen({ ...person, whatsappLink: null, contact: { ...person.contact!, whatsapp: null } }, false);
+    expect(host.querySelector('[data-testid="whatsapp"]')).toBeNull();
+    expect(host.querySelector('[data-testid="no-contact"]')!.textContent).toBe(PERSON.noContactBanner);
+  });
+
+  it("inbox access: no contact, prayer or story, and a note instead", () => {
+    const host = personScreen({ ...person, access: "inbox", lastName: "M.", contact: null, whatsappLink: null, prayerNeeds: null, timeline: null }, false);
+    expect(host.querySelector('[data-testid="inbox-only"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="contact"]')).toBeNull();
     expect(host.querySelector('[data-testid="prayer"]')).toBeNull();
+    expect(host.textContent).not.toContain(PERSON.logContact);
+  });
+
+  it("opted out: do-not-contact, no WhatsApp, no number, no actions; only a captain can undo", () => {
+    const host = personScreen(optedOutPerson, false);
+    expect(host.querySelector('[data-testid="do-not-contact"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="whatsapp"]')).toBeNull();
+    expect(host.textContent).not.toContain("+27 82 555 0100");
+    expect(host.textContent).not.toContain(PERSON.logContact);
+    expect(host.textContent).not.toContain(PERSON.reverse);
+    expect(personScreen(optedOutPerson, true).textContent).toContain(PERSON.reverse);
+  });
+
+  it("undo opt-out needs a reason before anything is sent", async () => {
+    const onReverseOptOut = vi.fn(async () => true);
+    const host = personScreen(optedOutPerson, true, { onReverseOptOut });
+    click(button(host, PERSON.reverse));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await submitIn(dialog);
+    expect(onReverseOptOut).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain(hulcErrorMessage("missing_reason_text"));
+    const textarea = dialog.querySelector("textarea")!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(textarea, "  They asked to hear from us again  ");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submitIn(dialog);
+    expect(onReverseOptOut).toHaveBeenCalledWith("They asked to hear from us again");
+  });
+
+  it("change stage: leaving the side state as it is leaves it out of the body", async () => {
+    const onStage = vi.fn(async () => true);
+    const host = personScreen(person, false, { onStage });
+    click(button(host, PERSON.more));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    click(dialog.querySelector('input[value="met_up"]')!);
+    await submitIn(dialog);
+    expect(onStage).toHaveBeenCalledWith({ stage: "met_up" });
+  });
+
+  it("log contact needs a channel and sends {channel, note, markContacted}", async () => {
+    const onLogContact = vi.fn(async () => true);
+    const host = personScreen(person, false, { onLogContact });
+    click(button(host, PERSON.logContact));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await submitIn(dialog);
+    expect(onLogContact).not.toHaveBeenCalled();
+    click(dialog.querySelector('input[value="call"]')!);
+    await submitIn(dialog);
+    expect(onLogContact).toHaveBeenCalledWith({ channel: "call", note: null, markContacted: true });
+  });
+
+  it("a failed action keeps the sheet open and shows the error by code", async () => {
+    const host = personScreen(person, false, { onStage: vi.fn(async () => false), errorCode: "opt_out_locked" });
+    click(button(host, PERSON.more));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    await submitIn(dialog);
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(dialog.textContent).toContain(hulcErrorMessage("opt_out_locked"));
+  });
+
+  it("under 18: hidden from non-captains; captains see the guardian and school, no answers, no prayer, no WhatsApp", () => {
+    expect(personScreen(minorPerson, false).textContent).toContain(PERSON.under18Hidden);
+    const host = personScreen(minorPerson, true);
+    expect(host.querySelector('[data-testid="guardian"]')!.textContent).toContain("+27 83 555 0101");
+    expect(host.querySelector('[data-testid="guardian"]')!.textContent).toContain("Parent");
+    expect(host.textContent).toContain("Example High");
+    expect(host.querySelector('[data-testid="prayer"]')).toBeNull();
+    expect(host.querySelector('[data-testid="whatsapp"]')).toBeNull();
+    expect(host.textContent).not.toContain(TONIGHT_LABEL_THEY.recommitted);
+  });
+});
+
+describe("PersonFlow", () => {
+  type FlowApi = NonNullable<Parameters<typeof PersonFlow>[0]["api"]>;
+  const state = { id: PERSON_ID, stage: "met_up" as const, sideState: null, ownerUserId: "u-anri", nextStep: "Coffee", nextStepAt: null };
+
+  function personApi(overrides: Partial<Record<keyof FlowApi, ReturnType<typeof vi.fn>>> = {}) {
+    return {
+      getPerson: vi.fn(async () => ({ ok: true, data: person })),
+      setStage: vi.fn(async () => ({ ok: true, data: state })),
+      setNextStep: vi.fn(async () => ({ ok: true, data: state })),
+      logContact: vi.fn(async () => ({ ok: true, data: { contactLogId: "l1", person: state } })),
+      reverseOptOut: vi.fn(async () => ({ ok: true, data: state })),
+      ...overrides,
+    } as unknown as FlowApi & Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
+  }
+
+  it("loads GET people/:id and shows the person", async () => {
+    const api = personApi();
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={api} />);
+    await settle();
+    expect(api.getPerson).toHaveBeenCalledWith(PERSON_ID);
+    expect(host.querySelector("h1")!.textContent).toBe("Lerato Mokoena");
+  });
+
+  it("a person that can't be seen shows not_found copy, never server text", async () => {
+    const api = personApi({ getPerson: vi.fn(async () => ({ ok: false, code: "not_found", retryable: false, status: 404 })) });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={api} />);
+    await settle();
+    expect(host.textContent).toContain(hulcErrorMessage("not_found"));
+  });
+
+  it("a saved stage merges the new state; 409 opt_out_locked shows plain copy", async () => {
+    const api = personApi({
+      setStage: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: true, data: state })
+        .mockResolvedValueOnce({ ok: false, code: "opt_out_locked", retryable: false, status: 409 }),
+    });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={api} />);
+    await settle();
+    click(button(host, PERSON.more));
+    click(document.querySelector('[role="dialog"] input[value="met_up"]')!);
+    await submitIn(document.querySelector('[role="dialog"]')!);
+    await settle();
+    expect(api.setStage).toHaveBeenCalledWith(PERSON_ID, { stage: "met_up" });
+    expect(host.textContent).toContain(PERSON.saved);
+    expect(host.querySelector('[role="progressbar"]')!.getAttribute("aria-valuetext")).toBe("Met up");
+
+    click(button(host, PERSON.more));
+    await submitIn(document.querySelector('[role="dialog"]')!);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')!.textContent).toContain(hulcErrorMessage("opt_out_locked"));
+  });
+
+  it("setting opted_out drops the WhatsApp button at once", async () => {
+    const api = personApi({ setStage: vi.fn(async () => ({ ok: true, data: { ...state, sideState: "opted_out" } })) });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={api} />);
+    await settle();
+    expect(host.querySelector('[data-testid="whatsapp"]')).not.toBeNull();
+    click(button(host, PERSON.more));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const select = dialog.querySelector("select")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "opted_out");
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await submitIn(dialog);
+    await settle();
+    expect(api.setStage).toHaveBeenCalledWith(PERSON_ID, { stage: "contacted", sideState: "opted_out" });
+    expect(host.querySelector('[data-testid="whatsapp"]')).toBeNull();
+    expect(host.querySelector('[data-testid="do-not-contact"]')).not.toBeNull();
+  });
+
+  it("undoing an opt-out posts the reason and reloads the person", async () => {
+    const api = personApi({ getPerson: vi.fn(async () => ({ ok: true, data: optedOutPerson })) });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain api={api} />);
+    await settle();
+    click(button(host, PERSON.reverse));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const textarea = dialog.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "Asked to hear from us");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submitIn(dialog);
+    await settle();
+    expect(api.reverseOptOut).toHaveBeenCalledWith(PERSON_ID, { reason: "Asked to hear from us" });
+    expect(api.getPerson).toHaveBeenCalledTimes(2);
   });
 });
 

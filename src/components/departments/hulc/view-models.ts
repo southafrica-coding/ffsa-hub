@@ -1,12 +1,12 @@
 /**
  * UI-only view models.
  *
- * Everything the phase 1 contract covers (responses, counters, gaps, nights, inbox, owners,
- * viewer, connect and guest bodies) is imported from @/lib/hulc/contract instead. What is
- * left here has NO endpoint yet, so the screens that use it are built but not wired to any
- * page. Each section says which.
+ * Everything the phase 1 contract covers (responses, counters, gaps, nights, guests, inbox,
+ * owners, viewer, the person screen, roles and invites, connect and guest bodies) is imported
+ * from @/lib/hulc/contract instead. What is left here is either a UI shape built from contract
+ * data (pickers) or has NO endpoint yet; each section says which.
  */
-import type { HulcResponse, HulcStage } from "@/lib/hulc/contract";
+import type { HulcRole, HulcStage } from "@/lib/hulc/contract";
 
 // ---------------------------------------------------------------------------
 // After the connect card: "This week at …"
@@ -22,8 +22,8 @@ export interface ThisWeekItem {
 }
 
 // ---------------------------------------------------------------------------
-// Core team home ("my people") and the person screen.
-// NOT IN CONTRACT YET: phase 1 has no "my people" list and no person endpoint.
+// Core team home ("my people").
+// NOT IN CONTRACT YET: phase 1 has no "my people" list, so core-home.tsx isn't wired.
 // ---------------------------------------------------------------------------
 
 export interface PersonFlags {
@@ -50,38 +50,9 @@ export interface MyPersonRow {
   flags: PersonFlags;
 }
 
-export interface StoryEntry {
-  id: string;
-  /** e.g. "Thu 4 Dec" */
-  whenLabel: string;
-  text: string;
-  byName?: string | null;
-}
-
-export interface PersonView {
-  id: string;
-  firstName: string;
-  surname: string | null;
-  stage: HulcStage;
-  campusName: string;
-  campusColour: string;
-  ownerName: string | null;
-  phoneE164: string | null;
-  responses: HulcResponse[];
-  nextStep: { label: string; dueLabel: string } | null;
-  /** Whether a prayer need exists. The text itself is only passed in once revealed. */
-  hasPrayerNeed: boolean;
-  story: StoryEntry[];
-  flags: PersonFlags;
-  guardian?: { name: string | null; phoneE164: string | null } | null;
-  /** Opted-out view: what was kept and what was deleted. */
-  optedOutKept?: string[];
-  optedOutDeleted?: string[];
-}
-
 // ---------------------------------------------------------------------------
-// Invites and first sign-in.
-// NOT IN CONTRACT YET: no invite or setup endpoint in phase 1.
+// Invites (wired to POST roles). Pickers built from GET nights: there is no campus list
+// endpoint, so the campuses offered are the ones the viewer can see a night for.
 // ---------------------------------------------------------------------------
 
 export interface CampusOption {
@@ -91,31 +62,20 @@ export interface CampusOption {
   colour: string;
 }
 
-export type InviteRole = "host" | "core_team" | "follow_up_helper";
+/** The roles a captain invites from the team screen (campus scope). */
+export type InviteRole = Extract<HulcRole, "host" | "core_team" | "follow_up_helper">;
 
 export interface NightOption {
   id: string;
+  campusId: string;
   label: string;
 }
 
-export interface InviteDraft {
-  role: InviteRole;
-  name: string;
-  phoneE164: string;
-  email: string;
-  campusId: string;
-  /** Only for hosts. */
-  nightId: string | null;
-}
-
-export interface InviteSent {
-  name: string;
-  link: string;
-  /** The WhatsApp message to send with the link. */
-  message: string;
-  /** e.g. "Fri 12 Dec" */
-  expiresLabel: string;
-}
+// ---------------------------------------------------------------------------
+// First sign-in (/setup).
+// NOT IN CONTRACT YET: the invite email's setup link is Backend's auth flow; nothing gives the
+// UI the invite's state, so SetupView isn't wired.
+// ---------------------------------------------------------------------------
 
 export type SetupState = "ready" | "email_mismatch" | "expired";
 
