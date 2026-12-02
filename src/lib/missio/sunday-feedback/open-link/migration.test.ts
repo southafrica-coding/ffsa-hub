@@ -73,3 +73,17 @@ describe("477 migration (reminders)", () => {
     expect(rollback("477_missio_sunday_feedback_reminders.sql")).toContain("DROP TABLE IF EXISTS public.missio_sunday_feedback_reminders");
   });
 });
+
+describe("477 and 478 and their rollbacks run inside BEGIN/COMMIT with search_path '' and lock_timeout (as 473)", () => {
+  const files = [
+    "migrations/477_missio_sunday_feedback_reminders.sql",
+    "rollbacks/477_missio_sunday_feedback_reminders.sql",
+    "migrations/478_missio_sunday_feedback_open_link_append_only.sql",
+    "rollbacks/478_missio_sunday_feedback_open_link_append_only.sql",
+  ];
+  it.each(files)("%s", (f) => {
+    const c = code(readFileSync(path.join(root, f), "utf8"));
+    expect(c).toMatch(/BEGIN;\s*SET LOCAL search_path = '';\s*SET LOCAL lock_timeout = '5s';/);
+    expect(c.trimEnd().endsWith("COMMIT;")).toBe(true);
+  });
+});

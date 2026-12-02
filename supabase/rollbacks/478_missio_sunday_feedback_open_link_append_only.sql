@@ -12,6 +12,7 @@
 BEGIN;
 
 SET LOCAL search_path = '';
+SET LOCAL lock_timeout = '5s';  -- as 473
 
 DROP INDEX IF EXISTS public.missio_sunday_feedback_open_link_read_idx;
 

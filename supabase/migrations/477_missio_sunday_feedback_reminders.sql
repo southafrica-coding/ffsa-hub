@@ -38,6 +38,7 @@
 BEGIN;
 
 SET LOCAL search_path = '';
+SET LOCAL lock_timeout = '5s';  -- as 473: the two foreign keys lock organisations and users briefly
 
 CREATE TABLE IF NOT EXISTS public.missio_sunday_feedback_reminders (
   id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
