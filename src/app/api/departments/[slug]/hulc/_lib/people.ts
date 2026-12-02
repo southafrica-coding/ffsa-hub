@@ -23,6 +23,7 @@ import {
   readPersonContact,
   readPrayerNeeds,
   readTimeline,
+  reverseOptOut,
   setNextStep,
   setStage,
   type PersonDetailRow,
@@ -136,9 +137,11 @@ export async function personRoute(_request: Request, slug: string, personId: str
   return hulcJson({ person: detail });
 }
 
+// sideState: omitted / null keeps the current one, "clear" clears it (Data 483).
+// An opted-out person is locked (409 opt_out_locked): use reverse-opt-out.
 const stageSchema = z.object({
   stage: z.enum(HULC_STAGES),
-  sideState: z.preprocess((v) => (v === "" ? null : v), z.enum(HULC_SIDE_STATES).nullable().optional()),
+  sideState: z.preprocess((v) => (v === "" ? null : v), z.union([z.enum(HULC_SIDE_STATES), z.literal("clear")]).nullable().optional()),
 });
 
 export async function stageRoute(request: Request, slug: string, personId: string) {
@@ -191,4 +194,23 @@ export async function contactLogRoute(request: Request, slug: string, personId: 
   const after = await readPerson(opened.ctx.supabase, personId);
   const person = !after.error && after.data ? state(after.data) : null;
   return hulcJson({ contactLogId: saved.data, person }, 201);
+}
+
+const reverseSchema = z.object({ reason: z.string().trim().min(1).max(500) });
+
+/**
+ * Captain / national admin: reverse an opt-out with a reason (Data's
+ * hulc_reverse_opt_out, PROVISIONAL pending Jack D1). Writes an
+ * opt_out_reversed timeline row. The public card's self-consent reopen is
+ * a separate interim service-role path (store.reopenOptedOut).
+ */
+export async function reverseOptOutRoute(request: Request, slug: string, personId: string) {
+  const opened = await openHulc(slug);
+  if ("response" in opened) return opened.response;
+  if (!isUuid(personId)) return hulcError("not_found");
+  const parsed = await body(request, reverseSchema);
+  if ("response" in parsed) return parsed.response;
+  const saved = await reverseOptOut(opened.ctx.supabase, personId, parsed.value.reason);
+  if (saved.error) return hulcError(mapHulcDbError(saved.error, "reverse opt out"));
+  return hulcJson({ person: state(saved.data as Parameters<typeof state>[0]) });
 }

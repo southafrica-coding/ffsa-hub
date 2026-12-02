@@ -34,6 +34,7 @@ const store = vi.hoisted(() => ({
   readPersonContact: vi.fn(),
   readPrayerNeeds: vi.fn(),
   readTimeline: vi.fn(),
+  reverseOptOut: vi.fn(),
   revokeGrant: vi.fn(),
   setNextStep: vi.fn(),
   setStage: vi.fn(),
@@ -47,6 +48,7 @@ import { GET as personGET } from "./people/[personId]/route";
 import { POST as stagePOST } from "./people/[personId]/stage/route";
 import { POST as nextStepPOST } from "./people/[personId]/next-step/route";
 import { POST as contactLogPOST } from "./people/[personId]/contact-log/route";
+import { POST as reversePOST } from "./people/[personId]/reverse-opt-out/route";
 import { GET as rolesGET, POST as rolesPOST } from "./roles/route";
 import { POST as revokePOST } from "./roles/[roleId]/revoke/route";
 import type { HulcRoleGrant, HulcViewer } from "@/lib/hulc/contract";
@@ -174,6 +176,32 @@ describe("stage, next step, contact log (Data's 482 RPCs, caller's session)", ()
     expect(store.setStage).toHaveBeenCalledWith(USER, PERSON, "connected", null);
     expect((await stagePOST(post(`/people/${PERSON}/stage`, { stage: "saved" }), params({ personId: PERSON }))).status).toBe(400);
     expect(store.setStage).toHaveBeenCalledTimes(1);
+  });
+
+  it("stage: sideState null keeps, 'clear' clears (483); an opted-out person is 409 opt_out_locked", async () => {
+    store.setStage.mockResolvedValue(ok({ id: PERSON, stage: "connected", side_state: null, owner_user_id: ME }));
+    await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected", sideState: "clear" }), params({ personId: PERSON }));
+    expect(store.setStage).toHaveBeenLastCalledWith(USER, PERSON, "connected", "clear");
+    await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON }));
+    expect(store.setStage).toHaveBeenLastCalledWith(USER, PERSON, "connected", null);
+    store.setStage.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "opt_out_locked: this person opted out" } });
+    expect(await json(await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON })))).toMatchObject({
+      status: 409,
+      body: { code: "opt_out_locked" },
+    });
+  });
+
+  it("reverse opt-out: captain action with a required reason; Data's errors map through", async () => {
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "  " }), params({ personId: PERSON }))).status).toBe(400);
+    expect(store.reverseOptOut).not.toHaveBeenCalled();
+    store.reverseOptOut.mockResolvedValueOnce(ok({ id: PERSON, stage: "assigned", side_state: null, owner_user_id: ME }));
+    const res = await json(await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "Asked us to stay in touch" }), params({ personId: PERSON })));
+    expect(res).toMatchObject({ status: 200, body: { person: { id: PERSON, sideState: null } } });
+    expect(store.reverseOptOut).toHaveBeenCalledWith(USER, PERSON, "Asked us to stay in touch");
+    store.reverseOptOut.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "x" }), params({ personId: PERSON }))).status).toBe(403);
+    store.reverseOptOut.mockResolvedValueOnce(sqlstate("HU001"));
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "x" }), params({ personId: PERSON }))).status).toBe(409);
   });
 
   it("stage: Data's errors map through (42501 → 403)", async () => {

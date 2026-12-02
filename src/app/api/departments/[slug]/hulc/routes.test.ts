@@ -22,6 +22,8 @@ vi.mock("@/lib/hulc/crm", () => crm);
 const store = vi.hoisted(() => ({
   activeConsentText: vi.fn(),
   assignOwner: vi.fn(),
+  bumpNightCount: vi.fn(),
+  listHostNightPeople: vi.fn(),
   canRunNight: vi.fn(),
   captureByKey: vi.fn(),
   capturePerson: vi.fn(),
@@ -49,7 +51,7 @@ import { GET as inboxGET } from "./inbox/route";
 import { GET as nightsGET, POST as nightsPOST } from "./nights/route";
 import { GET as nightGET } from "./nights/[nightId]/route";
 import { POST as countsPOST } from "./nights/[nightId]/counts/route";
-import { POST as guestsPOST } from "./nights/[nightId]/guests/route";
+import { GET as guestsGET, POST as guestsPOST } from "./nights/[nightId]/guests/route";
 import { POST as gapsPOST } from "./nights/[nightId]/gaps/route";
 import { POST as closePOST } from "./nights/[nightId]/close/route";
 import type { HulcRoleGrant, HulcViewer } from "@/lib/hulc/contract";
@@ -246,25 +248,11 @@ describe("HULC routes: nights", () => {
   it("a host-added guest: run check with the session, capture with the service role, no CRM; no number = no_contact", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", responses: ["gave_life"] }), params({ nightId: NIGHT }));
-    expect(await json(res)).toMatchObject({ status: 201, body: { guest: { personId: PERSON, outcome: "created", noContact: true, ownerName: null } } });
+    expect(await json(res)).toEqual({ status: 201, body: { guest: { personId: PERSON, outcome: "created", noContact: true } } });
     expect(store.canRunNight).toHaveBeenCalledWith(USER, NIGHT);
     const [client, input] = store.capturePerson.mock.calls[0]!;
     expect(client).toBe(ADMIN);
     expect(input).toMatchObject({ source: "host_added", campusId: CAMPUS, nightId: NIGHT, noContact: true, contactId: null, consent: null, actorUserId: ME, isMinor: false });
-  });
-
-  it("a guest whose number is known is a new capture on that person, with the owner's name", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null }));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched" }));
-    store.ownerName.mockResolvedValueOnce("Other");
-    const res = await guestsPOST(
-      post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }),
-      params({ nightId: NIGHT })
-    );
-    expect(await json(res)).toMatchObject({ body: { guest: { outcome: "matched", noContact: false, ownerName: "Other" } } });
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ whatsappE164: "+27825550101", existingPersonId: PERSON, noContact: false, contactId: null });
-    // A known person already has (or deliberately lacks) their CRM row.
-    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
   });
 
   it("a guest with a number (PROVISIONAL, Lead 2 Dec): the host confirms consent; snapshot + CRM row like the card", async () => {
@@ -300,15 +288,59 @@ describe("HULC routes: nights", () => {
     expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ consent: null, contactId: null, noContact: true });
   });
 
-  it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing", async () => {
+  it("a known number (any campus) is a neutral already_connected: no personId, owner or campus (#844 review must-fix 1)", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null, campus_id: "99999999-9999-4999-8999-999999999999", opted_out_at: null }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, cross_campus: true }));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
+    expect(res).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_connected", noContact: false } } });
+    expect(JSON.stringify(res.body)).not.toContain(PERSON);
+    expect(JSON.stringify(res.body)).not.toContain(OTHER);
+    expect(store.ownerName).not.toHaveBeenCalled();
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ existingPersonId: PERSON, existingCampusId: "99999999-9999-4999-8999-999999999999", contactId: null });
+    // A known person already has (or deliberately lacks) their CRM row.
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+  });
+
+  it("a number first saved by someone else mid-add (Data matches it) is also neutral", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
+    expect(res.body).toEqual({ guest: { personId: null, outcome: "already_connected", noContact: false } });
+  });
+
+  it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing and returns no id", async () => {
     store.canRunNight.mockResolvedValueOnce(ok(false));
     expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(403);
     store.readNightState.mockResolvedValueOnce(ok(state({ night: nightRow("closed") })));
     expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(409);
-    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON }));
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: "another-night", captured_by: OTHER }));
     const retry = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
-    expect(await json(retry)).toMatchObject({ status: 201, body: { guest: { personId: PERSON } } });
+    expect(await json(retry)).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_saved", noContact: true } } });
     expect(store.capturePerson).not.toHaveBeenCalled();
+    // Data's HU004 (closed between the read and the write) is night_closed.
+    store.capturePerson.mockResolvedValueOnce(sqlstate("HU004"));
+    expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(409);
+  });
+
+  it("guest list: Data's host-level fields only", async () => {
+    store.listHostNightPeople.mockResolvedValueOnce(
+      ok([{ person_id: PERSON, capture_id: "c1", first_name: "Thabo", campus_id: CAMPUS, night_id: NIGHT, stage: "new", source: "host_added", captured_at: "2026-12-02T18:00:00Z" }])
+    );
+    const res = await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })));
+    expect(res).toEqual({ status: 200, body: { guests: [{ personId: PERSON, firstName: "Thabo", stage: "new", source: "host_added", capturedAt: "2026-12-02T18:00:00Z" }] } });
+    expect(store.listHostNightPeople).toHaveBeenCalledWith(USER, NIGHT);
+    store.listHostNightPeople.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT }))).status).toBe(403);
+  });
+
+  it("counts: { delta } bumps atomically, { value } sets (replays); not both, never zero", async () => {
+    store.bumpNightCount.mockResolvedValueOnce(ok(52));
+    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52 } } });
+    expect(store.bumpNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 1);
+    expect(store.setNightCount).not.toHaveBeenCalled();
+    for (const bad of [{ kind: "in_room", delta: 0 }, { kind: "in_room", delta: 1001 }, { kind: "in_room", delta: 1, value: 3 }]) {
+      expect((await countsPOST(post(`/nights/${NIGHT}/counts`, bad), params({ nightId: NIGHT }))).status).toBe(400);
+    }
+    expect(store.bumpNightCount).toHaveBeenCalledTimes(1);
   });
 
   it("explaining a gap: refused where there is no gap, or more than is missing", async () => {

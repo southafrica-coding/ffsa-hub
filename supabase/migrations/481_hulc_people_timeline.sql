@@ -1,7 +1,7 @@
 -- ============================================================
 -- FFSA Hub — Migration 481: HULC newcomers, private data, timeline
 -- ============================================================
--- HULC phase 1, Data lane, part 3 of 4 (479–482). Plan §3.4
+-- HULC phase 1, Data lane, part 3 of 5 (479–483). Plan §3.4
 -- "People" and Phase 1 D2. Needs 479 and 480.
 --
 --   hulc_consent_texts     Versioned consent wording (en / af).
@@ -60,9 +60,13 @@
 --   'inbox'  core team covering the campus, person unowned in
 --            the campus inbox. Sees the person row, captures and
 --            responses. No phone, no prayer, no timeline.
---   'host'   live host of a night where the person was captured.
---            Sees the person row; captures and responses only
---            for nights they host.
+--   'host'   live host (host grant) of a night where the person
+--            was captured. Reads NO table rows (people, captures,
+--            responses). Sees host-level fields only, through
+--            hulc_host_night_people() in 483: first name, campus,
+--            night, stage, how added, when. A core team member who
+--            is also a host gets this level for other core members'
+--            people from their night, never more.
 --   NULL     everyone else (department members and Leadership
 --            Team without a HULC role included).
 --
@@ -274,7 +278,7 @@ CREATE TABLE IF NOT EXISTS public.hulc_timeline (
   person_id      uuid NOT NULL REFERENCES public.hulc_people (id) ON DELETE CASCADE,
   kind           text NOT NULL
                  CONSTRAINT hulc_timeline_kind
-                 CHECK (kind IN ('captured', 'stage_changed', 'side_state_changed', 'owner_changed', 'next_step_changed', 'contact_logged')),
+                 CHECK (kind IN ('captured', 'stage_changed', 'side_state_changed', 'owner_changed', 'next_step_changed', 'contact_logged', 'opt_out_reversed')),
   from_value     text,
   to_value       text,
   night_id       uuid,
@@ -317,17 +321,19 @@ CREATE INDEX IF NOT EXISTS hulc_access_log_actor_idx   ON public.hulc_access_log
 
 -- ── Trigger functions ────────────────────────────────────────
 
--- Append-only guard. UPDATE is always refused. DELETE is refused
--- unless the parent person row is already gone (FK cascade from
--- a POPIA delete of hulc_people), or for hulc_access_log by the
--- service role only (retention purge; authenticated has no grant).
+-- Append-only guard. UPDATE is always refused. DELETE on the
+-- timeline is refused unless the parent person row is already gone
+-- (FK cascade from a POPIA delete of hulc_people). DELETE on the
+-- access log is always refused (it has no FK, so no cascade needs
+-- it); service_role also has no UPDATE / DELETE / TRUNCATE grant on
+-- either table.
 CREATE OR REPLACE FUNCTION public.hulc_append_only_guard()
 RETURNS trigger
 LANGUAGE plpgsql
 SET search_path = ''
 AS $$
 BEGIN
-  IF TG_OP = 'UPDATE' THEN
+  IF TG_OP = 'UPDATE' OR TG_TABLE_NAME = 'hulc_access_log' THEN
     RAISE EXCEPTION '% is append-only', TG_TABLE_NAME USING ERRCODE = 'HU008';
   END IF;
   IF TG_TABLE_NAME = 'hulc_timeline'
@@ -345,16 +351,30 @@ CREATE TRIGGER hulc_timeline_append_only
 
 DROP TRIGGER IF EXISTS hulc_access_log_append_only ON public.hulc_access_log;
 CREATE TRIGGER hulc_access_log_append_only
-  BEFORE UPDATE ON public.hulc_access_log
+  BEFORE UPDATE OR DELETE ON public.hulc_access_log
   FOR EACH ROW EXECUTE FUNCTION public.hulc_append_only_guard();
 
 -- hulc_people BEFORE INSERT / UPDATE:
 --   * region_id follows campus_id when a campus is set;
 --   * owner_assigned_at follows owner_user_id; new <-> assigned;
 --   * opted_out_at follows side_state = 'opted_out';
---   * owner eligibility (HU002) and the core-team cap (HU001);
---   * a person cannot turn into a minor while they hold adult-
---     only data (HU005).
+--   * owner eligibility (HU002): a live role covering the person,
+--     held by an active user; under-18s only to captains / national
+--     admins;
+--   * the core-team cap (HU001) whenever a row BECOMES active for a
+--     capped owner: owner set or changed, or the same owner's person
+--     moving from inactive (rooted, merged, opted out, not_now,
+--     unreachable, moved, already_rooted) back to active;
+--   * a person cannot turn into a minor while they hold adult-only
+--     data (HU005) or a non-captain owner (HU002: rejected, not
+--     silently cleared, so nobody loses a person without a decision).
+--
+-- The cap check first updates the owner's live core_team role rows
+-- (updated_at = now()), in id order. That row lock serialises
+-- concurrent assignments to the same owner at any isolation level:
+-- under READ COMMITTED the second writer waits, then counts with a
+-- fresh snapshot; under REPEATABLE READ / SERIALIZABLE it fails with
+-- 40001 (serialization_failure) instead of counting a stale snapshot.
 CREATE OR REPLACE FUNCTION public.hulc_people_before_write()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -365,6 +385,8 @@ DECLARE
   v_owner_changed boolean;
   v_owner_roles   text[];
   v_active        integer;
+  v_now_active    boolean;
+  v_was_active    boolean;
 BEGIN
   IF NEW.campus_id IS NOT NULL THEN
     SELECT c.region_id INTO NEW.region_id FROM public.hulc_campuses c WHERE c.id = NEW.campus_id;
@@ -394,37 +416,62 @@ BEGIN
         RAISE EXCEPTION 'owner_not_eligible: that person holds no HULC follow-up role covering this newcomer'
           USING ERRCODE = 'HU002';
       END IF;
-
-      IF public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['core_team'])
-         AND NOT public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['national_admin', 'captain']) THEN
-        -- Serialise assignments to the same owner so two at once
-        -- cannot both pass the count.
-        PERFORM pg_advisory_xact_lock(hashtext('hulc_owner_cap'), hashtext(NEW.owner_user_id::text));
-        SELECT count(*) INTO v_active
-        FROM public.hulc_people p
-        WHERE p.owner_user_id = NEW.owner_user_id
-          AND p.id <> NEW.id
-          AND p.merged_into IS NULL
-          AND p.opted_out_at IS NULL
-          AND p.stage <> 'rooted'
-          AND (p.side_state IS NULL OR p.side_state = 'meetup_needed');
-        IF v_active >= public.hulc_core_team_cap() THEN
-          RAISE EXCEPTION 'owner_at_cap: this core team member already has % active people', v_active
-            USING ERRCODE = 'HU001';
-        END IF;
-      END IF;
     END IF;
   ELSIF TG_OP = 'UPDATE' THEN
     NEW.owner_assigned_at := OLD.owner_assigned_at;
   END IF;
 
   IF TG_OP = 'UPDATE' AND NEW.is_minor AND NOT OLD.is_minor THEN
+    IF NEW.owner_user_id IS NOT NULL
+       AND NOT public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['national_admin', 'captain']) THEN
+      RAISE EXCEPTION 'owner_not_eligible: an under-18 can only be owned by a captain; reassign first'
+        USING ERRCODE = 'HU002';
+    END IF;
     IF EXISTS (SELECT 1 FROM public.hulc_person_contacts pc
                 WHERE pc.person_id = NEW.id AND (pc.whatsapp_e164 IS NOT NULL OR pc.email IS NOT NULL))
        OR EXISTS (SELECT 1 FROM public.hulc_person_responses r WHERE r.person_id = NEW.id)
        OR EXISTS (SELECT 1 FROM public.hulc_person_private pp WHERE pp.person_id = NEW.id) THEN
       RAISE EXCEPTION 'minor_field_not_allowed: remove phone, email, responses and prayer needs first'
         USING ERRCODE = 'HU005';
+    END IF;
+  END IF;
+
+  -- Cap: only when this row becomes active for its (unchanged or new) owner.
+  v_now_active := NEW.owner_user_id IS NOT NULL
+              AND NEW.merged_into IS NULL
+              AND NEW.opted_out_at IS NULL
+              AND NEW.stage <> 'rooted'
+              AND (NEW.side_state IS NULL OR NEW.side_state = 'meetup_needed');
+  v_was_active := TG_OP = 'UPDATE'
+              AND OLD.owner_user_id IS NOT DISTINCT FROM NEW.owner_user_id
+              AND OLD.owner_user_id IS NOT NULL
+              AND OLD.merged_into IS NULL
+              AND OLD.opted_out_at IS NULL
+              AND OLD.stage <> 'rooted'
+              AND (OLD.side_state IS NULL OR OLD.side_state = 'meetup_needed');
+
+  IF v_now_active AND NOT v_was_active
+     AND public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['core_team'])
+     AND NOT public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['national_admin', 'captain']) THEN
+    UPDATE public.hulc_roles r
+       SET updated_at = now()
+     WHERE r.id IN (
+       SELECT x.id FROM public.hulc_roles x
+        WHERE x.user_id = NEW.owner_user_id AND x.role = 'core_team' AND x.revoked_at IS NULL
+        ORDER BY x.id
+          FOR UPDATE
+     );
+    SELECT count(*) INTO v_active
+    FROM public.hulc_people p
+    WHERE p.owner_user_id = NEW.owner_user_id
+      AND p.id <> NEW.id
+      AND p.merged_into IS NULL
+      AND p.opted_out_at IS NULL
+      AND p.stage <> 'rooted'
+      AND (p.side_state IS NULL OR p.side_state = 'meetup_needed');
+    IF v_active >= public.hulc_core_team_cap() THEN
+      RAISE EXCEPTION 'owner_at_cap: this core team member already has % active people', v_active
+        USING ERRCODE = 'HU001';
     END IF;
   END IF;
 
@@ -697,8 +744,10 @@ SECURITY DEFINER
 SET search_path = ''
 AS $$ SELECT public.hulc_person_access(p_person_id) = 'full' $$;
 
--- Captures and responses: full or inbox access to the person, or
--- a live host of the capture's night.
+-- Captures and responses: full or inbox access to the person. Hosts
+-- get no table rows (see hulc_host_night_people in 483). p_night_id is
+-- kept so the signature stays stable for callers; it no longer widens
+-- access.
 CREATE OR REPLACE FUNCTION public.hulc_can_see_capture(p_person_id uuid, p_night_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -706,9 +755,7 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT COALESCE(public.hulc_person_access(p_person_id) IN ('full', 'inbox'), false)
-      OR (p_night_id IS NOT NULL AND public.hulc_caller_hosts_night(p_night_id)
-          AND public.hulc_person_access(p_person_id) IS NOT NULL);
+  SELECT COALESCE(public.hulc_person_access(p_person_id) IN ('full', 'inbox'), false);
 $$;
 
 REVOKE ALL ON FUNCTION public.hulc_person_access(uuid)         FROM PUBLIC, anon;
@@ -748,7 +795,7 @@ CREATE POLICY "HULC roles in scope and admins read newcomers"
   TO authenticated
   USING (
     (SELECT public.is_active_hub_user())
-    AND ((SELECT public.is_admin()) OR public.hulc_can_see_person(id))
+    AND ((SELECT public.is_admin()) OR public.hulc_person_access(id) IN ('full', 'inbox'))
   );
 
 DROP POLICY IF EXISTS "Owner, area leads and admins read newcomer contact details" ON public.hulc_person_contacts;
@@ -850,5 +897,11 @@ GRANT ALL ON TABLE public.hulc_person_private   TO service_role;
 GRANT ALL ON TABLE public.hulc_timeline         TO service_role;
 GRANT ALL ON TABLE public.hulc_contact_log      TO service_role;
 GRANT ALL ON TABLE public.hulc_access_log       TO service_role;
+
+-- Append-only tables: the service role may insert and read, never
+-- update, delete or truncate (FK cascades from a person delete run as
+-- the table owner and are unaffected).
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.hulc_timeline   FROM service_role;
+REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public.hulc_access_log FROM service_role;
 
 COMMIT;

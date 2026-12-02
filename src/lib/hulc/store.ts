@@ -14,11 +14,14 @@
 
 import type {
   HulcCampusRow,
+  HulcCaptureInput,
+  HulcCaptureResult,
   HulcCaptureSource,
   HulcCountKind,
   HulcGapKind,
   HulcGapReason,
   HulcGuardianRelationship,
+  HulcHostPerson,
   HulcNightStatus,
   HulcPersonRow,
   HulcResponse,
@@ -124,20 +127,29 @@ export async function captureKeySeen(admin: Client, idempotencyKey: string): Pro
 }
 
 /** The person an idempotency key was already saved for (offline retry), or null. */
-export async function captureByKey(admin: Client, idempotencyKey: string): Promise<Result<{ person_id: string } | null>> {
-  const { data, error } = await admin.from("hulc_captures").select("person_id").eq("idempotency_key", idempotencyKey).limit(1);
+export type SavedCapture = { person_id: string; night_id: string | null; captured_by: string | null };
+
+export async function captureByKey(admin: Client, idempotencyKey: string): Promise<Result<SavedCapture | null>> {
+  const { data, error } = await admin.from("hulc_captures").select("person_id, night_id, captured_by").eq("idempotency_key", idempotencyKey).limit(1);
   if (error) return fail(error);
-  const row = (data ?? [])[0] as { person_id: string } | undefined;
-  return ok(row ? { person_id: row.person_id } : null);
+  const row = (data ?? [])[0] as Partial<SavedCapture> | undefined;
+  return ok(row?.person_id ? { person_id: row.person_id, night_id: row.night_id ?? null, captured_by: row.captured_by ?? null } : null);
 }
 
-export type KnownPerson = { id: string; owner_user_id: string | null; contact_id: string | null };
+export type KnownPerson = {
+  id: string;
+  owner_user_id: string | null;
+  contact_id: string | null;
+  /** The person's own campus: a capture from another campus is filed here, with no night (#844 review must-fix 1). */
+  campus_id: string | null;
+  opted_out_at: string | null;
+};
 
 /** The live person holding this WhatsApp (not a shared phone, not merged). */
 export async function personByWhatsapp(admin: Client, whatsappE164: string): Promise<Result<KnownPerson | null>> {
   const { data, error } = await admin
     .from("hulc_person_contacts")
-    .select("person:hulc_people!inner(id, owner_user_id, contact_id, merged_into)")
+    .select("person:hulc_people!inner(id, owner_user_id, contact_id, campus_id, opted_out_at, merged_into)")
     .eq("whatsapp_e164", whatsappE164)
     .eq("shared_phone", false)
     .limit(1);
@@ -145,7 +157,13 @@ export async function personByWhatsapp(admin: Client, whatsappE164: string): Pro
   const row = (data ?? [])[0] as { person: (KnownPerson & { merged_into: string | null }) | (KnownPerson & { merged_into: string | null })[] } | undefined;
   const person = row ? (Array.isArray(row.person) ? row.person[0] : row.person) : null;
   if (!person || person.merged_into) return ok(null);
-  return ok({ id: person.id, owner_user_id: person.owner_user_id, contact_id: person.contact_id });
+  return ok({
+    id: person.id,
+    owner_user_id: person.owner_user_id,
+    contact_id: person.contact_id,
+    campus_id: person.campus_id ?? null,
+    opted_out_at: person.opted_out_at ?? null,
+  });
 }
 
 /** Was this person captured on this campus since `sinceIso`? (card double-submit guard) */
@@ -193,105 +211,133 @@ export type CaptureInput = {
   actorUserId: string | null;
   /** Set when the WhatsApp already belongs to a person: add a capture to them. */
   existingPersonId: string | null;
+  /** That person's own campus (from personByWhatsapp). */
+  existingCampusId?: string | null;
 };
 
-export type CaptureOutcome = { person_id: string; outcome: "created" | "matched" | "already_saved" };
+/**
+ * Where a capture is filed. A known person on another campus keeps their
+ * campus, and the capture carries NO night: a capture on a night is what
+ * gives that night's hosts 'host' read access (hulc_person_access), so a
+ * cross-campus match must never be tied to the night (#844 review must-fix 1,
+ * Lead's default 2 Dec, provisional). The owner still sees it: the capture
+ * writes a 'captured' timeline row (source, actor) on their person.
+ */
+export function capturePlacement(
+  input: Pick<CaptureInput, "campusId" | "nightId">,
+  personCampusId: string | null | undefined
+): { campusId: string; nightId: string | null; crossCampus: boolean } {
+  if (personCampusId && personCampusId !== input.campusId) return { campusId: personCampusId, nightId: null, crossCampus: true };
+  return { campusId: input.campusId, nightId: input.nightId, crossCampus: false };
+}
+
+
+export type CaptureOutcome = {
+  person_id: string;
+  outcome: HulcCaptureResult["outcome"];
+  owner_user_id: string | null;
+  capture_id: string;
+  /** True when the capture was filed on a known person's own campus with no night. */
+  cross_campus: boolean;
+};
+
+function captureRpcInput(input: CaptureInput, placement: { campusId: string; nightId: string | null }): HulcCaptureInput {
+  const p: HulcCaptureInput = {
+    idempotency_key: input.idempotencyKey,
+    source: input.source,
+    campus_id: placement.campusId,
+    first_name: input.firstName,
+    is_minor: input.isMinor,
+    no_contact: input.noContact,
+  };
+  if (placement.nightId) p.night_id = placement.nightId;
+  if (input.lastName) p.last_name = input.lastName;
+  if (input.isMinor) {
+    if (input.schoolName) p.school_name = input.schoolName;
+    if (input.guardianName) p.guardian_name = input.guardianName;
+    if (input.guardianWhatsappE164) p.guardian_whatsapp_e164 = input.guardianWhatsappE164;
+    if (input.guardianRelationship) p.guardian_relationship = input.guardianRelationship;
+  } else {
+    if (input.whatsappE164) p.whatsapp_e164 = input.whatsappE164;
+    if (input.email) p.email = input.email;
+    if (input.contactId) p.contact_id = input.contactId;
+    if (input.responses.length > 0) p.responses = [...new Set(input.responses)];
+    if (input.prayerNeed) p.prayer_need = input.prayerNeed;
+  }
+  if (input.consent) {
+    p.consent_given = true;
+    p.consent_text_id = input.consent.textId;
+    p.consent_wording = input.consent.wording;
+  } else if (input.awarenessWording) {
+    // Under-18 guardian-aware tick (PROVISIONAL): wording snapshot, consent_given stays false.
+    p.consent_wording = input.awarenessWording;
+  }
+  if (input.actorUserId) p.captured_by = input.actorUserId;
+  return p;
+}
 
 /**
- * Service-role capture, in Data's order: hulc_people + hulc_person_contacts,
- * then hulc_captures (idempotency_key unique), then responses and the
- * prayer need. NOT one transaction (PostgREST): see the open request to
- * Data for a single service-role capture function. On a WhatsApp race
- * (23505 on hulc_person_contacts) the new person is removed best-effort and
- * the capture goes to the person who already holds the number.
+ * Service-role capture through Data's hulc_capture(p jsonb) (483): one
+ * transaction, its own number / key dedupe and race retry, so no orphan
+ * people and no "already saved" capture without its answers (#844 review
+ * must-fix 2, resolved). It never writes contacts: the CRM row is made
+ * first (adults only) and its id passed in.
+ *
+ * Placement (#844 review must-fix 1): Backend looks the number up first and
+ * files a capture for a person on another campus on THEIR campus with no
+ * night. Remaining race: a number first saved by someone else between that
+ * lookup and this call is matched by hulc_capture onto the night; asked
+ * Data for an in-function option (see NOTES).
+ *
+ * Errors: 22023 / 23514 / HU005 / HU006 invalid_input, HU004 night_closed,
+ * 23503 server_error, 42501 forbidden.
  */
 export async function capturePerson(admin: Client, input: CaptureInput): Promise<Result<CaptureOutcome>> {
-  let personId = input.existingPersonId;
-  let outcome: CaptureOutcome["outcome"] = personId ? "matched" : "created";
+  const placement = capturePlacement(input, input.existingPersonId ? input.existingCampusId : null);
+  const args: HulcRpcs["hulc_capture"]["args"] = { p: captureRpcInput(input, placement) };
+  const { data, error } = await admin.rpc("hulc_capture", args);
+  if (error) return fail(error);
+  const row = (Array.isArray(data) ? data[0] : data) as HulcCaptureResult | undefined;
+  if (!row?.person_id || !row.outcome) return fail({ code: "P0001", message: "capture returned nothing" });
+  return ok({
+    person_id: row.person_id,
+    outcome: row.outcome,
+    owner_user_id: row.owner_user_id ?? null,
+    capture_id: row.capture_id,
+    cross_campus: placement.crossCampus,
+  });
+}
 
-  if (!personId) {
-    const person: Partial<HulcPersonRow> = {
-      campus_id: input.campusId,
-      inbox_scope: "campus",
-      first_name: input.firstName,
-      last_name: input.lastName,
-      is_minor: input.isMinor,
-      school_name: input.schoolName,
-      no_contact: input.noContact,
-      contact_id: input.isMinor ? null : input.contactId,
-      first_source: input.source,
-      created_by: input.actorUserId,
-      updated_by: input.actorUserId,
-    };
-    const inserted = await admin.from("hulc_people").insert(person).select("id").single();
-    if (inserted.error) return fail(inserted.error);
-    personId = inserted.data.id as string;
+/**
+ * An opted-out person who sends the card again with consent ticked: that is
+ * new self-consent (Lead's default, 2 Dec, provisional). hulc_reverse_opt_out
+ * needs a signed-in captain (hulc_require_caller), so the public card cannot
+ * use it; this is the INTERIM service-role path, after hulc_capture has
+ * saved the capture (consent snapshot, source connect_card):
+ *   1. clear side_state (Data's trigger clears opted_out_at and writes a
+ *      side_state_changed row; HU001 if the owner is now at the cap);
+ *   2. add an opt_out_reversed timeline row naming the source, like the
+ *      captain RPC does (service role may insert into hulc_timeline).
+ * Not atomic with the capture, and hulc_capture keeps no answers for an
+ * opted-out match. Asked Data for a self-consent option inside hulc_capture.
+ * Never used for host adds: a host cannot opt someone back in.
+ */
+export const HULC_SELF_CONSENT_REASON = "self-consent: connect card resubmitted with consent ticked";
 
-    const hasContact = input.whatsappE164 || input.email || input.guardianName || input.guardianWhatsappE164;
-    if (hasContact) {
-      const contact = await admin.from("hulc_person_contacts").insert({
-        person_id: personId,
-        whatsapp_e164: input.isMinor ? null : input.whatsappE164,
-        email: input.isMinor ? null : input.email,
-        guardian_name: input.isMinor ? input.guardianName : null,
-        guardian_whatsapp_e164: input.isMinor ? input.guardianWhatsappE164 : null,
-        guardian_relationship: input.isMinor ? input.guardianRelationship : null,
-        updated_by: input.actorUserId,
-      });
-      if (contact.error) {
-        const orphan = personId;
-        await admin.from("hulc_people").delete().eq("id", orphan).then(
-          (r: { error: DbError | null }) => r.error && console.error("[hulc] orphan person cleanup failed", r.error.code ?? "error"),
-          () => console.error("[hulc] orphan person cleanup threw")
-        );
-        if (contact.error.code !== "23505" || !input.whatsappE164) return fail(contact.error);
-        const holder = await personByWhatsapp(admin, input.whatsappE164);
-        if (holder.error) return fail(holder.error);
-        if (!holder.data) return fail(contact.error);
-        personId = holder.data.id;
-        outcome = "matched";
-      }
-    }
-  }
-
-  const capture = await admin
-    .from("hulc_captures")
-    .insert({
-      person_id: personId,
-      night_id: input.nightId,
-      campus_id: input.campusId,
-      source: input.source,
-      idempotency_key: input.idempotencyKey,
-      consent_given: input.consent != null,
-      consent_text_id: input.consent?.textId ?? null,
-      consent_wording: input.consent?.wording ?? input.awarenessWording ?? null,
-      captured_by: input.actorUserId,
-    })
-    .select("id")
-    .single();
-  if (capture.error) {
-    if (capture.error.code === "23505") return ok({ person_id: personId!, outcome: "already_saved" });
-    return fail(capture.error);
-  }
-  const captureId = capture.data.id as string;
-
-  if (!input.isMinor && input.responses.length > 0) {
-    const responses = await admin
-      .from("hulc_person_responses")
-      .insert([...new Set(input.responses)].map((response) => ({ capture_id: captureId, response })));
-    if (responses.error) return fail(responses.error);
-  }
-  if (!input.isMinor && input.prayerNeed) {
-    const prayer = await admin.from("hulc_person_private").insert({
-      person_id: personId,
-      capture_id: captureId,
-      kind: "prayer_need",
-      body: input.prayerNeed,
-      created_by: input.actorUserId,
-    });
-    if (prayer.error) return fail(prayer.error);
-  }
-  return ok({ person_id: personId!, outcome });
+export async function reopenOptedOut(admin: Client, personId: string): Promise<Result<boolean>> {
+  const { data, error } = await admin
+    .from("hulc_people")
+    .update({ side_state: null, updated_by: null })
+    .eq("id", personId)
+    .eq("side_state", "opted_out")
+    .select("id");
+  if (error) return fail(error);
+  if ((data ?? []).length === 0) return ok(false);
+  const logged = await admin
+    .from("hulc_timeline")
+    .insert({ person_id: personId, kind: "opt_out_reversed", from_value: "opted_out", to_value: HULC_SELF_CONSENT_REASON, actor_user_id: null });
+  if (logged.error) return fail(logged.error);
+  return ok(true);
 }
 
 /* -------------------------------- nights ------------------------------- */
@@ -359,13 +405,21 @@ export async function readNightState(user: Client, nightId: string): Promise<Res
   const [counts, gaps, captures] = await Promise.all([
     user.from("hulc_night_counts").select("kind, value").eq("night_id", nightId),
     user.rpc("hulc_night_gap_status", { p_night_id: nightId } satisfies HulcRpcs["hulc_night_gap_status"]["args"]),
-    user.from("hulc_captures").select("source").eq("night_id", nightId),
+    // Hosts can't SELECT captures (483): counts come from Data's RPC.
+    user.rpc("hulc_night_capture_counts", { p_night_id: nightId } satisfies HulcRpcs["hulc_night_capture_counts"]["args"]),
   ]);
   if (counts.error) return fail(counts.error);
   if (gaps.error) return fail(gaps.error);
   if (captures.error) return fail(captures.error);
   const added: Record<HulcCaptureSource, number> = { connect_card: 0, host_added: 0, after_the_night: 0 };
-  for (const row of (captures.data ?? []) as { source: HulcCaptureSource }[]) if (row.source in added) added[row.source] += 1;
+  const tally = (Array.isArray(captures.data) ? captures.data[0] : captures.data) as
+    | HulcRpcs["hulc_night_capture_counts"]["returns"][number]
+    | undefined;
+  if (tally) {
+    added.connect_card = tally.connect_card ?? 0;
+    added.host_added = tally.host_added ?? 0;
+    added.after_the_night = tally.after_the_night ?? 0;
+  }
   return ok({
     night: night.data as NightRow,
     counts: Object.fromEntries(((counts.data ?? []) as { kind: HulcCountKind; value: number }[]).map((r) => [r.kind, r.value])),
@@ -379,6 +433,21 @@ export async function setNightCount(user: Client, nightId: string, kind: HulcCou
   const { data, error } = await user.rpc("hulc_set_count", args);
   if (error) return fail(error);
   return ok(typeof data === "number" ? data : value);
+}
+
+/** Tap-to-add: atomic, floored at 0, 1 <= |delta| <= 1000. Not idempotent: replays use setNightCount. */
+export async function bumpNightCount(user: Client, nightId: string, kind: HulcCountKind, delta: number): Promise<Result<number>> {
+  const args: HulcRpcs["hulc_bump_count"]["args"] = { p_night_id: nightId, p_kind: kind, p_delta: delta };
+  const { data, error } = await user.rpc("hulc_bump_count", args);
+  if (error) return fail(error);
+  return ok(typeof data === "number" ? data : 0);
+}
+
+/** Host guest list (483): host-level fields only; no minors, opted-out or merged people. */
+export async function listHostNightPeople(user: Client, nightId: string): Promise<Result<HulcHostPerson[]>> {
+  const { data, error } = await user.rpc("hulc_host_night_people", { p_night_id: nightId } satisfies HulcRpcs["hulc_host_night_people"]["args"]);
+  if (error) return fail(error);
+  return ok((data ?? []) as HulcHostPerson[]);
 }
 
 export async function readNightCounts(user: Client, nightId: string): Promise<Result<Partial<Record<HulcCountKind, number>>>> {
@@ -495,7 +564,9 @@ export async function ownerName(admin: Client, userId: string): Promise<string |
 
 export async function assignOwner(user: Client, personId: string, ownerUserId: string | null): Promise<Result<PersonOwnerRow>> {
   const args: HulcRpcs["hulc_assign_owner"]["args"] = { p_person_id: personId, p_owner_user_id: ownerUserId };
-  const { data, error } = await user.rpc("hulc_assign_owner", args);
+  let { data, error } = await user.rpc("hulc_assign_owner", args);
+  // 40001 under non-default isolation: retry once (Data, 483).
+  if (error?.code === "40001") ({ data, error } = await user.rpc("hulc_assign_owner", args));
   if (error) return fail(error);
   const row = (Array.isArray(data) ? data[0] : data) as PersonOwnerRow | undefined;
   if (!row?.id) return fail({ code: "P0002", message: "not_found" });
@@ -598,6 +669,7 @@ export async function setStage(
   stage: HulcRpcs["hulc_set_stage"]["args"]["p_stage"],
   sideState: HulcRpcs["hulc_set_stage"]["args"]["p_side_state"]
 ): Promise<Result<PersonOwnerRow>> {
+  // 483: null keeps the current side state, "clear" clears it; opted out raises 22023 opt_out_locked.
   const args: HulcRpcs["hulc_set_stage"]["args"] = { p_person_id: personId, p_stage: stage, p_side_state: sideState ?? null };
   const { data, error } = await user.rpc("hulc_set_stage", args);
   if (error) return fail(error);
@@ -633,6 +705,17 @@ export async function logContact(
   const { data, error } = await user.rpc("hulc_log_contact", rpcArgs);
   if (error) return fail(error);
   return ok(String(data ?? ""));
+}
+
+/** Captain / national admin action (483, PROVISIONAL pending Jack D1). Reason 1-500 chars (22023 if blank). HU001 if the owner is at the cap. */
+export async function reverseOptOut(user: Client, personId: string, reason: string): Promise<Result<PersonOwnerRow>> {
+  const args: HulcRpcs["hulc_reverse_opt_out"]["args"] = { p_person_id: personId, p_reason: reason };
+  let { data, error } = await user.rpc("hulc_reverse_opt_out", args);
+  if (error?.code === "40001") ({ data, error } = await user.rpc("hulc_reverse_opt_out", args));
+  if (error) return fail(error);
+  const row = (Array.isArray(data) ? data[0] : data) as PersonOwnerRow | undefined;
+  if (!row?.id) return fail({ code: "P0002", message: "not_found" });
+  return ok(row);
 }
 
 /**
