@@ -15,6 +15,14 @@ Nothing is applied to prod or preview. Applying is Jack's call.
 > match placement and held answers) and **reconnect requests** (a
 > consented connect card on an opted-out person does not reopen them).
 > Lead's defaults are built and tested; Jack confirms at sign-off. They are marked below.
+>
+> **Revision 5** adds `hulc_confirm_reconnect` (by request id),
+> `hulc_attach_held_capture`, `hulc_night_held_captures` (D4b), expanded
+> host attestation, `close_night.people_added` aligned with the counts
+> RPC, D5 (hosts only see what they typed), D6 (public card response is
+> identical in every case) and D7 (no host attestation for under-18s).
+> Existing RPC signatures, including `hulc_capture` and `hulc_close_night`,
+> are unchanged. All of this is provisional, pending Jack.
 
 Types: `src/lib/hulc/db-types.ts` (Hub Data owns it). Backend's
 `src/lib/hulc/contract.ts` should import from there rather than restate
@@ -71,13 +79,16 @@ caller is a national admin / captain in scope / FFSA admin first).
   captains still see them (the "do not contact" record).
 - **Host level (D2/D3, provisional).** A host reads **no table rows**
   (people, contacts, captures, responses, prayer, timeline). They get
-  `hulc_host_night_people(night)` (§4): first name, campus, night, stage,
-  how added, when. Not: last name, `next_step`, `contact_id`, school,
-  residence, home church, phone, responses, owner. A core team member who is
-  also a host of the night gets exactly this for *other core members'*
-  people from that night (and still the normal `inbox` / `full` level for
-  anyone their core role covers). Under-18s, opted-out and merged people are
-  not listed.
+  `hulc_host_night_people(night)` (§4): one row per capture (`capture_id`
+  is the key), the typed first name (or the placeholder `Guest` for a
+  self-submitted minor), campus, night, how added, when. `person_id` and
+  `stage` are always NULL. Not: last name, `next_step`, `contact_id`, school,
+  residence, home church, phone, responses, owner, held answers. A core team
+  member who is also a host of the night gets exactly this for *other core
+  members'* people from that night (and still the normal `inbox` / `full`
+  level for anyone their core role covers). Opted-out, minor, merged and
+  out-of-scope captures are included so the list length equals the counts
+  RPC (MF1 addendum; Data's call, for Review and Jack).
 - **Core inbox sees `next_step`** (it is on the person row) but never
   `hulc_person_private` (prayer needs) or phone / email / guardian.
 - Core team do **not** see people owned by other core team members.
@@ -119,9 +130,9 @@ count as whitespace) and 1–80 chars. Full column list and nullability:
 - `hulc_people` — name, campus_id / region_id / inbox_scope, is_minor, school_name, year_of_study, residence, home_church, new_place, stage, side_state, owner_user_id, owner_assigned_at, no_contact, next_step(_at), opted_out_at, merged_into, **contact_id → contacts**, first_source, created_by, updated_by. **No phone, email, response or prayer column.**
 - `hulc_person_contacts` (PK person_id) — whatsapp_e164 `^\+[1-9][0-9]{6,14}$` (**unique unless `shared_phone`**), email (lower-case), shared_phone, guardian_name, guardian_whatsapp_e164, guardian_relationship `parent|guardian|other`.
 - `hulc_captures` — one per add: person_id (**NULL on an out-of-scope match**, D4), night_id, campus_id, source `connect_card|host_added|after_the_night`, **idempotency_key** (**required** by `hulc_capture`, unique, `[A-Za-z0-9_-]{16,100}`; missing or bad format → `22023`), consent_given (true only when the person ticks it themselves), consent_text_id, consent_wording (required when consent_given), captured_by, submitted_first_name, **submitted_last_name**, **submitted_email** (typed values on a match; they do not overwrite the person), matched_person_id (internal; never shown to a host), **consent_attested_by_host** (NOT NULL DEFAULT false), **attested_by** (FK to `users`, nullable; required when attested; `host_added` only — see below).
-- `hulc_held_answers` — pending faith responses and prayer text for an out-of-scope match, or for a consented connect card on an opted-out person, keyed by capture and the person. **Full access only.** *(D4 / reconnect, provisional)*
-- `hulc_reconnect_requests` — held "wants to reconnect" row (person_id, capture_id, resolved_at/by). **Captains and national admins in scope, or FFSA admin**, not hosts or core-team owners. Resolved by `hulc_reverse_opt_out`. *(provisional)*
-- `hulc_person_responses` — capture_id, response `gave_life|recommitted|healed|wants_to_join|need_prayer|just_visiting`; unique (capture_id, response). person_id / night_id are copied from the capture by trigger.
+- `hulc_held_answers` — pending faith responses and prayer text for an out-of-scope match, or for a consented connect card on an opted-out person, keyed by capture and the person (`applied_at` / `applied_by` once attached). **The person-linked row is full access only** (the matched campus's captain, owner with full access, FFSA admin). The night's own campus captain reads the typed name and answers **without** the person link via `hulc_night_held_captures` (D4b). *(D4 / D4b / reconnect, provisional)*
+- `hulc_reconnect_requests` — held "wants to reconnect" row (person_id, capture_id, resolved_at/by). **Captains and national admins in scope, or FFSA admin**, not hosts or core-team owners. Resolved by `hulc_confirm_reconnect` (that request) or `hulc_reverse_opt_out` (every open request for the person). *(provisional)*
+- `hulc_person_responses` — capture_id, response `gave_life|recommitted|healed|wants_to_join|need_prayer|just_visiting`; unique (capture_id, response). person_id / night_id are copied from the capture by trigger; on an out-of-scope capture (`person_id` NULL) the trigger follows `matched_person_id` so answers can be attached without binding the capture to the person.
 - `hulc_person_private` — prayer needs (kind `prayer_need`, body 1–2000).
 - `hulc_timeline` — append-only; written **only by triggers**.
 - `hulc_contact_log` — channel `whatsapp|call|sms|in_person|other`, note.
@@ -187,11 +198,14 @@ and `service_role`, never anon. Mutating RPCs **need a user session**
 | `hulc_night_gap_status(p_night_id)` | can see night | rows `(kind, counted, added, explained, missing)` for the 4 gap kinds. **Note:** a late `after_the_night` capture (still accepted on a closed night) that carries responses with that `night_id` changes the closed night's `added` figure. |
 | `hulc_explain_gap(p_night_id, p_kind, p_reason, p_quantity = 1, p_note = NULL)` | can run night; not closed; quantity ≤ missing. `counted_by_mistake` lowers the counter. | gap id |
 | `hulc_bump_count(p_night_id, p_kind, p_delta)` | same rights as `hulc_set_count`. Atomic `value = clamp(value + delta, 0, 100000)`, row-locked. `1 ≤ abs(delta) ≤ 1000` else `22023`. **Not idempotent** (an offline replay counts twice; replay with `hulc_set_count`). Creates the counter if missing. | new value (integer) |
-| `hulc_night_capture_counts(p_night_id)` | anyone who can see the night | one row `(people_added, connect_card, host_added, after_the_night)`; counts only |
-| `hulc_host_night_people(p_night_id)` | can run the night (live host, captain / national admin in scope, FFSA admin) | rows `(person_id, capture_id, first_name, campus_id, night_id, stage, source, captured_at)`, **one per in-scope person** (earliest capture at the night) plus **one row per out-of-scope capture** with `person_id` and `stage` NULL and `first_name` = the name the host typed (campus is the night's campus, never the matched person's home campus). Adults only, not opted out, not merged, for in-scope rows. **The only way a host sees people.** *(D2/D3/D4 provisional)* |
+| `hulc_night_capture_counts(p_night_id)` | anyone who can see the night | one row `(people_added, connect_card, host_added, after_the_night)`; counts only. `people_added` is distinct attached people plus each out-of-scope capture (a guest at the night whose identity is not revealed). |
+| `hulc_host_night_people(p_night_id)` | can run the night (live host, captain / national admin in scope, FFSA admin) | rows `(person_id, capture_id, first_name, campus_id, night_id, stage, source, captured_at)`, **one per capture** so the list length always equals `connect_card + host_added + after_the_night` from `hulc_night_capture_counts` (opted-out, minor, merged and out-of-scope included). **`capture_id` is the key. `person_id` and `stage` are always NULL.** Campus is the night's campus. **`first_name` is what was typed** (`submitted_first_name`), never the stored person name (D5), except a self-submitted `connect_card` / `after_the_night` minor is shown as the placeholder `Guest` (reveals only that the card claimed to be under-18, not a match). A `host_added` minor shows the typed name (the host already knows it). `people_added` on the counts RPC can be lower than the list length when one person has more than one capture. Hosts never see held answers or matched-person details. **The only way a host sees people.** Signature unchanged. *(D2/D3/D4/D5 / MF1 addendum; Data's call, for Review and Jack, provisional)* |
+| `hulc_night_held_captures(p_night_id)` | **captain of the night's own campus, national admin covering that campus, or FFSA admin** — not hosts, not core team, not the matched person's campus captain (unless they also cover the night's campus). | rows `(capture_id, night_id, source, captured_at, first_name, last_name, email, responses, prayer_need, applied_at)` for out-of-scope captures (`person_id` NULL) at the night. Typed name / last name / email and the held answers only — **no `person_id`, no `matched_person_id`, no home campus or other person details.** The matched campus's captain still sees the timeline entry, the person-linked `hulc_held_answers` row, and the reconnect path. *(D4b provisional)* |
 | `hulc_lookup_whatsapp(p_whatsapp_e164, p_night_id = NULL, p_campus_id = NULL)` | **service role only.** Same scope rule as `hulc_capture`. Use this instead of a raw SELECT on `hulc_person_contacts` for an "already connected" path. | zero rows if no match; otherwise `(person_id, owner_user_id, campus_id, out_of_scope_match)`. Out of scope: all three ids NULL, flag true. *(D4 provisional)* |
-| `hulc_reverse_opt_out(p_person_id, p_reason)` | **captain / national admin covering the person, or FFSA admin.** Reason 1–500 chars (blank → `22023`). Person must be opted out (`22023` if not). Clears side_state, keeps owner and stage, **resolves open `hulc_reconnect_requests`** for the person, writes a timeline row `opt_out_reversed` with the reason. Can raise `HU001` if the owner is a capped core member at 5. *(D1 provisional)* | `hulc_people` row |
-| `hulc_close_night(p_night_id)` | can run night; refuses while any `missing > 0`. Re-closing returns the same summary. | row `(night_id, closed_at, people_added, with_owner, waiting_for_owner)` |
+| `hulc_reverse_opt_out(p_person_id, p_reason)` | **captain / national admin covering the person, or FFSA admin.** Reason 1–500 chars (blank → `22023`). Person must be opted out (`22023` if not). Clears side_state, keeps owner and stage, **resolves every open `hulc_reconnect_requests` row** for the person, writes a timeline row `opt_out_reversed` with the reason. Does **not** attach held answers (use `hulc_confirm_reconnect` for that). Can raise `HU001` if the owner is a capped core member at 5. *(D1 provisional)* | `hulc_people` row |
+| `hulc_confirm_reconnect(p_request_id, p_reason)` | **Same callers as `hulc_reverse_opt_out`.** Takes the **request id**, not the person id: a person may have more than one open request, and only that request's held answers are attached. Reason 1–500 chars (blank → `22023`). In one transaction: if the live person is still opted out, clear it (minors → `HU005`; `HU001` may fire and rolls everything back); attach that request's held answers and prayer; resolve **that** request only; write `opt_out_reversed` (only when an opt-out was actually cleared) and `reconnect_confirmed` with the reason. Follows merged people. Already-resolved → `22023 already_resolved`. *(provisional)* | `hulc_people` row |
+| `hulc_attach_held_capture(p_capture_id, p_reason)` | **`full` access** to the matched person. Reason required. Attaches held answers from an out-of-scope capture that is **not** an open reconnect (`22023 use_confirm_reconnect` if it is). Does **not** set `capture.person_id` (hosts still see only the typed name). Refused if the person is opted out (`22023 opt_out_locked`), already applied, a minor (`HU005`), or the capture is already attached. Timeline: `held_answers_attached`. *(provisional)* | `hulc_people` row |
+| `hulc_close_night(p_night_id)` | can run night; refuses while any `missing > 0`. Re-closing returns the same summary. `people_added` **matches `hulc_night_capture_counts`**: distinct attached people plus each out-of-scope capture (a guest at the night whose identity is not revealed). `with_owner` / `waiting_for_owner` still count only attached, unmerged people. Gap **"added"** is a different metric (responses already on the person at that `night_id`); unattached held answers do not count toward it, and attaching them later can change a closed night's `added` figure (same class of note as a late `after_the_night` capture). | row `(night_id, closed_at, people_added, with_owner, waiting_for_owner)` — signature unchanged |
 
 ### `hulc_capture(p jsonb)` — service role only
 
@@ -235,14 +249,19 @@ resubmit does not prove ownership.
 `source = host_added` and only with a `night_id`. **Not** allowed for
 `after_the_night` (that source can be filed with no night, or against a
 closed night, so there is no live host to attest) or for `connect_card`.
-`attested_by` must be the caller (`auth.uid()`) or `captured_by`, and must
-be a live host of that night (listed on `hulc_night_hosts` with a live
-`host` grant) or a captain covering the night's campus; anything else is
-`22023` (wrong source, no night, missing or mismatched `attested_by`) or
-`42501` (not a live host or captain). `consent_given` stays false unless
-the person ticks consent themselves — attestation never counts as
-`consent_given` (answers gating, the reconnect rule, and the minor rules
-all look at `consent_given` only).
+`attested_by` must be the caller (`auth.uid()`) or `captured_by`. For a
+service-role `hulc_capture` call, `auth.uid()` is NULL, so `attested_by`
+must equal `captured_by`. Who may attest: a live host of that night
+(listed on `hulc_night_hosts` with a live `host` grant), a captain
+covering the night's campus, a **national admin covering the campus**, or
+an **FFSA admin / super_admin** (they do not need to be a live host or
+captain). Everyone else keeps the previous rule (`42501`). Wrong source,
+no night, or a missing / mismatched `attested_by` is `22023`. A host
+**cannot attest consent for an under-18** (`HU005`, D7) — the same
+minor-field rule as phone, email, responses and prayer. `consent_given`
+stays false unless the person ticks consent themselves — attestation never
+counts as `consent_given` (answers gating, the reconnect rule, and the
+minor rules all look at `consent_given` only). *(provisional)*
 
 **Reconnect request** (provisional, pending Jack). When a matched person
 (in-scope or out-of-scope) is opted out, `consent_given` is true and
@@ -254,15 +273,29 @@ returns `reconnect_requested` true. Out-of-scope matches still return no
 `person_id` / `owner_user_id` and the host sees only the typed name.
 The reconnect row is visible only to captains and national admins whose
 area covers the person, or an FFSA admin — not to hosts or the core-team
-owner. Only `hulc_reverse_opt_out` (captain / national admin / FFSA admin,
-reason required) clears the opt-out; it also marks every open reconnect
-request for that person as resolved. Held answers are not auto-applied
-(no confirm RPC in this revision). A minor gets no reconnect request and
-no held faith data.
+owner. `hulc_confirm_reconnect(request_id, reason)` (same callers, reason
+required) is the path that, in one transaction, clears the opt-out (when
+still set), attaches **that request's** held answers and prayer, resolves
+that request, and writes `opt_out_reversed` (if an opt-out was cleared)
+and `reconnect_confirmed`. `hulc_reverse_opt_out` still clears the opt-out
+and marks **every** open request for the person as resolved, but does not
+attach held answers. Out-of-scope held answers that are not a reconnect
+are attached with `hulc_attach_held_capture` (full access, reason
+required); the capture stays `person_id` NULL so hosts still see only the
+typed name. A minor gets no reconnect request and no held faith data.
 
-No confirm RPC is included in this revision: a captain with full access
-can see the held answers and the timeline row; attaching them to the
-person can be a later RPC.
+**Public connect-card response (D6, provisional, pending Jack).** The
+public card's response must be **identical in every case**. Backend must
+not reveal whether the number was new, matched, opted-out or
+out-of-scope. `hulc_capture` still returns `person_id`, `outcome`,
+`owner_user_id`, `capture_id`, `contact_id`, `out_of_scope_match` and
+`reconnect_requested` to the **service role** so authenticated host /
+captain / follow-up paths can work; **do not relay that row (or any
+field that would change by case) to the public client.** A public
+thank-you (or equivalent) is the same for created, matched, already
+saved, opted-out (`reconnect_requested`) and out-of-scope. The same rule
+applies to `hulc_lookup_whatsapp`: that RPC is service-role only and
+must not be exposed, even in redacted form, on the public card.
 
 Races: calls with the same key or number are serialised by advisory locks;
 the unique indexes remain the final word, and a unique violation inside
@@ -300,7 +333,7 @@ snake_case name; map to plain copy in Backend (never show DB text).
 | `HU002` | `owner_not_eligible` | owner has no live owner role covering the person (or a minor given to non-captain) |
 | `HU003` | `night_has_gaps` | close refused; `details` = `kind=missing,…` |
 | `HU004` | `night_closed` | counter / gap change on a closed night; `hulc_capture` `connect_card` / `host_added` on a closed night |
-| `HU005` | `minor_field_not_allowed` | phone / email / response / prayer for an under-18 |
+| `HU005` | `minor_field_not_allowed` | phone / email / response / prayer for an under-18; also host attestation for an under-18 (D7) |
 | `HU006` | `guardian_only_for_minor` | guardian fields on an adult |
 | `HU008` | `append_only` | update / delete on timeline or access log (the service role gets `42501` first: it has no UPDATE / DELETE grant) |
 | `HU009` | `person_not_contactable` | assign / log contact on an opted-out or merged person |
@@ -344,21 +377,26 @@ snake_case name; map to plain copy in Backend (never show DB text).
 - **D1.** Only a captain or national admin whose area covers the person, or an FFSA admin, reverses an opt-out, via `hulc_reverse_opt_out` (reason required, written to the timeline). `hulc_set_stage` never leaves `opted_out`; the owner can still *opt a person out*.
 - **D2.** Hosts get host-level fields only. Host list: `person_id, capture_id, first_name, campus_id, night_id, stage, source, captured_at`. Differences from Lead's suggestion: `person_id` and `capture_id` are included (the app needs a key; neither reveals more than the row), and `source` ("how added") and `stage` are included because the mockups' guest list shows them. Left out: last name, `next_step`, `contact_id`, school, residence, home church, phone, responses, owner. Core inbox sees `next_step`, not prayer needs.
 - **D3.** A core member who is also a host of a night sees *other core members'* people from that night at host level only; any `full` / `inbox` access comes only through the normal rules. Revoking the host grant removes the host level at once.
-- **D4.** Phone matching stays national. A match is **out of scope** when the person's `campus_id` is distinct from the night's campus (or from `campus_id` when there is no night), including region-inbox and national-inbox people at a campus night. The capture stays on the night; the host sees only the typed name, with `person_id` and `stage` NULL. `p.match_other_campus` is a no-op (the earlier `no_night` idea is superseded). Answers are held, not written onto the person. No confirm RPC in this revision. The same redaction applies to `hulc_lookup_whatsapp` (service role only). A raw service-role `SELECT` on `hulc_person_contacts` would still see the person — Backend must not use one for a host-facing "already connected" path.
-- **Reconnect (provisional).** A public resubmit does not reopen an opted-out person. A consented `connect_card` match files a held reconnect request instead, in-scope and out-of-scope alike. `p.self_consent_reopen` is a no-op, kept so Backend may still send it. Only `hulc_reverse_opt_out` clears the opt-out and resolves open requests.
+- **D4.** Phone matching stays national. A match is **out of scope** when the person's `campus_id` is distinct from the night's campus (or from `campus_id` when there is no night), including region-inbox and national-inbox people at a campus night. The capture stays on the night; the host sees only the typed name, with `person_id` and `stage` NULL. `p.match_other_campus` is a no-op (the earlier `no_night` idea is superseded). Answers are held, not written onto the person. The same redaction applies to `hulc_lookup_whatsapp` (service role only). A raw service-role `SELECT` on `hulc_person_contacts` would still see the person — Backend must not use one for a host-facing "already connected" path.
+- **D4b (provisional).** The captain of the **night's own campus** (plus a national admin covering that campus, or an FFSA admin) can see held out-of-scope entries via `hulc_night_held_captures`: the typed name and the held answers, with no person link, `person_id`, or matched person's details, so they can follow up. Hosts cannot. The matched campus's captain keeps the timeline entry, the person-linked held-answers row, and the reconnect path — those are unchanged.
+- **D5 (provisional).** Hosts only ever see what they typed. `hulc_host_night_people` uses `submitted_first_name` for every row (or `Guest` for a self-submitted minor); the list shape is the same for every source and every match outcome. `person_id` and `stage` are always NULL. Hosts do not see held answers or matched-person details.
+- **MF1 addendum (provisional; Data's call, for Review and Jack).** The host list returns every capture at the night, including opted-out, minor, merged and out-of-scope, so its length always equals the sum of the source counts from `hulc_night_capture_counts`. Rows are keyed by `capture_id`. For minors, keep both "don't show minors' self-submitted names to hosts" and "the list matches the counts": a `host_added` minor shows the typed name; a `connect_card` or `after_the_night` minor shows the placeholder `Guest`. The placeholder looks only at the attached person, never `matched_person_id`.
+- **D6 (provisional).** The public card's response is identical in every case. Backend must not relay `hulc_capture`'s return (or `hulc_lookup_whatsapp`) to a public client in a way that would reveal new, matched, opted-out or out-of-scope.
+- **D7 (provisional).** A host cannot attest consent for an under-18 (`HU005`). Same minor-field rule as phone, email, responses and prayer.
+- **Reconnect (provisional).** A public resubmit does not reopen an opted-out person. A consented `connect_card` match files a held reconnect request instead, in-scope and out-of-scope alike. `p.self_consent_reopen` is a no-op, kept so Backend may still send it. `hulc_confirm_reconnect` (by request id) attaches that request's held answers and clears the opt-out; `hulc_reverse_opt_out` clears the opt-out and resolves every open request without attaching answers.
 
 **Other choices Jack or Review may veto.**
 
 - A closed night refuses connect cards and host adds in the database (`HU004`), not just in Backend. Ended nights accept them (late cards). `after_the_night` is still accepted on a closed night; if it carries responses for that night, it **changes the closed night's `added` gap figure** (`hulc_night_gap_status`).
-- Under-18s are not shown in the host list (counts include them).
+- Under-18s are on the host list so it matches the counts (MF1 addendum). A self-submitted minor is `Guest`; a host-added minor shows the typed name. Flagged as Data's call, for Review and Jack.
 - `hulc_owner_load` still has no residence / year of study: neither exists on `users` or `hulc_roles` (checked in the repo and read-only against prod's catalog). `hulc_people` has `residence` and `year_of_study` for **newcomers** only.
 
 ## 8. What Backend (#844) must change
 
-1. **Capture:** replace the multi-step insert chain, retry and orphan cleanup (`store.ts` about lines 200–290) with one `rpc("hulc_capture", { p })` on the service client. Map `outcome` to created / matched / already_saved. Stop catching `23505` for number or key. Still create the CRM contact first (name + contacts only, adults only) and pass `contact_id`, or let `hulc_capture` run without it. Handle `out_of_scope_match` (null `person_id` / `owner_user_id`; show the typed name; do not treat it as a known person). `match_other_campus` is a no-op; you can drop the pre-lookup + "call with the person's campus and no night_id" workaround, or keep it — an in-scope call is unchanged. For "already connected" before the call, use `hulc_lookup_whatsapp`, never a raw SELECT on `hulc_person_contacts` (that leaks an out-of-scope person). You may still send `self_consent_reopen`; it is a no-op. Map `reconnect_requested` on a consented connect card that matches an opted-out person (they stay opted out; a captain must reverse). Add a captain view of `hulc_reconnect_requests`.
-2. **Host reads:** hosts can no longer `SELECT` `hulc_people`, `hulc_captures` or responses. Use `hulc_host_night_people(night)` for guest lists and `hulc_night_capture_counts(night)` for counts. The `store.ts:357` `user.from("hulc_captures").select("source")` count must become the counts RPC. `getPersonForAssign` returns null for a host.
+1. **Capture:** replace the multi-step insert chain, retry and orphan cleanup (`store.ts` about lines 200–290) with one `rpc("hulc_capture", { p })` on the service client. Map `outcome` to created / matched / already_saved **on authenticated / host / captain paths only**. Stop catching `23505` for number or key. Still create the CRM contact first (name + contacts only, adults only) and pass `contact_id`, or let `hulc_capture` run without it. Handle `out_of_scope_match` (null `person_id` / `owner_user_id`; show the typed name; do not treat it as a known person). `match_other_campus` is a no-op; you can drop the pre-lookup + "call with the person's campus and no night_id" workaround, or keep it — an in-scope call is unchanged. For "already connected" before the call, use `hulc_lookup_whatsapp`, never a raw SELECT on `hulc_person_contacts` (that leaks an out-of-scope person). You may still send `self_consent_reopen`; it is a no-op. Map `reconnect_requested` on a consented connect card that matches an opted-out person (they stay opted out; a captain confirms or reverses). Add a captain view of `hulc_reconnect_requests`. **D6: the public card's HTTP/UI response must be identical in every case.** Do not send `outcome`, `person_id`, `owner_user_id`, `out_of_scope_match`, `reconnect_requested`, or `hulc_lookup_whatsapp` results to a public connect-card client — any of those would reveal new vs matched vs opted-out vs out-of-scope. The `hulc_capture` signature is unchanged so service-role callers can still use those fields privately.
+2. **Host reads:** hosts can no longer `SELECT` `hulc_people`, `hulc_captures` or responses. Use `hulc_host_night_people(night)` for guest lists and `hulc_night_capture_counts(night)` for counts. The list is **one row per capture**, keyed by `capture_id`; `person_id` and `stage` are always NULL; `first_name` is the typed name, or `Guest` for a self-submitted minor (MF1 addendum / D5). Do not key the guest list on `person_id` or expect adults-only / one-row-per-person. The list length equals `connect_card + host_added + after_the_night`, not necessarily `people_added` (one person can have more than one capture). The `store.ts:357` `user.from("hulc_captures").select("source")` count must become the counts RPC. `getPersonForAssign` returns null for a host. `close_night.people_added` now includes out-of-scope captures, matching the counts RPC's `people_added`; `with_owner` / `waiting_for_owner` stay on attached people only.
 3. **Counters:** use `hulc_bump_count` for tap-to-add; keep `hulc_set_count` for replays.
-4. **Opt-out:** `hulc_set_stage` with an opted-out person now throws `22023 opt_out_locked`. Add a captain action calling `hulc_reverse_opt_out(person, reason)` (reason required in the UI). `p_side_state` omitted now **keeps** the side state; send `'clear'` to clear it.
+4. **Opt-out and held answers:** `hulc_set_stage` with an opted-out person now throws `22023 opt_out_locked`. Add a captain action calling `hulc_reverse_opt_out(person, reason)` (reason required in the UI). Add captain actions for `hulc_confirm_reconnect(request_id, reason)` (attach that request's answers and clear the opt-out) and, for full-access users, `hulc_attach_held_capture(capture_id, reason)` (out-of-scope holds that are not an open reconnect). Add a night-campus-captain view of `hulc_night_held_captures(night)` (D4b: typed name + answers, no person link). `p_side_state` omitted now **keeps** the side state; send `'clear'` to clear it.
 5. **Roles:** `hulc_caller_has_role()` is false for members and deactivated users; nothing to send, but `viewerHasLiveHulcRole` expectations change. A grant over an expired one now succeeds.
-6. **Error mapping:** `HU002` on flipping a person to under-18 with a core owner; `22023` (`opt_out_locked`, `not_opted_out`, blank reason, missing / bad `idempotency_key`, `merge_chain_too_long`, `merge_chain_loop`, bad host attestation); `42501` when `attested_by` is not a live host or captain for the night; `40001` (retry once) on assign / reactivate under non-default isolation; `HU004` from `hulc_capture` on a closed night. `idempotency_key` is required on every `hulc_capture` call. Host-attested consent (`consent_attested_by_host`, `attested_by`) is `host_added` only and does not set `consent_given`.
-7. **Types:** import `HulcCaptureInput`, `HulcCaptureResult`, `HulcHostPerson` and the new RPC entries from `db-types.ts`.
+6. **Error mapping:** `HU002` on flipping a person to under-18 with a core owner; `22023` (`opt_out_locked`, `not_opted_out`, `already_resolved`, `use_confirm_reconnect`, `already_applied`, `no_held_answers`, blank reason, missing / bad `idempotency_key`, `merge_chain_too_long`, `merge_chain_loop`, bad host attestation); `42501` when `attested_by` is not allowed to attest for the night (hosts, captains, national admins covering the campus, and FFSA admin / super_admin may; scoped admin / core still cannot); `HU005` when attesting an under-18 (D7); `40001` (retry once) on assign / reactivate under non-default isolation; `HU004` from `hulc_capture` on a closed night. `idempotency_key` is required on every `hulc_capture` call. Host-attested consent (`consent_attested_by_host`, `attested_by`) is `host_added` only and does not set `consent_given`.
+7. **Types:** import `HulcCaptureInput`, `HulcCaptureResult`, `HulcHostPerson`, `HulcNightHeldCapture` and the new RPC entries from `db-types.ts`.
