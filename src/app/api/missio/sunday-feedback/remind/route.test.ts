@@ -62,16 +62,17 @@ describe("POST /api/missio/sunday-feedback/remind", () => {
     expect(core.remindTeam).not.toHaveBeenCalled();
   });
 
-  it("asks for pastor, admin, coach or team_leader", async () => {
+  it("asks for pastor or admin, the same pair as the read route", async () => {
     await post();
-    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin", "coach", "team_leader"]);
+    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin"]);
   });
 
   it.each([
     [["pastor"], 200],
     [["admin"], 200],
-    [["coach"], 200],
-    [["team_leader"], 200],
+    [["pastor", "team_leader"], 200],
+    [["coach"], 403],
+    [["team_leader"], 403],
     [["house_church_leader"], 403],
     [["finance"], 403],
     [[], 403],
@@ -94,6 +95,17 @@ describe("POST /api/missio/sunday-feedback/remind", () => {
     const c = await post();
     expect(c.status).toBe(500);
     expect(await c.json()).toEqual({ error: "server_error" });
+    expect(core.remindTeam).not.toHaveBeenCalled();
+  });
+
+  it("the per-team seam is asked with the caller's roles and the team key (and can refuse without sending)", async () => {
+    await post({ serviceDate: "2026-11-29", team: "worship" });
+    expect(core.remindTeam).toHaveBeenCalledTimes(1);
+    core.remindTeam.mockClear();
+    // A roles list that passes requireOrgRole but not the seam never reaches the flow.
+    access.requireOrgRole.mockResolvedValueOnce({ user: { id: "u9" }, orgId: "org-missio", roles: ["coach"], supabase: {} });
+    const res = await post();
+    expect([res.status, await res.json()]).toEqual([403, { error: "forbidden" }]);
     expect(core.remindTeam).not.toHaveBeenCalled();
   });
 

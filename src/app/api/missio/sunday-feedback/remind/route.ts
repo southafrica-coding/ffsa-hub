@@ -2,18 +2,19 @@ import { NextResponse } from "next/server";
 import { accountIsActive } from "@/lib/auth/grant-scope";
 import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 import { isOpenLinkEnabled } from "@/lib/missio/sunday-feedback/open-link/flags";
-import { SUNDAY_FEEDBACK_REMIND_ROLES } from "@/lib/missio/sunday-feedback/roles";
+import { SUNDAY_FEEDBACK_REMIND_ROLES, canRemindTeam } from "@/lib/missio/sunday-feedback/roles";
 import { remindTeam } from "@/lib/missio/sunday-feedback/server/remind";
 import { liveRemindDeps } from "@/lib/missio/sunday-feedback/server/remind-live";
 
 // POST /api/missio/sunday-feedback/remind   body { serviceDate: "YYYY-MM-DD", team: "<team key>" }
 //
-// Sends the team's lead the open-link URL for that Sunday (email, a Hub
-// notification, and WhatsApp only when MISSIO_SUNDAY_FEEDBACK_ENABLED is "true"
-// and the reminder template is approved). One reminder per team per Sunday every
-// 6 hours; every send is an audit row (migration 477).
+// Sends the team's lead(s) the open-link URL for that Sunday by email and a Hub
+// notification. Never WhatsApp: the reminder template promises a personal,
+// one-time link, which is untrue for the shared URL (reported in `skipped`).
+// One reminder per team per Sunday every 6 hours; every send is an audit row
+// (migration 477).
 //
-// Who: active Missio pastors, admins, coaches and team leaders.
+// Who: active Missio pastors and org admins (the same pair as the read route).
 // Does nothing unless MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED is exactly "true" (checked after sign-in; see below).
 // Errors are { error: <code> } only:
 //   401 unauthenticated · 403 forbidden · 400 invalid_request · 404 not_enabled
@@ -28,7 +29,7 @@ const json = (body: unknown, status: number) => NextResponse.json(body, { status
 
 export async function POST(request: Request) {
   // The flag is checked after sign-in on purpose: the contract needs a 404 { error: "not_enabled" }
-  // so the Hub UI can hide the button, but only an active pastor, admin, coach or team leader ever
+  // so the Hub UI can hide the button, but only an active pastor or admin ever
   // sees it. Anyone else gets the usual 401 / 403 whether the flag is on or off, so the disabled
   // route can't be fingerprinted from outside. Off sends, writes and reads nothing.
   const access = await requireOrgRole(MISSIO_SLUG, SUNDAY_FEEDBACK_REMIND_ROLES);
@@ -46,6 +47,9 @@ export async function POST(request: Request) {
     return json({ error: "invalid_request" }, 400);
   }
   const input = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+
+  // The per-team seam (today: pastors and admins, any team). Runs before anything is built or sent.
+  if (!canRemindTeam(access.roles, typeof input.team === "string" ? input.team : "")) return json({ error: "forbidden" }, 403);
 
   try {
     const result = await remindTeam(liveRemindDeps(), {

@@ -1,19 +1,17 @@
 import "server-only";
 import { pcoBasicAuth } from "@/lib/missio/serve-join/pco-client";
 import { loadPcoSundaysConfig, PcoServicesUnavailableError } from "@/lib/missio/serve-join/pco-services";
-import { supabaseWhatsAppStore } from "@/lib/missio/whatsapp/supabase-store";
 import { sendTransactional } from "@/lib/email/send-transactional";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { teamKeyForFeedback } from "../team-key";
 import { loadLastSundayRecipients, lookupLeadContacts, lookupLeadEmails } from "./recipients";
 import type { FindLeadsResult, RemindDeps, RemindLead } from "./remind";
 import { supabaseSundayFeedbackStore } from "./store";
-import { liveSundayFeedbackSender } from "./whatsapp";
 
 /**
  * The real effects behind the Remind button. Only build these after the open
  * link flag is on and the caller is checked (the route does both). Contacts
- * (names, emails, phones) are read live from Planning Center People for this
+ * (names and emails; the phone numbers that come back with the name are dropped) are read live from Planning Center People for this
  * one request and are never stored or logged.
  */
 export function liveRemindDeps(): RemindDeps {
@@ -40,7 +38,6 @@ export function liveRemindDeps(): RemindDeps {
         out.push({
           firstName: contacts.get(id)?.firstName ?? null,
           email,
-          e164: contacts.get(id)?.e164 ?? null,
           hubUserId: email ? await activeHubUserId(email) : null,
         });
       }
@@ -86,7 +83,5 @@ export function liveRemindDeps(): RemindDeps {
       });
       return !error;
     },
-    // Built always; remind.ts only uses it when MISSIO_SUNDAY_FEEDBACK_ENABLED is "true".
-    sender: liveSundayFeedbackSender({ store: supabaseWhatsAppStore(admin) }),
   };
 }

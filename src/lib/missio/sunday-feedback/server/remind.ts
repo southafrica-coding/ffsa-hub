@@ -1,6 +1,5 @@
 import "server-only";
 import { previewWritesDisabled } from "@/lib/preview-writes";
-import { isMissioSundayFeedbackEnabled } from "../flags";
 import { isOpenLinkEnabled } from "../open-link/flags";
 import { checkOpenSunday } from "../open-link/window";
 import { isFeedbackTeamKey } from "../team-key";
@@ -9,13 +8,20 @@ import { REMIND_COOLDOWN_MS, buildFeedbackEntries } from "./entries";
 import { serviceDateLabel } from "./schedule";
 import type { ReminderRow, SundayFeedbackStore } from "./store";
 import { sundayFeedbackSite } from "./token";
-import type { SundayFeedbackSender } from "./whatsapp";
 
 /**
  * POST /api/missio/sunday-feedback/remind: nudge one team's lead to fill in
  * the open-link note for a Sunday. Everything the route needs lives here with
  * its effects injected (remind-live.ts supplies the real ones), so tests run
- * on mocks only: no email, no notification, no WhatsApp, no database.
+ * on mocks only: no email, no notification, no database.
+ *
+ * WhatsApp is deliberately NOT a channel for Remind. The approved
+ * `missio_sunday_feedback_reminder_v1` template says "Here's a fresh link (your
+ * earlier one no longer works) ... It works once, until Saturday night", which is
+ * untrue for the shared open URL (it is not personal, not one-time and no earlier
+ * link is replaced). Remind reports it as skipped with WHATSAPP_SKIP_REASON until
+ * a template written for the open link exists (that also needs its own template
+ * kind in whatsapp.ts; do not reuse "remind").
  */
 
 export type RemindChannel = "email" | "notification" | "whatsapp";
@@ -24,18 +30,14 @@ export type SkipReason =
   | "email_failed"
   | "no_hub_account"
   | "notification_failed"
-  | "not_enabled"
-  | "not_configured"
-  | "template_unavailable"
-  | "no_phone"
-  | "opted_out"
-  | "opt_out_unknown"
-  | "send_failed";
+  | "template_not_suitable";
+
+/** Why WhatsApp is never used for Remind (see the note at the top of this file). */
+export const WHATSAPP_SKIP_REASON = "template_not_suitable" as const;
 
 export type RemindLead = {
   firstName: string | null;
   email: string | null;
-  e164: string | null;
   /** The active Hub account matching the lead's email, if any. */
   hubUserId: string | null;
 };
@@ -50,8 +52,6 @@ export type RemindDeps = {
   findLeads(serviceDate: string, team: SundayFeedbackTeamKind): Promise<FindLeadsResult>;
   sendEmail(to: string, message: ReminderMessage): Promise<boolean>;
   notify(userId: string, message: ReminderMessage): Promise<boolean>;
-  /** Null when WhatsApp isn't set up at all. */
-  sender: SundayFeedbackSender | null;
   env?: Readonly<Record<string, string | undefined>>;
   now?: () => Date;
 };
@@ -160,7 +160,7 @@ export async function remindTeam(deps: RemindDeps, input: RemindInput): Promise<
     const found = await deps.findLeads(serviceDate, team);
     if (found.status === "unavailable") return fail("channel_unavailable");
     if (found.status === "no_plan" || found.leads.length === 0) return fail("no_lead");
-    const reachable = found.leads.filter((l) => l.email || l.hubUserId || l.e164);
+    const reachable = found.leads.filter((l) => l.email || l.hubUserId);
     if (reachable.length === 0) return fail("no_lead");
 
     // Claim the slot, then check nobody else claimed it first. The loser undoes its claim.
@@ -180,17 +180,8 @@ export async function remindTeam(deps: RemindDeps, input: RemindInput): Promise<
     const link = openLinkUrl(serviceDate, env);
     const teamName = teamCopy(team).displayName;
 
-    // WhatsApp only when MISSIO_SUNDAY_FEEDBACK_ENABLED is "true" AND the reminder template is approved.
-    let whatsapp: Awaited<ReturnType<SundayFeedbackSender["prepare"]>> | null = null;
-    if (!isMissioSundayFeedbackEnabled(env)) skip("whatsapp", "not_enabled");
-    else if (!deps.sender) skip("whatsapp", "not_configured");
-    else {
-      whatsapp = await deps.sender.prepare("remind");
-      if (!whatsapp.ok) {
-        skip("whatsapp", whatsapp.reason);
-        whatsapp = null;
-      }
-    }
+    // WhatsApp is never used: its reminder template promises a personal, one-time link. Say so in the response.
+    skip("whatsapp", WHATSAPP_SKIP_REASON);
 
     for (const lead of reachable) {
       const message = reminderMessage({ firstName: lead.firstName, teamName, serviceDate, link });
@@ -202,21 +193,6 @@ export async function remindTeam(deps: RemindDeps, input: RemindInput): Promise<
         if (await deps.notify(lead.hubUserId, message).catch(() => false)) used.add("notification");
         else skip("notification", "notification_failed");
       } else skip("notification", "no_hub_account");
-      if (whatsapp?.ok) {
-        if (!lead.e164) skip("whatsapp", "no_phone");
-        else {
-          const opt = await deps.sender!.optOutState(orgId, lead.e164);
-          if (opt === "out") skip("whatsapp", "opted_out");
-          else if (opt === "unknown") skip("whatsapp", "opt_out_unknown");
-          else {
-            const outcome = await whatsapp.sender
-              .send(lead.e164, { firstName: lead.firstName ?? "there", teamName, dateLabel: serviceDateLabel(serviceDate), link })
-              .catch(() => ({ ok: false as const }));
-            if (outcome.ok) used.add("whatsapp");
-            else skip("whatsapp", "send_failed");
-          }
-        }
-      }
     }
 
     if (used.size === 0) {
