@@ -76,6 +76,7 @@ describe("HULC phase 1 migrations 479–483", () => {
         "public.hulc_held_answers",
         "public.hulc_reconnect_requests",
         "public.hulc_core_cap_locks",
+        "public.hulc_capture_number_keys",
       ])
     );
   });
@@ -85,7 +86,7 @@ describe("HULC phase 1 migrations 479–483", () => {
     expect(tables.length).toBe(22);
     for (const t of tables) {
       expect(all).toMatch(new RegExp(`ALTER TABLE ${t.replace(".", "\\.")}\\s+ENABLE ROW LEVEL SECURITY;`));
-      expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated;`));
+      expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated(?:, service_role)?;`));
     }
     const grants = [...all.matchAll(/GRANT ([^;]+?) ON TABLE (public\.\w+)\s+TO (\w+);/g)].filter((m) => m[3] === "authenticated");
     expect(grants.every((m) => m[1].trim() === "SELECT")).toBe(true);
@@ -164,10 +165,12 @@ describe("HULC phase 1 migrations 479–483", () => {
 
   it("number_key lives on a private side table with no client (or service_role) grants", () => {
     const f = code["483_hulc_capture_host_reads.sql"];
+    const raw483 = readFileSync(path.join(dir, "483_hulc_capture_host_reads.sql"), "utf8");
     expect(f).toMatch(/CREATE TABLE IF NOT EXISTS public\.hulc_capture_number_keys/);
     expect(f).toMatch(/REVOKE ALL ON TABLE public\.hulc_capture_number_keys FROM PUBLIC, anon, authenticated, service_role;/);
     expect(f).not.toMatch(/GRANT .+ ON TABLE public\.hulc_capture_number_keys/);
-    expect(f).toMatch(/TODO: replace md5\(number\) with HMAC using a server-side secret/);
+    // TODO lives in a SQL comment, which `strip` removes.
+    expect(raw483).toMatch(/TODO: replace md5\(number\) with HMAC using a server-side secret/);
     expect(f).not.toMatch(/ADD COLUMN IF NOT EXISTS number_key/);
   });
 
