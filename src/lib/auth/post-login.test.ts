@@ -172,6 +172,40 @@ describe("safePostLoginRedirect", () => {
     }
     expect(safePostLoginRedirect("/apprentice")).toBe("/apprentice");
     expect(safePostLoginRedirect("/next")).toBe("/next");
+    expect(safePostLoginRedirect("/nextsteps")).toBe("/nextsteps");
+  });
+
+  it("rejects encoded and mixed-case /api and /_next targets, including double encoding", () => {
+    const rejected = [
+      "/%61pi",
+      "/%61pi/events",
+      "/api%2Fevents",
+      "/api%2fevents",
+      "/%5Fnext",
+      "/%5Fnext/static",
+      "/_next%2Fstatic",
+      "/API",
+      "/API/events",
+      "/_Next/static",
+      "/Api/x",
+      "/%2561pi",
+      "/%2561pi/events",
+      "/%255Fnext",
+      "/%255Fnext/static",
+    ];
+    for (const value of rejected) {
+      expect(safePostLoginRedirect(value), value).toBeNull();
+      expect(resolvePostLoginTarget(value, "/missio"), value).toBe("/missio");
+      expect(resolvePostLoginTarget(value, "/dashboard"), value).toBe("/dashboard");
+    }
+    expect(safePostLoginRedirect("/apprentice")).toBe("/apprentice");
+    expect(safePostLoginRedirect("/next")).toBe("/next");
+    expect(safePostLoginRedirect("/nextsteps")).toBe("/nextsteps");
+  });
+
+  it("falls back when the path cannot be decoded", () => {
+    expect(safePostLoginRedirect("/finance%ZZ")).toBeNull();
+    expect(resolvePostLoginTarget("/finance%", "/dashboard")).toBe("/dashboard");
   });
 
   it(`rejects a ?redirect= longer than ${2048} characters and keeps one at the cap`, () => {

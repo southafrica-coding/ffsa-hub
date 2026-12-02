@@ -43,17 +43,45 @@ export const MISSIO_OPENER_ROLES = ["pastor", "coach", "house_church_leader", "t
  * //host, /\\host, scheme: or hidden-//-after-decoding value, and never loops back
  * to /login or /auth/*.
  */
+const MAX_PATH_DECODE_ITERATIONS = 5;
+
+/**
+ * Fully decode a path (bounded) and case-fold it so prefix checks see
+ * /%61pi, /api%2Fevents, /API and /_Next the same as /api and /_next.
+ * Null when a decode fails or the value is still changing after the bound.
+ */
+function decodedPathForPrefixCheck(path: string): string | null {
+  let v = path;
+  for (let i = 0; i < MAX_PATH_DECODE_ITERATIONS; i++) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(v);
+    } catch {
+      return null;
+    }
+    if (decoded === v) return decoded.toLowerCase();
+    v = decoded;
+  }
+  return null;
+}
+
+function isApiOrNextPath(path: string): boolean {
+  const decoded = decodedPathForPrefixCheck(path);
+  if (decoded == null) return true;
+  return decoded === "/api" || decoded.startsWith("/api/") || decoded === "/_next" || decoded.startsWith("/_next/");
+}
+
 /**
  * A same-site post-login path from ?redirect=, or null when it is missing,
  * unsafe, over the length cap, would loop back to /login or /auth/*,
- * or would land on /api/* or /_next/*.
+ * or would land on /api/* or /_next/* (including encoded and mixed-case forms).
  */
 export function safePostLoginRedirect(redirectParam: unknown): string | null {
   const safe = safeRedirect(redirectParam);
   if (!safe) return null;
   const path = safe.split(/[?#]/, 1)[0] ?? "";
   if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return null;
-  if (path === "/api" || path.startsWith("/api/") || path === "/_next" || path.startsWith("/_next/")) return null;
+  if (isApiOrNextPath(path)) return null;
   return safe;
 }
 

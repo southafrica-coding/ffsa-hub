@@ -471,11 +471,13 @@ function dropTrailingCutMarkdown(value: string): string {
   return value.slice(0, open);
 }
 
-function dropTrailingPartialToken(value: string): string {
+function dropTrailingPartialToken(value: string, cutMidToken: boolean): string {
   let s = value;
-  // A cut mid-word drops that last word, unless the whole window is one
-  // non-contact token (12k of "x" or "[").
-  if (s.length > 0 && !/\s/.test(s[s.length - 1]!)) {
+  // Only when the source continues past the window without whitespace at the
+  // boundary (the last word is actually partial). A complete word that ends
+  // exactly at 12k, with a space after it, is kept. If the whole window is
+  // one non-contact token (12k of "x" or "["), leave it.
+  if (cutMidToken && s.length > 0 && !/\s/.test(s[s.length - 1]!)) {
     const lastWs = Math.max(s.lastIndexOf(" "), s.lastIndexOf("\t"), s.lastIndexOf("\n"));
     if (lastWs === -1) {
       if (looksLikeContactPrefix(s)) return "";
@@ -514,7 +516,11 @@ export function scrubFreeText(value: string | null | undefined): string | null {
   const raw = String(value);
   const truncated = raw.length > SCRUB_FREE_TEXT_READ_CHARS;
   const windowed = truncated ? raw.slice(0, SCRUB_FREE_TEXT_READ_CHARS) : raw;
-  const ready = truncated ? dropTrailingPartialToken(windowed) : windowed;
+  const cutMidToken =
+    truncated &&
+    !/\s/.test(windowed[windowed.length - 1] ?? " ") &&
+    !/\s/.test(raw[SCRUB_FREE_TEXT_READ_CHARS] ?? " ");
+  const ready = truncated ? dropTrailingPartialToken(windowed, cutMidToken) : windowed;
   const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(ready))));
   const scrubbed = tidyAfterStrip(scrubPersonNamesInText(plain)).trim();
   const clipped = scrubbed.length > SCRUB_FREE_TEXT_MAX_CHARS ? scrubbed.slice(0, SCRUB_FREE_TEXT_MAX_CHARS) : scrubbed;

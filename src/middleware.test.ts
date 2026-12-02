@@ -277,7 +277,17 @@ describe("middleware", () => {
 
     it("a ?redirect= to /api/* or /_next/* falls back to the default, with no leftover query", async () => {
       signedIn({ userRoles: { u1: ["student"] } });
-      for (const value of ["/api/events/e1/attendees/export?format=csv", "/_next/static/chunk.js"]) {
+      for (const value of [
+        "/api/events/e1/attendees/export?format=csv",
+        "/_next/static/chunk.js",
+        "/%61pi",
+        "/api%2Fevents",
+        "/%5Fnext",
+        "/API",
+        "/_Next/static",
+        "/Api/x",
+        "/%2561pi",
+      ]) {
         const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(value)}`)))!;
         expect(loc.pathname).toBe("/dashboard");
         expect(loc.search).toBe("");
