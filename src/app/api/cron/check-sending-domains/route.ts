@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { checkDomain } from "@/lib/email/dns-checks";
 import { syncDomainsFromResend } from "@/services/sending-domains";
+import { cronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 // node:dns is not available on the edge runtime.
@@ -23,9 +24,8 @@ export const runtime = "nodejs";
  * blinked is how a diagnostic becomes an outage.
  */
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization");
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; refused when CRON_SECRET is unset.
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
