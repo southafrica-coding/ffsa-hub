@@ -14,7 +14,7 @@ import {
   HULC_CORE_TEAM_CAP,
 } from "./db-types";
 
-// Migrations 479–482 are not applied. These checks read the SQL text so
+// Migrations 479–483 are not applied. These checks read the SQL text so
 // grants, policies and the hand-written types can't drift before they are.
 // The full role matrix runs in supabase/tests/hulc_phase1_rls.sql
 // (disposable database only; see rls.test.ts).
@@ -26,6 +26,7 @@ const FILES = [
   "480_hulc_nights.sql",
   "481_hulc_people_timeline.sql",
   "482_hulc_follow_up_rpcs.sql",
+  "483_hulc_capture_host_reads.sql",
 ] as const;
 const strip = (sql: string) => sql.replace(/\/\*[\s\S]*?\*\//g, "").replace(/--.*$/gm, "");
 const code = Object.fromEntries(FILES.map((f) => [f, strip(readFileSync(path.join(dir, f), "utf8"))])) as Record<
@@ -36,10 +37,10 @@ const all = FILES.map((f) => code[f]).join("\n");
 
 const quoted = (values: readonly string[]) => values.map((v) => `'${v}'`).join(", ");
 
-describe("HULC phase 1 migrations 479–482", () => {
-  it("are the only 479–482 files and avoid Gideon's 463–469", () => {
+describe("HULC phase 1 migrations 479–483", () => {
+  it("are the only 479–483 files and avoid Gideon's 463–469", () => {
     const files = readdirSync(dir);
-    for (const n of ["479", "480", "481", "482"]) {
+    for (const n of ["479", "480", "481", "482", "483"]) {
       expect(files.filter((f) => f.startsWith(`${n}_`))).toEqual([FILES.find((f) => f.startsWith(n))]);
     }
     expect(FILES.some((f) => /^46[3-9]_/.test(f))).toBe(false);
@@ -59,7 +60,20 @@ describe("HULC phase 1 migrations 479–482", () => {
     // Only seed rows: night types. People and grants live in supabase/seed-data/hulc (not applied).
     const inserts = [...all.matchAll(/INSERT INTO (public\.\w+)/g)].map((m) => m[1]);
     expect(new Set(inserts)).toEqual(
-      new Set(["public.hulc_night_types", "public.hulc_timeline", "public.hulc_contact_log", "public.hulc_access_log", "public.hulc_night_counts", "public.hulc_night_gaps"])
+      new Set([
+        "public.hulc_night_types",
+        "public.hulc_timeline",
+        "public.hulc_contact_log",
+        "public.hulc_access_log",
+        "public.hulc_night_counts",
+        "public.hulc_night_gaps",
+        // inside hulc_capture (483), service role only
+        "public.hulc_people",
+        "public.hulc_person_contacts",
+        "public.hulc_captures",
+        "public.hulc_person_responses",
+        "public.hulc_person_private",
+      ])
     );
   });
 
@@ -122,6 +136,40 @@ describe("HULC phase 1 migrations 479–482", () => {
     const trig = code["481_hulc_people_timeline.sql"];
     expect(trig).toMatch(/ARRAY\['core_team'\]\)\s+AND NOT public\.hulc_user_role_covers\([^)]*ARRAY\['national_admin', 'captain'\]\)/);
     expect(trig).toMatch(/ERRCODE = 'HU001'/);
-    expect(trig).toMatch(/pg_advisory_xact_lock/);
+    // Lock the owner's live core_team role rows (any isolation level), not an advisory lock.
+    expect(trig).toMatch(/UPDATE public\.hulc_roles r\s+SET updated_at = now\(\)[\s\S]*?FOR UPDATE/);
+    expect(trig).not.toMatch(/pg_advisory_xact_lock/);
+    // Checked whenever a row becomes active again, not only on owner change.
+    expect(trig).toMatch(/v_now_active AND NOT v_was_active/);
+  });
+
+  it("host helper needs a live host grant, and deactivated users hold nothing", () => {
+    expect(code["480_hulc_nights.sql"]).toMatch(/hulc_user_role_covers\(h\.user_id, n\.campus_id, NULL, ARRAY\['host'\]\)/);
+    expect(code["479_hulc_structure_roles.sql"]).toMatch(/u\.is_active IS NOT FALSE/);
+    expect(code["479_hulc_structure_roles.sql"]).toMatch(/p_roles IS NULL AND r\.role <> 'member'/);
+  });
+
+  it("hosts get no table reads: people and capture policies are full/inbox only", () => {
+    const f = code["481_hulc_people_timeline.sql"];
+    expect(f).toMatch(/hulc_person_access\(id\) IN \('full', 'inbox'\)/);
+    expect(f).not.toMatch(/hulc_caller_hosts_night\(p_night_id\)\s+AND/);
+    expect(f).toMatch(/REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public\.hulc_access_log FROM service_role/);
+    expect(f).toMatch(/REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public\.hulc_timeline\s+FROM service_role/);
+  });
+
+  it("hulc_capture is service-role only and never writes contacts / CRM", () => {
+    const f = code["483_hulc_capture_host_reads.sql"];
+    expect(f).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_capture\(jsonb\)\s+FROM PUBLIC, anon, authenticated;/);
+    expect(f).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_capture\(jsonb\)\s+TO service_role;/);
+    expect(f).not.toMatch(/INSERT INTO public\.contacts|UPDATE public\.contacts/i);
+    expect(f).toMatch(/EXCEPTION WHEN unique_violation/);
+  });
+
+  it("host-level list exposes exactly the agreed columns", () => {
+    const f = code["483_hulc_capture_host_reads.sql"];
+    const sig = f.match(/FUNCTION public\.hulc_host_night_people\(p_night_id uuid\)\s+RETURNS TABLE \(([\s\S]*?)\)\s+LANGUAGE/)?.[1] ?? "";
+    const cols = sig.split(",").map((c) => c.trim().split(/\s+/)[0]);
+    expect(cols).toEqual(["person_id", "capture_id", "first_name", "campus_id", "night_id", "stage", "source", "captured_at"]);
+    expect(sig).not.toMatch(/next_step|contact_id|school|residence|home_church|last_name|owner/);
   });
 });

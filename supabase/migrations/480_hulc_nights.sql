@@ -1,7 +1,7 @@
 -- ============================================================
 -- FFSA Hub — Migration 480: HULC nights, counters, gaps, QR links
 -- ============================================================
--- HULC phase 1, Data lane, part 2 of 4 (479–482). Plan §3.4
+-- HULC phase 1, Data lane, part 2 of 5 (479–483). Plan §3.4
 -- "Nights" and Phase 1 D3. Needs 479.
 --
 --   hulc_night_types    Admin-editable list. Seeded here with
@@ -181,7 +181,8 @@ CREATE INDEX IF NOT EXISTS hulc_connect_links_created_by_idx ON public.hulc_conn
 -- ── Helpers ──────────────────────────────────────────────────
 
 -- Caller is listed as a host of the night AND still holds a live
--- HULC role covering the night's campus (host rows expire).
+-- *host* grant covering the night's campus (host grants expire; any
+-- other role, member included, does not make a night_hosts row count).
 CREATE OR REPLACE FUNCTION public.hulc_caller_hosts_night(p_night_id uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -195,7 +196,7 @@ AS $$
     JOIN public.hulc_nights n ON n.id = h.night_id
     WHERE h.night_id = p_night_id
       AND h.user_id = (SELECT auth.uid())
-      AND public.hulc_user_role_covers(h.user_id, n.campus_id, NULL, NULL)
+      AND public.hulc_user_role_covers(h.user_id, n.campus_id, NULL, ARRAY['host'])
   );
 $$;
 
@@ -208,13 +209,16 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT public.is_admin()
-      OR EXISTS (
-           SELECT 1 FROM public.hulc_nights n
-           WHERE n.id = p_night_id
-             AND public.hulc_role_covers(n.campus_id, NULL, ARRAY['national_admin', 'captain', 'core_team'])
-         )
-      OR public.hulc_caller_hosts_night(p_night_id);
+  SELECT public.is_active_hub_user()
+     AND (
+          public.is_admin()
+       OR EXISTS (
+            SELECT 1 FROM public.hulc_nights n
+            WHERE n.id = p_night_id
+              AND public.hulc_role_covers(n.campus_id, NULL, ARRAY['national_admin', 'captain', 'core_team'])
+          )
+       OR public.hulc_caller_hosts_night(p_night_id)
+     );
 $$;
 
 -- Run a night (counters, gaps, close, add guests): FFSA admin;
@@ -228,13 +232,16 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT public.is_admin()
-      OR EXISTS (
-           SELECT 1 FROM public.hulc_nights n
-           WHERE n.id = p_night_id
-             AND public.hulc_role_covers(n.campus_id, NULL, ARRAY['national_admin', 'captain'])
-         )
-      OR public.hulc_caller_hosts_night(p_night_id);
+  SELECT public.is_active_hub_user()
+     AND (
+          public.is_admin()
+       OR EXISTS (
+            SELECT 1 FROM public.hulc_nights n
+            WHERE n.id = p_night_id
+              AND public.hulc_role_covers(n.campus_id, NULL, ARRAY['national_admin', 'captain'])
+          )
+       OR public.hulc_caller_hosts_night(p_night_id)
+     );
 $$;
 
 REVOKE ALL ON FUNCTION public.hulc_caller_hosts_night(uuid) FROM PUBLIC, anon;

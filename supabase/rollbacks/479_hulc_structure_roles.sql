@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS public.hulc_roles;
 DROP TABLE IF EXISTS public.hulc_campuses;
 DROP TABLE IF EXISTS public.hulc_regions;
 
+DROP FUNCTION IF EXISTS public.hulc_roles_revoke_expired();
 DROP FUNCTION IF EXISTS public.hulc_caller_has_role(text[]);
 DROP FUNCTION IF EXISTS public.hulc_role_covers(uuid, uuid, text[]);
 DROP FUNCTION IF EXISTS public.hulc_user_role_covers(uuid, uuid, uuid, text[]);

@@ -1,7 +1,7 @@
 -- ============================================================
 -- FFSA Hub — Migration 479: HULC structure and area-scoped roles
 -- ============================================================
--- HULC phase 1, Data lane, part 1 of 4 (479–482). Plan:
+-- HULC phase 1, Data lane, part 1 of 5 (479–483). Plan:
 -- /workspace/hulc-plan/plan.md §3.3, §3.4 and Phase 1 D1.
 --
 --   hulc_regions    Gauteng, Free State, Western Cape, ... Admin-
@@ -25,6 +25,21 @@
 --   national_admin                    national only
 --   captain                           region or campus
 --   core_team, host, follow_up_helper, member   campus only
+--
+-- 'member' is a phase 2 role: it carries no reads in phase 1. A NULL
+-- p_roles argument to the helpers below means "any role except
+-- member"; ask for ARRAY['member'] explicitly to match it. A user
+-- can still read their own grant row (Backend lists own roles).
+-- Deactivated users (users.is_active = false) hold nothing: every
+-- helper below returns false for them, and they cannot be assigned
+-- as an owner.
+--
+-- Expired grants: the live-grant unique index cannot test expires_at
+-- (now() is not allowed in an index predicate), so a BEFORE INSERT
+-- trigger revokes any expired-but-unrevoked grant for the same
+-- user, role and area first (revoked_at = now(), revoked_by NULL).
+-- That keeps the audit trail and lets a captain re-grant a host
+-- whose old grant ran out, with no cron job.
 --
 -- Department membership (staff_ministry_members) and Leadership
 -- Team do NOT grant anything here. FFSA admin / super_admin pass
@@ -201,22 +216,24 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT p_user_id IS NOT NULL AND EXISTS (
-    SELECT 1
-    FROM public.hulc_roles r
-    WHERE r.user_id = p_user_id
-      AND r.revoked_at IS NULL
-      AND (r.expires_at IS NULL OR r.expires_at > now())
-      AND (p_roles IS NULL OR r.role = ANY (p_roles))
-      AND (
-           r.scope_type = 'national'
-        OR (r.scope_type = 'region'
-            AND r.region_id = COALESCE(
-                  (SELECT c.region_id FROM public.hulc_campuses c WHERE c.id = p_campus_id),
-                  p_region_id))
-        OR (r.scope_type = 'campus' AND p_campus_id IS NOT NULL AND r.campus_id = p_campus_id)
-      )
-  );
+  SELECT p_user_id IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user_id AND u.is_active IS NOT FALSE)
+    AND EXISTS (
+      SELECT 1
+      FROM public.hulc_roles r
+      WHERE r.user_id = p_user_id
+        AND r.revoked_at IS NULL
+        AND (r.expires_at IS NULL OR r.expires_at > now())
+        AND ((p_roles IS NULL AND r.role <> 'member') OR r.role = ANY (p_roles))
+        AND (
+             r.scope_type = 'national'
+          OR (r.scope_type = 'region'
+              AND r.region_id = COALESCE(
+                    (SELECT c.region_id FROM public.hulc_campuses c WHERE c.id = p_campus_id),
+                    p_region_id))
+          OR (r.scope_type = 'campus' AND p_campus_id IS NOT NULL AND r.campus_id = p_campus_id)
+        )
+    );
 $$;
 
 -- Caller version of hulc_user_role_covers.
@@ -235,7 +252,8 @@ AS $$
 $$;
 
 -- Does the caller hold any live HULC role (optionally one of
--- p_roles)? Backend's viewerHasLiveHulcRole() wraps this.
+-- p_roles; NULL = any role except member)? False for a deactivated
+-- user. Backend's viewerHasLiveHulcRole() wraps this.
 CREATE OR REPLACE FUNCTION public.hulc_caller_has_role(p_roles text[] DEFAULT NULL)
 RETURNS boolean
 LANGUAGE sql
@@ -243,16 +261,46 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT EXISTS (
-    SELECT 1
-    FROM public.hulc_roles r
-    WHERE r.user_id = (SELECT auth.uid())
-      AND r.revoked_at IS NULL
-      AND (r.expires_at IS NULL OR r.expires_at > now())
-      AND (p_roles IS NULL OR r.role = ANY (p_roles))
-  );
+  SELECT EXISTS (SELECT 1 FROM public.users u WHERE u.id = (SELECT auth.uid()) AND u.is_active IS NOT FALSE)
+    AND EXISTS (
+      SELECT 1
+      FROM public.hulc_roles r
+      WHERE r.user_id = (SELECT auth.uid())
+        AND r.revoked_at IS NULL
+        AND (r.expires_at IS NULL OR r.expires_at > now())
+        AND ((p_roles IS NULL AND r.role <> 'member') OR r.role = ANY (p_roles))
+    );
 $$;
 
+-- Re-grant after expiry: revoke expired-but-unrevoked grants for the
+-- same user, role and area before the new row hits the unique index.
+CREATE OR REPLACE FUNCTION public.hulc_roles_revoke_expired()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  UPDATE public.hulc_roles r
+     SET revoked_at = now()
+   WHERE r.user_id = NEW.user_id
+     AND r.role = NEW.role
+     AND r.scope_type = NEW.scope_type
+     AND r.region_id IS NOT DISTINCT FROM NEW.region_id
+     AND r.campus_id IS NOT DISTINCT FROM NEW.campus_id
+     AND r.revoked_at IS NULL
+     AND r.expires_at IS NOT NULL
+     AND r.expires_at <= now();
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS hulc_roles_revoke_expired ON public.hulc_roles;
+CREATE TRIGGER hulc_roles_revoke_expired
+  BEFORE INSERT ON public.hulc_roles
+  FOR EACH ROW EXECUTE FUNCTION public.hulc_roles_revoke_expired();
+
+REVOKE ALL ON FUNCTION public.hulc_roles_revoke_expired() FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_core_team_cap() FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_user_role_covers(uuid, uuid, uuid, text[]) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_role_covers(uuid, uuid, text[]) FROM PUBLIC, anon;
@@ -287,7 +335,7 @@ CREATE POLICY "HULC role holders and admins read campuses"
     AND ((SELECT public.is_admin()) OR (SELECT public.hulc_caller_has_role()))
   );
 
--- Own grants; national admins and captains read grants in their
+-- Own grants (any role, member included); national admins and captains read grants in their
 -- area; core team read the campus-scoped grants at their campus
 -- (for the owner list). Hosts, helpers and members read only
 -- their own rows.
