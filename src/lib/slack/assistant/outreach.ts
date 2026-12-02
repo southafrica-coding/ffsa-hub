@@ -101,7 +101,23 @@ async function isLimitedToOwnTeams(admin: AdminClient, hubUserId: string): Promi
   return !error && (data as { limited_to_own_teams: boolean } | null)?.limited_to_own_teams === true;
 }
 
-type TeamRow = { id: string; team_name: string; country: string | null; slack_enabled: boolean };
+type TeamRow = {
+  id: string;
+  team_name: string;
+  country: string | null;
+  slack_enabled: boolean;
+  archived_at?: string | null;
+  status?: string | null;
+};
+
+/** A team the Slack bot may still log against (same bar as loggableTeams). */
+export function isOpenSlackTeam(team: {
+  archived_at?: string | null;
+  slack_enabled?: boolean | null;
+  status?: string | null;
+}): boolean {
+  return !team.archived_at && team.slack_enabled === true && team.status !== "closed";
+}
 
 /**
  * Decide whether this Slack message is an outreach conversation and, if
@@ -119,12 +135,18 @@ export async function resolveOutreachScope(
   if (!args.isDM) {
     const { data: linked } = await admin
       .from("outreach_teams")
-      .select("id, team_name, country, slack_enabled")
+      .select("id, team_name, country, slack_enabled, archived_at, status")
       .eq("slack_channel_id", args.channelId)
       .maybeSingle();
     const team = linked as TeamRow | null;
     if (!team) return { kind: "none" };
 
+    if (team.archived_at) {
+      return { kind: "refuse", reason: `*${team.team_name}* has been archived, so I can't log expenses or answer budget questions for it.` };
+    }
+    if (team.status === "closed") {
+      return { kind: "refuse", reason: `*${team.team_name}* is closed, so I can't log expenses or answer budget questions for it.` };
+    }
     if (!team.slack_enabled) {
       return { kind: "refuse", reason: `Budget questions aren't switched on for *${team.team_name}* yet.` };
     }
@@ -174,10 +196,11 @@ export async function resolveOutreachScope(
 
   const { data: rows } = await admin
     .from("outreach_team_members")
-    .select("role, outreach_teams!inner(id, team_name, country, slack_enabled, status)")
+    .select("role, outreach_teams!inner(id, team_name, country, slack_enabled, status, archived_at)")
     .eq("user_id", args.hubUserId)
     .eq("outreach_teams.slack_enabled", true)
-    .is("outreach_teams.archived_at", null); // migration 272
+    .is("outreach_teams.archived_at", null) // migration 272
+    .neq("outreach_teams.status", "closed");
   const allMine: OutreachTeamRef[] = ((rows ?? []) as { role: string; outreach_teams: TeamRow }[]).map(
     (r) => ({
       id: r.outreach_teams.id,
@@ -206,8 +229,10 @@ export async function resolveOutreachScope(
   if (staff) {
     const { data: all } = await admin
       .from("outreach_teams")
-      .select("id, team_name, country")
-      .is("archived_at", null);
+      .select("id, team_name, country, slack_enabled, status, archived_at")
+      .is("archived_at", null)
+      .eq("slack_enabled", true)
+      .neq("status", "closed");
     const mineIds = new Set(mine.map((t) => t.id));
     teams = [
       ...mine,

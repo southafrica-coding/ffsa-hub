@@ -7,16 +7,51 @@ import { canLog, loggableTeams } from "./receipts";
 import { isOutreachLogRole, OUTREACH_LOG_ROLES } from "@/lib/finance/outreach-roles";
 
 type Membership = { teamId: string; role: string };
+type Team = {
+  id: string;
+  team_name: string;
+  archived_at?: string | null;
+  slack_enabled?: boolean;
+  status?: string;
+};
 
-function admin(opts: { memberships?: Membership[]; finance?: boolean; teams?: { id: string; team_name: string }[] }) {
+function openTeam(t: Team): Team {
+  return { slack_enabled: true, archived_at: null, status: "active", ...t };
+}
+
+function teamPasses(t: Team, q: { _eq: Record<string, unknown>; _is: Record<string, unknown>; _neq: Record<string, unknown> }) {
+  const row = openTeam(t);
+  const value: Record<string, unknown> = {
+    archived_at: row.archived_at,
+    "outreach_teams.archived_at": row.archived_at,
+    slack_enabled: row.slack_enabled,
+    "outreach_teams.slack_enabled": row.slack_enabled,
+    status: row.status,
+    "outreach_teams.status": row.status,
+  };
+  for (const [col, expected] of Object.entries(q._is)) {
+    if (col in value && value[col] !== expected) return false;
+  }
+  for (const [col, expected] of Object.entries(q._eq)) {
+    if (col in value && value[col] !== expected) return false;
+  }
+  for (const [col, expected] of Object.entries(q._neq)) {
+    if (col in value && value[col] === expected) return false;
+  }
+  return true;
+}
+
+function admin(opts: { memberships?: Membership[]; finance?: boolean; teams?: Team[] }) {
   const memberships = opts.memberships ?? [];
-  const teams = opts.teams ?? [];
+  const teams = (opts.teams ?? []).map(openTeam);
   return {
     from(table: string) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const q: any = {
         _eq: {} as Record<string, string>,
         _in: {} as Record<string, string[]>,
+        _is: {} as Record<string, unknown>,
+        _neq: {} as Record<string, unknown>,
         select: () => q,
         eq: (col: string, val: string) => {
           q._eq[col] = val;
@@ -26,10 +61,22 @@ function admin(opts: { memberships?: Membership[]; finance?: boolean; teams?: { 
           q._in[col] = val;
           return q;
         },
-        is: () => q,
+        is: (col: string, val: unknown) => {
+          q._is[col] = val;
+          return q;
+        },
+        neq: (col: string, val: unknown) => {
+          q._neq[col] = val;
+          return q;
+        },
         order: () => q,
         limit: () => q,
         maybeSingle: async () => {
+          if (table === "outreach_teams") {
+            const id = q._eq.id;
+            const row = teams.find((t) => t.id === id);
+            return { data: row ?? (id ? openTeam({ id, team_name: id }) : null), error: null };
+          }
           if (table === "outreach_team_members") {
             const row = memberships.find(
               (m) => m.teamId === q._eq.team_id && (!q._eq.user_id || q._eq.user_id === "u")
@@ -48,13 +95,15 @@ function admin(opts: { memberships?: Membership[]; finance?: boolean; teams?: { 
             const rows = memberships
               .filter((m) => allowed.includes(m.role))
               .map((m) => {
-                const team = teams.find((t) => t.id === m.teamId) ?? { id: m.teamId, team_name: m.teamId };
-                return { outreach_teams: { id: team.id, team_name: team.team_name } };
-              });
+                const team = teams.find((t) => t.id === m.teamId) ?? openTeam({ id: m.teamId, team_name: m.teamId });
+                return { outreach_teams: { id: team.id, team_name: team.team_name }, team };
+              })
+              .filter((r) => teamPasses(r.team, q))
+              .map(({ outreach_teams }) => ({ outreach_teams }));
             return { data: rows, error: null };
           }
           if (table === "outreach_teams") {
-            return { data: teams, error: null };
+            return { data: teams.filter((t) => teamPasses(t, q)), error: null };
           }
           if (table === "user_roles") {
             return { data: opts.finance ? [{ role_id: "finance_admin", roles: { name: "finance_admin" } }] : [], error: null };
@@ -107,6 +156,22 @@ describe("canLog", () => {
     expect(await canLog(admin({ memberships: [{ teamId: ZAMBIA, role: "team_member" }] }), ZAMBIA, null)).toBe(false);
     expect(await canLog(admin({}), ZAMBIA, "u")).toBe(false);
   });
+
+  it("refuses archived, closed, or not-slack-enabled teams, including for finance staff", async () => {
+    const member = { memberships: [{ teamId: ZAMBIA, role: "team_member" }] };
+    expect(
+      await canLog(admin({ ...member, teams: [{ id: ZAMBIA, team_name: "Zambia", archived_at: "2026-12-01T00:00:00Z" }] }), ZAMBIA, "u")
+    ).toBe(false);
+    expect(await canLog(admin({ ...member, teams: [{ id: ZAMBIA, team_name: "Zambia", status: "closed" }] }), ZAMBIA, "u")).toBe(
+      false
+    );
+    expect(
+      await canLog(admin({ ...member, teams: [{ id: ZAMBIA, team_name: "Zambia", slack_enabled: false }] }), ZAMBIA, "u")
+    ).toBe(false);
+    expect(
+      await canLog(admin({ finance: true, teams: [{ id: ZAMBIA, team_name: "Zambia", archived_at: "2026-12-01T00:00:00Z" }] }), ZAMBIA, "u")
+    ).toBe(false);
+  });
 });
 
 describe("loggableTeams", () => {
@@ -131,9 +196,23 @@ describe("loggableTeams", () => {
     expect(list.map((t) => t.id)).toEqual([ZAMBIA]);
   });
 
-  it("lists every team for finance staff", async () => {
+  it("lists every open slack-enabled team for finance staff", async () => {
     const db = admin({ finance: true, teams });
     const list = await loggableTeams(db, "u");
     expect(list.map((t) => t.id).sort()).toEqual([BOTSWANA, ZAMBIA].sort());
+  });
+
+  it("omits archived, closed, and not-slack-enabled teams from the picker", async () => {
+    const db = admin({
+      memberships: [
+        { teamId: ZAMBIA, role: "team_member" },
+        { teamId: BOTSWANA, role: "co_leader" },
+      ],
+      teams: [
+        { id: ZAMBIA, team_name: "Zambia Leadership Track '26", archived_at: "2026-12-01T00:00:00Z" },
+        { id: BOTSWANA, team_name: "Botswana Leadership Track '26", status: "closed" },
+      ],
+    });
+    expect(await loggableTeams(db, "u")).toEqual([]);
   });
 });

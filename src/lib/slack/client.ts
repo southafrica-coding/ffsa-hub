@@ -142,7 +142,11 @@ export function postMessage(args: {
 // content type is checked rather than trusting the status.
 // ────────────────────────────────────────────────────────────
 
-export async function downloadFile(url: string, bot: SlackBotId = "hub"): Promise<Buffer> {
+export async function downloadFile(
+  url: string,
+  bot: SlackBotId = "hub",
+  opts?: { maxBytes?: number }
+): Promise<Buffer> {
   const token = botToken(bot);
   if (!token) throw new Error(`Slack bot token for "${bot}" not configured`);
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -150,7 +154,39 @@ export async function downloadFile(url: string, bot: SlackBotId = "hub"): Promis
   if ((res.headers.get("content-type") ?? "").startsWith("text/html")) {
     throw new Error("Slack returned a web page instead of the file — is files:read granted?");
   }
-  return Buffer.from(await res.arrayBuffer());
+  return readResponseBody(res, opts?.maxBytes);
+}
+
+/** Read a fetch body, optionally aborting once it grows past maxBytes. */
+export async function readResponseBody(res: Response, maxBytes?: number): Promise<Buffer> {
+  if (maxBytes == null) return Buffer.from(await res.arrayBuffer());
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+    return buf;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* already over the cap */
+      }
+      throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
 }
 
 // ────────────────────────────────────────────────────────────

@@ -16,24 +16,49 @@ export const NUMBER_INPUT_SPINNER_CLASS =
  *
  * Same as `Input type="number"` for typing, decimals, min/max/step and
  * the mobile decimal keyboard (`inputMode="decimal"`), but without the
- * spinner arrows, and a wheel or trackpad over a focused field blurs it
- * so the page scrolls instead of changing the number.
+ * spinner arrows. A wheel or trackpad over a focused field is cancelled
+ * with a native non-passive listener so the number cannot change, then
+ * the field blurs so later scrolls move the page.
+ *
+ * React's onWheel is passive, so preventDefault there is a no-op.
  */
 export const NumberInput = React.forwardRef<
   HTMLInputElement,
   React.InputHTMLAttributes<HTMLInputElement>
 >(({ className, onWheel, inputMode = "decimal", type = "number", ...props }, ref) => {
+  const innerRef = React.useRef<HTMLInputElement | null>(null);
+  const onWheelRef = React.useRef(onWheel);
+  onWheelRef.current = onWheel;
+
+  const setRefs = React.useCallback(
+    (el: HTMLInputElement | null) => {
+      innerRef.current = el;
+      if (typeof ref === "function") ref(el);
+      else if (ref) ref.current = el;
+    },
+    [ref]
+  );
+
+  React.useEffect(() => {
+    const el = innerRef.current;
+    if (!el) return;
+    const handleWheel = (e: WheelEvent) => {
+      if (document.activeElement === el) {
+        e.preventDefault();
+        el.blur();
+      }
+      onWheelRef.current?.(e as unknown as React.WheelEvent<HTMLInputElement>);
+    };
+    el.addEventListener("wheel", handleWheel, { passive: false });
+    return () => el.removeEventListener("wheel", handleWheel);
+  }, []);
+
   return (
     <Input
       {...props}
-      ref={ref}
+      ref={setRefs}
       type={type}
       inputMode={inputMode}
-      onWheel={(e) => {
-        e.preventDefault();
-        e.currentTarget.blur();
-        onWheel?.(e);
-      }}
       className={cn(NUMBER_INPUT_SPINNER_CLASS, className)}
     />
   );

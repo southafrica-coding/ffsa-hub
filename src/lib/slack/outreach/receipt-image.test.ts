@@ -3,10 +3,17 @@ import sharp from "sharp";
 import {
   canSendImageDirectly,
   CLAUDE_DIRECT_IMAGE_MAX_BYTES,
+  HEIC_MAX_DECODE_PIXELS,
+  heicMaxPixelsFromHeader,
   sniffReceiptBytes,
 } from "./receipt-logic";
 import { cannotLogClickText, cannotLogForTeamText, memberBudgetAskText, noLoggableTeamsText } from "./receipt-copy";
-import { prepareClaudeImage } from "./receipt-image";
+import {
+  heicToJpeg,
+  prepareClaudeImage,
+  stripReceiptLocationMetadata,
+  withTimeout,
+} from "./receipt-image";
 
 const b = (...bytes: number[]) => Uint8Array.from(bytes);
 const t = (s: string) => Uint8Array.from([...s].map((c) => c.charCodeAt(0)));
@@ -99,5 +106,85 @@ describe("denial copy", () => {
     );
     expect(cannotLogClickText([])).toBe("You're not on this team, so you can't log its expenses.");
     expect(memberBudgetAskText("Zambia Leadership Track '26")).toMatch(/send a photo of the slip/);
+  });
+});
+
+function u32b(n: number): Uint8Array {
+  return Uint8Array.from([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+}
+
+function box(type: string, payload: Uint8Array): Uint8Array {
+  const buf = new Uint8Array(8 + payload.length);
+  const size = buf.length;
+  buf.set(u32b(size), 0);
+  buf.set(Uint8Array.from([...type].map((c) => c.charCodeAt(0))), 4);
+  buf.set(payload, 8);
+  return buf;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+function heicWithIspe(width: number, height: number): Buffer {
+  const ispe = box("ispe", concat(new Uint8Array(4), u32b(width), u32b(height)));
+  const meta = box("meta", concat(new Uint8Array(4), box("iprp", box("ipco", ispe))));
+  const ftyp = box("ftyp", Uint8Array.from([..."heic"].map((c) => c.charCodeAt(0))));
+  return Buffer.from(concat(ftyp, meta));
+}
+
+describe("heicToJpeg caps", () => {
+  it("refuses a HEIC whose ispe box is over the pixel cap before decoding", async () => {
+    const bomb = heicWithIspe(30000, 30000);
+    expect(heicMaxPixelsFromHeader(bomb)!).toBeGreaterThan(HEIC_MAX_DECODE_PIXELS);
+    await expect(heicToJpeg(bomb)).rejects.toThrow(/too large to decode/i);
+  });
+
+  it("times out a hanging conversion", async () => {
+    await expect(withTimeout(new Promise(() => {}), 20, "HEIC conversion timed out")).rejects.toThrow(
+      "HEIC conversion timed out"
+    );
+    expect(await withTimeout(Promise.resolve("ok"), 100, "HEIC conversion timed out")).toBe("ok");
+  });
+});
+
+describe("stripReceiptLocationMetadata", () => {
+  it("strips EXIF/GPS from a JPEG and leaves a PDF unchanged", async () => {
+    const raw = await sharp({
+      create: { width: 12, height: 8, channels: 3, background: { r: 20, g: 40, b: 60 } },
+    })
+      .jpeg()
+      .toBuffer();
+    const withExif = await sharp(raw)
+      .jpeg()
+      .withMetadata({
+        exif: {
+          IFD0: { Make: "TestCam" },
+          IFD3: {
+            GPSLatitudeRef: "S",
+            GPSLatitude: "26/1 12/1 0/1",
+            GPSLongitudeRef: "E",
+            GPSLongitude: "28/1 3/1 0/1",
+          },
+        },
+      })
+      .toBuffer();
+    expect((await sharp(withExif).metadata()).exif).toBeTruthy();
+
+    const stripped = await stripReceiptLocationMetadata(withExif, "image/jpeg");
+    expect(stripped.contentType).toBe("image/jpeg");
+    expect((await sharp(stripped.buffer).metadata()).exif).toBeUndefined();
+    expect(stripped.buffer.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+
+    const pdf = Buffer.from("%PDF-1.7 minimal");
+    const kept = await stripReceiptLocationMetadata(pdf, "application/pdf");
+    expect(kept.buffer).toBe(pdf);
+    expect(kept.contentType).toBe("application/pdf");
   });
 });

@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { resolveOutreachScope } from "./outreach";
+import { isOpenSlackTeam, resolveOutreachScope } from "./outreach";
 
 const ZAMBIA = {
   id: "zambia-id",
   team_name: "Zambia Leadership Track '26",
   country: "Zambia",
   slack_enabled: true,
+  archived_at: null as string | null,
+  status: "active" as string | null,
 };
 
 function admin(opts: {
@@ -27,6 +29,7 @@ function admin(opts: {
         },
         in: () => q,
         is: () => q,
+        neq: () => q,
         limit: () => q,
         maybeSingle: async () => {
           if (table === "outreach_teams") return { data: opts.linked ?? null, error: null };
@@ -129,5 +132,38 @@ describe("resolveOutreachScope — budget questions", () => {
       isDM: true,
     });
     expect(r.kind).toBe("none");
+  });
+});
+
+describe("resolveOutreachScope — archived and closed teams", () => {
+  it("refuses a receipt in an archived team's channel", async () => {
+    const archived = { ...ZAMBIA, archived_at: "2026-12-01T00:00:00Z", status: "active" };
+    const r = await resolveOutreachScope(
+      admin({ linked: archived, memberships: [{ role: "team_member", team: archived }] }),
+      { hubUserId: "u", channelId: "C123", isDM: false, purpose: "receipts" }
+    );
+    expect(r.kind).toBe("refuse");
+    if (r.kind === "refuse") expect(r.reason).toMatch(/archived/i);
+  });
+
+  it("refuses a receipt in a closed team's channel", async () => {
+    const closed = { ...ZAMBIA, slack_enabled: true, status: "closed" };
+    const r = await resolveOutreachScope(
+      admin({ linked: closed, memberships: [{ role: "owner", team: closed }] }),
+      { hubUserId: "u", channelId: "C123", isDM: false, purpose: "receipts" }
+    );
+    expect(r.kind).toBe("refuse");
+    if (r.kind === "refuse") expect(r.reason).toMatch(/closed/i);
+  });
+});
+
+describe("isOpenSlackTeam", () => {
+  it("allows only non-archived, slack-enabled teams that are not closed", () => {
+    expect(isOpenSlackTeam({ slack_enabled: true, archived_at: null, status: "active" })).toBe(true);
+    expect(isOpenSlackTeam({ slack_enabled: true, archived_at: null, status: "review" })).toBe(true);
+    expect(isOpenSlackTeam({ slack_enabled: true, archived_at: "2026-12-01", status: "active" })).toBe(false);
+    expect(isOpenSlackTeam({ slack_enabled: false, archived_at: null, status: "active" })).toBe(false);
+    expect(isOpenSlackTeam({ slack_enabled: true, archived_at: null, status: "closed" })).toBe(false);
+    expect(isOpenSlackTeam({})).toBe(false);
   });
 });
