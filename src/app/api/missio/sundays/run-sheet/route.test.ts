@@ -57,6 +57,16 @@ describe("GET /api/missio/sundays/run-sheet", () => {
     expect(await res.json()).toMatchObject({ code: "unauthenticated" });
   });
 
+  it("returns 403 for a forbidden caller with a malformed serviceDate: the loader's refusal, not a date error", async () => {
+    loader.loadMissioSundayRunSheet.mockResolvedValueOnce({
+      response: NextResponse.json({ error: "Not authorized", code: "forbidden" }, { status: 403 }),
+    });
+    const res = await GET(new Request("http://x/api/missio/sundays/run-sheet?serviceDate=06-12-2026"));
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ code: "forbidden" });
+    expect(loader.loadMissioSundayRunSheet).toHaveBeenCalledWith({ serviceDate: "06-12-2026" });
+  });
+
   it("returns no_upcoming_plan from the loader after the gate when serviceDate is malformed", async () => {
     loader.loadMissioSundayRunSheet.mockResolvedValueOnce({
       result: { status: "no_upcoming_plan", serviceTypeId: "1846441", runSheet: null, fetchedAt: null },
