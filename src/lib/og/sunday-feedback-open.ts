@@ -12,8 +12,8 @@ export const SUNDAY_FEEDBACK_OPEN_OG_ALT = "Sunday feedback · Missio";
 
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})$/;
 
-/** Accept a real calendar YYYY-MM-DD only. Invalid, empty or non-string values
- *  fall back to the generic card and title. */
+/** Accept a real calendar YYYY-MM-DD that falls on a Sunday only. Invalid,
+ *  non-Sunday, empty or non-string values fall back to the generic card and title. */
 export function parseSundayParam(
   raw: string | string[] | null | undefined
 ): string | null {
@@ -28,7 +28,8 @@ export function parseSundayParam(
   if (
     utc.getUTCFullYear() !== year ||
     utc.getUTCMonth() !== month - 1 ||
-    utc.getUTCDate() !== day
+    utc.getUTCDate() !== day ||
+    utc.getUTCDay() !== 0
   ) {
     return null;
   }
