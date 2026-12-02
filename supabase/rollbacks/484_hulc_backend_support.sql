@@ -7,7 +7,8 @@
 -- Safe where 484 was never applied. Run on prod only with
 -- Jack's explicit OK.
 -- This rollback DELETES hulc_count_changes (idempotent count
--- history) and hulc_confidentiality_acceptances.
+-- history), hulc_confidentiality_acceptances and hulc_invite_users
+-- (the invite ledger; no users or grants are deleted).
 
 BEGIN;
 
@@ -16,8 +17,11 @@ DROP FUNCTION IF EXISTS public.hulc_accept_agreement(text);
 DROP FUNCTION IF EXISTS public.hulc_display_names(uuid[]);
 DROP FUNCTION IF EXISTS public.hulc_ensure_night_link(uuid, boolean);
 DROP FUNCTION IF EXISTS public.hulc_lock_invite(text);
+DROP FUNCTION IF EXISTS public.hulc_invite_grant(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text);
+DROP FUNCTION IF EXISTS public.hulc_invite_rollback(uuid, text);
 DROP FUNCTION IF EXISTS public.hulc_find_auth_user_by_email(text);
 
+DROP TABLE IF EXISTS public.hulc_invite_users;
 DROP TABLE IF EXISTS public.hulc_count_changes;
 DROP TABLE IF EXISTS public.hulc_confidentiality_acceptances;
 
@@ -53,7 +57,9 @@ BEGIN
   v_manager := public.is_admin()
             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain']);
 
-  IF NOT v_manager AND NOT (v_access = 'inbox' AND p_owner_user_id = v_uid) THEN
+  -- IS NOT DISTINCT FROM: a NULL owner must not make the test NULL
+  -- (an inbox member could otherwise "release" an unowned person).
+  IF NOT v_manager AND NOT (v_access = 'inbox' AND p_owner_user_id IS NOT DISTINCT FROM v_uid) THEN
     RAISE EXCEPTION 'forbidden: only a captain can assign someone else' USING ERRCODE = '42501';
   END IF;
 

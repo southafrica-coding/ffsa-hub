@@ -18,7 +18,11 @@
 \set ON_ERROR_STOP 1
 SET client_min_messages = warning;
 
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
+-- Same layout as prod: pgcrypto lives in schema extensions, not
+-- public (R5 MF-1). A call that is not qualified extensions.* fails
+-- here with 42883, exactly as it would on prod.
+CREATE SCHEMA IF NOT EXISTS extensions;
+CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
 
 DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;

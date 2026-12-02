@@ -14,8 +14,12 @@
 --    (is_admin), and live national admins. Captains do not read
 --    other users' rows (Lead default). No direct writes.
 -- 3. hulc_assign_owner(..., NULL) allowed when the caller is the
---    person's current owner. Timeline comes from the 481 trigger.
---    Other callers keep the 482 rules.
+--    person's current owner (or a captain / admin). Releasing keeps
+--    next_step and clears next_step_at, so an unowned person does
+--    not show as overdue. Timeline rows come from the 481 trigger
+--    (owner_changed, and next_step_changed when a date was set).
+--    A NULL owner can no longer slip through as a no-op write for
+--    an inbox member. Other callers keep the 482 rules.
 -- 4. hulc_display_names: display_name only, and only for users
 --    the caller has a HULC reason to see. FFSA admins see all.
 --    Never returns email, phone, or other user columns; never
@@ -27,13 +31,20 @@
 --    in hulc_phase1_rls.sql; not a schema change.
 -- 6. hulc_ensure_night_link: create or rotate the live per-night
 --    connect-link token. Callers: live host, captain in scope,
---    national admin, FFSA admin (hulc_can_run_night). Never
---    exposes another night's token.
--- 7. hulc_lock_invite: service-role advisory lock, same
---    transaction as the invite insert. hulc_roles_live_uidx
---    already prevents two unrevoked grants for the same user +
---    role + area; it does not by itself serialize two invites
---    for the same email before a user row exists.
+--    national admin, FFSA admin (hulc_can_run_night). Rotating
+--    (p_rotate = true) needs a captain / national admin covering
+--    the night's campus or an FFSA admin (42501 for a host).
+--    Closed night: HU004. The night row is locked, so concurrent
+--    first calls return the same link. Never exposes another
+--    night's token. pgcrypto lives in schema extensions on prod.
+-- 7. hulc_invite_grant + hulc_invite_rollback (R5 N3 / #845 R11):
+--    service-role only. One transaction takes the per-email advisory
+--    lock, creates the public.users row if missing (recorded in
+--    hulc_invite_users so rollback only ever deletes a row the invite
+--    made), inserts the hulc_roles grant (and hulc_night_hosts for a
+--    host night), and is idempotent on a live grant. hulc_lock_invite
+--    is DROPPED: a transaction-scoped lock cannot be held across
+--    separate supabase-js RPC calls, so it was unusable.
 -- 8. hulc_find_auth_user_by_email: service-role lookup on
 --    auth.users by lower(email) = lower(p_email). Returns only
 --    id and the app_metadata marker #845 checks (hulc_invite),
@@ -266,16 +277,24 @@ BEGIN
   v_manager := public.is_admin()
             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain']);
 
-  v_self_unassign := p_owner_user_id IS NULL AND v_person.owner_user_id = v_uid;
+  -- Every term is a strict boolean (never NULL): with a NULL owner and
+  -- an unowned person, "NULL = uid" would make the whole test NULL and
+  -- the IF would silently let an inbox member "release" an unowned
+  -- person. Only the current owner (or a captain / admin) can release.
+  v_self_unassign := p_owner_user_id IS NULL
+                 AND v_person.owner_user_id IS NOT DISTINCT FROM v_uid;
 
   IF NOT v_manager
-     AND NOT (v_access = 'inbox' AND p_owner_user_id = v_uid)
+     AND NOT (v_access = 'inbox' AND p_owner_user_id IS NOT DISTINCT FROM v_uid)
      AND NOT v_self_unassign THEN
     RAISE EXCEPTION 'forbidden: only a captain can assign someone else' USING ERRCODE = '42501';
   END IF;
 
+  -- Releasing to the inbox (NULL) keeps next_step and clears
+  -- next_step_at, so nobody is shown as overdue on an unowned person.
   UPDATE public.hulc_people
      SET owner_user_id = p_owner_user_id,
+         next_step_at  = CASE WHEN p_owner_user_id IS NULL THEN NULL ELSE next_step_at END,
          updated_by = v_uid
    WHERE id = p_person_id
   RETURNING * INTO v_person;
@@ -287,7 +306,7 @@ $$;
 -- Returns users.display_name only, and only for requested ids the
 -- caller has a HULC reason to see: HULC role-holders / grantees
 -- in an area the caller covers, owners of people the caller can
--- see, timeline actors on those people, and the caller themselves
+-- see, timeline actors on rows the caller can read (the hulc_timeline policy: full access to that person), and the caller themselves
 -- when they hold a live HULC role. FFSA admins (is_admin) see all
 -- requested ids. Unknown or unauthorised ids are omitted.
 CREATE OR REPLACE FUNCTION public.hulc_display_names(p_user_ids uuid[])
@@ -335,13 +354,19 @@ BEGIN
            SELECT 1
            FROM public.hulc_timeline t
            WHERE t.actor_user_id = u.id
-             AND public.hulc_can_see_person(t.person_id)
+             AND public.hulc_can_see_private(t.person_id)
          )
     );
 END;
 $$;
 
 -- ── hulc_ensure_night_link ───────────────────────────────────
+-- p_rotate = false: return the live link, creating it if none.
+-- p_rotate = true: revoke the live link and issue a new token;
+-- captain / national admin covering the night's campus or FFSA
+-- admin only (a host gets 42501). Closed night: HU004. The night
+-- row is locked (hulc_lock_open_night), so two concurrent first
+-- calls return the same link instead of a 23505.
 CREATE OR REPLACE FUNCTION public.hulc_ensure_night_link(
   p_night_id uuid,
   p_rotate   boolean DEFAULT false
@@ -369,6 +394,15 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
+  IF COALESCE(p_rotate, false)
+     AND NOT (public.is_admin()
+              OR public.hulc_role_covers(v_night.campus_id, NULL, ARRAY['national_admin', 'captain']::text[])) THEN
+    RAISE EXCEPTION 'forbidden: only a captain or admin can rotate this night''s link' USING ERRCODE = '42501';
+  END IF;
+
+  -- Locks the night row; HU004 when the night is closed.
+  v_night := public.hulc_lock_open_night(p_night_id);
+
   SELECT * INTO v_link
   FROM public.hulc_connect_links
   WHERE night_id = v_night.id AND revoked_at IS NULL;
@@ -377,13 +411,13 @@ BEGIN
     RETURN v_link;
   END IF;
 
-  IF FOUND AND COALESCE(p_rotate, false) THEN
+  IF FOUND THEN
     UPDATE public.hulc_connect_links
        SET revoked_at = now()
      WHERE id = v_link.id;
   END IF;
 
-  v_token := rtrim(translate(encode(public.gen_random_bytes(24), 'base64'), '+/', '-_'), '=');
+  v_token := rtrim(translate(encode(extensions.gen_random_bytes(24), 'base64'), '+/', '-_'), '=');
 
   INSERT INTO public.hulc_connect_links (token, campus_id, night_id, created_by)
   VALUES (v_token, v_night.campus_id, v_night.id, v_uid)
@@ -393,32 +427,199 @@ BEGIN
 END;
 $$;
 
--- ── hulc_lock_invite ─────────────────────────────────────────
--- Take a transaction-scoped advisory lock for this email so
--- concurrent invite attempts serialize. MUST be called in the
--- same transaction as the invite / grant insert. The unique
--- index public.hulc_roles_live_uidx already prevents two
--- unrevoked grants for the same user + role + area (23505).
--- It does not lock two in-flight invites that have not yet
--- created a user or grant row; this lock covers that window.
-CREATE OR REPLACE FUNCTION public.hulc_lock_invite(p_email text)
-RETURNS void
+-- ── hulc_invite_users (ledger) ───────────────────────────────
+-- One row per public.users row that hulc_invite_grant created, so
+-- hulc_invite_rollback can delete only a row the invite made and
+-- never a pre-existing Hub account. Service role only.
+CREATE TABLE IF NOT EXISTS public.hulc_invite_users (
+  user_id    uuid PRIMARY KEY REFERENCES public.users (id) ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.hulc_invite_users ENABLE ROW LEVEL SECURITY;
+-- No policy: only the SECURITY DEFINER RPCs touch it.
+REVOKE ALL ON TABLE public.hulc_invite_users FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.hulc_invite_users TO service_role;
+
+-- hulc_lock_invite was a transaction-scoped lock that supabase-js
+-- could never hold across calls. Replaced by hulc_invite_grant.
+DROP FUNCTION IF EXISTS public.hulc_lock_invite(text);
+
+-- ── hulc_invite_grant ────────────────────────────────────────
+-- Service role only. ONE transaction:
+--   1. pg_advisory_xact_lock(hashtext('hulc_invite:' || lower(btrim(email))))
+--   2. insert public.users (id, email) when no row exists for
+--      p_user_id (every other column has a default; id is the only
+--      NOT NULL column without one), and note it in hulc_invite_users
+--   3. a live grant (same user + role + area, not revoked, not
+--      expired) is returned with created = false. If p_expires_at is
+--      later than that grant's expiry, the expiry is extended (a
+--      host invited to a later night). Otherwise insert hulc_roles.
+--   4. role host with p_night_id: insert hulc_night_hosts (also on the
+--      created = false path, so a later night is added).
+-- Scope is derived: campus when p_campus_id, region when p_region_id,
+-- national when neither (national_admin). Both set is 22023. The
+-- hulc_roles CHECKs and the 479 triggers still apply (23514 for a
+-- role / scope mismatch, HU001 core team cap, 23503 unknown
+-- user / area / granted_by). Authorisation of the inviter is the
+-- caller's job (service role); this does not check p_granted_by.
+CREATE OR REPLACE FUNCTION public.hulc_invite_grant(
+  p_email       text,
+  p_user_id     uuid,
+  p_role        text,
+  p_campus_id   uuid,
+  p_region_id   uuid,
+  p_night_id    uuid,
+  p_expires_at  timestamptz,
+  p_granted_by  uuid,
+  p_note        text
+)
+RETURNS TABLE (
+  id uuid, user_id uuid, role text, scope_type text,
+  region_id uuid, campus_id uuid, granted_by uuid, granted_at timestamptz,
+  expires_at timestamptz, revoked_at timestamptz, revoked_by uuid, note text,
+  created_at timestamptz, updated_at timestamptz, created boolean
+)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
 AS $$
+#variable_conflict use_column
 DECLARE
-  v_email text := lower(btrim(COALESCE(p_email, '')));
+  v_email   text := lower(btrim(COALESCE(p_email, '')));
+  v_scope   text;
+  v_row     public.hulc_roles;
+  v_created boolean := false;
+  v_rows    integer;
+  v_zero    constant uuid := '00000000-0000-0000-0000-000000000000';
 BEGIN
-  -- EXECUTE is granted to service_role only. Call this in the same
-  -- transaction as the invite / grant insert.
-  IF v_email IS NULL OR v_email = '' THEN
+  IF v_email = '' THEN
     RAISE EXCEPTION 'invalid_input: email is required' USING ERRCODE = '22023';
   END IF;
+  IF p_user_id IS NULL OR p_role IS NULL THEN
+    RAISE EXCEPTION 'invalid_input: user and role are required' USING ERRCODE = '22023';
+  END IF;
+  IF p_campus_id IS NOT NULL AND p_region_id IS NOT NULL THEN
+    RAISE EXCEPTION 'invalid_input: give a campus or a region, not both' USING ERRCODE = '22023';
+  END IF;
+  v_scope := CASE WHEN p_campus_id IS NOT NULL THEN 'campus'
+                  WHEN p_region_id IS NOT NULL THEN 'region'
+                  ELSE 'national' END;
+  IF p_night_id IS NOT NULL THEN
+    IF p_role <> 'host' THEN
+      RAISE EXCEPTION 'invalid_input: a night is only for the host role' USING ERRCODE = '22023';
+    END IF;
+    IF NOT EXISTS (
+         SELECT 1 FROM public.hulc_nights n
+          WHERE n.id = p_night_id AND n.campus_id IS NOT DISTINCT FROM p_campus_id
+       ) THEN
+      RAISE EXCEPTION 'invalid_input: night not found at this campus' USING ERRCODE = '22023';
+    END IF;
+  END IF;
+
   PERFORM pg_advisory_xact_lock(hashtext('hulc_invite:' || v_email));
+
+  INSERT INTO public.users (id, email)
+  VALUES (p_user_id, v_email)
+  ON CONFLICT DO NOTHING;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF v_rows = 1 THEN
+    INSERT INTO public.hulc_invite_users (user_id) VALUES (p_user_id) ON CONFLICT DO NOTHING;
+  END IF;
+
+  SELECT * INTO v_row
+  FROM public.hulc_roles r
+  WHERE r.user_id = p_user_id
+    AND r.role = p_role
+    AND r.scope_type = v_scope
+    AND COALESCE(r.campus_id, r.region_id, v_zero) = COALESCE(p_campus_id, p_region_id, v_zero)
+    AND r.revoked_at IS NULL
+    AND (r.expires_at IS NULL OR r.expires_at > now())
+  FOR UPDATE;
+
+  IF FOUND THEN
+    IF p_expires_at IS NOT NULL AND v_row.expires_at IS NOT NULL AND p_expires_at > v_row.expires_at THEN
+      UPDATE public.hulc_roles r SET expires_at = p_expires_at
+       WHERE r.id = v_row.id
+      RETURNING * INTO v_row;
+    END IF;
+  ELSE
+    BEGIN
+      INSERT INTO public.hulc_roles (user_id, role, scope_type, region_id, campus_id, granted_by, expires_at, note)
+      VALUES (p_user_id, p_role, v_scope, p_region_id, p_campus_id, p_granted_by, p_expires_at, p_note)
+      RETURNING * INTO v_row;
+      v_created := true;
+    EXCEPTION WHEN unique_violation THEN
+      -- Lost a race to a writer that did not take the email lock.
+      SELECT * INTO v_row
+      FROM public.hulc_roles r
+      WHERE r.user_id = p_user_id AND r.role = p_role AND r.scope_type = v_scope
+        AND COALESCE(r.campus_id, r.region_id, v_zero) = COALESCE(p_campus_id, p_region_id, v_zero)
+        AND r.revoked_at IS NULL;
+      v_created := false;
+    END;
+  END IF;
+
+  IF p_role = 'host' AND p_night_id IS NOT NULL THEN
+    INSERT INTO public.hulc_night_hosts (night_id, user_id, added_by)
+    VALUES (p_night_id, p_user_id, p_granted_by)
+    ON CONFLICT DO NOTHING;
+  END IF;
+
+  RETURN QUERY SELECT v_row.id, v_row.user_id, v_row.role, v_row.scope_type,
+                      v_row.region_id, v_row.campus_id, v_row.granted_by, v_row.granted_at,
+                      v_row.expires_at, v_row.revoked_at, v_row.revoked_by, v_row.note,
+                      v_row.created_at, v_row.updated_at, v_created;
 END;
 $$;
 
+-- ── hulc_invite_rollback ─────────────────────────────────────
+-- Service role only. Same per-email lock as hulc_invite_grant, so
+-- the "has a grant?" check and the delete are one atomic step (#845
+-- R11). Deletes the public.users row (and, by cascade, its
+-- hulc_night_hosts) ONLY when
+--   * the user holds NO hulc_roles row at all (revoked included),
+--   * hulc_invite_users says hulc_invite_grant created that row, and
+--   * the row's email still equals lower(btrim(p_email)).
+-- It never touches auth.users: Backend deletes the auth user itself,
+-- and only when users_row_deleted is true (or the row never existed).
+-- Returns users_row_deleted and has_roles (true = refused because a
+-- grant exists; do not delete the auth user).
+CREATE OR REPLACE FUNCTION public.hulc_invite_rollback(p_user_id uuid, p_email text)
+RETURNS TABLE (users_row_deleted boolean, has_roles boolean)
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+#variable_conflict use_column
+DECLARE
+  v_email text := lower(btrim(COALESCE(p_email, '')));
+  v_rows  integer;
+BEGIN
+  IF v_email = '' OR p_user_id IS NULL THEN
+    RAISE EXCEPTION 'invalid_input: user and email are required' USING ERRCODE = '22023';
+  END IF;
+
+  PERFORM pg_advisory_xact_lock(hashtext('hulc_invite:' || v_email));
+
+  IF EXISTS (SELECT 1 FROM public.hulc_roles r WHERE r.user_id = p_user_id) THEN
+    RETURN QUERY SELECT false, true;
+    RETURN;
+  END IF;
+
+  IF NOT EXISTS (SELECT 1 FROM public.hulc_invite_users i WHERE i.user_id = p_user_id) THEN
+    RETURN QUERY SELECT false, false;
+    RETURN;
+  END IF;
+
+  DELETE FROM public.users u
+   WHERE u.id = p_user_id
+     AND lower(btrim(COALESCE(u.email, ''))) = v_email;
+  GET DIAGNOSTICS v_rows = ROW_COUNT;
+
+  RETURN QUERY SELECT v_rows > 0, false;
+END;
+$$;
 
 -- ── hulc_find_auth_user_by_email ─────────────────────────────
 -- Service role only. Exact case-insensitive email match on
@@ -451,14 +652,16 @@ REVOKE ALL ON FUNCTION public.hulc_add_count(uuid, text, integer, text)         
 REVOKE ALL ON FUNCTION public.hulc_accept_agreement(text)                           FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_display_names(uuid[])                            FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_ensure_night_link(uuid, boolean)                 FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.hulc_lock_invite(text)                                FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.hulc_invite_grant(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.hulc_invite_rollback(uuid, text)                      FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_find_auth_user_by_email(text)                    FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.hulc_add_count(uuid, text, integer, text)           TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_accept_agreement(text)                         TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_display_names(uuid[])                          TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_ensure_night_link(uuid, boolean)               TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.hulc_lock_invite(text)                              TO service_role;
+GRANT EXECUTE ON FUNCTION public.hulc_invite_grant(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.hulc_invite_rollback(uuid, text)                    TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_find_auth_user_by_email(text)                  TO service_role;
 
 COMMIT;
