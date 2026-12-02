@@ -30,9 +30,8 @@ export function toCounts(raw: Partial<Record<string, number>> | null | undefined
 /**
  * One line per gap kind, in a fixed order, from hulc_night_gap_status rows.
  * `full` (captains, national admins, FFSA admins) keeps the per-line `added`
- * count. Everyone else (hosts) gets the line WITHOUT it (#844 review F1c):
- * `added` differs by match type (0 for an opted-out person), so it would tell
- * a host something about a number they typed.
+ * count. Everyone else (hosts) gets the line WITHOUT it (#844 F1c). Data r8
+ * makes gap `added` uniform for every caller; the mask stays as defence in depth.
  */
 export function gapLines(rows: readonly GapStatusRow[] | null | undefined, full: boolean): HulcGapLine[] {
   return HULC_GAP_KINDS.map((kind) => {

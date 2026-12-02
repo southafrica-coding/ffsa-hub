@@ -86,6 +86,8 @@ export const HULC_CONNECT_IP_LIMIT = 200;
  * re-measure p95 on a preview once one can be deployed. A slower answer is
  * not shortened.
  */
+// 1000 ms, a code constant. Also applied to 429 and honeypot answers (Lead: keep
+// the floor; a flood holds the function for a second per request, accepted).
 export const HULC_CONNECT_RESPONSE_FLOOR_MS = 1000;
 export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
