@@ -15,8 +15,10 @@
 --   hulc_host_night_people(night)    the ONLY way a host sees the people
 --                                    captured at their night. One row
 --                                    per capture (MF1 addendum); typed
---                                    name, or 'Guest' for a self-
---                                    submitted minor (D2 / D5).
+--                                    name. Every self-submitted card
+--                                    (connect_card / after_the_night)
+--                                    is shown as 'Card guest' (Lead
+--                                    default, provisional).
 --   hulc_night_held_captures(night)  night-campus captain / national
 --                                    admin in scope / FFSA admin: typed
 --                                    name + held answers for out-of-
@@ -24,15 +26,21 @@
 --                                    (D4b, provisional).
 --   hulc_reverse_opt_out(person, reason)  captain / national admin /
 --                                    FFSA admin only, reason required
---                                    (decision D1).
+--                                    (decision D1). On a same-campus
+--                                    person, also attaches that
+--                                    person's in-scope held answers
+--                                    in the same transaction.
 --   hulc_confirm_reconnect(request, reason)  same callers; attaches
 --                                    that request's held answers,
 --                                    clears the opt-out, resolves the
 --                                    request (provisional).
---   hulc_attach_held_capture(capture, reason)  full-access; attaches
---                                    out-of-scope held answers without
---                                    revealing the person to hosts
---                                    (provisional).
+--   hulc_attach_held_capture(capture, reason)  captains / national /
+--                                    FFSA admin only (not core-team
+--                                    owners). Unauthorised callers
+--                                    always get P0002, whatever the
+--                                    row state. Attaches out-of-scope
+--                                    held answers without revealing
+--                                    the person to hosts (provisional).
 --
 --   hulc_lookup_whatsapp(...)      SERVICE ROLE ONLY. Same redaction
 --                                    as hulc_capture for an
@@ -869,23 +877,27 @@ BEGIN
         v_attest, v_attested_by
       ) RETURNING id INTO v_capture;
 
-      -- 5b. Opted-out + consented connect card (provisional, pending
-      -- Jack): never reopen here. Hold the answers and file a reconnect
-      -- request for a captain / national admin. Minors get no request
-      -- and no held faith data.
-      IF v_outcome = 'matched' AND v_opted_out IS NOT NULL AND v_consent
-         AND v_source = 'connect_card' AND NOT COALESCE(v_person_minor, false) THEN
+      -- 5b. Opted-out match (MF-B, provisional): always hold the
+      -- answers so the gap can close, including host_added and a
+      -- card without consent. Never write them onto the person or
+      -- show them to the host. A consented connect_card also files
+      -- a reconnect request. Minors get no held faith data.
+      IF v_outcome = 'matched' AND v_opted_out IS NOT NULL
+         AND NOT COALESCE(v_person_minor, false) THEN
         INSERT INTO public.hulc_held_answers (
           capture_id, person_id, responses, prayer_need, submitted_first_name
         ) VALUES (
           v_capture, v_person, v_responses, v_prayer, v_first
         );
-        PERFORM public.hulc_file_reconnect(v_person, v_capture, v_night_id, v_captured_by);
-        v_reconnect := true;
+        IF v_consent AND v_source = 'connect_card' THEN
+          PERFORM public.hulc_file_reconnect(v_person, v_capture, v_night_id, v_captured_by);
+          v_reconnect := true;
+        END IF;
       END IF;
 
       -- 6. Responses and prayer need. A matched person who remains opted
-      --    out, or who is a minor, keeps the capture but gets no new answers.
+      --    out, or who is a minor, keeps the capture but gets no new
+      --    answers on the person (opted-out answers are held, above).
       IF v_opted_out IS NULL AND NOT COALESCE(v_person_minor, false) THEN
         IF cardinality(v_responses) > 0 THEN
           INSERT INTO public.hulc_person_responses (capture_id, person_id, response)
@@ -916,6 +928,22 @@ BEGIN
       -- else: someone else committed the same number or key first; loop and match / return it.
     END;
   END LOOP;
+
+  -- D6 / MF-D (provisional): a host-level session (not an FFSA admin,
+  -- national admin or captain) gets a uniform return: no person, no
+  -- owner, no contact, outcome 'created', flags false. Service-role
+  -- calls (no auth.uid) still return the full row for Backend, who
+  -- must not relay outcome or owner on any host path.
+  IF (SELECT auth.uid()) IS NOT NULL
+     AND NOT (public.is_admin()
+              OR public.hulc_caller_has_role(ARRAY['national_admin', 'captain']::text[])) THEN
+    v_return_person := NULL;
+    v_outcome := 'created';
+    v_owner := NULL;
+    v_contact := NULL;
+    v_out_of_scope := false;
+    v_reconnect := false;
+  END IF;
 
   RETURN QUERY SELECT v_return_person, v_outcome, v_owner, v_capture, v_contact,
                       COALESCE(v_out_of_scope, false), COALESCE(v_reconnect, false);
@@ -968,11 +996,11 @@ BEGIN
   IF NOT public.hulc_can_see_night(p_night_id) THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
-  -- people_added: distinct attached people plus each out-of-scope
-  -- capture (those have person_id NULL and would otherwise vanish
-  -- from count(DISTINCT person_id)).
+  -- people_added (MF-C): distinct people at this night, including
+  -- the matched person on an out-of-scope capture (followed through
+  -- merges). The same number twice counts as 1 in every match type.
   RETURN QUERY
-  SELECT (count(DISTINCT c.person_id) + count(*) FILTER (WHERE c.person_id IS NULL))::integer,
+  SELECT (count(DISTINCT public.hulc_follow_merged(COALESCE(c.person_id, c.matched_person_id))))::integer,
          (count(*) FILTER (WHERE c.source = 'connect_card'))::integer,
          (count(*) FILTER (WHERE c.source = 'host_added'))::integer,
          (count(*) FILTER (WHERE c.source = 'after_the_night'))::integer
@@ -987,12 +1015,11 @@ $$;
 -- hulc_night_capture_counts (every capture, including opted-out,
 -- minor, merged and out-of-scope). Rows are keyed by capture_id;
 -- person_id and stage are always NULL; campus is the night's campus.
--- first_name is what was typed (D5), except a self-submitted minor
--- (connect_card / after_the_night) is shown as the placeholder
--- 'Guest' so the host does not see a name they did not type. A
--- host_added minor shows the typed name (the host already knows
--- it). The placeholder uses the attached person only, never
--- matched_person_id, so it cannot reveal an out-of-scope match.
+-- first_name (Lead default, provisional, pending Jack): every
+-- self-submitted card (connect_card / after_the_night) is shown
+-- as the placeholder 'Card guest', whatever the age, so the host
+-- never sees a name they did not type and there is no separate
+-- under-18 rule. A host_added person shows the name the host typed.
 -- No last name, next_step, contact_id, school, residence, home
 -- church, phone, responses, owner, or held answers. Callable by
 -- whoever can run the night (live host, captain / national admin
@@ -1021,9 +1048,8 @@ BEGIN
          c.id,
          CASE
            WHEN c.source IN ('connect_card', 'after_the_night')
-            AND p.is_minor
-           THEN 'Guest'
-           ELSE COALESCE(c.submitted_first_name, p.first_name, 'Guest')
+           THEN 'Card guest'
+           ELSE COALESCE(c.submitted_first_name, 'Card guest')
          END,
          c.campus_id,
          c.night_id,
@@ -1117,6 +1143,7 @@ DECLARE
   v_uid    uuid := public.hulc_require_caller();
   v_person public.hulc_people;
   v_reason text := NULLIF(btrim(p_reason, U&' \0009\000A\000D\00A0\200B\200C\200D\2060\FEFF'), '');
+  v_cap    uuid;
 BEGIN
   IF public.hulc_person_access(p_person_id) IS NULL THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
@@ -1143,8 +1170,23 @@ BEGIN
      SET resolved_at = now(), resolved_by = v_uid
    WHERE person_id = p_person_id AND resolved_at IS NULL;
 
+  -- Same-campus (in-scope) held answers are attached in this
+  -- transaction (Lead default, provisional). Out-of-scope held
+  -- rows stay held for hulc_confirm_reconnect / hulc_attach_held_capture.
+  FOR v_cap IN
+    SELECT h.capture_id
+    FROM public.hulc_held_answers h
+    JOIN public.hulc_captures c ON c.id = h.capture_id
+    WHERE h.applied_at IS NULL
+      AND h.person_id = p_person_id
+      AND c.person_id IS NOT NULL
+  LOOP
+    PERFORM public.hulc_apply_held_answers(v_cap, p_person_id, v_uid);
+  END LOOP;
+
   INSERT INTO public.hulc_timeline (person_id, kind, from_value, to_value, actor_user_id)
   VALUES (p_person_id, 'opt_out_reversed', 'opted_out', v_reason, v_uid);
+  SELECT * INTO v_person FROM public.hulc_people WHERE id = p_person_id;
   RETURN v_person;
 END;
 $$;
@@ -1323,6 +1365,14 @@ DECLARE
   v_cleared boolean := false;
   v_cap     uuid;
 BEGIN
+  -- MF-A: one constant error for every unauthorised caller (hosts
+  -- included), before any per-request branch, so already_resolved
+  -- cannot leak whether a request exists.
+  IF NOT (public.is_admin()
+          OR public.hulc_caller_has_role(ARRAY['national_admin', 'captain']::text[])) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
   IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
   END IF;
@@ -1404,6 +1454,14 @@ DECLARE
   v_live_id uuid;
   v_person  public.hulc_people;
 BEGIN
+  -- MF-A + Lead: only captains, national admins and FFSA admins
+  -- may attach. Unauthorised callers (hosts and core-team owners
+  -- included) get P0002 before any per-capture branch.
+  IF NOT (public.is_admin()
+          OR public.hulc_caller_has_role(ARRAY['national_admin', 'captain']::text[])) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
   IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
   END IF;
@@ -1423,14 +1481,12 @@ BEGIN
   END IF;
 
   v_live_id := public.hulc_follow_merged(v_capture.matched_person_id);
-  IF public.hulc_person_access(v_live_id) IS NULL THEN
+  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
+  IF NOT FOUND
+     OR NOT (public.is_admin()
+             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
-  IF public.hulc_person_access(v_live_id) IS DISTINCT FROM 'full' THEN
-    RAISE EXCEPTION 'forbidden: only full access can attach held answers' USING ERRCODE = '42501';
-  END IF;
-
-  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
   IF v_person.is_minor THEN
     RAISE EXCEPTION 'minor_field_not_allowed: no faith responses or prayer needs are kept for under-18s'
       USING ERRCODE = 'HU005';
@@ -1504,11 +1560,11 @@ END;
 $$;
 
 -- close_night.people_added matches hulc_night_capture_counts: distinct
--- attached people plus each out-of-scope capture (a guest at the night
--- whose identity is not revealed). with_owner / waiting_for_owner still
--- count only attached, unmerged people — an out-of-scope row has no
--- revealed owner. Gap "added" is separate (responses on the person,
--- not held answers). Same signature as 482.
+-- people including the matched person on an out-of-scope capture.
+-- Host-level callers (not a captain / national / FFSA covering the
+-- night) see with_owner = 0 and waiting_for_owner = people_added.
+-- Captains and admins see the real split. Gap "added" is separate
+-- (responses plus unapplied held answers). Same signature as 482.
 CREATE OR REPLACE FUNCTION public.hulc_close_night(p_night_id uuid)
 RETURNS TABLE (night_id uuid, closed_at timestamptz, people_added integer, with_owner integer, waiting_for_owner integer)
 LANGUAGE plpgsql
@@ -1549,23 +1605,39 @@ BEGIN
   END IF;
 
   RETURN QUERY
-  WITH attached AS (
-    SELECT DISTINCT p.id, p.owner_user_id
+  WITH everyone AS (
+    SELECT DISTINCT public.hulc_follow_merged(COALESCE(c.person_id, c.matched_person_id)) AS id
     FROM public.hulc_captures c
-    JOIN public.hulc_people p ON p.id = c.person_id
     WHERE c.night_id = p_night_id
-      AND p.merged_into IS NULL
+      AND COALESCE(c.person_id, c.matched_person_id) IS NOT NULL
   ),
   counted AS (
-    SELECT (count(DISTINCT c.person_id) + count(*) FILTER (WHERE c.person_id IS NULL))::integer AS n
-    FROM public.hulc_captures c
-    WHERE c.night_id = p_night_id
+    SELECT e.id, p.owner_user_id
+    FROM everyone e
+    JOIN public.hulc_people p ON p.id = e.id
+  ),
+  -- Host-level callers (live host, not a captain / national admin /
+  -- FFSA admin covering the night) always see with_owner = 0 and
+  -- waiting_for_owner = people_added, so the close triple cannot
+  -- reveal a match or an existing owner (MF-C).
+  host_view AS (
+    SELECT NOT (public.is_admin()
+                OR public.hulc_user_role_covers(
+                     v_uid, v_night.campus_id, NULL,
+                     ARRAY['national_admin', 'captain']::text[]
+                   )) AS hide_owners
   )
   SELECT v_night.id,
          v_night.closed_at,
-         (SELECT n FROM counted),
-         (SELECT count(*)::integer FROM attached WHERE owner_user_id IS NOT NULL),
-         (SELECT count(*)::integer FROM attached WHERE owner_user_id IS NULL);
+         (SELECT count(*)::integer FROM counted),
+         CASE WHEN (SELECT hide_owners FROM host_view)
+              THEN 0
+              ELSE (SELECT count(*)::integer FROM counted WHERE owner_user_id IS NOT NULL)
+         END,
+         CASE WHEN (SELECT hide_owners FROM host_view)
+              THEN (SELECT count(*)::integer FROM counted)
+              ELSE (SELECT count(*)::integer FROM counted WHERE owner_user_id IS NULL)
+         END;
 END;
 $$;
 

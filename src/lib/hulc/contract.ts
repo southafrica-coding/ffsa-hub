@@ -279,7 +279,7 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
-/** peopleAdded matches hulc_night_capture_counts (Data efef1b18): distinct attached people plus each out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
+/** peopleAdded matches hulc_night_capture_counts (Data 4b04b319): distinct people, including the matched person on an out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
 export type HulcCloseResult = {
   peopleAdded: number;
   /** withOwner / waitingForOwner: captains, national admins and FFSA admins only. For a host `peopleAdded` is the capture total and these are left out (#844 review F1c; contract §8 item 1 is not followed for hosts on purpose). */
@@ -357,7 +357,8 @@ export type HulcAddGuestResult = {
  * or opted out, so a host cannot use the list to probe numbers.
  *
  * Data's efef1b18 / 0867389f (D5 / MF1 addendum) close the database side: one
- * row per capture, typed name (or "Guest" for a self-submitted minor),
+ * row per capture, typed name (or the placeholder "Card guest" for every
+ * self-submitted card, whatever the age; Data 4b04b319 passes through as is),
  * opted-out, minor, merged and out-of-scope captures included, person_id and
  * stage always null, so the list length equals the night counts. (Provisional,
  * pending Jack.)

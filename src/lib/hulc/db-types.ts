@@ -1,6 +1,6 @@
 /**
  * Hand-written row types for the HULC phase 1 tables and RPCs
- * (migrations 479–483, NOT APPLIED). Same stance as
+ * (migrations 479–484, NOT APPLIED). Same stance as
  * src/lib/missio/db-types.ts: do not edit src/types/database.ts for
  * these tables and do not wait for `supabase gen types`.
  *
@@ -245,6 +245,26 @@ export type HulcNightGapRow = {
 };
 
 /** Service role only. Never select this with a user session. */
+export type HulcCountChangesRow = {
+  night_id: string;
+  kind: HulcCountKind;
+  idempotency_key: string;
+  delta: number;
+  result: number;
+  created_at: string;
+};
+
+export type HulcConfidentialityAcceptanceRow = {
+  user_id: string;
+  version: string;
+  accepted_at: string;
+};
+
+export type HulcDisplayName = {
+  user_id: string;
+  display_name: string | null;
+};
+
 export type HulcConnectLinkRow = {
   id: string;
   token: string;
@@ -420,7 +440,7 @@ export type HulcAccessLogRow = {
   created_at: string;
 };
 
-// ── RPCs (479–483) ──────────────────────────────────────────
+// ── RPCs (479–484) ──────────────────────────────────────────
 
 export type HulcRpcs = {
   hulc_caller_has_role: { args: { p_roles?: HulcRole[] | null }; returns: boolean };
@@ -487,13 +507,16 @@ export type HulcRpcs = {
   hulc_reverse_opt_out: { args: { p_person_id: string; p_reason: string }; returns: HulcPersonRow };
   /**
    * PROVISIONAL, pending Jack. Confirm one reconnect request by request id
-   * (not person id): a person may have more than one open request.
+   * (not person id): one open request per person; later consented cards
+   * link their held answers to it. Captains, national admins and FFSA
+   * admins only; unauthorised callers get P0002.
    */
   hulc_confirm_reconnect: { args: { p_request_id: string; p_reason: string }; returns: HulcPersonRow };
   /**
    * PROVISIONAL, pending Jack. Attach held answers from an out-of-scope
-   * capture that is not an open reconnect. Full access only. Does not
-   * set capture.person_id.
+   * capture that is not an open reconnect. Captains, national admins
+   * and FFSA admins only (not core-team owners). Does not set
+   * capture.person_id. Unauthorised callers get P0002.
    */
   hulc_attach_held_capture: { args: { p_capture_id: string; p_reason: string }; returns: HulcPersonRow };
   /**
@@ -505,10 +528,10 @@ export type HulcRpcs = {
     returns: HulcNightHeldCapture[];
   };
   /**
-   * people_added matches hulc_night_capture_counts: distinct attached
-   * people plus each out-of-scope capture (a guest at the night whose
-   * identity is not revealed). with_owner / waiting_for_owner stay on
-   * attached, unmerged people only.
+   * people_added matches hulc_night_capture_counts: distinct people
+   * including the matched person on an out-of-scope capture. Host-level
+   * callers see with_owner = 0 and waiting_for_owner = people_added;
+   * captains and admins see the real split.
    */
   hulc_close_night: {
     args: { p_night_id: string };
@@ -519,6 +542,37 @@ export type HulcRpcs = {
       with_owner: number;
       waiting_for_owner: number;
     }[];
+  };
+  /** PROVISIONAL, pending Jack (484). Repeat key returns the stored result. */
+  hulc_add_count: {
+    args: { p_night_id: string; p_kind: HulcCountKind; p_delta: number; p_idempotency_key: string };
+    returns: number;
+  };
+  /** PROVISIONAL, pending Jack (484). Idempotent; keeps the original accepted_at. */
+  hulc_accept_agreement: { args: { p_version: string }; returns: HulcConfidentialityAcceptanceRow };
+  /**
+   * PROVISIONAL, pending Jack (484). display_name only, and only for
+   * requested ids the caller has a HULC reason to see. Null input → 0 rows.
+   */
+  hulc_display_names: { args: { p_user_ids: string[] | null }; returns: HulcDisplayName[] };
+  /** PROVISIONAL, pending Jack (484). Create or rotate the live night link. */
+  hulc_ensure_night_link: {
+    args: { p_night_id: string; p_rotate?: boolean };
+    returns: HulcConnectLinkRow;
+  };
+  /**
+   * PROVISIONAL, pending Jack (484). Service role only. Must be called
+   * in the same transaction as the invite / grant insert.
+   */
+  hulc_lock_invite: { args: { p_email: string }; returns: undefined };
+  /**
+   * PROVISIONAL, pending Jack (484). Service role only. Exact
+   * case-insensitive match on auth.users. Returns id and the
+   * app_metadata.hulc_invite marker (#845) only.
+   */
+  hulc_find_auth_user_by_email: {
+    args: { p_email: string };
+    returns: { id: string; hulc_invite: boolean }[];
   };
 };
 
@@ -600,13 +654,13 @@ export type HulcCaptureInput = {
 export type HulcCaptureOutcome = "created" | "matched" | "already_saved";
 
 /**
- * Service-role return from hulc_capture. Do not relay this shape to a
- * public connect-card client (D6, provisional, pending Jack): outcome,
- * person_id, owner_user_id, out_of_scope_match and reconnect_requested
- * would reveal whether the number was new, matched, opted-out or
- * out-of-scope. The public card response must be identical in every
- * case. Backend may use these fields on authenticated / host / captain
- * paths only.
+ * Service-role return from hulc_capture. Do not relay outcome, person_id,
+ * owner_user_id, contact_id, out_of_scope_match or reconnect_requested
+ * on any host path (D6, provisional, pending Jack) — the public card,
+ * host-added, and after-the-night included. Those fields would reveal
+ * whether the number was new, matched, opted-out or out-of-scope. When
+ * a host jwt is set, the database already redacts them to created/nulls.
+ * Backend may use the full row on captain / follow-up paths only.
  */
 export type HulcCaptureResult = {
   /** Null when out_of_scope_match is true (D4). */
@@ -638,18 +692,18 @@ export type HulcNightHeldCapture = {
  * Host-level fields (D2 / D5 / MF1 addendum, provisional; Data's call,
  * for Review and Jack): one row per capture, the only newcomer data a
  * host sees. capture_id is the key. person_id and stage are always null.
- * first_name is what was typed, or the placeholder "Guest" for a
- * self-submitted (connect_card / after_the_night) minor; a host_added
- * minor shows the typed name. Opted-out, minor, merged and out-of-scope
- * captures are included so the list length equals the counts RPC. No last
- * name, next_step, contact_id, school, residence, home church, phone,
- * responses, held answers or owner.
+ * first_name is "Card guest" for every self-submitted connect_card /
+ * after_the_night card (whatever the age); a host_added row shows the
+ * typed name. Opted-out, minor, merged and out-of-scope captures are
+ * included so the list length equals the counts RPC. No last name,
+ * next_step, contact_id, school, residence, home church, phone,
+ * responses, held answers, match outcome or owner.
  */
 export type HulcHostPerson = {
   /** Always null (MF1 addendum). Key the row by capture_id. */
   person_id: string | null;
   capture_id: string;
-  /** Typed name, or "Guest" for a self-submitted minor. */
+  /** "Card guest" for a self-submitted card; the typed name for host_added. */
   first_name: string;
   campus_id: string | null;
   night_id: string;
