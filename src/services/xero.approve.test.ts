@@ -63,8 +63,21 @@ describe("createScheduledInvoice", () => {
     const res = await createScheduledInvoice(tokens(), { ...baseParams, autoSend: false, approve: true, xeroEmail: false });
     expect(res).toMatchObject({ success: true, status: "AUTHORISED", emailed: false });
     const post = calls.find((c) => c.method === "POST" && /\/Invoices$/.test(c.url))!;
-    expect((post.body as { Invoices: Array<{ Status: string }> }).Invoices[0].Status).toBe("AUTHORISED");
+    const inv = (post.body as { Invoices: Array<{ Status: string; Date: string; DueDate: string }> }).Invoices[0];
+    expect(inv.Status).toBe("AUTHORISED");
+    // Invoice date is today; the due date stays the original (4 Jan 2027 for a deposit).
+    expect(inv.Date).toBe(new Date().toISOString().split("T")[0]);
+    expect(inv.DueDate).toBe("2027-01-04");
+    expect(inv.Date).not.toBe(inv.DueDate);
     expect(calls.some((c) => /\/Email$/.test(c.url))).toBe(false);
+  });
+
+  it("the due date stays 4 Jan 2027; the invoice date is today, not the due date", async () => {
+    await createScheduledInvoice(tokens(), { ...baseParams, autoSend: false, approve: true, xeroEmail: false });
+    const inv = (calls.find((c) => c.method === "POST" && /\/Invoices$/.test(c.url))!.body as { Invoices: Array<{ Date: string; DueDate: string }> }).Invoices[0];
+    expect(inv.DueDate).toBe("2027-01-04");
+    expect(inv.Date).toBe(new Date().toISOString().split("T")[0]);
+    expect(inv.Date).not.toBe("2027-01-04");
   });
 
   it("default unchanged: autoSend false and no override → DRAFT", async () => {
@@ -96,23 +109,39 @@ describe("approveXeroInvoice", () => {
   it("approves a draft, dated as asked, and doesn't email", async () => {
     on("GET", /Invoices\/inv-1$/, { Invoices: [{ InvoiceID: "inv-1", Status: "DRAFT", InvoiceNumber: "INV-1" }] });
     on("POST", /\/Invoices$/, { Invoices: [{ InvoiceID: "inv-1", Status: "AUTHORISED", InvoiceNumber: "INV-1" }] });
-    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02" });
+    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02", dueDate: "2027-01-04" });
     expect(res).toEqual({ ok: true, status: "AUTHORISED", invoiceNumber: "INV-1", alreadyApproved: false });
     const post = calls.find((c) => c.method === "POST")!;
-    expect(post.body).toEqual({ Invoices: [{ InvoiceID: "inv-1", Status: "AUTHORISED", Date: "2026-12-02" }] });
+    expect(post.body).toEqual({
+      Invoices: [{ InvoiceID: "inv-1", Status: "AUTHORISED", Date: "2026-12-02", DueDate: "2027-01-04" }],
+    });
+    expect((post.body as { Invoices: Array<{ Date: string; DueDate: string }> }).Invoices[0].DueDate).not.toBe(
+      (post.body as { Invoices: Array<{ Date: string; DueDate: string }> }).Invoices[0].Date
+    );
     expect(calls.some((c) => /\/Email$/.test(c.url))).toBe(false);
+  });
+
+  it("approving a draft keeps the original due date (4 Jan 2027) and only changes the invoice date", async () => {
+    on("GET", /Invoices\/inv-1$/, {
+      Invoices: [{ InvoiceID: "inv-1", Status: "DRAFT", InvoiceNumber: "INV-1", DueDateString: "2027-01-04" }],
+    });
+    on("POST", /\/Invoices$/, { Invoices: [{ InvoiceID: "inv-1", Status: "AUTHORISED", InvoiceNumber: "INV-1" }] });
+    await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02", dueDate: "2027-01-04" });
+    const inv = (calls.find((c) => c.method === "POST")!.body as { Invoices: Array<{ Date: string; DueDate: string }> }).Invoices[0];
+    expect(inv.Date).toBe("2026-12-02");
+    expect(inv.DueDate).toBe("2027-01-04");
   });
 
   it("already approved: no write", async () => {
     on("GET", /Invoices\/inv-1$/, { Invoices: [{ InvoiceID: "inv-1", Status: "AUTHORISED", InvoiceNumber: "INV-1" }] });
-    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02" });
+    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02", dueDate: "2027-01-04" });
     expect(res).toMatchObject({ ok: true, alreadyApproved: true });
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
   it.each(["PAID", "VOIDED", "DELETED"])("%s: refused, no write", async (status) => {
     on("GET", /Invoices\/inv-1$/, { Invoices: [{ InvoiceID: "inv-1", Status: status }] });
-    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02" });
+    const res = await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02", dueDate: "2027-01-04" });
     expect(res.ok).toBe(false);
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
@@ -120,7 +149,7 @@ describe("approveXeroInvoice", () => {
   it("Xero answering anything but AUTHORISED is a failure", async () => {
     on("GET", /Invoices\/inv-1$/, { Invoices: [{ InvoiceID: "inv-1", Status: "DRAFT" }] });
     on("POST", /\/Invoices$/, { Invoices: [{ InvoiceID: "inv-1", Status: "DRAFT" }] });
-    expect((await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02" })).ok).toBe(false);
+    expect((await approveXeroInvoice(tokens(), "za", "inv-1", { date: "2026-12-02", dueDate: "2027-01-04" })).ok).toBe(false);
   });
 });
 

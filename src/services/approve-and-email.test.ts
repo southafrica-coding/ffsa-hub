@@ -394,10 +394,29 @@ describe("send", () => {
     const res = await sendApproveAndEmail(db, { programId: PROGRAM, chargeIds: ["charge-3"], actorId: ACTOR, nowMs: NOW });
     expect(res.sent).toBe(1);
     expect(xero.createScheduledInvoice).not.toHaveBeenCalled();
-    expect(xero.approveXeroInvoice).toHaveBeenCalledWith(db, "za", "x-inv-3", { date: TODAY });
+    expect(xero.approveXeroInvoice).toHaveBeenCalledWith(db, "za", "x-inv-3", { date: TODAY, dueDate: "2027-01-04" });
     expect(mail.sendSchoolInvoiceEmail.mock.calls[0][1]).toMatchObject({ invoiceId: "x-inv-3" });
-    expect(db.rows("student_billing_schedule")[0]).toMatchObject({ status: "sent", scheduled_generation_date: TODAY, xero_invoice_id: "x-inv-3" });
+    expect(db.rows("student_billing_schedule")[0]).toMatchObject({
+      status: "sent",
+      scheduled_generation_date: TODAY,
+      xero_invoice_id: "x-inv-3",
+      due_date: "2027-01-04",
+    });
     expect(db.rows("audit_logs")[0].changes.path).toBe("approve_existing");
+  });
+
+  it("both paths keep the original due date (4 Jan 2027) and only the invoice date is today", async () => {
+    const created = seed([charge(1)]);
+    await sendApproveAndEmail(created, { programId: PROGRAM, chargeIds: ["charge-1"], actorId: ACTOR, nowMs: NOW });
+    expect(xero.createScheduledInvoice.mock.calls[0][1]).toMatchObject({ dueDate: "2027-01-04" });
+    expect(created.rows("student_billing_schedule")[0].due_date).toBe("2027-01-04");
+    expect(created.rows("student_billing_schedule")[0].scheduled_generation_date).toBe(TODAY);
+
+    xeroBook.set("student3@example.test", { contacts: 1, invoices: [xinv({ invoiceId: "x-inv-3", invoiceNumber: "INV-90003" })] });
+    const existing = seed([draft(3)]);
+    await sendApproveAndEmail(existing, { programId: PROGRAM, chargeIds: ["charge-3"], actorId: ACTOR, nowMs: NOW });
+    expect(xero.approveXeroInvoice).toHaveBeenCalledWith(existing, "za", "x-inv-3", { date: TODAY, dueDate: "2027-01-04" });
+    expect(existing.rows("student_billing_schedule")[0].due_date).toBe("2027-01-04");
   });
 
   it("approved-but-unsent draft: emails only, no approve call", async () => {

@@ -12,7 +12,7 @@ import {
   voidInvoice,
   getXeroRegionForStudent,
 } from "@/services/xero";
-import { legacyFeeInvoiceBlockedReason } from "@/lib/finance/legacy-fee-invoice";
+import { loadLegacyFeeInvoiceBlock } from "@/lib/finance/legacy-fee-invoice";
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -159,16 +159,14 @@ export async function POST(request: Request) {
   console.log("Xero tokens found:", !!xeroTokens);
   console.log("Student fee data ID:", data?.id);
 
-  // The billing schedule is the only thing that invoices a school now; this
-  // old path would create AND email a Xero invoice whatever the school's
-  // billing settings or holds say (src/lib/finance/legacy-fee-invoice.ts).
+  // Block only schools on the new flow (billing_mode = hub_scheduled) and
+  // charges on hold. External schools keep the old create-and-email behaviour.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: schoolBilling } = await (supabase as any)
-    .from("programs")
-    .select("billing_mode")
-    .eq("id", program_id)
-    .maybeSingle();
-  const legacyBlocked = legacyFeeInvoiceBlockedReason(schoolBilling);
+  const legacyBlocked = await loadLegacyFeeInvoiceBlock(supabase as any, {
+    programId: program_id,
+    enrollmentId: enrollment_id,
+    userId: user_id,
+  });
 
   if (!legacyBlocked && xeroTokens && data?.id) {
     const { data: programData } = await supabase
@@ -270,16 +268,15 @@ export async function PUT(request: Request) {
   console.log("Tier changed:", tierChanged, `(${existingFee?.tier} → ${updateData.tier})`);
   console.log("Old Xero invoice:", existingFee?.xero_invoice_id);
 
-  // Same rule as POST: no void-and-recreate, no Xero email, from the fee record.
+  // Same rule as POST: new-flow schools and holds are blocked; external is not.
   let legacyBlocked: string | null = null;
   if (tierChanged) {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { data: schoolBilling } = await (supabase as any)
-      .from("programs")
-      .select("billing_mode")
-      .eq("id", existingFee.program_id)
-      .maybeSingle();
-    legacyBlocked = legacyFeeInvoiceBlockedReason(schoolBilling);
+    legacyBlocked = await loadLegacyFeeInvoiceBlock(supabase as any, {
+      programId: existingFee.program_id,
+      enrollmentId: existingFee.enrollment_id,
+      userId: existingFee.user_id,
+    });
   }
 
   if (!legacyBlocked && xeroTokens && tierChanged && data) {

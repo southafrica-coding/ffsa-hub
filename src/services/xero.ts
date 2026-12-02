@@ -545,11 +545,17 @@ export async function markXeroInvoiceSent(
  * itself. An invoice that is already approved is left as it is and reported
  * back; anything else (paid, voided, deleted) is refused.
  */
+/**
+ * Approve an existing DRAFT/SUBMITTED invoice. The invoice Date becomes
+ * `opts.date` (today). The DueDate is sent explicitly as `opts.dueDate` so
+ * Xero cannot shift it when the Date changes — deposits stay due 4 Jan 2027.
+ * Never emails.
+ */
 export async function approveXeroInvoice(
   supabase: Client,
   region: XeroRegion,
   invoiceId: string,
-  opts: { date: string }
+  opts: { date: string; dueDate: string }
 ): Promise<
   | { ok: true; status: "AUTHORISED"; invoiceNumber: string | null; alreadyApproved: boolean }
   | { ok: false; error: string }
@@ -566,7 +572,7 @@ export async function approveXeroInvoice(
       return { ok: false, error: `Invoice is ${current.Status} in Xero, so it can't be approved` };
     }
     const res = await xeroPost(auth.accessToken, auth.tenantId, "Invoices", {
-      Invoices: [{ InvoiceID: invoiceId, Status: "AUTHORISED", Date: opts.date }],
+      Invoices: [{ InvoiceID: invoiceId, Status: "AUTHORISED", Date: opts.date, DueDate: opts.dueDate }],
     });
     const after = res.Invoices?.[0];
     if (after?.Status !== "AUTHORISED") {

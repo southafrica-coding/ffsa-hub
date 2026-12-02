@@ -413,7 +413,7 @@ async function sendOne(
     }
     if (!approved) return fail("create", `Xero left ${invoiceNumber ?? "the invoice"} as a draft. Nothing was emailed.`, { invoiceNumber });
   } else if (verdict.action === "approve_existing") {
-    const ok = await approveXeroInvoice(admin, region, invoiceId!, { date: today });
+    const ok = await approveXeroInvoice(admin, region, invoiceId!, { date: today, dueDate: again.dueDate });
     if (!ok.ok) return fail("approve", ok.error);
     invoiceNumber = ok.invoiceNumber ?? invoiceNumber;
   }
