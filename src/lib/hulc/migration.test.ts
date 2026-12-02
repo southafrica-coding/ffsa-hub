@@ -82,7 +82,7 @@ describe("HULC phase 1 migrations 479–483", () => {
 
   it("enables RLS on every table, revokes anon, grants authenticated SELECT only", () => {
     const tables = [...all.matchAll(/CREATE TABLE IF NOT EXISTS (public\.hulc_\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(21);
+    expect(tables.length).toBe(22);
     for (const t of tables) {
       expect(all).toMatch(new RegExp(`ALTER TABLE ${t.replace(".", "\\.")}\\s+ENABLE ROW LEVEL SECURITY;`));
       expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated;`));
@@ -162,6 +162,15 @@ describe("HULC phase 1 migrations 479–483", () => {
     expect(f).toMatch(/REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public\.hulc_timeline\s+FROM service_role/);
   });
 
+  it("number_key lives on a private side table with no client (or service_role) grants", () => {
+    const f = code["483_hulc_capture_host_reads.sql"];
+    expect(f).toMatch(/CREATE TABLE IF NOT EXISTS public\.hulc_capture_number_keys/);
+    expect(f).toMatch(/REVOKE ALL ON TABLE public\.hulc_capture_number_keys FROM PUBLIC, anon, authenticated, service_role;/);
+    expect(f).not.toMatch(/GRANT .+ ON TABLE public\.hulc_capture_number_keys/);
+    expect(f).toMatch(/TODO: replace md5\(number\) with HMAC using a server-side secret/);
+    expect(f).not.toMatch(/ADD COLUMN IF NOT EXISTS number_key/);
+  });
+
   it("hulc_capture is service-role only and never writes contacts / CRM", () => {
     const f = code["483_hulc_capture_host_reads.sql"];
     expect(f).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_capture\(jsonb\)\s+FROM PUBLIC, anon, authenticated;/);
@@ -222,6 +231,12 @@ describe("HULC phase 1 migration 484 (backend support)", () => {
     expect(sql).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_lock_invite/);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+TO service_role;/);
+    expect(sql).toMatch(/DROP FUNCTION IF EXISTS public\.hulc_invite_rollback\(uuid, text\);/);
+    expect(sql).toMatch(/RETURNS TABLE \(users_row_deleted boolean, has_roles boolean, status text\)/);
+    expect(sql).toMatch(/WHEN foreign_key_violation OR restrict_violation/);
+    expect(sql).toMatch(/'kept_referenced'/);
+    expect(sql).toMatch(/SELECT u\.email INTO v_existing_email/);
+    expect(sql).not.toMatch(/SELECT \* INTO \w+\s+FROM public\.users/);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+TO service_role;/);
     expect(sql).toMatch(/REVOKE ALL ON TABLE public\.hulc_invite_users FROM PUBLIC, anon, authenticated;/);

@@ -9,7 +9,7 @@
 -- This rollback DELETES out-of-scope captures (person_id NULL, so
 -- person_id can be NOT NULL again) and DROPS held answers
 -- (hulc_held_answers). It also DROPS hulc_reconnect_requests and
--- the hulc_captures.number_key column.
+-- the private hulc_capture_number_keys side table.
 -- It DELETES hulc_timeline rows of four kinds: out_of_scope_capture,
 -- reconnect_requested, reconnect_confirmed, held_answers_attached.
 -- Deleting out-of-scope captures CASCADES to hulc_person_responses
@@ -73,7 +73,7 @@ ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS submitted_last_name;
 ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS submitted_email;
 ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS consent_attested_by_host;
 ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS attested_by;
-ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS number_key;
+DROP TABLE IF EXISTS public.hulc_capture_number_keys;
 
 -- person_id may already be NOT NULL if 483 was never applied.
 DO $$
