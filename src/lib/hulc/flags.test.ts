@@ -27,11 +27,13 @@ describe("HULC flags", () => {
     expect(hulcConnectCardLive()).toBe(false);
   });
 
-  it("the card is open only with the flag on AND a Turnstile secret (fail closed)", () => {
+  it("the card is open only with the flag on AND a Turnstile secret AND an allowed hostname list (fail closed)", () => {
     vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
     vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "");
     expect(hulcConnectCardOpen()).toBe(false);
     vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "secret");
+    expect(hulcConnectCardOpen()).toBe(false); // no HULC_TURNSTILE_HOSTNAMES: closed, no Host fallback
+    vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", "hub.test");
     expect(hulcConnectCardOpen()).toBe(true);
     vi.stubEnv("HULC_CONNECT_CARD_LIVE", "false");
     expect(hulcConnectCardOpen()).toBe(false);

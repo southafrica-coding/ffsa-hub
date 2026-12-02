@@ -906,6 +906,11 @@ export async function listMyPeople(user: Client, userId: string): Promise<Result
  * touches nothing but owner_user_id. Remove when Data allows it (see
  * to-hub-data-delta3.md).
  */
+// The hulc_people trigger clears owner_assigned_at and resets stage assigned -> new when
+// owner_user_id goes NULL (481), so only the owner is written here. next_step / next_step_at
+// are left as they are, the same as Data's hulc_assign_owner(person, NULL): clearing them in
+// this one path would make the two unassign paths differ. If they should be cleared, that is
+// Data's call in hulc_assign_owner (484), after which this UPDATE goes away.
 export async function unassignAsOwner(admin: Client, personId: string, ownerUserId: string): Promise<Result<PersonOwnerRow>> {
   const { data, error } = await admin
     .from("hulc_people")
@@ -958,7 +963,7 @@ export type ConnectCardRow = { campus_name: string; night_name: string | null; n
 export async function readConnectCard(admin: Client, token: string): Promise<Result<ConnectCardRow | null>> {
   const { data, error } = await admin
     .from("hulc_connect_links")
-    .select("revoked_at, campus:hulc_campuses(name, is_active), night:hulc_nights(title, starts_at, status, night_type:hulc_night_types(name))")
+    .select("revoked_at, night_id, campus:hulc_campuses(name, is_active), night:hulc_nights(title, starts_at, status, night_type:hulc_night_types(name))")
     .eq("token", token)
     .maybeSingle();
   if (error) return fail(error);
@@ -972,7 +977,8 @@ export async function readConnectCard(admin: Client, token: string): Promise<Res
     campus_name: campus.name,
     night_name: night ? night.title?.trim() || type?.name || null : null,
     night_date: night ? night.starts_at : null,
-    accepting: !data.revoked_at && campus.is_active && (!night || night.status !== "closed"),
+    // Same as the submit (resolveConnectLink): a link to a night whose row did not join is closed.
+    accepting: !data.revoked_at && campus.is_active && (!data.night_id || (night != null && night.status !== "closed")),
   });
 }
 

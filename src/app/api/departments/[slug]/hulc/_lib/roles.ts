@@ -11,7 +11,7 @@ import { HULC_ROLES, HULC_SCOPE_TYPES, type HulcGrant, type HulcInviteResult, ty
 import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD, canManageGrant, hostExpiresAt, hostNightProblem, laterExpiry, type GrantTarget } from "@/lib/hulc/grants";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
 import { lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail } from "@/lib/hulc/invite";
-import { requiredText } from "@/lib/hulc/text";
+import { requiredText, stripZeroWidth } from "@/lib/hulc/text";
 import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import {
   addNightHost,
@@ -91,7 +91,11 @@ export async function listGrantsRoute(request: Request, slug: string) {
 const grantSchema = z.object({
   email: z.string().trim().min(3).max(320),
   firstName: requiredText(80),
-  lastName: optionalText(80),
+  lastName: z.preprocess(
+    // empty / plain whitespace = no last name; zero-width-only is NOT empty text, it is refused (#845 N-d)
+    (v) => (typeof v === "string" ? (/^[ \t\r\n]*$/.test(v) ? null : stripZeroWidth(v)) : v),
+    z.string().trim().min(1).max(80).nullable().optional()
+  ),
   role: z.enum(HULC_ROLES),
   scopeType: z.enum(HULC_SCOPE_TYPES),
   regionId: z.preprocess((v) => (v === "" ? null : v), uuid.nullable().optional()),

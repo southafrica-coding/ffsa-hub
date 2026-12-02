@@ -2,8 +2,10 @@
 // stays off, so there is no OAuth path here at all).
 //
 // WHICH LOGINS MAY BE REUSED (Lead 2 Dec, provisional): an auth user with no
-// users row is reused ONLY when this invite flow made it (user_metadata
-// hulc_invite = true, left behind by an earlier failure). Any other bare auth
+// users row is reused ONLY when this invite flow made it (app_metadata
+// hulc_invite = true, left behind by an earlier failure). app_metadata is
+// service-role only; user_metadata is user-writable (auth.updateUser / signUp
+// with the public key), so it is NEVER trusted for this check (#845 review MF4). Any other bare auth
 // user, such as a Store buyer, is not converted and gets no login link from
 // us: the invite stops with "needs_admin_link" (409
 // existing_login_needs_admin_link) and an FFSA admin links it. The auth user is
@@ -14,7 +16,14 @@
 // violation means someone else now holds the row): a lost users-row insert
 // re-reads the row and carries on as an existing account, and the grant
 // rollback also skips an account that already holds any hulc_roles row. A true
-// per-email lock needs SQL (Data): see NOTES.
+// per-email lock needs SQL. Data's hulc_lock_invite (484) must run in the SAME
+// transaction as the grant insert, which PostgREST calls cannot give (each rpc
+// is its own transaction), so it is NOT called here: a standalone call would
+// lock and release at once and protect nothing. R11 (the check-then-delete
+// gap in rollbackInvitee) stays OPEN, pending a Data RPC that takes the lock
+// and inserts the grant (and the users row) in one transaction: see
+// to-hub-data-484.md. The auth user is found by Data's
+// hulc_find_auth_user_by_email (484), not by scanning listUsers.
 //
 // ORDER (#845 review MF2; Lead 2 Dec, provisional): the grant needs the
 // user's id (foreign key), so it cannot be written before the account exists.
@@ -36,6 +45,7 @@ import "server-only";
 import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
 import { sendSetupLink } from "@/lib/auth/send-setup-link";
 import { normalizeEmail } from "@/lib/phone";
+import type { HulcRpcs } from "./db-types";
 import { findUserByEmailPattern, type Client, type HubUser } from "./store";
 
 export const HULC_INVITE_SUBJECT = "You're invited to HULC Follow-up on FFSA Hub [PLACEHOLDER]";
@@ -75,7 +85,7 @@ export async function lookupInvitee(admin: Client, rawEmail: string): Promise<In
   return { ok: true, email, existing: found.data };
 }
 
-/** user_metadata flag on auth users created here, so only they are reused after a failed invite. */
+/** app_metadata flag (service role only) on auth users created here, so only they are reused after a failed invite. */
 export const HULC_INVITE_MARK = "hulc_invite";
 
 export type PreparedInvitee = {
@@ -96,26 +106,27 @@ async function setupFinished(admin: Client, userId: string): Promise<boolean> {
   return Array.isArray(data) && data.length > 0;
 }
 
-const AUTH_LIST_PAGE = 1000;
-const AUTH_LIST_MAX_PAGES = 10;
-
 type FoundAuthUser = { id: string; marked: boolean };
 
-/** The auth user for an email, found by listing (bounded). Null when not found or the list failed. */
+/**
+ * The auth user for an email, by Data's service-role RPC (484): one exact,
+ * case-insensitive lookup, no listUsers scan and no bound. `hulc_invite` is
+ * true only when app_metadata.hulc_invite is the boolean true (user_metadata
+ * is never read). Null when not found or the call failed.
+ */
 async function findAuthUserByEmail(admin: Client, email: string): Promise<FoundAuthUser | null> {
   try {
-    for (let page = 1; page <= AUTH_LIST_MAX_PAGES; page++) {
-      const res = await admin.auth.admin.listUsers({ page, perPage: AUTH_LIST_PAGE });
-      if (res?.error) return null;
-      const users = (res?.data?.users ?? []) as Array<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> | null }>;
-      const hit = users.find((u) => (u.email ?? "").toLowerCase() === email);
-      if (hit) return { id: hit.id, marked: hit.user_metadata?.[HULC_INVITE_MARK] === true };
-      if (users.length < AUTH_LIST_PAGE) return null;
+    const args: HulcRpcs["hulc_find_auth_user_by_email"]["args"] = { p_email: email };
+    const { data, error } = await admin.rpc("hulc_find_auth_user_by_email", args);
+    if (error) {
+      console.error("[hulc] invite auth lookup failed", error.code ?? "error");
+      return null;
     }
+    const hit = ((data ?? []) as HulcRpcs["hulc_find_auth_user_by_email"]["returns"])[0];
+    return hit ? { id: hit.id, marked: hit.hulc_invite === true } : null;
   } catch {
-    // fall through
+    return null;
   }
-  return null;
 }
 
 export type PrepareResult = { ok: true; invitee: PreparedInvitee } | { ok: false; reason: "needs_admin_link" | "failed" };
@@ -136,7 +147,8 @@ export async function prepareInvitee(
   const created = await admin.auth.admin.createUser({
     email: args.email,
     email_confirm: true,
-    user_metadata: { first_name: args.firstName, last_name: args.lastName, [HULC_INVITE_MARK]: true },
+    app_metadata: { [HULC_INVITE_MARK]: true },
+    user_metadata: { first_name: args.firstName, last_name: args.lastName },
   });
   if (!created?.error && created?.data?.user?.id) {
     userId = created.data.user.id;

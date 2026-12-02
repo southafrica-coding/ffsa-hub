@@ -27,22 +27,29 @@ export function toCounts(raw: Partial<Record<string, number>> | null | undefined
   return Object.fromEntries(HULC_COUNT_KINDS.map((kind) => [kind, n(raw?.[kind])])) as HulcCounts;
 }
 
-/** One line per gap kind, in a fixed order, from hulc_night_gap_status rows. */
-export function gapLines(rows: readonly GapStatusRow[] | null | undefined): HulcGapLine[] {
+/**
+ * One line per gap kind, in a fixed order, from hulc_night_gap_status rows.
+ * `full` (captains, national admins, FFSA admins) keeps the per-line `added`
+ * count. Everyone else (hosts) gets the line WITHOUT it (#844 review F1c):
+ * `added` differs by match type (0 for an opted-out person), so it would tell
+ * a host something about a number they typed.
+ */
+export function gapLines(rows: readonly GapStatusRow[] | null | undefined, full: boolean): HulcGapLine[] {
   return HULC_GAP_KINDS.map((kind) => {
     const row = (rows ?? []).find((r) => r.kind === kind);
-    return {
+    const line: HulcGapLine = {
       kind,
       counted: n(row?.counted),
-      added: n(row?.added),
       explained: n(row?.explained),
       missing: n(row?.missing),
     };
+    if (full) line.added = n(row?.added);
+    return line;
   });
 }
 
-export function toNightDetail(state: NightState): HulcNightDetail {
-  const gaps = gapLines(state.gaps);
+export function toNightDetail(state: NightState, full: boolean): HulcNightDetail {
+  const gaps = gapLines(state.gaps, full);
   const base = toNightSummary(state.night);
   const added = {
     connectCard: n(state.added.connect_card),

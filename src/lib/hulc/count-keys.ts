@@ -15,10 +15,16 @@
 // What it does NOT give you (so do not rely on it for money-grade counting):
 //   - the limiter fails OPEN when the database or migration 280 is missing:
 //     then there is no dedupe, which is the old double-count risk;
-//   - a crash between reserve and apply loses that one add (the retry is told
+//   - a crash between reserve and apply loses that add, and the client sends
+//     one SUMMED batch per key, so it loses the whole batch (the retry is told
 //     "already counted");
-//   - the window is a fixed 24 h bucket, so a key reused across the bucket
-//     edge counts again (retries come within minutes).
+//   - the window is a fixed, epoch-aligned 24 h bucket whose edge is 02:00
+//     SAST, so a retry across 02:00 counts again (double-counts);
+//   - if the limiter is down when a failed add RELEASES its key, the key can
+//     stay marked "seen" (the retry is then swallowed) until the window ends.
+// Goes away with the legacy { value } path once UI sends deltas with keys and
+// Data's hulc_add_count (migration 484) is swapped in; interim only, fine for
+// a flag-off merge, not for the card going live.
 // The key is scoped to the caller, the night and the kind, so nobody can
 // reserve someone else's key.
 

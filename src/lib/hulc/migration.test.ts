@@ -178,3 +178,53 @@ describe("HULC phase 1 migrations 479–483", () => {
     expect(sig).not.toMatch(/next_step|contact_id|school|residence|home_church|last_name|owner/);
   });
 });
+
+describe("HULC phase 1 migration 484 (backend support)", () => {
+  const file = "484_hulc_backend_support.sql";
+  const raw = readFileSync(path.join(dir, file), "utf8");
+  const sql = strip(raw);
+
+  it("is a new 484 file with a matching rollback, and is one transaction", () => {
+    const files = readdirSync(dir);
+    expect(files.filter((f) => f.startsWith("484_"))).toEqual([file]);
+    expect(readdirSync(path.join(root, "supabase/rollbacks"))).toContain(file);
+    expect(sql.trim().startsWith("BEGIN;")).toBe(true);
+    expect(sql.trim().endsWith("COMMIT;")).toBe(true);
+    expect(file).not.toMatch(/^46[3-9]_/);
+  });
+
+  it("enables RLS, gives authenticated no writes, and count_changes no SELECT", () => {
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS public\.hulc_count_changes/);
+    expect(sql).toMatch(/CREATE TABLE IF NOT EXISTS public\.hulc_confidentiality_acceptances/);
+    expect(sql).toMatch(/ALTER TABLE public\.hulc_count_changes\s+ENABLE ROW LEVEL SECURITY;/);
+    expect(sql).toMatch(/ALTER TABLE public\.hulc_confidentiality_acceptances\s+ENABLE ROW LEVEL SECURITY;/);
+    expect(sql).toMatch(/REVOKE ALL ON TABLE public\.hulc_count_changes FROM PUBLIC, anon, authenticated;/);
+    expect(sql).not.toMatch(/GRANT SELECT ON TABLE public\.hulc_count_changes/);
+    expect(sql).toMatch(/GRANT SELECT ON TABLE public\.hulc_confidentiality_acceptances TO authenticated;/);
+    expect(sql).not.toMatch(/GRANT INSERT|GRANT UPDATE|GRANT ALL ON TABLE public\.hulc_confidentiality_acceptances TO authenticated/);
+    expect(sql).not.toMatch(/GRANT INSERT|GRANT UPDATE|GRANT ALL ON TABLE public\.hulc_count_changes TO authenticated/);
+  });
+
+  it("functions are SECURITY DEFINER with an empty search_path; lock_invite is service-role only", () => {
+    for (const name of [
+      "hulc_add_count",
+      "hulc_accept_agreement",
+      "hulc_display_names",
+      "hulc_ensure_night_link",
+      "hulc_lock_invite",
+      "hulc_find_auth_user_by_email",
+      "hulc_assign_owner",
+    ]) {
+      expect(sql).toMatch(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\([\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = ''`));
+    }
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_lock_invite\(text\)\s+FROM PUBLIC, anon, authenticated;/);
+    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_lock_invite\(text\)\s+TO service_role;/);
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+FROM PUBLIC, anon, authenticated;/);
+    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+TO service_role;/);
+    expect(sql).toMatch(/raw_app_meta_data -> 'hulc_invite'/);
+    expect(sql).toMatch(/pg_advisory_xact_lock\(hashtext\('hulc_invite:'/);
+    expect(sql).toMatch(/v_self_unassign/);
+    expect(sql).toMatch(/u\.display_name/);
+    expect(sql).not.toMatch(/SELECT u\.\*/);
+  });
+});
