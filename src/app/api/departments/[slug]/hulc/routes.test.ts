@@ -323,6 +323,13 @@ describe("HULC routes: nights", () => {
     expect((await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })))).body).toEqual({
       guests: [{ captureId: "c2", firstName: "Typed", source: "connect_card", capturedAt: "2026-12-02T18:05:00Z" }],
     });
+    // Data 4b04b319: every self-submitted card is the placeholder "Card guest" (any age); passed through unchanged
+    store.listHostNightPeople.mockResolvedValueOnce(
+      ok([{ person_id: null, capture_id: "c3", first_name: "Card guest", campus_id: CAMPUS, night_id: NIGHT, stage: null, source: "connect_card", captured_at: "2026-12-02T18:06:00Z" }])
+    );
+    expect((await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })))).body).toEqual({
+      guests: [{ captureId: "c3", firstName: "Card guest", source: "connect_card", capturedAt: "2026-12-02T18:06:00Z" }],
+    });
     store.listHostNightPeople.mockResolvedValueOnce(sqlstate("42501"));
     expect((await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT }))).status).toBe(403);
   });
