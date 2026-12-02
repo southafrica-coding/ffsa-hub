@@ -71,7 +71,7 @@ describe.skipIf(!PORT)("real Postgres (460 + 472)", () => {
       {},
       { a: 1, bb: "é€😀\n", c: true, d: null, e: [1, "x"], f: { g: "\"\\/\t" } },
       payloadWithPgBytes(16384),
-      { av_quality: "Great", equipment: "Mic 3 crackled — swap before next week 🎤" },
+      { overall: 5, details: "Mic 3 crackled — swap before next week 🎤" },
     ];
     for (const sample of samples) {
       const r = psql(`SELECT octet_length((${lit(JSON.stringify(sample))}::jsonb)::text);`);

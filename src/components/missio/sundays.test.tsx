@@ -232,7 +232,7 @@ describe("Missio Sundays tab", () => {
             improve: "Start on time.",
             issues: null,
             celebrateFollowup: "Lerato — Played beautifully",
-            teamAnswers: { av_quality: 5 },
+            teamAnswers: { overall: 5 },
           },
         ],
       },

@@ -76,8 +76,8 @@ describe("SundayDebrief team answers", () => {
     await empty.unmount();
   });
 
-  it("keeps Tech's mockup keys readable as Rating and Details", async () => {
-    const tech: SundayDebriefView = {
+  function techView(teamAnswers: Record<string, unknown>): SundayDebriefView {
+    return {
       serviceDate: "2026-11-29",
       serviceDateLabel: "Sunday 29 November",
       teams: [
@@ -95,24 +95,55 @@ describe("SundayDebrief team answers", () => {
               improve: "Cue slides earlier.",
               issues: null,
               celebrateFollowup: null,
-              teamAnswers: { av_quality: 5, equipment: "Handheld mic dropped out once." },
+              teamAnswers,
             },
           ],
         },
       ],
     };
-    const { host, unmount } = await render(<SundayDebrief view={tech} />);
-    expect(host.textContent).toContain("Rating");
-    expect(host.textContent).toContain("5/5");
-    expect(host.textContent).toContain("Details");
-    expect(host.textContent).toContain("Handheld mic dropped out once.");
+  }
+
+  it("shows Tech overall + details as Rating and Details, like the other teams", async () => {
+    const { host, unmount } = await render(
+      <SundayDebrief view={techView({ overall: 5, details: "Handheld mic dropped out once." })} />,
+    );
+    const text = host.textContent ?? "";
+    expect(text).toContain("Rating");
+    expect(text).toContain("5/5");
+    expect(text).toContain("Details");
+    expect(text).toContain("Handheld mic dropped out once.");
+    expect(text).not.toContain("av_quality");
+    expect(text).not.toContain("equipment");
     await unmount();
   });
 
-  it("teamAnswerFacts drops blank ratings and details", () => {
+  it("renders leftover Tech av_quality / equipment keys as-is, without remapping or crashing", async () => {
+    const { host, unmount } = await render(
+      <SundayDebrief view={techView({ av_quality: 5, equipment: "Handheld mic dropped out once." })} />,
+    );
+    const text = host.textContent ?? "";
+    expect(text).toContain("av_quality");
+    expect(text).toContain("5");
+    expect(text).toContain("equipment");
+    expect(text).toContain("Handheld mic dropped out once.");
+    expect(text).not.toContain("Rating");
+    expect(text).not.toContain("Details");
+    await unmount();
+  });
+
+  it("teamAnswerFacts drops blank ratings and details, and leaves unknown keys as stored", () => {
     expect(teamAnswerFacts({}, "worship")).toEqual([]);
     expect(teamAnswerFacts({ overall: 0, details: "" }, "worship")).toEqual([]);
     expect(teamAnswerFacts({ overall: 3 }, "worship")).toEqual([{ label: "Rating", value: "3/5" }]);
+    expect(teamAnswerFacts({ av_quality: 5, equipment: "Mic 3" }, "tech-team")).toEqual([
+      { label: "av_quality", value: "5" },
+      { label: "equipment", value: "Mic 3" },
+    ]);
+    expect(teamAnswerFacts({ overall: 4, details: "Clear mix.", av_quality: 5 }, "tech-team")).toEqual([
+      { label: "Rating", value: "4/5" },
+      { label: "Details", value: "Clear mix." },
+      { label: "av_quality", value: "5" },
+    ]);
   });
 
   it("facts and notes wrap at 390px: overflow-wrap anywhere, stacked columns on a phone", () => {

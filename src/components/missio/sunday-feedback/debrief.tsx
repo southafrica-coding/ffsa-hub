@@ -31,7 +31,12 @@ function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: strin
   return { label: "Details", value: String(value) };
 }
 
-/** Short labels so the facts grid stays inside 390px. Empty answers are omitted. */
+/** Short labels so the facts grid stays inside 390px. Empty answers are omitted.
+ * Unknown keys (including leftover Tech `av_quality` / `equipment` rows) are
+ * shown with the stored key as the label so the debrief never crashes; they
+ * are not remapped to Rating/Details.
+ */
+
 export function teamAnswerFacts(
   teamAnswers: Record<string, unknown> | null | undefined,
   kind: SundayDebriefView["teams"][number]["kind"],

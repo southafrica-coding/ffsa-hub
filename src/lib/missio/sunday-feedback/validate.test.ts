@@ -37,7 +37,7 @@ describe("validateSundayFeedback", () => {
         issues: "  ",
         personName: " Lerato ",
         personNote: " Played beautifully ",
-        teamAnswers: { av_quality: "5", equipment: " Desk was late. " },
+        teamAnswers: { overall: "5", details: " Desk was late. " },
       }),
       "tech-team",
     );
@@ -48,16 +48,16 @@ describe("validateSundayFeedback", () => {
       improve: "Start on time.",
       issues: null,
       celebrateFollowup: "Lerato — Played beautifully",
-      teamAnswers: { av_quality: 5, equipment: "Desk was late." },
+      teamAnswers: { overall: 5, details: "Desk was late." },
     });
   });
 
   it("drops unknown team_answers keys and blank optional fields", () => {
     expect(
-      sanitizeTeamAnswers({ av_quality: "3", equipment: "  ", extra: "nope" }, "tech-team"),
-    ).toEqual({ av_quality: 3 });
-    expect(sanitizeTeamAnswers({ av_quality: "9" }, "tech-team")).toEqual({});
-    expect(sanitizeTeamAnswers({ av_quality: 4 }, null)).toEqual({});
+      sanitizeTeamAnswers({ overall: "3", details: "  ", extra: "nope" }, "tech-team"),
+    ).toEqual({ overall: 3 });
+    expect(sanitizeTeamAnswers({ overall: "9" }, "tech-team")).toEqual({});
+    expect(sanitizeTeamAnswers({ overall: 4 }, null)).toEqual({});
   });
 
   it.each([
@@ -68,6 +68,14 @@ describe("validateSundayFeedback", () => {
     ["3", { overall: 3 }],
   ] as const)("team rating %j is an integer 1–5 or is dropped", (value, expected) => {
     expect(sanitizeTeamAnswers({ overall: value }, "worship")).toEqual(expected);
+  });
+
+  it("drops legacy Tech av_quality / equipment keys on a new submit", () => {
+    expect(sanitizeTeamAnswers({ av_quality: 5, equipment: "Mic 3", overall: "4", details: "Clear mix." }, "tech-team")).toEqual({
+      overall: 4,
+      details: "Clear mix.",
+    });
+    expect(sanitizeTeamAnswers({ av_quality: 5, equipment: "Mic 3" }, "tech-team")).toEqual({});
   });
 
   it("a submission with neither team question answered is still valid, with empty team_answers", () => {
@@ -170,7 +178,7 @@ describe("celebrate field and NUL characters", () => {
         issues: "\u0000",
         personName: "Ann\u0000",
         personNote: "\u0000",
-        teamAnswers: { equipment: "desk\u0000", av_quality: "4" },
+        teamAnswers: { details: "desk\u0000", overall: "4" },
       },
       "tech-team",
     );
@@ -180,7 +188,7 @@ describe("celebrate field and NUL characters", () => {
       improve: "better",
       issues: null,
       celebrateFollowup: "Ann",
-      teamAnswers: { equipment: "desk", av_quality: 4 },
+      teamAnswers: { details: "desk", overall: 4 },
     });
     expect(JSON.stringify(result.payload)).not.toContain("\\u0000");
   });
@@ -220,12 +228,12 @@ describe("text limits count characters like Postgres length() (code points)", ()
   });
 
   it("team text answers: 2000 emoji pass, 2001 refused", () => {
-    const ok = validateSundayFeedback(draft({ teamAnswers: { equipment: at(2000) } }), "tech-team");
+    const ok = validateSundayFeedback(draft({ teamAnswers: { details: at(2000) } }), "tech-team");
     expect(ok.ok, JSON.stringify(ok.fieldErrors)).toBe(true);
-    expect(ok.payload!.teamAnswers.equipment).toBe(at(2000));
-    const over = validateSundayFeedback(draft({ teamAnswers: { equipment: at(2001) } }), "tech-team");
+    expect(ok.payload!.teamAnswers.details).toBe(at(2000));
+    const over = validateSundayFeedback(draft({ teamAnswers: { details: at(2001) } }), "tech-team");
     expect(over.ok).toBe(false);
-    expect(over.fieldErrors["team.equipment"]).toBeDefined();
+    expect(over.fieldErrors["team.details"]).toBeDefined();
   });
 
   it("mixed: 1999 ASCII + 1 emoji is 2000 characters (passes); + 2 emoji is 2001 (refused)", () => {

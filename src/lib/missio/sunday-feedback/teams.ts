@@ -1,8 +1,7 @@
 /**
  * Team-specific optional questions.
  *
- * Tech (Audio/Visual) is the Option B mockup (`av_quality`, `equipment`) and
- * is left as it is. The other eight teams each have Jack's approved pair:
+ * All nine teams, including Tech (Audio/Visual), share Jack's approved pair:
  * an optional 1–5 rating that uses the team's display name, and optional
  * free-text details. Labels never use a "PCO team <id>" fallback.
  */
@@ -46,7 +45,7 @@ export type SundayFeedbackTeamCopy = {
   fields: readonly TeamQuestionField[];
 };
 
-/** Exact copy for the eight non-Tech teams. */
+/** Exact copy for every team's details field. */
 export const TEAM_DETAILS_QUESTION =
   "Anything you want the pastors to know? Wins, issues, people to follow up with. Totally up to you.";
 
@@ -81,23 +80,7 @@ const TEAMS: Record<SundayFeedbackTeamKind, SundayFeedbackTeamCopy> = {
     displayName: "Audio/Visual",
     thanksName: "the Audio/Visual team",
     heading: "For the tech team",
-    fields: [
-      {
-        kind: "scale",
-        key: "av_quality",
-        label: "How was the sound and visuals in the room?",
-        optional: true,
-        low: "Rough",
-        high: "Clear",
-      },
-      {
-        kind: "text",
-        key: "equipment",
-        label: "Any equipment issues?",
-        optional: true,
-        placeholder: "Mics, desk, slides, livestream, or something that failed.",
-      },
-    ],
+    fields: standardFields("Audio/Visual"),
   },
   "setup-and-set-down": {
     kind: "setup-and-set-down",
@@ -214,7 +197,7 @@ export function genericTeamLabel(input: { pcoTeamName?: string | null; hubTeamId
 }
 
 export const ALLOWED_TEAM_ANSWER_KEYS: Record<SundayFeedbackTeamKind, readonly string[]> = {
-  "tech-team": ["av_quality", "equipment"],
+  "tech-team": ["overall", "details"],
   "setup-and-set-down": ["overall", "details"],
   welcoming: ["overall", "details"],
   "kids-church": ["overall", "details"],

@@ -181,7 +181,7 @@ describe("submitSundayFeedback: writes", () => {
       issues: "Desk\u0000",
       personName: "Le\u0000rato",
       personNote: "Played\u0000 well",
-      teamAnswers: { equipment: "Mic\u0000 3", av_quality: "5" },
+      teamAnswers: { details: "Mic\u0000 3", overall: "5" },
     });
     expect(result).toEqual({ ok: true, status: "submitted" });
     const row = store.feedback[0];
@@ -191,7 +191,7 @@ describe("submitSundayFeedback: writes", () => {
       improve: "Start on time.",
       issues: "Desk",
       celebrate_followup: "Lerato — Played well",
-      team_answers: { av_quality: 5, equipment: "Mic 3" },
+      team_answers: { overall: 5, details: "Mic 3" },
     });
   });
 

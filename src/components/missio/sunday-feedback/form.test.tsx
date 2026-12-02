@@ -30,7 +30,7 @@ describe("SundayFeedbackForm", () => {
       issues: "",
       personName: "Lerato",
       personNote: "Played beautifully",
-      teamAnswers: { av_quality: "5" },
+      teamAnswers: { overall: "5" },
       submittedAt: "2026-11-30T16:00:00.000Z",
     };
     const views: Array<React.ComponentProps<typeof SundayFeedbackForm>["view"]> = [
@@ -48,7 +48,7 @@ describe("SundayFeedbackForm", () => {
     }
   });
 
-  it("renders the tech-team mockup copy on an open invite", async () => {
+  it("renders Jack's Tech copy on an open invite", async () => {
     const invite = invitePreview({ teamKind: "tech-team" });
     const { host, unmount } = await render(
       <SundayFeedbackForm token="x" view={{ status: "ok", invite, existing: null }} />,
@@ -56,6 +56,10 @@ describe("SundayFeedbackForm", () => {
     const text = host.textContent ?? "";
     expect(text).toContain("How did it go?");
     expect(text).toContain("For the tech team");
+    expect(text).toContain("How did Audio/Visual go this Sunday overall?");
+    expect(text).toContain("Anything you want the pastors to know? Wins, issues, people to follow up with. Totally up to you.");
+    expect(text).not.toContain("How was the sound and visuals in the room?");
+    expect(text).not.toContain("Any equipment issues?");
     expect(text).toContain("Send this week’s note");
     expect(text).not.toContain("You’ve already sent this week’s note.");
     expect(host.querySelector("button")?.textContent).toContain("Send this week’s note");
@@ -106,7 +110,7 @@ describe("SundayFeedbackForm", () => {
           banner: "A few things to fix before sending.",
           fieldErrors: {
             personName: "Keep this under 200 characters.",
-            "team.equipment": "Keep this under 2,000 characters.",
+            "team.details": "Keep this under 2,000 characters.",
           },
         }}
       />,
@@ -115,7 +119,7 @@ describe("SundayFeedbackForm", () => {
     expect(nameAndTeam.host.textContent).toContain("Keep this under 2,000 characters.");
     expect((nameAndTeam.host.querySelector("#person-name") as HTMLInputElement).maxLength).toBe(NAME_MAX);
     expect((nameAndTeam.host.querySelector("#person-note") as HTMLInputElement).maxLength).toBe(TEXT_MAX);
-    expect((nameAndTeam.host.querySelector("#equipment") as HTMLTextAreaElement).maxLength).toBe(TEXT_MAX);
+    expect((nameAndTeam.host.querySelector("#details") as HTMLTextAreaElement).maxLength).toBe(TEXT_MAX);
     expect((nameAndTeam.host.querySelector("#went-well") as HTMLTextAreaElement).maxLength).toBe(TEXT_MAX);
     await nameAndTeam.unmount();
   });
