@@ -1,7 +1,7 @@
 /** Copy that only the open link uses. Question wording comes from teams.ts, not from here. */
 
 export const OPEN_LEDE =
-  "A short note from you about how this Sunday went for your team. About two minutes. The pastors will read these every week.";
+  "How did this Sunday go for your team? It takes about two minutes, and the pastors read every one.";
 
 export const TEAM_PICKER_LABEL = "Which team are you on?";
 export const TEAM_PICKER_PLACEHOLDER = "Choose your team";

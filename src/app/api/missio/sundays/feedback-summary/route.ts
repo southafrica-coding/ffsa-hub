@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { accountIsActive } from "@/lib/auth/grant-scope";
 import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
-import { sundayFeedbackActive } from "@/lib/missio/sunday-feedback/flags";
+import { sundayFeedbackSummaryActive } from "@/lib/missio/sunday-feedback/flags";
 import { liveSummaryDeps } from "@/lib/missio/sunday-feedback/server/live";
 import { SUNDAY_FEEDBACK_DEBRIEF_ROLES, canSeeSundayFeedbackDebrief } from "@/lib/missio/sunday-feedback/roles";
 import { loadSundayFeedbackSummary } from "@/lib/missio/sunday-feedback/server/summary-load";
@@ -13,16 +13,17 @@ import { loadSundayFeedbackSummary } from "@/lib/missio/sunday-feedback/server/s
 // The date defaults to the Sunday this week's feedback is about and must be a
 // Sunday. Who: active Missio pastors and org admins (has_org_role with the
 // same pair as 472 RLS and the debrief). After that check it reads 472 with
-// the service role (both tables are FORCE RLS).
+// the service role (both tables are FORCE RLS). On when the WhatsApp feedback
+// is active OR the open link is on; open-link entries come back in `openLink`.
 
 export const dynamic = "force-dynamic";
 
 const noStore = { "Cache-Control": "private, no-store" };
 
 export async function GET(request: Request) {
-  // Off: 404 before any auth or database call.
-  if (!sundayFeedbackActive()) {
-    return NextResponse.json({ error: "Not found", code: "off" }, { status: 404, headers: noStore });
+  // Off: a plain 404 (no body, no code, so it can't be told from a missing route) before any auth or database call.
+  if (!sundayFeedbackSummaryActive()) {
+    return new NextResponse(null, { status: 404, headers: noStore });
   }
   const access = await requireOrgRole(MISSIO_SLUG, SUNDAY_FEEDBACK_DEBRIEF_ROLES);
   if ("response" in access) return access.response;
@@ -36,6 +37,7 @@ export async function GET(request: Request) {
     if (result.status === "invalid_date") {
       return NextResponse.json({ error: "Pick a Sunday (YYYY-MM-DD).", code: "invalid_input" }, { status: 400, headers: noStore });
     }
+    if (result.status === "off") return new NextResponse(null, { status: 404, headers: noStore });
     return NextResponse.json({ error: "Not found", code: result.status }, { status: 404, headers: noStore });
   } catch (error) {
     console.error("[missio-sunday-feedback] summary failed", error instanceof Error ? error.name : "unknown");

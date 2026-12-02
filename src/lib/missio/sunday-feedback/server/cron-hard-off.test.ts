@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const live = vi.hoisted(() => ({ liveRunDeps: vi.fn(() => ({})) }));
+const live = vi.hoisted(() => ({ liveRunDeps: vi.fn(() => ({})), liveSummaryDeps: vi.fn(() => ({})) }));
 vi.mock("./live", () => live);
 const admin = vi.hoisted(() => ({ createAdminClient: vi.fn(() => ({})) }));
 vi.mock("@/lib/supabase/admin", () => admin);
@@ -37,6 +37,8 @@ describe("Sunday feedback crons (env gate, scheduled in vercel.json)", () => {
     delete process.env.PREVIEW_WRITES_DISABLED;
     vi.stubGlobal("fetch", fetchSpy);
     live.liveRunDeps.mockImplementation(() => ({}));
+    live.liveSummaryDeps.mockImplementation(() => ({}));
+    delete process.env.MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED;
     vi.clearAllMocks();
   });
   afterEach(() => {
@@ -76,15 +78,55 @@ describe("Sunday feedback crons (env gate, scheduled in vercel.json)", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it.each(handlers)("%s: both envs 'true' but PCO creds missing → not_configured (send/remind) or runs without sending (summary); no WhatsApp call", async (name, handler, iso) => {
-    bothOn();
-    live.liveRunDeps.mockImplementation(() => ({
+  it("open link 'true' alone: send and remind answer off; the summary builds store-only deps (no WhatsApp sender, no PCO) and sends nothing", async () => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "true");
+    live.liveSummaryDeps.mockImplementation(() => ({
       env: process.env,
       store: {
-        missioOrgId: async () => null,
+        missioOrgId: async () => "org-missio",
         listInvites: async () => [],
         listFeedback: async () => [],
+        listOpenLinkFeedback: async () => [
+          { id: "o1", org_id: "org-missio", service_date: "2026-11-29", team_kind: "worship", submitter_name: "Sam", rating: 5, team_answers: {}, submitted_at: "2026-11-30T08:00:00.000Z" },
+        ],
       },
+    }));
+    vi.useFakeTimers();
+    expect(await (await call(send, "2026-11-30T06:00:00Z")).json()).toEqual({ status: "off" });
+    expect(await (await call(remind, "2026-11-30T16:00:00Z")).json()).toEqual({ status: "off" });
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    const res = await call(summary, "2026-12-01T06:00:00Z");
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      status: "done",
+      serviceDate: "2026-11-29",
+      counts: { teams: 0, invited: 0, submitted: 0, missing: 0, openLinkEntries: 1 },
+    });
+    expect(live.liveSummaryDeps).toHaveBeenCalledTimes(1);
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(["1", "TRUE", " true", "false"])("open link %j is not on: every cron answers off", async (value) => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", value);
+    vi.useFakeTimers();
+    for (const [, handler, iso] of handlers) expect(await (await call(handler, iso)).json()).toEqual({ status: "off" });
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(live.liveSummaryDeps).not.toHaveBeenCalled();
+  });
+
+  it.each(handlers)("%s: both envs 'true' but PCO creds missing → not_configured (send/remind) or runs without sending (summary); no WhatsApp call", async (name, handler, iso) => {
+    bothOn();
+    const summaryStore = {
+      missioOrgId: async () => null,
+      listInvites: async () => [],
+      listFeedback: async () => [],
+      listOpenLinkFeedback: async () => [],
+    };
+    live.liveSummaryDeps.mockImplementation(() => ({ env: process.env, store: summaryStore }));
+    live.liveRunDeps.mockImplementation(() => ({
+      env: process.env,
+      store: summaryStore,
       sender: { prepare: async () => ({ ok: false, reason: "not_configured" }) },
       loadConfig: async () => null,
     }));

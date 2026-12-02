@@ -48,6 +48,28 @@ export type NewFeedback = {
   submittedAt: string;
 };
 
+/** One note saved from the open link (migration 475, source = 'open_link'). */
+export type OpenLinkFeedbackRow = {
+  id: string;
+  org_id: string;
+  service_date: string;
+  team_kind: string;
+  submitter_name: string;
+  rating: number | null;
+  team_answers: Record<string, unknown> | null;
+  submitted_at: string;
+};
+
+/** One reminder sent to a team's lead (migration 477). channels is empty until the send has finished. */
+export type ReminderRow = {
+  id: string;
+  org_id: string;
+  service_date: string;
+  team_kind: string;
+  reminded_at: string;
+  channels: string[];
+};
+
 export interface SundayFeedbackStore {
   missioOrgId(): Promise<string | null>;
   /** Insert missing invites as `pending`. Existing (org, plan, team, person) rows are left alone. */
@@ -76,6 +98,23 @@ export interface SundayFeedbackStore {
   /** On a CHECK failure (23514) `constraint` names the CHECK, read from the error text; nothing else of it is kept. */
   insertFeedback(row: NewFeedback): Promise<{ ok: true } | { ok: false; code: string; constraint: string | null }>;
   listFeedback(orgId: string, serviceDate: string): Promise<FeedbackRow[]>;
+  /** Invites with service_date from..to (inclusive, ISO dates). */
+  listInvitesRange(orgId: string, from: string, to: string): Promise<InviteRow[]>;
+  /** Invite-based notes (invite_id set) with service_date from..to. */
+  listFeedbackRange(orgId: string, from: string, to: string): Promise<FeedbackRow[]>;
+  /**
+   * Open-link notes with service_date from..to. Returns [] when migration 475
+   * isn't applied (its columns don't exist yet), so a read never breaks on it.
+   */
+  listOpenLinkFeedback(orgId: string, from: string, to: string): Promise<OpenLinkFeedbackRow[]>;
+  /** Reminder rows (migration 477) with service_date from..to. [] when 477 isn't applied. */
+  listReminders(orgId: string, from: string, to: string): Promise<ReminderRow[]>;
+  /** Claim a reminder (channels = []). Throws SundayFeedbackNotInstalledError when 477 isn't applied. */
+  insertReminder(row: { orgId: string; serviceDate: string; teamKind: string; at: string; actorId: string | null }): Promise<ReminderRow>;
+  /** Record which channels the reminder used once it has been sent. */
+  setReminderChannels(id: string, channels: readonly string[]): Promise<void>;
+  /** Drop a claim whose send failed or lost a race, so it doesn't count toward the cooldown. */
+  deleteReminder(id: string): Promise<void>;
 }
 
 export class SundayFeedbackNotInstalledError extends Error {
@@ -97,6 +136,11 @@ function check<T>(result: { data: T; error: DbError }, what: string): T {
   }
   return result.data;
 }
+
+/** Postgres undefined_column / PostgREST unknown column: 475 isn't applied. */
+const COLUMN_MISSING = new Set(["42703", "PGRST204"]);
+const REMINDER_COLUMNS = "id, org_id, service_date, team_kind, reminded_at, channels";
+const OPEN_LINK_COLUMNS = "id, org_id, service_date, team_kind, submitter_name, rating, team_answers, submitted_at";
 
 const INVITE_COLUMNS =
   "id, org_id, service_date, pco_plan_id, pco_team_id, pco_person_id, hub_team_id, team_name, position, channel, status, token_hash, expires_at, sent_at, reminded_at, submitted_at, created_at, updated_at";
@@ -294,6 +338,82 @@ export function supabaseSundayFeedbackStore(admin: AdminClient): SundayFeedbackS
         await admin.from(FEEDBACK).select(FEEDBACK_COLUMNS).eq("org_id", org).eq("service_date", serviceDate),
         "feedback list"
       ) ?? []) as FeedbackRow[];
+    },
+
+    async listInvitesRange(org, from, to) {
+      return (check(
+        await admin.from(INVITES).select(INVITE_COLUMNS).eq("org_id", org).gte("service_date", from).lte("service_date", to),
+        "invite range"
+      ) ?? []) as InviteRow[];
+    },
+
+    async listFeedbackRange(org, from, to) {
+      return (check(
+        await admin
+          .from(FEEDBACK)
+          .select(FEEDBACK_COLUMNS)
+          .eq("org_id", org)
+          .not("invite_id", "is", null)
+          .gte("service_date", from)
+          .lte("service_date", to),
+        "feedback range"
+      ) ?? []) as FeedbackRow[];
+    },
+
+    async listOpenLinkFeedback(org, from, to) {
+      const res = await admin
+        .from(FEEDBACK)
+        .select(OPEN_LINK_COLUMNS)
+        .eq("org_id", org)
+        .eq("source", "open_link")
+        .gte("service_date", from)
+        .lte("service_date", to);
+      if (res.error && COLUMN_MISSING.has(String(res.error.code ?? ""))) {
+        console.error("[missio-sunday-feedback] open-link read skipped: migration 475 not applied");
+        return [];
+      }
+      return (check(res, "open-link range") ?? []) as OpenLinkFeedbackRow[];
+    },
+
+    async listReminders(org, from, to) {
+      const res = await admin
+        .from("missio_sunday_feedback_reminders")
+        .select(REMINDER_COLUMNS)
+        .eq("org_id", org)
+        .gte("service_date", from)
+        .lte("service_date", to);
+      if (res.error && MISSING.has(String(res.error.code ?? ""))) {
+        console.error("[missio-sunday-feedback] reminders read skipped: migration 477 not applied");
+        return [];
+      }
+      return (check(res, "reminder list") ?? []) as ReminderRow[];
+    },
+
+    async insertReminder(row) {
+      const res = await admin
+        .from("missio_sunday_feedback_reminders")
+        .insert({
+          org_id: row.orgId,
+          service_date: row.serviceDate,
+          team_kind: row.teamKind,
+          reminded_at: row.at,
+          reminded_by: row.actorId,
+          channels: [],
+        })
+        .select(REMINDER_COLUMNS)
+        .single();
+      return check(res, "reminder insert") as ReminderRow;
+    },
+
+    async setReminderChannels(id, channels) {
+      check(
+        await admin.from("missio_sunday_feedback_reminders").update({ channels: [...channels] }).eq("id", id),
+        "reminder channels"
+      );
+    },
+
+    async deleteReminder(id) {
+      check(await admin.from("missio_sunday_feedback_reminders").delete().eq("id", id), "reminder delete");
     },
   };
 }

@@ -9,3 +9,5 @@ export type { SundayFeedbackTeamKind } from "./teams";
 export type { SundayFeedbackFormView, SundayDebriefView } from "./types";
 export { validateSundayFeedback, emptyDraft } from "./validate";
 export type { SundayFeedbackDraft } from "./validate";
+export { teamKeyForFeedback, isFeedbackTeamKey } from "./team-key";
+export type { FeedbackTeamSource } from "./team-key";

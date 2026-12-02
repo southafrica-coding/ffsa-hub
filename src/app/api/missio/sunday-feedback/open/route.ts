@@ -15,7 +15,8 @@ import { readBodyWithLimit } from "@/lib/missio/sunday-feedback/server/body";
 //   200 { ok: true }
 //   400 { error, code: "invalid_input", fieldErrors }
 //   403 { error, code: "preview_writes_disabled" }
-//   404 { error, code: "flag_off" | "invalid_sunday" | "link_closed" }
+//   404 { error, code: "invalid_sunday" | "link_closed" }   (flag on)
+//   404 (empty body, no code)                                (flag off: nothing to tell it from any missing route)
 //   413 { error, code: "payload_too_large" }   (body over 16 KiB, refused before parsing)
 //   429 { error, code: "rate_limited" }        (per IP; Retry-After set)
 //   503 { error, code: "unavailable" }
@@ -24,6 +25,13 @@ export const dynamic = "force-dynamic";
 
 function reply(body: Record<string, unknown>, status: number) {
   const res = NextResponse.json(body, { status });
+  res.headers.set("Cache-Control", "no-store");
+  return res;
+}
+
+/** A disabled route answers like a missing one: no body, no code. */
+function notFound() {
+  const res = new NextResponse(null, { status: 404 });
   res.headers.set("Cache-Control", "no-store");
   return res;
 }
@@ -44,7 +52,7 @@ function asDraft(raw: Record<string, unknown>): OpenLinkDraft {
 }
 
 export async function POST(request: Request) {
-  if (!isOpenLinkEnabled()) return fail("flag_off", 404);
+  if (!isOpenLinkEnabled()) return notFound();
 
   const limited = await openLinkLimit(request);
   if (limited) return limited;
@@ -61,6 +69,7 @@ export async function POST(request: Request) {
 
   const result = await submitOpenLinkFeedback({ sunday: raw.sunday, draft: asDraft(raw) });
   if (result.ok) return reply({ ok: true }, 200);
+  if (result.code === "not_found") return notFound();
   return reply(
     {
       error: openMessageForCode(result.code),
