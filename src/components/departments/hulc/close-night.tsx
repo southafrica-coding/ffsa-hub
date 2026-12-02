@@ -90,8 +90,8 @@ export function CloseNight({
           {closed ? (
             <div className={styles.tiles}>
               <Tile value={closed.peopleAdded} label={CLOSE.summaryAdded} />
-              <Tile value={closed.withOwner} label={CLOSE.summaryWithOwner} />
-              <Tile value={closed.waitingForOwner} label={CLOSE.summaryWaiting} />
+              {closed.withOwner === undefined ? null : <Tile value={closed.withOwner} label={CLOSE.summaryWithOwner} />}
+              {closed.waitingForOwner === undefined ? null : <Tile value={closed.waitingForOwner} label={CLOSE.summaryWaiting} />}
             </div>
           ) : null}
           <button type="button" className={styles.secondary} onClick={onBack}>
@@ -118,7 +118,7 @@ export function CloseNight({
             <div key={line.kind} className={styles.gapRow} data-row={line.kind}>
               <span className={styles.gapLabel}>{COUNTER_LABEL[line.kind]}</span>
               <span className={styles.gapNums}>
-                {CLOSE.counted} {line.counted} · {CLOSE.added} {line.added}
+                {CLOSE.counted} {line.counted}{line.added === undefined ? null : <> · {CLOSE.added} {line.added}</>}
                 {line.explained > 0 ? ` · ${CLOSE.explainedCount} ${line.explained}` : ""}
               </span>
               {line.missing > 0 ? (

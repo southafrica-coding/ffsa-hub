@@ -119,7 +119,7 @@ const night: HulcNightDetail = {
 
 const resolvedNight: HulcNightDetail = {
   ...night,
-  gaps: gaps.map((g) => ({ ...g, missing: 0, explained: g.counted - g.added })),
+  gaps: gaps.map((g) => ({ ...g, missing: 0, explained: g.counted - (g.added ?? 0) })),
   canClose: true,
 };
 
