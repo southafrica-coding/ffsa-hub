@@ -463,13 +463,13 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect(store.confirmReconnect).not.toHaveBeenCalled();
   });
 
-  it("confirm: Data's refusals map: 42501 403, P0002 404, already resolved 409, under-18 (HU005) 400", async () => {
+  it("confirm: Data's refusals map: 42501 403, P0002 404, already resolved 409, under-18 (HU005) 400 minor_not_allowed", async () => {
     const err = (code: string, message = code) => ({ data: null, error: { code, message } });
     const cases: [ReturnType<typeof err>, number, string?][] = [
       [err("42501"), 403],
       [err("P0002"), 404],
       [err("22023", "already_resolved: this reconnect request has already been resolved"), 409, "already_resolved"],
-      [err("HU005"), 400],
+      [err("HU005"), 400, "minor_not_allowed"],
     ];
     for (const [result, status, code] of cases) {
       store.confirmReconnect.mockResolvedValueOnce(result);
@@ -504,6 +504,8 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "use_confirm_reconnect" } });
     store.attachHeldCapture.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "opt_out_locked: reverse or confirm" } });
     expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "opt_out_locked" } });
+    store.attachHeldCapture.mockResolvedValueOnce(fail("HU005"));
+    expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 400, body: { code: "minor_not_allowed" } });
     store.attachHeldCapture.mockResolvedValueOnce(fail("42501"));
     expect((await attach({ reason: "ok" })).status).toBe(403);
     expect((await attach({ reason: "ok" }, "bad")).status).toBe(404);

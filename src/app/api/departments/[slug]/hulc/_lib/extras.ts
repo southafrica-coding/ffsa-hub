@@ -287,7 +287,7 @@ export async function confirmReconnectRoute(request: Request, slug: string, requ
   const parsed = await body(request, reasonSchema);
   if ("response" in parsed) return parsed.response;
   const done = await confirmReconnect(opened.ctx.supabase, requestId, parsed.value.reason);
-  if (done.error) return hulcError(mapHulcDbError(done.error, "confirm reconnect"));
+  if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "confirm reconnect"));
   return hulcJson({ confirmed: true });
 }
 
@@ -320,7 +320,7 @@ export async function attachHeldRoute(request: Request, slug: string, nightId: s
   const parsed = await body(request, reasonSchema);
   if ("response" in parsed) return parsed.response;
   const done = await attachHeldCapture(opened.ctx.supabase, captureId, parsed.value.reason);
-  if (done.error) return hulcError(mapHulcDbError(done.error, "attach held"));
+  if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "attach held"));
   return hulcJson({ attached: true });
 }
 

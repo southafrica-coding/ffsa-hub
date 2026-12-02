@@ -135,6 +135,7 @@ export const HULC_ERROR_CODES = [
   "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; only while HULC_AGREEMENT_REQUIRED is "true")
   "agreement_outdated", // 409 POST /agreement with a version that is not the current one
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
+  "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
   "already_resolved", // 409 reconnect request already confirmed / resolved
   "use_confirm_reconnect", // 409 held capture has an open reconnect request: confirm that instead
   "person_not_contactable", // 409 HU009: opted out or merged
@@ -710,13 +711,13 @@ export type HulcAgreementResult = { accepted: true };
 //   Captain / national admin in scope / FFSA admin (Data's hulc_confirm_reconnect, by REQUEST id from
 //   inbox.reconnectRequests[].id). One transaction: clears the opt-out, attaches THAT request's held
 //   answers, resolves that request, writes the timeline. 404 for a request you can't see, 403,
-//   409 already_resolved, 400 (blank reason, under-18).
+//   409 already_resolved, 400 (blank reason), 400 minor_not_allowed (HU005: under-18).
 // GET  /nights/:nightId/held-captures                           -> { held: HulcHeldCapture[] }
 //   Night-campus captain / national admin / FFSA admin only (403 otherwise). The out-of-scope guests
 //   whose answers are held (D4b): typed fields and held answers, NO link to a person.
 // POST /nights/:nightId/held-captures/:captureId/attach  HulcReasonBody -> 200 { attached: true }
 //   Data's hulc_attach_held_capture (full access only). 409 use_confirm_reconnect when the capture has
-//   an open reconnect request, 409 opt_out_locked, 400 for an under-18, 404, 403. The response never
+//   an open reconnect request, 409 opt_out_locked, 400 minor_not_allowed for an under-18, 404, 403. The response never
 //   says which person the answers went to.
 
 export type HulcReasonBody = { reason: string };
