@@ -10,7 +10,7 @@ import { z } from "zod";
 import { HULC_ROLES, HULC_SCOPE_TYPES, type HulcGrant, type HulcInviteResult, type HulcRole } from "@/lib/hulc/contract";
 import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD, canManageGrant, hostExpiresAt, hostNightProblem, type GrantTarget } from "@/lib/hulc/grants";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
-import { lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "@/lib/hulc/invite";
+import { inviteLockEmail, lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "@/lib/hulc/invite";
 import { requiredText, stripZeroWidth } from "@/lib/hulc/text";
 import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import {
@@ -179,9 +179,11 @@ export async function grantRoute(request: Request, slug: string) {
   const prepared = await prepareInvitee(ctx.admin, { email: lookup.email, firstName: value.firstName, lastName: value.lastName ?? null, existing: lookup.existing });
   if (!prepared.ok) return hulcError(prepared.reason === "needs_admin_link" ? "existing_login_needs_admin_link" : "server_error");
   const invitee = prepared.invitee;
+  // When a users row already exists, lock on that row's email so the key matches the stored account.
+  const lockEmail = inviteLockEmail(lookup.email, lookup.existing);
 
   const granted = await writeInviteGrant(ctx.admin, {
-    email: lookup.email,
+    email: lockEmail,
     userId: invitee.userId,
     role: value.role,
     campusId: target.scopeType === "campus" ? target.campusId : null,
@@ -192,7 +194,7 @@ export async function grantRoute(request: Request, slug: string) {
     note: value.note ?? null,
   });
   if (granted.error) {
-    await rollbackInvitee(ctx.admin, { userId: invitee.userId, email: lookup.email });
+    await rollbackInvitee(ctx.admin, { userId: invitee.userId, email: lockEmail });
     return hulcError(mapHulcDbError(granted.error, "invite grant"));
   }
 

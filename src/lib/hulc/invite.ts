@@ -21,9 +21,8 @@
 // for a host. The app never inserts users or hulc_roles itself, and never
 // calls hulc_lock_invite (dropped). R11 is closed by this wiring. Bad input
 // is 22023 (400). On a failure after createUser, rollbackInvitee calls
-// hulc_invite_rollback(p_user_id, p_email) and deletes the auth user only
-// when has_roles is false AND (users_row_deleted is true OR no users row
-// existed).
+// hulc_invite_rollback(p_user_id, p_email) for the users row (has_roles
+// guards kept). The auth user is left as a marked orphan for a retry to reuse.
 //
 // ORDER: (1) every check, creating nothing; (2) prepareInvitee: create or
 // reuse the auth user only; (3) hulc_invite_grant; (4) the setup email last.
@@ -83,7 +82,7 @@ export const HULC_INVITE_MARK = "hulc_invite";
 
 export type PreparedInvitee = {
   userId: string;
-  /** This request created the auth user (may be deleted on a later failure). */
+  /** This request created the auth user (kept as a marked orphan if the grant later fails). */
   createdAuth: boolean;
   /** No finished setup yet: they get the setup email. */
   needsSetup: boolean;
@@ -162,21 +161,14 @@ export async function prepareInvitee(
   return { ok: true, invitee: { userId, createdAuth, needsSetup: true } };
 }
 
-async function deleteAuthUser(admin: Client, userId: string): Promise<void> {
-  try {
-    const res = await admin.auth.admin.deleteUser(userId);
-    if (res?.error) console.error("[hulc] invite rollback auth user failed", res.error.code ?? "error");
-  } catch {
-    console.error("[hulc] invite rollback auth user threw");
-  }
-}
-
 /**
  * After a failure following createUser / invite_grant: Data's
  * hulc_invite_rollback (same lock) deletes the users row only if this flow
- * created it and the user has no hulc_roles row. The auth user is deleted
- * only when has_roles is false AND (the users row was deleted OR no users
- * row existed). Unsure (RPC error) leaves everything.
+ * created it and the user has no hulc_roles row. The auth user is left in
+ * place with its app_metadata invite marker so a retry finds it through
+ * hulc_find_auth_user_by_email and reuses it. has_roles true: the users row
+ * is kept (the RPC already refused to drop it); we still never delete auth.
+ * Unsure (RPC error) leaves everything.
  */
 export async function rollbackInvitee(admin: Client, args: { userId: string; email: string }): Promise<void> {
   try {
@@ -187,15 +179,21 @@ export async function rollbackInvitee(admin: Client, args: { userId: string; ema
       return;
     }
     const row = (Array.isArray(data) ? data[0] : data) as { users_row_deleted?: boolean; has_roles?: boolean } | undefined;
+    // Keep the has_roles guard: if they already have a role, do nothing more.
+    // Never delete the auth user (Lead, 3 Dec): a retry reuses the marked orphan.
     if (row?.has_roles === true) return;
-    if (row?.users_row_deleted !== true) {
-      const existing = await admin.from("users").select("id").eq("id", args.userId).limit(1);
-      if (existing.error || (existing.data ?? []).length > 0) return;
-    }
-    await deleteAuthUser(admin, args.userId);
   } catch {
     console.error("[hulc] invite rollback threw");
   }
+}
+
+/** Lock key for grant/rollback: when a users row exists, always that row's normalised email. */
+export function inviteLockEmail(requestEmail: string, existing: { email?: string | null } | null): string {
+  if (existing?.email) {
+    const stored = normalizeEmail(existing.email);
+    if (stored) return stored;
+  }
+  return requestEmail;
 }
 
 export type InviteGrantInput = {

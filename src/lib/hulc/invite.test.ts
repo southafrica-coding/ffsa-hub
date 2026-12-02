@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 const setup = vi.hoisted(() => ({ sendSetupLink: vi.fn() }));
 vi.mock("@/lib/auth/send-setup-link", () => setup);
 
-import { HULC_INVITE_SUBJECT, hulcInviteHtml, lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "./invite";
+import { HULC_INVITE_SUBJECT, hulcInviteHtml, inviteLockEmail, lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "./invite";
 
 const NEW_ID = "11111111-1111-4111-8111-111111111111";
 const ORPHAN_ID = "22222222-2222-4222-8222-222222222222";
@@ -131,17 +131,14 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   });
 });
 
-describe("rollbackInvitee (hulc_invite_rollback, then auth delete only when allowed)", () => {
+describe("rollbackInvitee (users row rolled back; auth kept as a marked orphan)", () => {
   const argsRb = { userId: NEW_ID, email: "thandi@example.com" };
-  const rpc = (row: object | None = None, error: object | None = None): object => (  # type: ignore
-      {"error": error} if error else {"data": [row]}
-  )
 
-  it("users_row_deleted and no roles: the auth user is deleted", async () => {
+  it("users_row_deleted and no roles: the auth user is kept (no deleteUser)", async () => {
     const fake = admin((q) => (q.table === "rpc:hulc_invite_rollback" ? { data: [{ users_row_deleted: true, has_roles: false }] } : undefined));
     await rollbackInvitee(fake.client, argsRb);
     expect(fake.queries[0]).toMatchObject({ rpc: { name: "hulc_invite_rollback", args: { p_user_id: NEW_ID, p_email: "thandi@example.com" } } });
-    expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
+    expect(fake.deleteUser).not.toHaveBeenCalled();
   });
 
   it("has_roles true: the auth user stays, even if the users row was removed", async () => {
@@ -150,7 +147,7 @@ describe("rollbackInvitee (hulc_invite_rollback, then auth delete only when allo
     expect(fake.deleteUser).not.toHaveBeenCalled();
   });
 
-  it("users row still exists (not deleted): the auth user stays", async () => {
+  it("users row still exists (not deleted): the auth user stays; no users re-read for a delete decision", async () => {
     const fake = admin((q) => {
       if (q.table === "rpc:hulc_invite_rollback") return { data: [{ users_row_deleted: false, has_roles: false }] };
       if (q.table === "users") return { data: [{ id: NEW_ID }] };
@@ -158,16 +155,17 @@ describe("rollbackInvitee (hulc_invite_rollback, then auth delete only when allo
     });
     await rollbackInvitee(fake.client, argsRb);
     expect(fake.deleteUser).not.toHaveBeenCalled();
+    expect(fake.queries.some((q) => q.table === "users")).toBe(false);
   });
 
-  it("no users row existed: the auth user is deleted", async () => {
+  it("no users row existed: the auth user is still kept", async () => {
     const fake = admin((q) => {
       if (q.table === "rpc:hulc_invite_rollback") return { data: [{ users_row_deleted: false, has_roles: false }] };
       if (q.table === "users") return { data: [] };
       return undefined;
     });
     await rollbackInvitee(fake.client, argsRb);
-    expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
+    expect(fake.deleteUser).not.toHaveBeenCalled();
   });
 
   it("an RPC error is unsure: nothing is deleted", async () => {
@@ -175,6 +173,29 @@ describe("rollbackInvitee (hulc_invite_rollback, then auth delete only when allo
     await rollbackInvitee(fake.client, argsRb);
     expect(fake.deleteUser).not.toHaveBeenCalled();
     expect(fake.queries.some((q) => q.action === "delete")).toBe(false);
+  });
+
+  it("after a failed grant the marked auth user is kept, and a retry reuses that orphan", async () => {
+    const created = admin();
+    expect(await prepareInvitee(created.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: true, needsSetup: true } });
+    expect(created.createUser).toHaveBeenCalledWith(expect.objectContaining({ app_metadata: { hulc_invite: true } }));
+
+    const rb = admin((q) => (q.table === "rpc:hulc_invite_rollback" ? { data: [{ users_row_deleted: true, has_roles: false }] } : undefined));
+    await rollbackInvitee(rb.client, { userId: NEW_ID, email: "thandi@example.com" });
+    expect(rb.deleteUser).not.toHaveBeenCalled();
+
+    const exists = vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
+    const retry = admin((q) => (q.table === "rpc:hulc_find_auth_user_by_email" ? { data: [{ id: NEW_ID, hulc_invite: true }] } : undefined), { createUser: exists });
+    expect(await prepareInvitee(retry.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: false, needsSetup: true } });
+    expect(retry.deleteUser).not.toHaveBeenCalled();
+  });
+});
+
+describe("inviteLockEmail", () => {
+  it("uses the stored users-row email, normalised, so the lock key matches the account", () => {
+    expect(inviteLockEmail("alias@example.com", { email: " Thandi@Example.COM " })).toBe("thandi@example.com");
+    expect(inviteLockEmail("thandi@example.com", null)).toBe("thandi@example.com");
+    expect(inviteLockEmail("thandi@example.com", { email: null })).toBe("thandi@example.com");
   });
 });
 

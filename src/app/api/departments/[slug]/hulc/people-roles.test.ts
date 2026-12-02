@@ -15,7 +15,10 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
 }));
 
 const invite = vi.hoisted(() => ({ lookupInvitee: vi.fn(), prepareInvitee: vi.fn(), rollbackInvitee: vi.fn(), sendInviteEmail: vi.fn(), writeInviteGrant: vi.fn() }));
-vi.mock("@/lib/hulc/invite", () => invite);
+vi.mock("@/lib/hulc/invite", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hulc/invite")>()),
+  ...invite,
+}));
 
 const limiter = vi.hoisted(() => ({ hit: vi.fn() }));
 vi.mock("@/lib/rate-limit", async (importActual) => ({
@@ -488,7 +491,26 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(403);
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([], true));
     expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(201);
-    expect(invite.writeInviteGrant.mock.calls[0]![1]).toMatchObject({ scope_type: "national", region_id: null, campus_id: null });
+    expect(invite.writeInviteGrant.mock.calls[0]![1]).toMatchObject({ role: "national_admin", regionId: null, campusId: null });
+  });
+
+  it("when a users row exists, grant and rollback lock on that row's normalised email", async () => {
+    invite.lookupInvitee.mockResolvedValue({
+      ok: true,
+      email: "alias@example.com",
+      existing: { id: NEWBIE, email: " Thandi@Example.COM ", first_name: "T", is_active: true },
+    });
+    invite.prepareInvitee.mockResolvedValue({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, needsSetup: false } });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(201);
+    expect(invite.writeInviteGrant).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ email: "thandi@example.com", userId: NEWBIE }));
+    invite.writeInviteGrant.mockResolvedValueOnce({ data: null, error: { code: "XX000", message: "x" } });
+    invite.lookupInvitee.mockResolvedValue({
+      ok: true,
+      email: "alias@example.com",
+      existing: { id: NEWBIE, email: " Thandi@Example.COM ", first_name: "T", is_active: true },
+    });
+    await rolesPOST(post("/roles", body()), params({}));
+    expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, email: "thandi@example.com" });
   });
 
   it("list: captains covering the campus only", async () => {
