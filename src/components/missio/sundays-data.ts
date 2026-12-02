@@ -12,8 +12,10 @@ import {
   loadMissioSundayTeamRoster,
   MISSIO_SUNDAY_ROSTER_ROLES,
 } from "@/lib/missio/serve-join/pco-roster";
+import { loadMissioSundayRunSheet, loadRunSheet } from "@/lib/missio/serve-join/pco-plan-items";
 
 export { loadMissioSundayTeamRoster, MISSIO_SUNDAY_ROSTER_ROLES as MISSIO_SUNDAYS_ROLES };
+export { loadMissioSundayRunSheet, loadRunSheet };
 
 export async function loadSundaysBoard(
   options: LoadSundayOptions = {}

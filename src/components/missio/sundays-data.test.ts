@@ -12,6 +12,11 @@ vi.mock("@/lib/missio/serve-join/pco-roster", () => ({
   MISSIO_SUNDAY_ROSTER_ROLES: ["pastor", "team_leader"],
 }));
 
+vi.mock("@/lib/missio/serve-join/pco-plan-items", () => ({
+  loadMissioSundayRunSheet: vi.fn(),
+  loadRunSheet: vi.fn(),
+}));
+
 import { loadMissioSundayTeamRoster, loadSundaysBoard, MISSIO_SUNDAYS_ROLES } from "./sundays-data";
 
 describe("Sundays flag and Backend loader wiring", () => {
