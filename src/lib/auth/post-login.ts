@@ -36,19 +36,23 @@ export const MISSIO_OPENER_ROLES = ["pastor", "coach", "house_church_leader", "t
 
 export type PostLoginPath = "/dashboard" | "/missio" | "/profile";
 
-export function hasFfsaLandingRole(ffsaRoleNames: readonly string[] | null | undefined): boolean {
-  return (ffsaRoleNames ?? []).some((name) => (FFSA_LANDING_ROLES as readonly string[]).includes(name.trim()));
+export function hasFfsaLandingRole(ffsaRoleNames: readonly unknown[] | null | undefined): boolean {
+  return (ffsaRoleNames ?? []).some(
+    (name) => typeof name === "string" && (FFSA_LANDING_ROLES as readonly string[]).includes(name.trim())
+  );
 }
 
-export function holdsMissioOpenerRole(missioRoles: readonly string[] | null | undefined): boolean {
-  return (missioRoles ?? []).some((role) => (MISSIO_OPENER_ROLES as readonly string[]).includes(role.trim()));
+export function holdsMissioOpenerRole(missioRoles: readonly unknown[] | null | undefined): boolean {
+  return (missioRoles ?? []).some(
+    (role) => typeof role === "string" && (MISSIO_OPENER_ROLES as readonly string[]).includes(role.trim())
+  );
 }
 
 export function resolvePostLoginPath(input: {
-  /** user_roles names (FFSA platform roles) for the signed-in user. */
-  roleNames: readonly string[] | null | undefined;
-  /** org_staff_roles.role values in the Missio org. Null when that read failed. */
-  missioRoles: readonly string[] | null | undefined;
+  /** user_roles names (FFSA platform roles) for the signed-in user. Non-strings are ignored. */
+  roleNames: readonly unknown[] | null | undefined;
+  /** org_staff_roles.role values in the Missio org. Null when that read failed. Non-strings are ignored. */
+  missioRoles: readonly unknown[] | null | undefined;
 }): PostLoginPath {
   if (hasFfsaLandingRole(input.roleNames)) return "/dashboard";
   if (holdsMissioOpenerRole(input.missioRoles)) return "/missio";

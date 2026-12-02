@@ -121,6 +121,30 @@ describe("FFSA desktop org switcher", () => {
     expect(menu.querySelector("a[href='/profile']")).toBeTruthy();
   });
 
+  it("hides the switcher for a student with no Missio access", async () => {
+    const student: MissioMe = {
+      orgs: [],
+      rolesByOrg: {},
+      currentOrg: null,
+    };
+    nav.pathname = "/profile";
+    const { host, root } = render(
+      <OrgSwitcherMount loadMe={async () => student} loadFfsaRoles={async () => ["student"]} />
+    );
+    roots.push(root);
+    hosts.push(host);
+    await settle();
+    expect(host.querySelector("[data-org-switcher]")).toBeNull();
+
+    const { host: hostNull, root: rootNull } = render(
+      <OrgSwitcherMount loadMe={async () => null} loadFfsaRoles={async () => ["student"]} />
+    );
+    roots.push(rootNull);
+    hosts.push(hostNull);
+    await settle();
+    expect(hostNull.querySelector("[data-org-switcher]")).toBeNull();
+  });
+
   it("hides the switcher for Missio admin or finance alone (they can't open Missio)", async () => {
     for (const role of ["admin", "finance"] as const) {
       const me: MissioMe = {

@@ -37,6 +37,27 @@ describe("resolvePostLoginPath", () => {
     expect(resolvePostLoginPath({ roleNames: null, missioRoles: undefined })).toBe("/profile");
   });
 
+  it("ignores non-string role entries instead of throwing", () => {
+    expect(() =>
+      resolvePostLoginPath({
+        roleNames: [null, undefined, 1, { name: "staff" }, "staff"],
+        missioRoles: [null, undefined, "coach"],
+      })
+    ).not.toThrow();
+    expect(
+      resolvePostLoginPath({
+        roleNames: [null, undefined, 1, { name: "staff" }],
+        missioRoles: [null, "pastor"],
+      })
+    ).toBe("/missio");
+    expect(
+      resolvePostLoginPath({
+        roleNames: ["staff", null],
+        missioRoles: [undefined],
+      })
+    ).toBe("/dashboard");
+  });
+
   it("keeps the nine FFSA landing roles the login page always used", () => {
     expect([...FFSA_LANDING_ROLES]).toEqual([
       "super_admin",

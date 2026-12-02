@@ -396,8 +396,8 @@ function Ready({
           <span className="mono-label" style={{ display: "block", marginBottom: "4px" }}>
             No FFSA staff role
           </span>
-          {personName} has Missio access but no FFSA staff role. They’ll land on Missio when they sign in, and can
-          switch to their FFSA profile from there.
+          {personName} has Missio access but no FFSA staff role. Missio opens from the switcher on their FFSA
+          profile.
         </p>
       )}
     </>
