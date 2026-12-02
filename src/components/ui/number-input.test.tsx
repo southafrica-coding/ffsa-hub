@@ -55,9 +55,12 @@ describe("NumberInput (outreach amount and rate fields)", () => {
     act(() => input.focus());
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe("729.19");
+    let ev!: WheelEvent;
     act(() => {
-      input.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 120 }));
+      ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+      input.dispatchEvent(ev);
     });
+    expect(ev.defaultPrevented).toBe(true);
     expect(document.activeElement).not.toBe(input);
     expect(input.value).toBe("729.19");
   });

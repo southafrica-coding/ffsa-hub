@@ -30,6 +30,7 @@ export const NumberInput = React.forwardRef<
       type={type}
       inputMode={inputMode}
       onWheel={(e) => {
+        e.preventDefault();
         e.currentTarget.blur();
         onWheel?.(e);
       }}

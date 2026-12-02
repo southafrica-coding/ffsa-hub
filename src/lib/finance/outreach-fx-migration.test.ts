@@ -4,9 +4,9 @@ import { describe, expect, it } from "vitest";
 
 const ROOT = path.resolve(__dirname, "../../..");
 
-describe("migration 404 — preserve FX on non-money expense edits", () => {
+describe("migration 474 — preserve FX on non-money expense edits", () => {
   const sql = readFileSync(
-    path.join(ROOT, "supabase/migrations/404_outreach_expense_preserve_fx_on_non_money_edit.sql"),
+    path.join(ROOT, "supabase/migrations/474_outreach_expense_preserve_fx_on_non_money_edit.sql"),
     "utf8"
   );
 

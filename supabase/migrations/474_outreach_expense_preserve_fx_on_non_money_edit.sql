@@ -1,5 +1,5 @@
 -- ────────────────────────────────────────────────────────────
--- 404 — Keep exchange_rate untouched on non-money expense edits
+-- 474 — Keep exchange_rate untouched on non-money expense edits
 --
 -- Migration 263's trigger `outreach_expense_cash_changed()` had an
 -- unconditional `IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.payment_method = 'cash'`
