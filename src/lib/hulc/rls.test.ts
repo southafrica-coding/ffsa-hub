@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, it } from "vitest";
 
-// HULC phase 1 (migrations 479–483) RLS, RPC and concurrency rules,
+// HULC phase 1 (migrations 479–484) RLS, RPC and concurrency rules,
 // against a throwaway database — same shape as
 // src/lib/missio/care-rls.test.ts, but opt-in and uniquely named.
 //
