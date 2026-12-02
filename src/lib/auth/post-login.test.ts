@@ -1,0 +1,95 @@
+import { describe, expect, it, vi } from "vitest";
+import { MISSIO_SUNDAYS_ACCESS_ROLES } from "@/components/missio/access";
+import {
+  FFSA_LANDING_ROLES,
+  MISSIO_OPENER_ROLES,
+  readMissioRoleNames,
+  resolvePostLoginPath,
+} from "./post-login";
+
+describe("resolvePostLoginPath", () => {
+  const cases: Array<[string, string[], string[] | null, string]> = [
+    ["FFSA staff only", ["staff"], [], "/dashboard"],
+    ["FFSA admin who is also a Missio pastor", ["admin"], ["pastor"], "/dashboard"],
+    ["FFSA team_leader with no Missio role", ["team_leader"], [], "/dashboard"],
+    ["Missio pastor, self-service only", ["self_service"], ["pastor"], "/missio"],
+    ["Missio coach, no FFSA role", [], ["coach"], "/missio"],
+    ["Missio house church leader", ["community_member"], ["house_church_leader"], "/missio"],
+    ["Missio team leader (Sundays only)", ["student"], ["team_leader"], "/missio"],
+    ["Missio admin alone", ["self_service"], ["admin"], "/profile"],
+    ["Missio finance alone", ["self_service"], ["finance"], "/profile"],
+    ["Missio admin + pastor", [], ["admin", "pastor"], "/missio"],
+    ["self-service, no Missio", ["self_service"], [], "/profile"],
+    ["no roles at all", [], [], "/profile"],
+    ["Missio read failed, staff", ["staff"], null, "/dashboard"],
+    ["Missio read failed, not staff", ["self_service"], null, "/profile"],
+    // Not in the nine-name list today, so unchanged: /profile unless Missio.
+    ["ministry_leader (not a landing role)", ["ministry_leader"], [], "/profile"],
+  ];
+
+  for (const [label, roleNames, missioRoles, expected] of cases) {
+    it(`${label} -> ${expected}`, () => {
+      expect(resolvePostLoginPath({ roleNames, missioRoles })).toBe(expected);
+    });
+  }
+
+  it("treats missing inputs as no roles", () => {
+    expect(resolvePostLoginPath({ roleNames: null, missioRoles: undefined })).toBe("/profile");
+  });
+
+  it("keeps the nine FFSA landing roles the login page always used", () => {
+    expect([...FFSA_LANDING_ROLES]).toEqual([
+      "super_admin",
+      "admin",
+      "events_admin",
+      "program_leader",
+      "team_leader",
+      "staff",
+      "finance_admin",
+      "comms_admin",
+      "mission_leader",
+    ]);
+  });
+
+  it("opens Missio for exactly the roles the Missio shell lets in", () => {
+    expect([...MISSIO_OPENER_ROLES].sort()).toEqual([...MISSIO_SUNDAYS_ACCESS_ROLES].sort());
+  });
+});
+
+function fakeClient(result: { data?: unknown; error?: unknown } | Error) {
+  const calls: Array<[string, ...unknown[]]> = [];
+  const query = {
+    select: (...args: unknown[]) => (calls.push(["select", ...args]), query),
+    eq: (...args: unknown[]) => {
+      calls.push(["eq", ...args]);
+      if (calls.filter((c) => c[0] === "eq").length === 2) {
+        if (result instanceof Error) return Promise.reject(result);
+        return Promise.resolve(result);
+      }
+      return query;
+    },
+  };
+  const from = vi.fn((table: string) => (calls.push(["from", table]), query));
+  return { client: { from }, calls };
+}
+
+describe("readMissioRoleNames", () => {
+  it("reads the caller's Missio rows and de-duplicates", async () => {
+    const { client, calls } = fakeClient({ data: [{ role: "pastor" }, { role: "pastor" }, { role: "coach" }], error: null });
+    await expect(readMissioRoleNames(client, "user-1")).resolves.toEqual(["pastor", "coach"]);
+    expect(calls).toContainEqual(["from", "org_staff_roles"]);
+    expect(calls).toContainEqual(["eq", "user_id", "user-1"]);
+    expect(calls).toContainEqual(["eq", "organisations.slug", "missio"]);
+  });
+
+  it("returns null when the read errors or throws", async () => {
+    await expect(readMissioRoleNames(fakeClient({ data: null, error: { message: "x" } }).client, "u")).resolves.toBeNull();
+    await expect(readMissioRoleNames(fakeClient(new Error("network")).client, "u")).resolves.toBeNull();
+  });
+
+  it("returns no roles without a user id", async () => {
+    const { client } = fakeClient({ data: [{ role: "pastor" }] });
+    await expect(readMissioRoleNames(client, "")).resolves.toEqual([]);
+    expect(client.from).not.toHaveBeenCalled();
+  });
+});

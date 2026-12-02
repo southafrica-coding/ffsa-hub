@@ -655,7 +655,7 @@ describe("org switcher for a real FFSA and Missio user", () => {
     expect(segments.querySelector("[aria-current=true]")?.textContent).toContain("Missio");
   });
 
-  it("keeps a Missio-only pastor on a static label", async () => {
+  it("gives a Missio-only pastor a switcher whose FFSA side is their profile", async () => {
     const host = mount(
       <MissioFrame client={client(async () => prodPastor)} loadFfsaRoles={async () => []}>
         <p>People live here</p>
@@ -664,21 +664,27 @@ describe("org switcher for a real FFSA and Missio user", () => {
     await settle();
 
     const aside = host.querySelector("aside") as HTMLElement;
-    const label = aside.querySelector("[data-org-header=static]") as HTMLElement;
-    expect(label.textContent).toContain("Missio");
-    expect(label.querySelector("button")).toBeNull();
-    expect(aside.querySelector("[data-org-switcher]")).toBeNull();
+    const trigger = aside.querySelector("[data-org-switcher] button") as HTMLButtonElement;
+    expect(trigger).toBeTruthy();
+    expect(aside.querySelector("[data-org-header=static]")).toBeNull();
     expect(host.textContent).not.toContain("Back to FFSA Hub");
     expect(aside.textContent).toContain("Pastor");
+
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const menu = document.body.querySelector("[role=listbox]") as HTMLElement;
+    const ffsa = [...menu.querySelectorAll("a")].find((link) => link.textContent?.includes("FFSA Hub"));
+    expect(ffsa?.getAttribute("href")).toBe("/profile");
+    expect(menu.querySelector("a[href='/dashboard']")).toBeNull();
 
     const openMenu = host.querySelector("button[aria-label='Open menu']") as HTMLButtonElement;
     act(() => {
       openMenu.dispatchEvent(new MouseEvent("click", { bubbles: true }));
     });
     const dialog = document.body.querySelector("[role=dialog]") as HTMLElement;
-    expect(dialog.querySelector("[data-org-switcher]")).toBeNull();
-    expect(dialog.querySelector("[data-org-header=static]")?.textContent).toContain("Missio");
-    expect(dialog.textContent).not.toContain("Back to FFSA Hub");
+    const segments = dialog.querySelector("[data-org-switcher=segmented]") as HTMLElement;
+    expect(segments.querySelector("a[href='/profile']")?.textContent).toBe("FFSA");
   });
 
   it("links back to the hub when the org list is empty", async () => {
@@ -722,7 +728,7 @@ describe("org switcher for a real FFSA and Missio user", () => {
     expect(host.textContent).not.toContain("People live here");
   });
 
-  it("gives a student who is also a pastor no FFSA option", async () => {
+  it("sends a student who is also a pastor to their profile from the switcher", async () => {
     const host = mount(
       <MissioFrame client={client(async () => prodPastor)} loadFfsaRoles={async () => ["student"]}>
         <p>People live here</p>
@@ -731,9 +737,14 @@ describe("org switcher for a real FFSA and Missio user", () => {
     await settle();
 
     const aside = host.querySelector("aside") as HTMLElement;
-    expect(aside.querySelector("[data-org-switcher]")).toBeNull();
-    expect(aside.querySelector("[data-org-header=static]")?.textContent).toContain("Missio");
-    expect(host.textContent).not.toContain("FFSA Hub");
+    const trigger = aside.querySelector("[data-org-switcher] button") as HTMLButtonElement;
+    expect(trigger).toBeTruthy();
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    const menu = document.body.querySelector("[role=listbox]") as HTMLElement;
+    const ffsa = [...menu.querySelectorAll("a")].find((link) => link.textContent?.includes("FFSA Hub"));
+    expect(ffsa?.getAttribute("href")).toBe("/profile");
     expect(host.textContent).not.toContain("Back to FFSA Hub");
   });
 

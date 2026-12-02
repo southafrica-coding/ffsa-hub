@@ -10,6 +10,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { FFSA_TAGLINE } from "@/lib/brand/ffsa";
 import { loginErrorFromParam } from "./login-error";
+import { readMissioRoleNames, resolvePostLoginPath } from "@/lib/auth/post-login";
 
 // The tagline sets as a stacked poster headline on the black panel. Derived from
 // the brand constant rather than retyped, so a wording change follows automatically.
@@ -89,18 +90,20 @@ export default function LoginPage() {
 
     setFailCount(0);
 
-    const { data: userRoles } = await supabase
-      .from("user_roles")
-      .select("roles(name)")
-      .eq("user_id", (await supabase.auth.getUser()).data.user?.id ?? "");
+    const userId = (await supabase.auth.getUser()).data.user?.id ?? "";
+    // FFSA staff land on /dashboard; someone who can open Missio lands on
+    // /missio; everyone else on /profile. A failed Missio read (null) falls
+    // back to the old FFSA-only answer.
+    const [{ data: userRoles }, missioRoles] = await Promise.all([
+      supabase.from("user_roles").select("roles(name)").eq("user_id", userId),
+      readMissioRoleNames(supabase, userId),
+    ]);
 
-    const adminRoles = ["super_admin", "admin", "events_admin", "program_leader", "team_leader", "staff", "finance_admin", "comms_admin", "mission_leader"];
     const roles = (userRoles ?? []).flatMap((ur: any) =>
       Array.isArray(ur.roles) ? ur.roles.map((r: any) => r.name) : ur.roles ? [ur.roles.name] : []
     );
-    const isAdmin = roles.some((r: string) => adminRoles.includes(r));
 
-    router.push(isAdmin ? "/dashboard" : "/profile");
+    router.push(resolvePostLoginPath({ roleNames: roles, missioRoles }));
     router.refresh();
   }
 

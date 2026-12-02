@@ -119,9 +119,14 @@ function orgRank(slug: string): number {
   return index === -1 ? ORG_ORDER.length : index;
 }
 
-/** Where the switcher sends someone for an organisation slug. */
-export function orgHref(slug: string): string {
-  return slug === "missio" ? "/missio" : "/dashboard";
+/**
+ * Where the switcher sends someone for an organisation slug. FFSA is
+ * /dashboard for FFSA staff and /profile for someone who only has Missio
+ * access (they have no dashboard to go to). Staff is the default.
+ */
+export function orgHref(slug: string, opts: { ffsaStaff?: boolean } = {}): string {
+  if (slug === "missio") return "/missio";
+  return opts.ffsaStaff === false ? "/profile" : "/dashboard";
 }
 
 export function clampPeopleLimit(value: number | undefined): number {

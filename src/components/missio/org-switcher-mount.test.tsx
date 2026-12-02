@@ -80,14 +80,60 @@ describe("FFSA desktop org switcher", () => {
     expect(missio?.textContent).toContain("Missio");
   });
 
-  it("hides the switcher for a Missio-only pastor", async () => {
+  async function openMenu(host: HTMLElement) {
+    const trigger = host.querySelector("[data-org-switcher] button") as HTMLButtonElement;
+    expect(trigger).toBeTruthy();
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    });
+    return document.body.querySelector("[role=listbox]") as HTMLElement;
+  }
+
+  it("shows a Missio-only pastor the switcher, FFSA side to their profile", async () => {
+    nav.pathname = "/profile";
     const { host, root } = render(
-      <OrgSwitcherMount loadMe={async () => prodPastor} loadFfsaRoles={async () => []} />
+      <OrgSwitcherMount loadMe={async () => prodPastor} loadFfsaRoles={async () => ["self_service"]} />
     );
     roots.push(root);
     hosts.push(host);
     await settle();
-    expect(host.querySelector("[data-org-switcher]")).toBeNull();
+    const menu = await openMenu(host);
+    const ffsa = [...menu.querySelectorAll("a")].find((link) => link.textContent?.includes("FFSA Hub"));
+    expect(ffsa?.getAttribute("href")).toBe("/profile");
+    expect(menu.querySelector("a[href='/missio']")).toBeTruthy();
+  });
+
+  it("counts a Sundays-only team leader as someone who can open Missio", async () => {
+    const teamLeader: MissioMe = {
+      orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+      rolesByOrg: { missio: ["team_leader"] },
+      currentOrg: "missio",
+    };
+    nav.pathname = "/profile";
+    const loadFfsaRoles = vi.fn(async () => ["self_service"]);
+    const { host, root } = render(<OrgSwitcherMount loadMe={async () => teamLeader} loadFfsaRoles={loadFfsaRoles} />);
+    roots.push(root);
+    hosts.push(host);
+    await settle();
+    expect(loadFfsaRoles).toHaveBeenCalledTimes(1);
+    const menu = await openMenu(host);
+    expect(menu.querySelector("a[href='/missio']")).toBeTruthy();
+    expect(menu.querySelector("a[href='/profile']")).toBeTruthy();
+  });
+
+  it("hides the switcher for Missio admin or finance alone (they can't open Missio)", async () => {
+    for (const role of ["admin", "finance"] as const) {
+      const me: MissioMe = {
+        orgs: [{ id: "org-missio", slug: "missio", name: "Missio" }],
+        rolesByOrg: { missio: [role] },
+        currentOrg: "missio",
+      };
+      const { host, root } = render(<OrgSwitcherMount loadMe={async () => me} loadFfsaRoles={async () => ["staff"]} />);
+      roots.push(root);
+      hosts.push(host);
+      await settle();
+      expect(host.querySelector("[data-org-switcher]")).toBeNull();
+    }
   });
 
   it("uses an org list that already contains both organisations", async () => {

@@ -42,30 +42,42 @@ describe("missio org header", () => {
     expect(FFSA_STAFF_ROLES.has("student")).toBe(false);
   });
 
-  it("gives a student, community member, or self-service user no FFSA option", () => {
+  it("gives a student, community member, or self-service user who can open Missio an FFSA link to their profile", () => {
     for (const role of ["student", "community_member", "self_service"]) {
       expect(isFfsaStaffRole(role)).toBe(false);
       const header = missioOrgHeader({ orgs: prodMissioOnly, ffsaRoleNames: [role] });
-      expect(header).toEqual({ kind: "static", name: "Missio" });
+      expect(header.kind).toBe("switcher");
+      if (header.kind !== "switcher") continue;
+      expect(header.orgs.map((org) => org.slug)).toEqual(["ffsa", "missio"]);
+      expect(header.orgs[0]).toMatchObject({ name: FFSA_ORG_NAME, href: "/profile" });
     }
     const mixed = missioOrgHeader({
       orgs: prodMissioOnly,
       ffsaRoleNames: ["student", "staff"],
     });
     expect(mixed.kind).toBe("switcher");
+    if (mixed.kind !== "switcher") return;
+    expect(mixed.orgs[0]?.href).toBe("/dashboard");
   });
 
-  it("leaves a Missio-only pastor on a static label", () => {
+  it("gives a Missio-only pastor the switcher, FFSA side to their profile", () => {
     const header = missioOrgHeader({ orgs: prodMissioOnly, ffsaRoleNames: [] });
-    expect(header).toEqual({ kind: "static", name: "Missio" });
+    expect(header.kind).toBe("switcher");
+    if (header.kind !== "switcher") return;
+    expect(header.orgs.map((org) => [org.slug, org.href])).toEqual([
+      ["ffsa", "/profile"],
+      ["missio", "/missio"],
+    ]);
   });
 
-  it("does not invent FFSA from an org role that is not a platform role", () => {
+  it("does not treat an org role as an FFSA staff role", () => {
     const header = missioOrgHeader({
       orgs: prodMissioOnly,
       ffsaRoleNames: [],
     });
-    expect(header.kind).toBe("static");
+    expect(header.kind).toBe("switcher");
+    if (header.kind !== "switcher") return;
+    expect(header.orgs.some((org) => org.href === "/dashboard")).toBe(false);
   });
 
   it("keeps the switcher when the org list already has both organisations", () => {

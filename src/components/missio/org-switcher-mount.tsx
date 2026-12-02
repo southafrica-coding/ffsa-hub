@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { usePathname } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
-import { canAccessMissio } from "./access";
+import { canAccessMissio, canAccessMissioSundays } from "./access";
 import { clearFfsaRoleCache, loadFfsaRoleNames } from "./ffsa-roles";
 import { clearMissioMeCache, loadMissioMe, subscribeMissioSignOut } from "./me-cache";
 import { missioOrgHeader, needsPlatformRoleLookup } from "./org-header";
@@ -11,7 +11,7 @@ import type { MissioMe } from "./types-shim";
 import { OrgSwitcher } from "./org-switcher";
 import type { OrgSwitcherOrg } from "./use-org-switcher";
 
-/** FFSA shell slot. Shown when the viewer can open both FFSA and Missio. */
+/** FFSA shell slot. Shown to anyone who can open Missio (FFSA staff or not). */
 export function OrgSwitcherMount({
   compact = false,
   loadMe = loadMissioMe,
@@ -63,7 +63,8 @@ export function OrgSwitcherMount({
           setSwitcherOrgs(null);
           return;
         }
-        const missioAccess = canAccessMissio(next);
+        // Sundays-only team leaders open Missio too, so they get the switcher.
+        const missioAccess = canAccessMissio(next) || canAccessMissioSundays(next);
         const roles =
           needsPlatformRoleLookup(next.orgs) && missioAccess ? await loadFfsaRoles() : [];
         if (!active) return;

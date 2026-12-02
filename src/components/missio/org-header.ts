@@ -43,22 +43,23 @@ export function isFfsaStaffRole(name: string): boolean {
 
 /**
  * `/api/missio/me` lists `org_staff_roles` only. FFSA staff roles live on
- * `user_roles` and are not in that list. A pastor who is also FFSA staff
- * therefore comes back with one org named "Missio". A staff role still
- * counts as FFSA access, so the switcher offers both. A student, community
- * member, or self-service user does not.
+ * `user_roles` and are not in that list, so a pastor comes back with one org
+ * named "Missio".
  *
- * An empty or missing org list is a real link home. A single Missio org
- * with a confirmed empty staff-role list stays a static label.
+ * Anyone who can open Missio gets the switcher (Jack, 2 Dec 2026). The FFSA
+ * side goes to /dashboard for FFSA staff and to /profile for a student,
+ * community member, or self-service user, who has no dashboard.
+ *
+ * An empty or missing org list is a real link home. When the platform-role
+ * read failed we can't pick the FFSA link, so it's the link home too.
  */
 export function missioOrgHeader(input: {
   orgs: Array<{ id: string; slug: string; name: string }> | null;
   /** Names from GET /api/me `roles`. Null when that read failed. */
   ffsaRoleNames: readonly string[] | null;
   /**
-   * Platform roles only add FFSA when the viewer can open Missio.
-   * A list that already has two orgs still switches, matching the
-   * previous header.
+   * The viewer can open Missio. Only then is FFSA added beside it. A list
+   * that already has two orgs still switches, matching the previous header.
    */
   allowPlatformFfsa?: boolean;
 }): OrgHeaderState {
@@ -66,23 +67,23 @@ export function missioOrgHeader(input: {
 
   const missio = input.orgs.find((org) => org.slug === "missio");
   const ffsa = input.orgs.find((org) => org.slug === "ffsa");
-  const platformFfsa =
-    input.allowPlatformFfsa !== false &&
-    (input.ffsaRoleNames ?? []).some((name) => isFfsaStaffRole(name));
+  const ffsaStaff = (input.ffsaRoleNames ?? []).some((name) => isFfsaStaffRole(name));
+  const addFfsa = input.allowPlatformFfsa !== false && input.ffsaRoleNames != null;
 
   const options: OrgSwitcherOrg[] = input.orgs.map((org) => ({
     id: org.id,
     slug: org.slug,
     name: org.name,
+    // An FFSA org row is FFSA membership in its own right: keep /dashboard.
     href: orgHref(org.slug),
   }));
 
-  if (!ffsa && platformFfsa) {
+  if (!ffsa && addFfsa) {
     options.unshift({
       id: "ffsa",
       slug: "ffsa",
       name: FFSA_ORG_NAME,
-      href: orgHref("ffsa"),
+      href: orgHref("ffsa", { ffsaStaff }),
     });
   }
 
