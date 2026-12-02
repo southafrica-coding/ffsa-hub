@@ -14,7 +14,7 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
   readHulcViewer: viewerMock.readHulcViewer,
 }));
 
-const invite = vi.hoisted(() => ({ lookupInvitee: vi.fn(), prepareInvitee: vi.fn(), rollbackInvitee: vi.fn(), sendInviteEmail: vi.fn() }));
+const invite = vi.hoisted(() => ({ lookupInvitee: vi.fn(), prepareInvitee: vi.fn(), rollbackInvitee: vi.fn(), sendInviteEmail: vi.fn(), writeInviteGrant: vi.fn() }));
 vi.mock("@/lib/hulc/invite", () => invite);
 
 const limiter = vi.hoisted(() => ({ hit: vi.fn() }));
@@ -113,13 +113,13 @@ beforeEach(() => {
   store.ownerName.mockResolvedValue("Jack Kilman");
   limiter.hit.mockResolvedValue({ allowed: true, remaining: 29, resetAt: new Date(Date.now() + 60_000) });
   invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: null });
-  invite.prepareInvitee.mockResolvedValue({ ok: true, invitee: { userId: NEWBIE, createdAuth: true, createdRow: true, needsSetup: true } });
+  invite.prepareInvitee.mockResolvedValue({ ok: true, invitee: { userId: NEWBIE, createdAuth: true, needsSetup: true } });
   invite.rollbackInvitee.mockResolvedValue(undefined);
   invite.sendInviteEmail.mockResolvedValue(true);
-  store.findLiveGrant.mockResolvedValue(ok(null));
-  store.insertGrant.mockImplementation(async (_c: unknown, row: Record<string, unknown>) => ok(roleRow({ ...row, id: ROLE })));
+  invite.writeInviteGrant.mockImplementation(async (_c: unknown, input: Record<string, unknown>) =>
+    ok({ grant: roleRow({ user_id: input.userId, role: input.role, campus_id: input.campusId, region_id: input.regionId, expires_at: input.expiresAt, granted_by: input.grantedBy, note: input.note, id: ROLE }), created: true })
+  );
   store.getNightForHost.mockResolvedValue(ok({ id: NIGHT, campus_id: CAMPUS, starts_at: "2026-12-02T17:00:00Z", status: "open" }));
-  store.addNightHost.mockResolvedValue(ok(true));
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -270,11 +270,11 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     const res = await json(await rolesPOST(post("/roles", body()), params({})));
     expect(res).toMatchObject({ status: 201, body: { grant: { id: ROLE, role: "core_team", campusId: CAMPUS }, invite: { status: "invited" } } });
     expect(invite.prepareInvitee).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ email: "new@example.com", firstName: "Thandi", existing: null }));
-    expect(store.insertGrant).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ user_id: NEWBIE, role: "core_team", scope_type: "campus", campus_id: CAMPUS, region_id: null, expires_at: null, granted_by: ME }));
+    expect(invite.writeInviteGrant).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ userId: NEWBIE, role: "core_team", campusId: CAMPUS, regionId: null, nightId: null, expiresAt: null, grantedBy: ME, email: "new@example.com" }));
     expect(invite.sendInviteEmail).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ userId: NEWBIE, email: "new@example.com", invitedBy: ME, roleLabel: "core team" }));
     const order = (m: { mock: { invocationCallOrder: number[] } }) => m.mock.invocationCallOrder[0]!;
-    expect(order(invite.prepareInvitee)).toBeLessThan(order(store.insertGrant));
-    expect(order(store.insertGrant)).toBeLessThan(order(invite.sendInviteEmail));
+    expect(order(invite.prepareInvitee)).toBeLessThan(order(invite.writeInviteGrant));
+    expect(order(invite.writeInviteGrant)).toBeLessThan(order(invite.sendInviteEmail));
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
   });
 
@@ -284,42 +284,42 @@ describe("roles: invite and grant (email only), list, revoke", () => {
       expect(await json(await rolesPOST(post("/roles", body({ email: "ME@example.com", ...extra })), params({})))).toMatchObject({ status: 403, body: { code: "cannot_grant_self" } });
     }
     expect(invite.prepareInvitee).not.toHaveBeenCalled();
-    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.writeInviteGrant).not.toHaveBeenCalled();
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
   });
 
   it("MF2 (probe P3): a grant that fails at the cap (HU001) sends NO email and rolls back the account made in this request", async () => {
-    store.insertGrant.mockResolvedValueOnce(sqlstate("HU001"));
+    invite.writeInviteGrant.mockResolvedValueOnce(sqlstate("HU001"));
     expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "owner_at_cap" } });
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
-    expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, createdAuth: true, createdRow: true, needsSetup: true });
+    expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, email: "new@example.com" });
   });
 
   it("MF2: a grant failure (CHECK, FK) rolls back and sends no email", async () => {
     for (const code of ["23514", "23503"]) {
       invite.sendInviteEmail.mockClear();
       invite.rollbackInvitee.mockClear();
-      store.insertGrant.mockResolvedValueOnce(sqlstate(code));
+      invite.writeInviteGrant.mockResolvedValueOnce(sqlstate(code));
       expect((await rolesPOST(post("/roles", body()), params({}))).status).toBeGreaterThanOrEqual(400);
       expect(invite.sendInviteEmail).not.toHaveBeenCalled();
       expect(invite.rollbackInvitee).toHaveBeenCalledTimes(1);
     }
   });
 
-  it("MF2: account preparation failing (users insert) is a 500 with no grant and no email", async () => {
+  it("MF2: account preparation failing is a 500 with no grant and no email", async () => {
     invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "failed" });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
-    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.writeInviteGrant).not.toHaveBeenCalled();
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
   });
 
   it("re-invite: an existing account that never finished setup gets the email again; one that did gets none; the answer is identical", async () => {
     invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: EXISTING });
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: true } });
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, needsSetup: true } });
     const resent = await json(await rolesPOST(post("/roles", body()), params({})));
     expect(invite.sendInviteEmail).toHaveBeenCalledTimes(1);
     invite.sendInviteEmail.mockClear();
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: false } });
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, needsSetup: false } });
     const quiet = await json(await rolesPOST(post("/roles", body({ role: "follow_up_helper" })), params({})));
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
     expect(resent.body.invite).toEqual({ status: "invited" });
@@ -328,17 +328,17 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
   });
 
-  it("MF3: an existing account that already holds the role: 200 (not 201), no new grant, setup email resent if setup isn't finished", async () => {
+  it("MF3: an existing account that already holds the role: 200 (not 201), created=false from the RPC, setup email resent if setup isn't finished", async () => {
     invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: EXISTING });
-    store.findLiveGrant.mockResolvedValue(ok(roleRow()));
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: true } });
+    invite.prepareInvitee.mockResolvedValue({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, needsSetup: true } });
+    invite.writeInviteGrant.mockResolvedValue(ok({ grant: roleRow(), created: false }));
     const resent = await json(await rolesPOST(post("/roles", body()), params({})));
     expect(resent).toMatchObject({ status: 200, body: { grant: { id: ROLE, role: "core_team" }, invite: { status: "invited" } } });
-    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.writeInviteGrant).toHaveBeenCalled();
     expect(invite.sendInviteEmail).toHaveBeenCalledTimes(1);
     expect(invite.sendInviteEmail).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ userId: NEWBIE, roleLabel: "core team" }));
     invite.sendInviteEmail.mockClear();
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: false } });
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, needsSetup: false } });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(200);
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
@@ -347,7 +347,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
   it("existing login the flow did not make (e.g. a Store buyer): 409 existing_login_needs_admin_link; no grant, no email, no rollback", async () => {
     invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "needs_admin_link" });
     expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "existing_login_needs_admin_link" } });
-    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.writeInviteGrant).not.toHaveBeenCalled();
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
   });
@@ -373,11 +373,11 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.prepareInvitee).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ lastName: "Mokoena" }));
   });
 
-  it("a host whose night add fails keeps the grant, creates nothing more and sends no email (a re-invite completes it)", async () => {
-    store.addNightHost.mockResolvedValueOnce(sqlstate("23503"));
+  it("a failed hulc_invite_grant (e.g. night host) rolls back and sends no email", async () => {
+    invite.writeInviteGrant.mockResolvedValueOnce(sqlstate("23503"));
     expect((await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({}))).status).toBeGreaterThanOrEqual(400);
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
-    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+    expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, email: "new@example.com" });
   });
 
   it("invites are limited per caller (30/hour): 429 before any lookup or account", async () => {
@@ -402,8 +402,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect((await rolesPOST(post("/roles", body({ role: "host" })), params({}))).status).toBe(400);
     const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
     expect(res.status).toBe(201);
-    expect(store.insertGrant.mock.calls[0]![1]).toMatchObject({ role: "host", expires_at: "2026-12-09T17:00:00.000Z" });
-    expect(store.addNightHost).toHaveBeenCalledWith(ADMIN, NIGHT, NEWBIE, ME);
+    expect(invite.writeInviteGrant.mock.calls[0]![1]).toMatchObject({ role: "host", nightId: NIGHT, expiresAt: "2026-12-09T17:00:00.000Z" });
 
     store.getNightForHost.mockResolvedValueOnce(ok({ id: NIGHT, campus_id: OTHER_CAMPUS, starts_at: "2026-12-02T17:00:00Z", status: "open" }));
     expect((await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({}))).status).toBe(400);
@@ -422,26 +421,23 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.prepareInvitee).toHaveBeenCalledTimes(1);
   });
 
-  it("N1: a 23505 on insert (concurrent invite) NEVER rolls back: it re-reads the live grant and answers 200; a host for another night keeps the later expiry", async () => {
-    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
-    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow()));
+  it("re-invite / concurrent grant: the RPC returns created=false and 200, no rollback; a host later expiry is whatever the RPC returned", async () => {
+    invite.writeInviteGrant.mockResolvedValueOnce(ok({ grant: roleRow(), created: false }));
     expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 200, body: { grant: { id: ROLE } } });
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
 
-    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
-    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow({ role: "host", expires_at: "2026-12-01T00:00:00Z" })));
-    store.extendGrant.mockImplementationOnce(async (_c: unknown, id: string, expiresAt: string | null) => ok(roleRow({ id, role: "host", expires_at: expiresAt })));
+    invite.writeInviteGrant.mockResolvedValueOnce(ok({ grant: roleRow({ role: "host", expires_at: "2026-12-09T17:00:00.000Z" }), created: false }));
     const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
     expect(res).toMatchObject({ status: 200, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
-    expect(store.extendGrant).toHaveBeenCalledWith(ADMIN, ROLE, "2026-12-09T17:00:00.000Z");
+    expect(invite.writeInviteGrant).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ role: "host", nightId: NIGHT, expiresAt: "2026-12-09T17:00:00.000Z" }));
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+  });
 
-    // the winner can't be re-read: an error, still no rollback
-    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
-    store.findLiveGrant.mockResolvedValueOnce(ok(null));
-    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
-    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
-    expect(invite.sendInviteEmail).toHaveBeenCalledTimes(2);
+  it("hulc_invite_grant 22023 is 400 invalid_input and rolls back", async () => {
+    invite.writeInviteGrant.mockResolvedValueOnce(sqlstate("22023"));
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 400, body: { code: "invalid_input" } });
+    expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, email: "new@example.com" });
+    expect(invite.sendInviteEmail).not.toHaveBeenCalled();
   });
 
   it("invite failures: bad email 400, deactivated 400 (neutral text), other 500; nothing created", async () => {
@@ -454,7 +450,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     invite.lookupInvitee.mockResolvedValueOnce({ ok: false, reason: "failed" });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
     expect(invite.prepareInvitee).not.toHaveBeenCalled();
-    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.writeInviteGrant).not.toHaveBeenCalled();
   });
 
   it("national grants are for FFSA / national admins only", async () => {
@@ -462,7 +458,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(403);
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([], true));
     expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(201);
-    expect(store.insertGrant.mock.calls[0]![1]).toMatchObject({ scope_type: "national", region_id: null, campus_id: null });
+    expect(invite.writeInviteGrant.mock.calls[0]![1]).toMatchObject({ scope_type: "national", region_id: null, campus_id: null });
   });
 
   it("list: captains covering the campus only", async () => {

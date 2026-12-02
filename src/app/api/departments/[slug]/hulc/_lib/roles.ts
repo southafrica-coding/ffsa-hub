@@ -8,19 +8,15 @@ import "server-only";
 
 import { z } from "zod";
 import { HULC_ROLES, HULC_SCOPE_TYPES, type HulcGrant, type HulcInviteResult, type HulcRole } from "@/lib/hulc/contract";
-import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD, canManageGrant, hostExpiresAt, hostNightProblem, laterExpiry, type GrantTarget } from "@/lib/hulc/grants";
+import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD, canManageGrant, hostExpiresAt, hostNightProblem, type GrantTarget } from "@/lib/hulc/grants";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
-import { lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail } from "@/lib/hulc/invite";
+import { lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "@/lib/hulc/invite";
 import { requiredText, stripZeroWidth } from "@/lib/hulc/text";
 import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import {
-  addNightHost,
-  extendGrant,
-  findLiveGrant,
   getCampus,
   getGrant,
   getNightForHost,
-  insertGrant,
   listGrantsForCampus,
   revokeGrant,
   type RoleGrantRow,
@@ -151,60 +147,26 @@ export async function grantRoute(request: Request, slug: string) {
   // MF1: no role, of any kind, to your own account.
   if (lookup.existing && lookup.existing.id === ctx.userId) return hulcError("cannot_grant_self");
 
-  const areaRow = {
-    role: value.role,
-    scope_type: target.scopeType,
-    region_id: target.scopeType === "region" ? target.regionId : null,
-    campus_id: target.scopeType === "campus" ? target.campusId : null,
-  };
-  // Idempotent re-invite (Lead 2 Dec, provisional): an existing account that already holds this
-  // live role is not an error. Nothing is created; the setup email is resent if they never finished
-  // setup; the answer is 200 with the grant they hold (201 is only for a NEW grant).
-  let grant: RoleGrantRow | null = null;
-  let created = false;
-  if (lookup.existing && value.role !== "host") {
-    const live = await findLiveGrant(ctx.admin, { ...areaRow, user_id: lookup.existing.id });
-    if (live.error) return hulcError(mapHulcDbError(live.error, "grant pre-check"));
-    grant = live.data;
-  }
-
-  // Create or reuse the account, then the grant, then (last) the email.
+  // Create or reuse the auth user, then Data's hulc_invite_grant (users row +
+  // grant + night host in one locked transaction), then the email last.
   const prepared = await prepareInvitee(ctx.admin, { email: lookup.email, firstName: value.firstName, lastName: value.lastName ?? null, existing: lookup.existing });
   if (!prepared.ok) return hulcError(prepared.reason === "needs_admin_link" ? "existing_login_needs_admin_link" : "server_error");
   const invitee = prepared.invitee;
-  const undo = async (response: Response) => {
-    await rollbackInvitee(ctx.admin, invitee);
-    return response;
-  };
 
-  const row = { ...areaRow, user_id: invitee.userId };
-  if (!grant) {
-    const inserted = await insertGrant(ctx.admin, { ...row, expires_at: expiresAt, granted_by: ctx.userId, note: value.note ?? null });
-    if (!inserted.error) {
-      grant = inserted.data;
-      created = true;
-    } else if (inserted.error.code !== "23505") {
-      return undo(hulcError(mapHulcDbError(inserted.error, "grant insert")));
-    } else {
-      // One live row per (user, role, area): someone (an earlier invite, or a concurrent one) holds it.
-      // NEVER roll back after a 23505 (review N1): the account is in use. Re-read, and for a host
-      // for another night keep the later expiry.
-      const live = await findLiveGrant(ctx.admin, row);
-      if (live.error || !live.data) return hulcError(live.error ? mapHulcDbError(live.error, "grant find") : "server_error");
-      grant = live.data;
-      if (value.role === "host") {
-        const extended = await extendGrant(ctx.admin, live.data.id, laterExpiry(live.data.expires_at, expiresAt));
-        if (extended.error) return hulcError(mapHulcDbError(extended.error, "grant extend"));
-        grant = extended.data;
-      }
-    }
-  }
-
-  if (value.role === "host" && value.nightId) {
-    const host = await addNightHost(ctx.admin, value.nightId, invitee.userId, ctx.userId);
-    // The grant stands and the account is left inert (no email yet); the same
-    // invite again finds the grant, adds the night and sends the email.
-    if (host.error) return hulcError(mapHulcDbError(host.error, "night host"));
+  const granted = await writeInviteGrant(ctx.admin, {
+    email: lookup.email,
+    userId: invitee.userId,
+    role: value.role,
+    campusId: target.scopeType === "campus" ? target.campusId : null,
+    regionId: target.scopeType === "region" ? target.regionId : null,
+    nightId: value.role === "host" ? (value.nightId ?? null) : null,
+    expiresAt,
+    grantedBy: ctx.userId,
+    note: value.note ?? null,
+  });
+  if (granted.error) {
+    await rollbackInvitee(ctx.admin, { userId: invitee.userId, email: lookup.email });
+    return hulcError(mapHulcDbError(granted.error, "invite grant"));
   }
 
   // Last: the setup email, only after the grant (and the night) are written.
@@ -221,7 +183,7 @@ export async function grantRoute(request: Request, slug: string) {
 
   // The same body for a new address and an existing account; 201 only when a new grant was written.
   const invite: HulcInviteResult = { status: "invited" };
-  return hulcJson({ grant: toGrant(grant), invite }, created ? 201 : 200);
+  return hulcJson({ grant: toGrant(granted.data.grant), invite }, granted.data.created ? 201 : 200);
 }
 
 export async function revokeRoute(_request: Request, slug: string, roleId: string) {

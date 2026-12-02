@@ -8,35 +8,27 @@
 // with the public key), so it is NEVER trusted for this check (#845 review MF4). Any other bare auth
 // user, such as a Store buyer, is not converted and gets no login link from
 // us: the invite stops with "needs_admin_link" (409
-// existing_login_needs_admin_link) and an FFSA admin links it. The auth user is
-// found by listing users (no generateLink: that would replace a pending login
-// link on someone else's account).
+// existing_login_needs_admin_link) and the captain is told to ask an FFSA
+// admin to link it. The auth user is found by Data's
+// hulc_find_auth_user_by_email (484, ordered by created_at, id; we take the
+// first row). No listUsers, no generateLink (that would replace a pending
+// login link on someone else's account).
 //
-// RACES (#845 review N1): nothing is ever rolled back after a 23505 (a unique
-// violation means someone else now holds the row): a lost users-row insert
-// re-reads the row and carries on as an existing account, and the grant
-// rollback also skips an account that already holds any hulc_roles row. A true
-// per-email lock needs SQL. Data's hulc_lock_invite (484) must run in the SAME
-// transaction as the grant insert, which PostgREST calls cannot give (each rpc
-// is its own transaction), so it is NOT called here: a standalone call would
-// lock and release at once and protect nothing. R11 (the check-then-delete
-// gap in rollbackInvitee) stays OPEN, pending a Data RPC that takes the lock
-// and inserts the grant (and the users row) in one transaction: see
-// to-hub-data-484.md. The auth user is found by Data's
-// hulc_find_auth_user_by_email (484), not by scanning listUsers.
+// GRANT AND ROLLBACK (Data r8): after the auth user exists, the route calls
+// hulc_invite_grant (service role, one transaction under the per-email lock).
+// That RPC inserts the public.users(id, email) row if missing, inserts or
+// returns the live grant (`created` says which), and adds hulc_night_hosts
+// for a host. The app never inserts users or hulc_roles itself, and never
+// calls hulc_lock_invite (dropped). R11 is closed by this wiring. Bad input
+// is 22023 (400). On a failure after createUser, rollbackInvitee calls
+// hulc_invite_rollback(p_user_id, p_email) and deletes the auth user only
+// when has_roles is false AND (users_row_deleted is true OR no users row
+// existed).
 //
-// ORDER (#845 review MF2; Lead 2 Dec, provisional): the grant needs the
-// user's id (foreign key), so it cannot be written before the account exists.
-// The route therefore: (1) runs every check, creating nothing; (2)
-// prepareInvitee: create or REUSE the auth user, then the users row; (3) the
-// grant; (4) ONLY THEN the setup email (sendInviteEmail). A failure at (3)
-// rolls back what (2) created in this request (rollbackInvitee): the users row
-// always, the auth user only if this request created it. A users-row failure
-// deletes an auth user created in this request, and an orphaned auth user from
-// an earlier failure is reused (found by listing auth users, and only if this flow marked it), so a re-invite
-// never dies on "already registered". The email goes to anyone who has not
-// finished setup, so a re-invite resends it. An account that finished setup is
-// only granted: no email. The route answers the same either way.
+// ORDER: (1) every check, creating nothing; (2) prepareInvitee: create or
+// reuse the auth user only; (3) hulc_invite_grant; (4) the setup email last.
+// The email goes to anyone who has not finished setup, so a re-invite resends
+// it. An account that finished setup is only granted: no email.
 //
 // PLACEHOLDER WORDING: the invite subject and body below are drafts.
 
@@ -45,8 +37,9 @@ import "server-only";
 import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
 import { sendSetupLink } from "@/lib/auth/send-setup-link";
 import { normalizeEmail } from "@/lib/phone";
-import type { HulcRpcs } from "./db-types";
-import { findUserByEmailPattern, type Client, type HubUser } from "./store";
+import type { HulcInviteGrantRow, HulcRpcs } from "./db-types";
+import { findUserByEmailPattern, type Client, type HubUser, type Result, type RoleGrantRow } from "./store";
+import type { HulcRole } from "./contract";
 
 export const HULC_INVITE_SUBJECT = "You're invited to HULC Follow-up on FFSA Hub [PLACEHOLDER]";
 
@@ -90,10 +83,8 @@ export const HULC_INVITE_MARK = "hulc_invite";
 
 export type PreparedInvitee = {
   userId: string;
-  /** This request created the auth user (rolled back on a later failure). */
+  /** This request created the auth user (may be deleted on a later failure). */
   createdAuth: boolean;
-  /** This request created the users row (rolled back on a later failure). */
-  createdRow: boolean;
   /** No finished setup yet: they get the setup email. */
   needsSetup: boolean;
 };
@@ -140,7 +131,7 @@ export async function prepareInvitee(
   args: { email: string; firstName: string; lastName: string | null; existing: HubUser | null }
 ): Promise<PrepareResult> {
   if (args.existing) {
-    return { ok: true, invitee: { userId: args.existing.id, createdAuth: false, createdRow: false, needsSetup: !(await setupFinished(admin, args.existing.id)) } };
+    return { ok: true, invitee: { userId: args.existing.id, createdAuth: false, needsSetup: !(await setupFinished(admin, args.existing.id)) } };
   }
   let userId: string | undefined;
   let createdAuth = false;
@@ -167,29 +158,8 @@ export async function prepareInvitee(
     console.error("[hulc] invite auth user failed", created?.error?.code ?? created?.error?.status ?? "error");
     return { ok: false, reason: "failed" };
   }
-  const row = await admin.from("users").insert({
-    id: userId,
-    email: args.email,
-    first_name: args.firstName,
-    last_name: args.lastName,
-    invited_at: new Date().toISOString(),
-    status: "active",
-  });
-  if (row.error) {
-    console.error("[hulc] invite users row failed", row.error.code ?? "error");
-    if (row.error.code === "23505") {
-      // Lost a race: someone else's row exists. Carry on as an existing account. Delete nothing.
-      const winner = await lookupInvitee(admin, args.email);
-      if (winner.ok && winner.existing) {
-        return { ok: true, invitee: { userId: winner.existing.id, createdAuth: false, createdRow: false, needsSetup: !(await setupFinished(admin, winner.existing.id)) } };
-      }
-      return { ok: false, reason: "failed" };
-    }
-    // Nothing else exists yet: remove an auth user made here; an older marked orphan stays reusable.
-    if (createdAuth) await deleteAuthUser(admin, userId);
-    return { ok: false, reason: "failed" };
-  }
-  return { ok: true, invitee: { userId, createdAuth, createdRow: true, needsSetup: true } };
+  // The public.users row is inserted by hulc_invite_grant, not here.
+  return { ok: true, invitee: { userId, createdAuth, needsSetup: true } };
 }
 
 async function deleteAuthUser(admin: Client, userId: string): Promise<void> {
@@ -202,28 +172,63 @@ async function deleteAuthUser(admin: Client, userId: string): Promise<void> {
 }
 
 /**
- * Undo what prepareInvitee created in THIS request, after the grant failed.
- * An account that already existed is never touched, and neither is one that
- * already holds ANY hulc_roles row (a concurrent invite may have granted it:
- * deleting the users row would cascade to that grant).
+ * After a failure following createUser / invite_grant: Data's
+ * hulc_invite_rollback (same lock) deletes the users row only if this flow
+ * created it and the user has no hulc_roles row. The auth user is deleted
+ * only when has_roles is false AND (the users row was deleted OR no users
+ * row existed). Unsure (RPC error) leaves everything.
  */
-export async function rollbackInvitee(admin: Client, invitee: PreparedInvitee): Promise<void> {
-  if (!invitee.createdRow && !invitee.createdAuth) return;
-  const held = await admin.from("hulc_roles").select("id").eq("user_id", invitee.userId).limit(1);
-  if (held.error || (held.data ?? []).length > 0) {
-    // In use (or unsure): leave it. A re-invite reuses it.
-    console.error("[hulc] invite rollback skipped", held.error?.code ?? "in_use");
-    return;
-  }
-  if (invitee.createdRow) {
-    const res = await admin.from("users").delete().eq("id", invitee.userId);
-    if (res.error) {
-      // Leave the auth user too: deleting it would orphan this row. A re-invite reuses both.
-      console.error("[hulc] invite rollback users row failed", res.error.code ?? "error");
+export async function rollbackInvitee(admin: Client, args: { userId: string; email: string }): Promise<void> {
+  try {
+    const rpcArgs: HulcRpcs["hulc_invite_rollback"]["args"] = { p_user_id: args.userId, p_email: args.email };
+    const { data, error } = await admin.rpc("hulc_invite_rollback", rpcArgs);
+    if (error) {
+      console.error("[hulc] invite rollback failed", error.code ?? "error");
       return;
     }
+    const row = (Array.isArray(data) ? data[0] : data) as { users_row_deleted?: boolean; has_roles?: boolean } | undefined;
+    if (row?.has_roles === true) return;
+    if (row?.users_row_deleted !== true) {
+      const existing = await admin.from("users").select("id").eq("id", args.userId).limit(1);
+      if (existing.error || (existing.data ?? []).length > 0) return;
+    }
+    await deleteAuthUser(admin, args.userId);
+  } catch {
+    console.error("[hulc] invite rollback threw");
   }
-  if (invitee.createdAuth) await deleteAuthUser(admin, invitee.userId);
+}
+
+export type InviteGrantInput = {
+  email: string;
+  userId: string;
+  role: HulcRole;
+  campusId: string | null;
+  regionId: string | null;
+  nightId: string | null;
+  expiresAt: string | null;
+  grantedBy: string;
+  note: string | null;
+};
+
+/** Service-role hulc_invite_grant: users row + grant (+ night host) in one locked transaction. */
+export async function writeInviteGrant(admin: Client, input: InviteGrantInput): Promise<Result<{ grant: RoleGrantRow; created: boolean }>> {
+  const args: HulcRpcs["hulc_invite_grant"]["args"] = {
+    p_email: input.email,
+    p_user_id: input.userId,
+    p_role: input.role,
+    p_campus_id: input.campusId,
+    p_region_id: input.regionId,
+    p_night_id: input.nightId,
+    p_expires_at: input.expiresAt,
+    p_granted_by: input.grantedBy,
+    p_note: input.note,
+  };
+  const { data, error } = await admin.rpc("hulc_invite_grant", args);
+  if (error) return { data: null, error };
+  const row = (Array.isArray(data) ? data[0] : data) as HulcInviteGrantRow | undefined;
+  if (!row?.id) return { data: null, error: { code: "P0002", message: "not_found" } };
+  const { created, ...grant } = row;
+  return { data: { grant: grant as RoleGrantRow, created: created === true }, error: null };
 }
 
 /**
