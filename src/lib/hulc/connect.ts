@@ -50,13 +50,11 @@ import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
 import {
   activeConsentText,
   captureKeySeen,
-  capturedSince,
   capturePerson,
   getCampus,
-  personByWhatsapp,
+  linkPersonContact,
   resolveConnectLink,
   type Client,
-  type KnownPerson,
 } from "./store";
 
 // Rate limits (#844 review must-fix 3 and C1/C2; Lead's defaults 2 Dec,
@@ -80,7 +78,6 @@ export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
 export const HULC_CONNECT_LINK_LIMIT = 200;
 export const HULC_CONNECT_IP_LIMIT = 60;
 export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
-export const HULC_CONNECT_DEDUPE_MS = 10 * 60 * 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
 
 export type ConnectResult =
@@ -126,7 +123,7 @@ const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizeP
 const common = {
   token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
   turnstileToken: z.string().trim().min(1).max(2048),
-  idempotencyKey: z.string().uuid(),
+  idempotencyKey: z.string().uuid().optional(),
   firstName: z.string().trim().min(1).max(60),
   lastName: optionalText(80),
 };
@@ -333,31 +330,24 @@ export async function submitHulcConnect(args: {
   if (consent.error) return refuse(mapHulcDbError(consent.error, "connect consent"));
   if (!consent.data) return refuse("card_closed");
 
-  const seen = await captureKeySeen(admin, value.data.idempotencyKey);
-  if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
-  if (seen.data) return { ok: true };
-
-  const now = args.now ?? Date.now();
-  let known: KnownPerson | null = null;
-  if (value.kind === "adult") {
-    const found = await personByWhatsapp(admin, value.whatsapp);
-    if (found.error) return refuse(mapHulcDbError(found.error, "connect dedupe"));
-    known = found.data;
-    if (known) {
-      // National dedupe; a known person stays on their own campus (capturePlacement).
-      const since = new Date(now - HULC_CONNECT_DEDUPE_MS).toISOString();
-      const recent = await capturedSince(admin, known.id, known.campus_id ?? campusId, since);
-      if (recent.error) return refuse(mapHulcDbError(recent.error, "connect dedupe"));
-      if (recent.data) return { ok: true };
-    }
+  // Always send a key, so Data can require one: the client's, else one made
+  // here (no offline-replay dedupe in that case, but no failure either).
+  const idempotencyKey = value.data.idempotencyKey ?? crypto.randomUUID();
+  if (value.data.idempotencyKey) {
+    const seen = await captureKeySeen(admin, idempotencyKey);
+    if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
+    if (seen.data) return { ok: true };
   }
-  const existingPersonId = known?.id ?? null;
 
-  // CRM only for a new adult. A known person keeps the contact they have.
-  const contactId = value.kind === "adult" && !existingPersonId ? await crmContactId(admin, value) : null;
+  // No lookup before the capture (Data b7b4446b, Lead's F1/F2): hulc_capture
+  // matches the number nationally, decides scope, holds the answers of an
+  // out-of-scope or opted-out match and files a reconnect request. The card
+  // answers the same 201 { ok: true } whatever it found. (The old 10-minute
+  // same-number guard needed a raw lookup and is gone; a double tap with the
+  // same idempotencyKey is still a no-op.)
   const responses = value.kind === "adult" ? [...new Set(value.data.responses)] : [];
   const captured = await capturePerson(admin, {
-    idempotencyKey: value.data.idempotencyKey,
+    idempotencyKey,
     source: "connect_card",
     campusId,
     nightId,
@@ -375,18 +365,26 @@ export async function submitHulcConnect(args: {
     prayerNeed: value.kind === "adult" && responses.includes("need_prayer") ? (value.data.prayerNeed ?? null) : null,
     // Adults tick consent on the card. Open question (Lead / POPIA): what an under-18 card records.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
-    contactId,
+    contactId: null,
     noContact: false,
     actorUserId: null,
-    existingPersonId,
-    existingCampusId: known?.campus_id ?? null,
   });
   if (captured.error) return refuse(mapHulcDbError(captured.error, "connect capture"));
-  // An opted-out person stays opted out: a public card never reopens them
-  // (Lead, 2 Dec, provisional pending Jack). hulc_capture keeps the capture
-  // (its 'captured' timeline row names the source) and holds the answers;
-  // only a captain or national admin clears an opt-out, through
-  // hulc_reverse_opt_out with a reason. The answer is the same 201 { ok: true }.
+  // CRM row only AFTER the capture succeeded, and only for a person this card
+  // just created (adult, in scope, not a match, not a retry): no orphan CRM
+  // rows from refused, matched or out-of-scope cards. A failure here keeps the
+  // card (the person is saved; the CRM link can be made later).
+  if (value.kind === "adult" && captured.data.outcome === "created" && captured.data.person_id) {
+    const contactId = await crmContactId(admin, value);
+    if (contactId) {
+      const linked = await linkPersonContact(admin, captured.data.person_id, contactId);
+      if (linked.error) console.error("[hulc] connect crm link failed", linked.error.code ?? "error");
+    }
+  }
+  // An opted-out person stays opted out: hulc_capture holds the answers and
+  // files a reconnect request (captured.data.reconnect_requested); a public
+  // card never reopens anyone. Only a captain or national admin clears it,
+  // through hulc_reverse_opt_out with a reason. Same 201 { ok: true } always.
   return { ok: true };
 }
 

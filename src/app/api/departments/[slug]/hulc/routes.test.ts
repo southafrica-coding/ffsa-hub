@@ -36,9 +36,9 @@ const store = vi.hoisted(() => ({
   getPersonForAssign: vi.fn(),
   listCampusTeam: vi.fn(),
   listInboxPeople: vi.fn(),
+  listReconnectRequests: vi.fn(),
   listNights: vi.fn(),
   ownerName: vi.fn(),
-  personByWhatsapp: vi.fn(),
   readNightCounts: vi.fn(),
   readNightState: vi.fn(),
   setNightCount: vi.fn(),
@@ -118,6 +118,7 @@ beforeEach(() => {
   store.readNightState.mockResolvedValue(ok(state()));
   store.listNights.mockResolvedValue(ok([]));
   store.listInboxPeople.mockResolvedValue(ok([]));
+  store.listReconnectRequests.mockResolvedValue(ok([]));
   store.listCampusTeam.mockResolvedValue(
     ok([
       { user_id: ME, display_name: "Me", roles: ["captain"], active_count: 9, cap: null, at_cap: false },
@@ -126,7 +127,6 @@ beforeEach(() => {
   );
   store.canRunNight.mockResolvedValue(ok(true));
   store.captureByKey.mockResolvedValue(ok(null));
-  store.personByWhatsapp.mockResolvedValue(ok(null));
   store.ownerName.mockResolvedValue(null);
   store.readNightCounts.mockResolvedValue(ok({ in_room: 51, gave_life: 3 }));
   store.getPersonForAssign.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
@@ -257,21 +257,22 @@ describe("HULC routes: nights", () => {
   });
 
   it("F1: a known number (any campus) answers IDENTICALLY to a new one: no personId, owner or campus", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null, campus_id: "99999999-9999-4999-8999-999999999999", opted_out_at: null }));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, cross_campus: true }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, capture_id: "c1", out_of_scope_match: true, reconnect_requested: false }));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT })));
     expect(res).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: false } } });
     expect(JSON.stringify(res.body)).not.toContain(PERSON);
     expect(JSON.stringify(res.body)).not.toContain(OTHER);
     expect(store.ownerName).not.toHaveBeenCalled();
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ existingPersonId: PERSON, existingCampusId: "99999999-9999-4999-8999-999999999999" });
+    // No lookup at all: capturePerson is the only store call about the number.
+    expect(Object.keys(store)).not.toContain("personByWhatsapp");
+    expect(store.capturePerson.mock.calls[0]![1]).not.toHaveProperty("existingPersonId");
   });
 
   it("F1: created, matched and retried adds are byte-identical for the same input shape", async () => {
     const body = { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" };
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const created = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, capture_id: "c1", out_of_scope_match: false, reconnect_requested: false }));
     const matched = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
     store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: NIGHT, captured_by: ME }));
     const retried = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
@@ -315,6 +316,13 @@ describe("HULC routes: nights", () => {
     const res = await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })));
     expect(res).toEqual({ status: 200, body: { guests: [{ personId: PERSON, firstName: "Thabo", stage: "new", source: "host_added", capturedAt: "2026-12-02T18:00:00Z" }] } });
     expect(store.listHostNightPeople).toHaveBeenCalledWith(USER, NIGHT);
+    // Out-of-scope match: the typed name, no person id, no stage.
+    store.listHostNightPeople.mockResolvedValueOnce(
+      ok([{ person_id: null, capture_id: "c2", first_name: "Typed", campus_id: CAMPUS, night_id: NIGHT, stage: null, source: "connect_card", captured_at: "2026-12-02T18:05:00Z" }])
+    );
+    expect((await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })))).body).toEqual({
+      guests: [{ personId: null, firstName: "Typed", stage: null, source: "connect_card", capturedAt: "2026-12-02T18:05:00Z" }],
+    });
     store.listHostNightPeople.mockResolvedValueOnce(sqlstate("42501"));
     expect((await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT }))).status).toBe(403);
   });
@@ -414,6 +422,20 @@ describe("HULC routes: inbox", () => {
     expect(JSON.stringify(body)).not.toContain("Mokoena");
     viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("core_team")]));
     expect((await json(await inboxGET(get("/inbox"), params({})))).body).toMatchObject({ viewer: { canAssignOthers: false } });
+  });
+
+  it("reconnect requests: shown to captains as 'Name L.' only; core team never even asks for them", async () => {
+    store.listReconnectRequests.mockResolvedValueOnce(
+      ok([{ id: "r1", person_id: PERSON, created_at: "2026-12-02T09:00:00Z", person: { first_name: "Lerato", last_name: "Mokoena", campus_id: CAMPUS } }])
+    );
+    const captain = await json(await inboxGET(get("/inbox"), params({})));
+    expect(captain.body.reconnectRequests).toEqual([{ id: "r1", personId: PERSON, displayName: "Lerato M.", requestedAt: "2026-12-02T09:00:00Z" }]);
+    expect(JSON.stringify(captain.body)).not.toContain("Mokoena");
+    expect(store.listReconnectRequests).toHaveBeenCalledWith(USER, CAMPUS);
+    store.listReconnectRequests.mockClear();
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("core_team")]));
+    expect((await json(await inboxGET(get("/inbox"), params({})))).body.reconnectRequests).toEqual([]);
+    expect(store.listReconnectRequests).not.toHaveBeenCalled();
   });
 });
 

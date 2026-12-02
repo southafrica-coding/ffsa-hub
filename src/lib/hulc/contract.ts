@@ -157,7 +157,8 @@ export type HulcConnectAdultBody = {
   /** hulc_connect_links.token, 32–64 of [A-Za-z0-9_-]. */
   token: string;
   turnstileToken: string;
-  idempotencyKey: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   isAdult: true;
   firstName: string;
   lastName?: string | null;
@@ -177,7 +178,8 @@ export type HulcConnectAdultBody = {
 export type HulcConnectMinorBody = {
   token: string;
   turnstileToken: string;
-  idempotencyKey: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   isAdult: false;
   firstName: string;
   lastName?: string | null;
@@ -249,6 +251,7 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
+/** peopleAdded counts only people attached to the night (Data b7b4446b): out-of-scope matches are in the night counts but not here. Host-facing counts come from hulc_night_capture_counts. */
 export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingForOwner: number };
 
 // GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
@@ -283,7 +286,8 @@ export type HulcCountBody = { kind: HulcCountKind; value: number; delta?: never 
 
 /** Host adds a guest (adults only in phase 1). First name and number are enough. */
 export type HulcAddGuestBody = {
-  idempotencyKey: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   firstName: string;
   lastName?: string | null;
   /** Optional: "no contact" guests count for the night but do not reach the inbox. */
@@ -306,9 +310,11 @@ export type HulcAddGuestResult = {
 
 /** Host-level fields only (Data's hulc_host_night_people). No last name, phone, responses or owner. */
 export type HulcNightGuest = {
-  personId: string;
+  /** Null on an out-of-scope match (D4): the host sees only the name that was typed. */
+  personId: string | null;
   firstName: string;
-  stage: HulcStage;
+  /** Null on an out-of-scope match. */
+  stage: HulcStage | null;
   source: HulcCaptureSource;
   capturedAt: string;
 };
@@ -360,6 +366,21 @@ export type HulcInbox = {
   people: HulcInboxPerson[];
   owners: HulcOwnerOption[];
   viewer: { userId: string; canAssignOthers: boolean };
+  /**
+   * Opted-out people who sent the card again and said yes (provisional, pending
+   * Jack): they STAY opted out; only a captain or national admin clears it with
+   * POST /people/:id/reverse-opt-out (reason required), which resolves the
+   * request. Captains and national admins only; [] for everyone else.
+   * "Name L." only, no contact details.
+   */
+  reconnectRequests: HulcReconnectRequest[];
+};
+
+export type HulcReconnectRequest = {
+  id: string;
+  personId: string;
+  displayName: string;
+  requestedAt: string;
 };
 
 /** "me" takes the person yourself (core team: only from the inbox). */

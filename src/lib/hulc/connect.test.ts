@@ -7,8 +7,7 @@ const store = vi.hoisted(() => ({
   getCampus: vi.fn(),
   activeConsentText: vi.fn(),
   captureKeySeen: vi.fn(),
-  personByWhatsapp: vi.fn(),
-  capturedSince: vi.fn(),
+  linkPersonContact: vi.fn(),
   capturePerson: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", () => store);
@@ -76,8 +75,7 @@ beforeEach(() => {
   store.getCampus.mockResolvedValue(ok(null));
   store.activeConsentText.mockResolvedValue(ok({ id: "consent-1", body: "We may WhatsApp you about HULC." }));
   store.captureKeySeen.mockResolvedValue(ok(false));
-  store.personByWhatsapp.mockResolvedValue(ok(null));
-  store.capturedSince.mockResolvedValue(ok(false));
+  store.linkPersonContact.mockResolvedValue(ok(true));
   store.capturePerson.mockResolvedValue(ok({ person_id: "p1", outcome: "created" }));
   upsert.upsertContactWithDedup.mockResolvedValue(ok({ action: "created", contactId: "contact-1" }));
   vi.spyOn(console, "error").mockImplementation(() => {});
@@ -386,37 +384,54 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     expect(store.capturePerson).not.toHaveBeenCalled();
   });
 
-  it("the same number on the same campus within 10 minutes is ok and stores nothing new", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: null, contact_id: "c9" }));
-    store.capturedSince.mockResolvedValueOnce(ok(true));
-    const now = Date.parse("2026-12-02T19:00:00Z");
-    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4", now })).toEqual({ ok: true });
-    expect(store.personByWhatsapp).toHaveBeenCalledWith(expect.anything(), "+27825550101");
-    expect(store.capturedSince).toHaveBeenCalledWith(expect.anything(), "known", CAMPUS, "2026-12-02T18:50:00.000Z");
-    expect(store.capturePerson).not.toHaveBeenCalled();
+  it("no lookup before the capture: the card never reads the number's owner (F1/F2); campus and night go to hulc_capture as given", async () => {
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload()).toMatchObject({ campusId: CAMPUS, nightId: "night-1" });
+    expect(payload()).not.toHaveProperty("existingPersonId");
+    expect(Object.keys(store)).not.toContain("personByWhatsapp");
   });
 
-  it("a known number later on is a new capture on the same person, with no new CRM row", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9" }));
+  it("a matched person (any scope) gets no CRM row and no link: the CRM row is only for a person this card created", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched", owner_user_id: "owner", capture_id: "c1", out_of_scope_match: false, reconnect_requested: false }));
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
-    expect(payload()).toMatchObject({ existingPersonId: "known", contactId: null });
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, capture_id: "c2", out_of_scope_match: true, reconnect_requested: false }));
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "1.2.3.5" })).toEqual({ ok: true });
+    expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
+    expect(store.linkPersonContact).not.toHaveBeenCalled();
+  });
+
+  it("the CRM row is made AFTER a successful capture of a new person, then linked to it", async () => {
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(upsert.upsertContactWithDedup.mock.invocationCallOrder[0]!);
+    expect(store.linkPersonContact).toHaveBeenCalledWith(expect.anything(), "p1", "contact-1");
+    expect(payload().contactId).toBeNull();
+  });
+
+  it("a refused capture leaves no CRM row", async () => {
+    store.capturePerson.mockResolvedValueOnce({ data: null, error: { code: "HU004", message: "night_closed" } });
+    await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
   });
 
-  it("a known person on another campus: their campus is passed for placement (no night there)", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: OTHER_CAMPUS, opted_out_at: null }));
-    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
-    expect(payload()).toMatchObject({ existingPersonId: "known", existingCampusId: OTHER_CAMPUS, nightId: "night-1" });
-    expect(store.capturedSince.mock.calls[0]![2]).toBe(OTHER_CAMPUS);
-  });
-
-  it("N2: an opted-out person resubmitting is captured as a match and NEVER reopened by the app; the answer is the same ok", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
+  it("N2: an opted-out person resubmitting is only captured; the app never reopens them and answers the same ok", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched", owner_user_id: "owner", capture_id: "c1", out_of_scope_match: false, reconnect_requested: true }));
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(store.capturePerson).toHaveBeenCalledTimes(1);
-    // The only write the app makes is the capture RPC: no side_state UPDATE, no timeline insert from here.
     expect(Object.keys(store).filter((k) => /reopen|reverse/i.test(k))).toEqual([]);
+    expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
+  });
+
+  it("idempotencyKey is optional: the server makes one, so Data can require it; a client key is still dedupe-checked", async () => {
+    const { idempotencyKey: _drop, ...noKey } = adultBody();
+    void _drop;
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: noKey, ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload().idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+    expect(store.captureKeySeen).not.toHaveBeenCalled();
+    vi.clearAllMocks();
+    store.captureKeySeen.mockResolvedValue(ok(false));
+    await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
+    expect(store.captureKeySeen).toHaveBeenCalledWith(expect.anything(), KEY);
+    expect(payload().idempotencyKey).toBe(KEY);
   });
 
   it("a field the database refuses for a minor (HU005) is invalid input", async () => {
@@ -444,7 +459,7 @@ describe("submitHulcConnect: what is stored", () => {
     expect(payload()).toMatchObject({
       source: "connect_card",
       isMinor: false,
-      contactId: "contact-1",
+      contactId: null,
       whatsappE164: "+27825550101",
       email: "lerato@example.com",
       responses: ["gave_life", "need_prayer"],
@@ -452,7 +467,6 @@ describe("submitHulcConnect: what is stored", () => {
       consent: { textId: "consent-1", wording: "We may WhatsApp you about HULC." },
       nightId: "night-1",
       actorUserId: null,
-      existingPersonId: null,
     });
   });
 
@@ -461,10 +475,10 @@ describe("submitHulcConnect: what is stored", () => {
     expect(payload().prayerNeed).toBeNull();
   });
 
-  it("a CRM failure still captures the card, without a contact id", async () => {
+  it("a CRM failure after the capture still answers ok and links nothing", async () => {
     upsert.upsertContactWithDedup.mockResolvedValueOnce({ data: null, error: { code: "23503" } });
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
-    expect(payload().contactId).toBeNull();
+    expect(store.linkPersonContact).not.toHaveBeenCalled();
   });
 
   it("an under-18 is not written to the CRM; the guardian stays on the HULC record", async () => {
@@ -475,7 +489,6 @@ describe("submitHulcConnect: what is stored", () => {
     });
     expect(result).toEqual({ ok: true });
     expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
-    expect(store.personByWhatsapp).not.toHaveBeenCalled();
     expect(payload()).toMatchObject({
       isMinor: true,
       whatsappE164: null,

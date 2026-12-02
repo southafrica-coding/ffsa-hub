@@ -47,7 +47,7 @@ import {
 } from "@/lib/hulc/contract";
 import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
-import { ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
+import { displayName, ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
 import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/nights";
 import {
   assignOwner,
@@ -63,14 +63,13 @@ import {
   listCampusTeam,
   listHostNightPeople,
   listInboxPeople,
+  listReconnectRequests,
   listNights,
-  personByWhatsapp,
   readNightCounts,
   readNightState,
   setNightCount,
   type CampusRow,
   type NightState,
-  type KnownPerson,
 } from "@/lib/hulc/store";
 import { grantsCoverCampus, readHulcViewer } from "@/lib/hulc/viewer";
 
@@ -226,7 +225,8 @@ export async function countRoute(request: Request, slug: string, nightId: string
 }
 
 const guestSchema = z.object({
-  idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/),
+  // Optional: generated here when the client sent none, so Data can require a key.
+  idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
   firstName: z.string().trim().min(1).max(80),
   lastName: optionalText(80),
   whatsapp: z.preprocess(
@@ -273,7 +273,8 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   const whatsapp = parsed.value.whatsapp ? normalizePhoneE164(parsed.value.whatsapp) : null;
   // Offline retry of a guest already saved: answer as saved, write nothing,
   // and no id (#844 review N10: the key alone never reveals a person).
-  const seen = await captureByKey(ctx.admin, parsed.value.idempotencyKey);
+  const idempotencyKey = parsed.value.idempotencyKey ?? crypto.randomUUID();
+  const seen = parsed.value.idempotencyKey ? await captureByKey(ctx.admin, idempotencyKey) : { data: null, error: null };
   if (seen.error) return hulcError(mapHulcDbError(seen.error, "guest idempotency"));
   if (seen.data) {
     const retry: HulcAddGuestResult = { outcome: "saved", noContact: !whatsapp };
@@ -285,19 +286,12 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   const hostLimited = await hostAddLimit(ctx.userId);
   if (hostLimited) return hostLimited;
 
-  // National dedupe by WhatsApp, but nothing about the match comes back to
-  // the host: no id, owner or campus (#844 review must-fix 1; Lead's default,
-  // provisional). capturePerson files a match from another campus on the
-  // person's own campus with no night, so this night's hosts gain no access.
-  // The owner sees the add as a 'captured' timeline row (source host_added).
-  let existing: KnownPerson | null = null;
-  if (whatsapp) {
-    const known = await personByWhatsapp(ctx.admin, whatsapp);
-    if (known.error) return hulcError(mapHulcDbError(known.error, "guest dedupe"));
-    existing = known.data;
-  }
+  // No lookup at all (F1): hulc_capture matches the number nationally and
+  // decides scope itself, so the host-add path can't tell the host anything
+  // about the number and has nothing to leak. An out-of-scope match keeps the
+  // capture on the night with the typed name; its answers are held by Data.
   const captured = await capturePerson(ctx.admin, {
-    idempotencyKey: parsed.value.idempotencyKey,
+    idempotencyKey,
     source: "host_added",
     campusId: night.state.night.campus_id,
     nightId,
@@ -316,8 +310,6 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     contactId: null,
     noContact: !whatsapp,
     actorUserId: ctx.userId,
-    existingPersonId: existing?.id ?? null,
-    existingCampusId: existing?.campus_id ?? null,
   });
   if (captured.error) return hulcError(mapHulcDbError(captured.error, "guest capture"));
   // Same body whether created, matched (any campus) or already saved.
@@ -338,9 +330,9 @@ export async function listGuestsRoute(_request: Request, slug: string, nightId: 
   const rows = await listHostNightPeople(opened.ctx.supabase, nightId);
   if (rows.error) return hulcError(mapHulcDbError(rows.error, "night guests"));
   const guests: HulcNightGuest[] = rows.data.map((r) => ({
-    personId: r.person_id,
+    personId: r.person_id ?? null,
     firstName: r.first_name,
-    stage: r.stage,
+    stage: r.stage ?? null,
     source: r.source,
     capturedAt: r.captured_at,
   }));
@@ -436,15 +428,26 @@ export async function inboxRoute(request: Request, slug: string) {
   if ("response" in found) return found.response;
   // Captains AND core team see the inbox (Jack, 2 Dec). Hosts and helpers do not.
   if (!covers(ctx, found.campus, HULC_INBOX_ROLES)) return hulcError("forbidden");
-  const [people, team] = await Promise.all([listInboxPeople(ctx.supabase, campusId), listCampusTeam(ctx.supabase, ctx.admin, campusId)]);
+  const mayReverse = covers(ctx, found.campus, HULC_ASSIGNER_ROLES);
+  const [people, team, reconnects] = await Promise.all([
+    listInboxPeople(ctx.supabase, campusId),
+    listCampusTeam(ctx.supabase, ctx.admin, campusId),
+    // Data's RLS gives this only to captains / national admins; core team gets [].
+    mayReverse ? listReconnectRequests(ctx.supabase, campusId) : Promise.resolve({ data: [], error: null }),
+  ]);
   if (people.error) return hulcError(mapHulcDbError(people.error, "inbox read"));
   if (team.error) return hulcError(mapHulcDbError(team.error, "inbox team"));
+  if (reconnects.error) return hulcError(mapHulcDbError(reconnects.error, "inbox reconnect requests"));
   const inbox: HulcInbox = {
     campusId,
     campusName: found.campus.name,
     people: people.data.map((row) => toInboxPerson(row, team.data)),
     owners: team.data.map(ownerOption),
-    viewer: { userId: ctx.userId, canAssignOthers: covers(ctx, found.campus, HULC_ASSIGNER_ROLES) },
+    viewer: { userId: ctx.userId, canAssignOthers: mayReverse },
+    reconnectRequests: reconnects.data.map((r) => {
+      const person = Array.isArray(r.person) ? r.person[0] : r.person;
+      return { id: r.id, personId: r.person_id, displayName: displayName(person?.first_name ?? "", person?.last_name ?? null), requestedAt: r.created_at };
+    }),
   };
   return hulcJson(inbox);
 }
