@@ -468,9 +468,12 @@ DROP FUNCTION IF EXISTS public.hulc_lock_invite(text);
 -- ── hulc_invite_grant ────────────────────────────────────────
 -- Service role only. ONE transaction:
 --   1. pg_advisory_xact_lock(hashtext('hulc_invite:' || lower(btrim(email))))
---   2. insert public.users (id, email) when no row exists for
---      p_user_id (every other column has a default; id is the only
---      NOT NULL column without one), and note it in hulc_invite_users
+--   2. if a public.users row already exists for p_user_id and its
+--      email is non-NULL and is not lower(trim(p_email)), raise
+--      22023 (SELECT u.email only, never the whole row). Otherwise
+--      insert public.users (id, email) when no row exists (every
+--      other column has a default; id is the only NOT NULL column
+--      without one), and note it in hulc_invite_users
 --   3. a live grant (same user + role + area, not revoked, not
 --      expired) is returned with created = false. If p_expires_at is
 --      later than that grant's expiry, the expiry is extended (a
@@ -509,9 +512,10 @@ DECLARE
   v_email   text := lower(btrim(COALESCE(p_email, '')));
   v_scope   text;
   v_row     public.hulc_roles;
-  v_created boolean := false;
-  v_rows    integer;
-  v_zero    constant uuid := '00000000-0000-0000-0000-000000000000';
+  v_created        boolean := false;
+  v_rows           integer;
+  v_existing_email text;
+  v_zero           constant uuid := '00000000-0000-0000-0000-000000000000';
 BEGIN
   IF v_email = '' THEN
     RAISE EXCEPTION 'invalid_input: email is required' USING ERRCODE = '22023';
@@ -538,6 +542,18 @@ BEGIN
   END IF;
 
   PERFORM pg_advisory_xact_lock(hashtext('hulc_invite:' || v_email));
+
+  -- Rev 9: if a users row already exists, its non-NULL email must
+  -- equal lower(trim(p_email)). Select only the email column (never
+  -- the whole users row).
+  SELECT u.email INTO v_existing_email
+    FROM public.users u
+   WHERE u.id = p_user_id;
+  IF v_existing_email IS NOT NULL
+     AND lower(btrim(v_existing_email)) IS DISTINCT FROM v_email THEN
+    RAISE EXCEPTION 'invalid_input: email does not match the existing users row'
+      USING ERRCODE = '22023';
+  END IF;
 
   INSERT INTO public.users (id, email)
   VALUES (p_user_id, v_email)
@@ -601,12 +617,16 @@ $$;
 --   * the user holds NO hulc_roles row at all (revoked included),
 --   * hulc_invite_users says hulc_invite_grant created that row, and
 --   * the row's email still equals lower(btrim(p_email)).
--- It never touches auth.users: Backend deletes the auth user itself,
--- and only when users_row_deleted is true (or the row never existed).
--- Returns users_row_deleted and has_roles (true = refused because a
--- grant exists; do not delete the auth user).
+-- It never touches auth.users: Backend deletes the auth user itself
+-- only when status = 'deleted' or status = 'none'. If status is
+-- 'kept_referenced', 'kept_not_invite' or 'has_roles', Backend MUST
+-- keep the auth user.
+-- Returns (users_row_deleted, has_roles, status) where status is one
+-- of: deleted, none, kept_not_invite, kept_referenced, has_roles.
+-- CREATE OR REPLACE cannot change the return type, so drop first.
+DROP FUNCTION IF EXISTS public.hulc_invite_rollback(uuid, text);
 CREATE OR REPLACE FUNCTION public.hulc_invite_rollback(p_user_id uuid, p_email text)
-RETURNS TABLE (users_row_deleted boolean, has_roles boolean)
+RETURNS TABLE (users_row_deleted boolean, has_roles boolean, status text)
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = ''
@@ -623,21 +643,41 @@ BEGIN
   PERFORM pg_advisory_xact_lock(hashtext('hulc_invite:' || v_email));
 
   IF EXISTS (SELECT 1 FROM public.hulc_roles r WHERE r.user_id = p_user_id) THEN
-    RETURN QUERY SELECT false, true;
+    RETURN QUERY SELECT false, true, 'has_roles'::text;
     RETURN;
   END IF;
 
-  IF NOT EXISTS (SELECT 1 FROM public.hulc_invite_users i WHERE i.user_id = p_user_id) THEN
-    RETURN QUERY SELECT false, false;
+  IF NOT EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user_id) THEN
+    RETURN QUERY SELECT false, false, 'none'::text;
     RETURN;
   END IF;
 
-  DELETE FROM public.users u
-   WHERE u.id = p_user_id
-     AND lower(btrim(COALESCE(u.email, ''))) = v_email;
-  GET DIAGNOSTICS v_rows = ROW_COUNT;
+  IF NOT EXISTS (SELECT 1 FROM public.hulc_invite_users i WHERE i.user_id = p_user_id)
+     OR NOT EXISTS (
+          SELECT 1 FROM public.users u
+           WHERE u.id = p_user_id
+             AND lower(btrim(COALESCE(u.email, ''))) = v_email
+        ) THEN
+    RETURN QUERY SELECT false, false, 'kept_not_invite'::text;
+    RETURN;
+  END IF;
 
-  RETURN QUERY SELECT v_rows > 0, false;
+  BEGIN
+    DELETE FROM public.users u
+     WHERE u.id = p_user_id
+       AND lower(btrim(COALESCE(u.email, ''))) = v_email;
+    GET DIAGNOSTICS v_rows = ROW_COUNT;
+  EXCEPTION
+    WHEN foreign_key_violation OR restrict_violation THEN
+      RETURN QUERY SELECT false, false, 'kept_referenced'::text;
+      RETURN;
+  END;
+
+  IF v_rows > 0 THEN
+    RETURN QUERY SELECT true, false, 'deleted'::text;
+  ELSE
+    RETURN QUERY SELECT false, false, 'kept_not_invite'::text;
+  END IF;
 END;
 $$;
 
