@@ -10,11 +10,16 @@ vi.mock("@/lib/rate-limit", async (orig) => ({
 
 import { InMemoryRateLimiter } from "@/lib/rate-limit";
 
-import { OPEN_LINK_IP_LIMIT, openLinkLimit } from "./limit";
+import { OPEN_LINK_IP_LIMIT, OPEN_LINK_WINDOW_SECONDS, openLinkLimit } from "./limit";
 
 const from = (ip: string) => new Request("http://hub.test/api/missio/sunday-feedback/open", { method: "POST", headers: { "x-forwarded-for": ip } });
 
 describe("openLinkLimit", () => {
+  it("is 30 submissions per IP per 10 minutes (a whole team on church wifi)", () => {
+    expect(OPEN_LINK_IP_LIMIT).toBe(30);
+    expect(OPEN_LINK_WINDOW_SECONDS).toBe(600);
+  });
+
   beforeEach(() => {
     state.limiter = new InMemoryRateLimiter();
   });
