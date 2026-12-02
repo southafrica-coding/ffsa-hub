@@ -12,17 +12,16 @@ const NOW = new Date("2026-12-02T12:00:00+02:00");
 const SUNDAY = "2026-11-29";
 
 function memoryStore(result?: OpenLinkSaveResult) {
-  const rows = new Map<string, OpenLinkSave>();
+  const rows: OpenLinkSave[] = [];
   const saves: OpenLinkSave[] = [];
   const store: OpenLinkStore = {
     missioOrgId: async () => "org-1",
     save: async (row) => {
       saves.push(row);
       if (result) return result;
-      const key = [row.orgId, row.sunday, row.payload.teamKind, row.payload.nameKey].join("|");
-      const updated = rows.has(key);
-      rows.set(key, row);
-      return { ok: true, updated };
+      // Append-only: every save is a new row.
+      rows.push(row);
+      return { ok: true, duplicate: false };
     },
   };
   return { store, rows, saves };
@@ -33,11 +32,11 @@ const go = (sunday: unknown, d = draft(), store: OpenLinkStore, env = ON) =>
   submitOpenLinkFeedback({ sunday, draft: d }, { store, now: NOW, env });
 
 describe("submitOpenLinkFeedback", () => {
-  it("refuses with 404 flag_off and never touches the store when the flag is off", async () => {
+  it("flag off: a plain 404 (code not_found, no flag_off) and the store is never touched", async () => {
     const m = memoryStore();
     const missioOrgId = vi.spyOn(m.store, "missioOrgId");
     for (const env of [{}, { MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED: "TRUE" }, { MISSIO_SUNDAY_FEEDBACK_ENABLED: "true", PCO_SUNDAYS_ENABLED: "true" }]) {
-      expect(await go(SUNDAY, draft(), m.store, env)).toEqual({ ok: false, status: 404, code: "flag_off" });
+      expect(await go(SUNDAY, draft(), m.store, env)).toEqual({ ok: false, status: 404, code: "not_found" });
     }
     expect(missioOrgId).not.toHaveBeenCalled();
     expect(m.saves).toHaveLength(0);
@@ -83,15 +82,16 @@ describe("submitOpenLinkFeedback", () => {
     expect(m.saves).toHaveLength(0);
   });
 
-  it("duplicate policy: same Sunday + team + name (any case) updates; another person or team adds", async () => {
+  it("append-only: the same person, team and Sunday submitting again adds another entry; nothing is overwritten", async () => {
     const m = memoryStore();
     await go(SUNDAY, draft({ name: "Sipho" }), m.store);
     await go(SUNDAY, draft({ name: "  SIPHO ", overall: 2 }), m.store);
-    expect(m.rows.size).toBe(1);
+    expect(m.rows).toHaveLength(2);
+    expect(m.rows.map((r) => r.payload.overall)).toEqual([5, 2]);
     await go(SUNDAY, draft({ name: "Thandi" }), m.store);
     await go(SUNDAY, draft({ name: "Sipho", teamKind: "worship" }), m.store);
     await go("2026-11-22", draft({ name: "Sipho" }), m.store); // closed: not saved
-    expect(m.rows.size).toBe(3);
+    expect(m.rows).toHaveLength(4);
   });
 
   it("maps store failures to 503 without leaking details; the size CHECK to a field error", async () => {

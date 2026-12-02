@@ -10,7 +10,7 @@ vi.mock("@/lib/missio/sunday-feedback/server/live", () => ({ liveSummaryDeps: ()
 const loader = vi.hoisted(() => ({ loadSundayFeedbackSummary: vi.fn() }));
 vi.mock("@/lib/missio/sunday-feedback/server/summary-load", () => loader);
 const flags = vi.hoisted(() => ({ on: false }));
-vi.mock("@/lib/missio/sunday-feedback/flags", () => ({ sundayFeedbackActive: () => flags.on }));
+vi.mock("@/lib/missio/sunday-feedback/flags", () => ({ sundayFeedbackSummaryActive: () => flags.on }));
 
 import { GET } from "./route";
 
@@ -39,6 +39,7 @@ describe("GET /api/missio/sundays/feedback-summary", () => {
     flags.on = false;
     const res = await get();
     expect(res.status).toBe(404);
+    expect(await res.text()).toBe(""); // plain 404: no body, no code
     expect(access.requireOrgRole).not.toHaveBeenCalled();
     expect(loader.loadSundayFeedbackSummary).not.toHaveBeenCalled();
   });

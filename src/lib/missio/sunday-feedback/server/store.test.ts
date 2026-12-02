@@ -23,18 +23,22 @@ function recordingClient(reply: (call: Call) => { data?: unknown; error?: unknow
           return Promise.resolve({ data: out.data ?? null, error: out.error ?? null }).then(ok, bad);
         },
       };
-      for (const action of ["insert", "update", "upsert"]) {
+      for (const action of ["insert", "update", "upsert", "delete"]) {
         b[action] = (payload: unknown, options?: unknown) => {
           Object.assign(call, { action, payload, options });
           return b;
         };
       }
-      for (const op of ["eq", "in", "lte", "gt", "is", "order", "limit"]) {
+      for (const op of ["eq", "in", "gte", "lte", "gt", "is", "not", "order", "limit"]) {
         b[op] = (...args: unknown[]) => {
           call.filters.push([op, ...args]);
           return b;
         };
       }
+      b.single = () => {
+        call.filters.push(["single"]);
+        return b;
+      };
       b.maybeSingle = () => {
         call.filters.push(["maybeSingle"]);
         return b;
@@ -107,5 +111,67 @@ describe("supabaseSundayFeedbackStore (service-role client; 472 is FORCE RLS)", 
   it("missing tables → SundayFeedbackNotInstalledError", async () => {
     const r = recordingClient(() => ({ error: { code: "42P01", message: "relation does not exist" } }));
     await expect(supabaseSundayFeedbackStore(r.client).listInvites("o", "2026-11-29")).rejects.toBeInstanceOf(SundayFeedbackNotInstalledError);
+  });
+
+  describe("read path and reminders (475, 477)", () => {
+    it("listInvitesRange / listFeedbackRange read an inclusive date range for the org; the feedback range skips open-link rows", async () => {
+      const r = recordingClient();
+      const store = supabaseSundayFeedbackStore(r.client);
+      await store.listInvitesRange("o", "2026-11-15", "2026-11-29");
+      await store.listFeedbackRange("o", "2026-11-15", "2026-11-29");
+      expect(r.calls[0]).toMatchObject({ table: INVITES });
+      expect(r.calls[0].filters).toEqual([["eq", "org_id", "o"], ["gte", "service_date", "2026-11-15"], ["lte", "service_date", "2026-11-29"]]);
+      expect(r.calls[1]).toMatchObject({ table: FEEDBACK });
+      expect(r.calls[1].filters).toEqual([
+        ["eq", "org_id", "o"],
+        ["not", "invite_id", "is", null],
+        ["gte", "service_date", "2026-11-15"],
+        ["lte", "service_date", "2026-11-29"],
+      ]);
+    });
+
+    it("listOpenLinkFeedback reads source = open_link; a missing 475 column is [] (never an error)", async () => {
+      const ok = recordingClient(() => ({ data: [{ id: "x" }] }));
+      expect(await supabaseSundayFeedbackStore(ok.client).listOpenLinkFeedback("o", "2026-11-29", "2026-11-29")).toEqual([{ id: "x" }]);
+      expect(ok.calls[0].filters).toContainEqual(["eq", "source", "open_link"]);
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const code of ["42703", "PGRST204"]) {
+        const missing = recordingClient(() => ({ error: { code, message: "no such column" } }));
+        expect(await supabaseSundayFeedbackStore(missing.client).listOpenLinkFeedback("o", "a", "b")).toEqual([]);
+      }
+      const other = recordingClient(() => ({ error: { code: "XX000", message: "boom" } }));
+      await expect(supabaseSundayFeedbackStore(other.client).listOpenLinkFeedback("o", "a", "b")).rejects.toThrow();
+    });
+
+    it("reminders: list is [] while 477 isn't applied; insert refuses with NotInstalled (so nothing is sent)", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const code of ["42P01", "PGRST205"]) {
+        const r = recordingClient(() => ({ error: { code, message: "relation does not exist" } }));
+        const store = supabaseSundayFeedbackStore(r.client);
+        expect(await store.listReminders("o", "2026-11-29", "2026-11-29")).toEqual([]);
+        await expect(
+          store.insertReminder({ orgId: "o", serviceDate: "2026-11-29", teamKind: "worship", at: AT, actorId: "u" })
+        ).rejects.toBeInstanceOf(SundayFeedbackNotInstalledError);
+      }
+    });
+
+    it("reminders: insert, set channels and delete use the 477 table and write no contact details", async () => {
+      const r = recordingClient((call) => (call.action === "insert" ? { data: { id: "rem1", channels: [] } } : { data: null }));
+      const store = supabaseSundayFeedbackStore(r.client);
+      await store.insertReminder({ orgId: "o", serviceDate: "2026-11-29", teamKind: "worship", at: AT, actorId: "u1" });
+      await store.setReminderChannels("rem1", ["email", "notification"]);
+      await store.deleteReminder("rem1");
+      expect(r.calls.map((c) => [c.table, c.action])).toEqual([
+        ["missio_sunday_feedback_reminders", "insert"],
+        ["missio_sunday_feedback_reminders", "update"],
+        ["missio_sunday_feedback_reminders", "delete"],
+      ]);
+      expect(r.calls[0].payload).toEqual({
+        org_id: "o", service_date: "2026-11-29", team_kind: "worship", reminded_at: AT, reminded_by: "u1", channels: [],
+      });
+      expect(r.calls[1].payload).toEqual({ channels: ["email", "notification"] });
+      expect(r.calls[1].filters).toEqual([["eq", "id", "rem1"]]);
+      expect(r.calls[2].filters).toEqual([["eq", "id", "rem1"]]);
+    });
   });
 });

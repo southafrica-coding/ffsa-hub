@@ -16,13 +16,15 @@ const TEAM_ANSWERS_SIZE_CHECK = "missio_sunday_feedback_team_answers_size";
 
 /**
  * Save one note from the open link. In order:
- *   1. open-link flag off → 404 flag_off; preview deployment → 403 (no DB call for either)
+ *   1. open-link flag off → a plain 404 (code "not_found", which the route sends with no body
+ *      so a disabled route can't be told apart); preview deployment → 403 (no DB call for either)
  *   2. honeypot filled → pretend success, write nothing
  *   3. the Sunday must be a real Sunday, not after today (SAST), and inside the
  *      link window (to Saturday 23:59:59 SAST) → else 404 invalid_sunday / link_closed
  *   4. validate team, name, rating, details → else 400 invalid_input
- *   5. service-role write: one row per Sunday + team + person-name; a repeat
- *      entry updates the earlier one.
+ *   5. service-role write, append-only: every submission is its own row and an
+ *      earlier one is never updated. Only a byte-for-byte repeat from the same
+ *      person within two minutes (a double click) is not stored twice.
  * The org is the Missio org, resolved here; nothing about org, source or
  * ids comes from the request.
  */
@@ -31,7 +33,7 @@ export async function submitOpenLinkFeedback(
   options: { store?: OpenLinkStore; now?: Date; env?: OpenLinkEnv } = {},
 ): Promise<OpenLinkSubmitResult> {
   const env = options.env ?? process.env;
-  if (!isOpenLinkEnabled(env)) return { ok: false, status: 404, code: "flag_off" };
+  if (!isOpenLinkEnabled(env)) return { ok: false, status: 404, code: "not_found" };
   if (previewWritesDisabled(env as NodeJS.ProcessEnv)) return { ok: false, status: 403, code: "preview_writes_disabled" };
 
   if (typeof input.draft.website === "string" && input.draft.website.trim() !== "") {

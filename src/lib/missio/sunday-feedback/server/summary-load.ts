@@ -1,7 +1,7 @@
 import "server-only";
 import { pcoBasicAuth } from "@/lib/missio/serve-join/pco-client";
 import type { PcoServicesDeps } from "@/lib/missio/serve-join/pco-services";
-import { sundayFeedbackActive, type SundayFeedbackFlags } from "../flags";
+import { sundayFeedbackSummaryActive, type SundayFeedbackFlags } from "../flags";
 import { lookupLeadContacts } from "./recipients";
 import { feedbackSunday, isSundayDate, serviceDateLabel } from "./schedule";
 import type { SundayFeedbackStore } from "./store";
@@ -24,7 +24,8 @@ export type SummaryLoadResult =
 /**
  * The pastors' summary for one Sunday (default: the Sunday the current week's
  * feedback is about). Only call after the caller is checked as an active
- * Missio pastor or org admin. Reads 472 through the service-role store
+ * Missio pastor or org admin. On when the WhatsApp feedback is active or the
+ * open link is on (sundayFeedbackSummaryActive); open-link entries ride along. Reads 472 through the service-role store
  * (FORCE RLS). Team names are invites.team_name (stored at send time, never
  * the 460 team map); lead names are read live from Planning Center People.
  * If PCO can't be read the summary still loads, with lead names null and
@@ -34,15 +35,16 @@ export async function loadSundayFeedbackSummary(
   deps: SummaryLoadDeps,
   input: { serviceDate?: string | null } = {}
 ): Promise<SummaryLoadResult> {
-  if (!sundayFeedbackActive(deps.flags, deps.env)) return { status: "off" };
+  if (!sundayFeedbackSummaryActive(deps.flags, deps.env)) return { status: "off" };
   const now = deps.now?.() ?? new Date();
   const serviceDate = input.serviceDate ?? feedbackSunday(now);
   if (!isSundayDate(serviceDate)) return { status: "invalid_date" };
   const orgId = await deps.store.missioOrgId();
   if (!orgId) return { status: "no_org" };
-  const [invites, feedback] = await Promise.all([
+  const [invites, feedback, openLink] = await Promise.all([
     deps.store.listInvites(orgId, serviceDate),
     deps.store.listFeedback(orgId, serviceDate),
+    deps.store.listOpenLinkFeedback(orgId, serviceDate, serviceDate),
   ]);
 
   // Team names come from invites.team_name (stored at send time). Lead names
@@ -72,6 +74,7 @@ export async function loadSundayFeedbackSummary(
       serviceDateLabel: serviceDateLabel(serviceDate),
       invites,
       feedback,
+      openLink,
       personNames,
       namesPartial,
     }),

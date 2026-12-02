@@ -443,7 +443,7 @@ describe("Tuesday 08:00 summary step", () => {
     expect(result).toEqual({
       status: "done",
       serviceDate: "2026-11-29",
-      counts: { teams: 9, invited: 10, submitted: 1, missing: 9 },
+      counts: { teams: 9, invited: 10, submitted: 1, missing: 9, openLinkEntries: 0 },
     });
     expect(t.wa.sends).toEqual([]);
     expect(JSON.stringify(result)).not.toMatch(/\+27|Thandi|100\d/);
@@ -481,7 +481,78 @@ describe("Tuesday 08:00 summary step", () => {
     t.setNow(TUE_0800);
     const summary = await runSundayFeedbackSummary(t.deps);
     expect(summary).toMatchObject({ status: "done", serviceDate: "2026-11-29" });
-    expect(summary.counts).toEqual({ teams: 9, invited: 10, submitted: 1, missing: 9 });
+    expect(summary.counts).toEqual({ teams: 9, invited: 10, submitted: 1, missing: 9, openLinkEntries: 0 });
     expect(t.wa.sends).toHaveLength(sentBefore); // the summary sends nothing
+  });
+});
+
+/**
+ * The Tuesday summary is the read side: it runs when the WhatsApp feedback is
+ * active (both flags) OR the open link is on. Send and remind only ever run on
+ * both WhatsApp and PCO flags. Every flag combination, 2^3.
+ */
+describe("flag combinations: summary (read) vs send and remind (WhatsApp)", () => {
+  const combos = [false, true].flatMap((feedbackEnabled) =>
+    [false, true].flatMap((pcoSundaysEnabled) => [false, true].map((openLinkEnabled) => ({ feedbackEnabled, pcoSundaysEnabled, openLinkEnabled })))
+  );
+  const label = (c: (typeof combos)[number]) =>
+    `whatsapp=${c.feedbackEnabled ? "on" : "off"} pco=${c.pcoSundaysEnabled ? "on" : "off"} open=${c.openLinkEnabled ? "on" : "off"}`;
+
+  it.each(combos)("summary step, %o", async (flags) => {
+    const t = setup({ flags, now: TUE_0800 });
+    const orgId = (await t.store.missioOrgId())!;
+    t.store.openLink.push({
+      id: "open-1",
+      org_id: orgId,
+      service_date: "2026-11-29",
+      team_kind: "welcoming",
+      submitter_name: "Thandi",
+      rating: 4,
+      team_answers: { details: "Great morning" },
+      submitted_at: "2026-11-30T08:00:00.000Z",
+    });
+    t.store.calls.length = 0;
+    const result = await runSundayFeedbackSummary(t.deps);
+    const readSide = (flags.feedbackEnabled && flags.pcoSundaysEnabled) || flags.openLinkEnabled;
+    if (readSide) {
+      expect(result, label(flags)).toEqual({
+        status: "done",
+        serviceDate: "2026-11-29",
+        counts: { teams: 0, invited: 0, submitted: 0, missing: 0, openLinkEntries: 1 },
+      });
+    } else {
+      expect(result, label(flags)).toEqual({ status: "off", serviceDate: null, counts: null });
+      expect(t.store.calls, label(flags)).toEqual([]);
+    }
+    // The summary never sends, whatever is on.
+    expect(t.wa.prepared).toEqual([]);
+    expect(t.pco.requests).toEqual([]);
+    expect(logs.join("\n")).not.toMatch(/Thandi|Great morning/);
+  });
+
+  it.each(combos)("send and remind steps, %o", async (flags) => {
+    const t = setup({ flags, now: MON_0800 });
+    const send = await runSundayFeedbackSend(t.deps);
+    t.setNow(MON_1800);
+    const remind = await runSundayFeedbackRemind(t.deps);
+    if (flags.feedbackEnabled && flags.pcoSundaysEnabled) {
+      expect(send.status, label(flags)).toBe("done");
+      expect(remind.status, label(flags)).toBe("done");
+    } else {
+      // The open link alone (or any partial WhatsApp setup) never turns on a send or a reminder.
+      expect(send, label(flags)).toEqual({ status: "off", serviceDate: null, counts: null });
+      expect(remind, label(flags)).toMatchObject({ status: "off" });
+      expect(t.wa.prepared, label(flags)).toEqual([]);
+      expect(t.pco.requests, label(flags)).toEqual([]);
+      expect(t.store.calls, label(flags)).toEqual([]);
+    }
+  });
+
+  it("open link on, env-driven (no overrides): only the exact string 'true' counts", async () => {
+    for (const [value, on] of [["true", true], ["TRUE", false], ["1", false], [" true", false], ["", false]] as const) {
+      const t = setup({ env: { ...PCO_ENV, MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED: value }, flags: {}, now: TUE_0800 });
+      const result = await runSundayFeedbackSummary(t.deps);
+      expect(result.status, `value=${JSON.stringify(value)}`).toBe(on ? "done" : "off");
+    }
   });
 });

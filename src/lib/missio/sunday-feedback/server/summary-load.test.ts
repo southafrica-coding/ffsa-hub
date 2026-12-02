@@ -138,3 +138,77 @@ describe("loadSundayFeedbackSummary", () => {
     expect(store.calls).toEqual([]);
   });
 });
+
+describe("loadSundayFeedbackSummary with the open link", () => {
+  const OPEN_ONLY = { openLinkEnabled: true };
+  const open = (over: Record<string, unknown> = {}) => ({
+    id: "open-1",
+    org_id: "org-missio",
+    service_date: "2026-11-29",
+    team_kind: "welcoming" as const,
+    submitter_name: "Thandi Nkosi",
+    rating: 5 as number | null,
+    team_answers: { details: "A lovely morning" } as Record<string, unknown> | null,
+    submitted_at: "2026-11-30T10:00:00.000Z",
+    ...over,
+  });
+
+  it("open link alone: the summary loads (nothing was ever sent), open-link entries by team, and the invite part is unchanged", async () => {
+    const store = await seeded();
+    store.openLink.push(open(), open({ id: "open-2", team_kind: "worship", rating: null, team_answers: {}, submitter_name: "Sam", submitted_at: "2026-11-30T09:00:00.000Z" }), open({ id: "open-3", service_date: "2026-11-22" }));
+    const out = await loadSundayFeedbackSummary({ store, pco: pcoFake().deps, env: PCO_ENV, now: () => WED, flags: OPEN_ONLY });
+    if (out.status !== "ok") throw new Error(out.status);
+    expect(out.summary.counts).toEqual({ teams: 9, invited: 10, submitted: 1, missing: 9, openLinkEntries: 2 });
+    expect(out.summary.openLink).toEqual([
+      { teamKey: "welcoming", name: "Ushers", notes: [expect.objectContaining({ id: "open-1", name: "Thandi Nkosi", rating: 5, details: "A lovely morning" })] },
+      { teamKey: "worship", name: expect.any(String), notes: [expect.objectContaining({ id: "open-2", name: "Sam", rating: null, details: null })] },
+    ]);
+    expect(out.summary.teams).toHaveLength(9);
+    expect(out.summary.teams.find((t) => t.pcoTeamId === "2")!.notes).toHaveLength(1);
+  });
+
+  it("every open-link entry is kept, newest first, even several from the same person", async () => {
+    const store = memoryStore();
+    store.openLink.push(
+      open({ id: "o1", submitted_at: "2026-11-30T08:00:00.000Z", team_answers: { details: "one" } }),
+      open({ id: "o2", submitted_at: "2026-11-30T12:00:00.000Z", team_answers: { details: "two" } }),
+      open({ id: "o3", submitted_at: "2026-11-30T10:00:00.000Z", team_answers: { details: "three" } }),
+    );
+    const out = await loadSundayFeedbackSummary({ store, env: {}, now: () => WED, flags: OPEN_ONLY });
+    if (out.status !== "ok") throw new Error(out.status);
+    expect(out.summary.openLink[0]!.notes.map((n) => n.id)).toEqual(["o2", "o3", "o1"]);
+    expect(out.summary.counts.openLinkEntries).toBe(3);
+  });
+
+  it("with no invites at all (open link alone, no WhatsApp ever run) the open-link notes are the whole summary", async () => {
+    const store = memoryStore();
+    store.openLink.push(open());
+    const out = await loadSundayFeedbackSummary({ store, env: {}, now: () => WED, flags: OPEN_ONLY });
+    if (out.status !== "ok") throw new Error(out.status);
+    expect(out.summary).toMatchObject({ teams: [], counts: { invited: 0, openLinkEntries: 1 }, namesPartial: false });
+    expect(out.summary.openLink).toHaveLength(1);
+  });
+
+  it("WhatsApp + PCO active, open link off: still loads, open-link rows that exist are shown", async () => {
+    const store = await seeded();
+    store.openLink.push(open());
+    const out = await loadSundayFeedbackSummary({ store, pco: pcoFake().deps, env: PCO_ENV, now: () => WED, flags: ON });
+    if (out.status !== "ok") throw new Error(out.status);
+    expect(out.summary.counts.openLinkEntries).toBe(1);
+  });
+
+  it.each([[{}], [{ feedbackEnabled: true }], [{ pcoSundaysEnabled: true }], [{ openLinkEnabled: false }]])("flags %j → off, no reads", async (flags) => {
+    const store = await seeded();
+    expect(await loadSundayFeedbackSummary({ store, env: {}, now: () => WED, flags })).toEqual({ status: "off" });
+    expect(store.calls).toEqual([]);
+  });
+
+  it("an open-link row with a team_kind outside the nine is never shown or counted", async () => {
+    const store = memoryStore();
+    store.openLink.push(open({ team_kind: "parking" as never }));
+    const out = await loadSundayFeedbackSummary({ store, env: {}, now: () => WED, flags: OPEN_ONLY });
+    if (out.status !== "ok") throw new Error(out.status);
+    expect(out.summary.openLink).toEqual([]);
+    expect(out.summary.counts.openLinkEntries).toBe(0);
+  });
+});

@@ -1,7 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const live = vi.hoisted(() => ({ liveRunDeps: vi.fn(() => ({ marker: "deps" })) }));
+const live = vi.hoisted(() => ({
+  liveRunDeps: vi.fn(() => ({ marker: "deps" })),
+  liveSummaryDeps: vi.fn(() => ({ marker: "summary-deps" })),
+}));
 vi.mock("@/lib/missio/sunday-feedback/server/live", () => live);
 const runs = vi.hoisted(() => ({
   runSundayFeedbackSend: vi.fn(async () => ({ status: "done", serviceDate: "2026-11-29", counts: { sent: 1 } })),
@@ -9,8 +12,12 @@ const runs = vi.hoisted(() => ({
   runSundayFeedbackSummary: vi.fn(async () => ({ status: "error" })),
 }));
 vi.mock("@/lib/missio/sunday-feedback/server/run", () => runs);
-const flags = vi.hoisted(() => ({ on: false }));
-vi.mock("@/lib/missio/sunday-feedback/flags", () => ({ sundayFeedbackActive: () => flags.on }));
+const flags = vi.hoisted(() => ({ on: false, openOnly: false }));
+vi.mock("@/lib/missio/sunday-feedback/flags", () => ({
+  sundayFeedbackActive: () => flags.on,
+  // The read side: WhatsApp+PCO active, or the open link alone.
+  sundayFeedbackSummaryActive: () => flags.on || flags.openOnly,
+}));
 
 import { GET as send } from "./route";
 import { GET as remind } from "../missio-sunday-feedback-remind/route";
@@ -22,6 +29,7 @@ const call = (handler: typeof send, auth?: string) =>
 beforeEach(() => {
   vi.stubEnv("CRON_SECRET", "s3cret");
   flags.on = false;
+  flags.openOnly = false;
   vi.clearAllMocks();
 });
 afterEach(() => vi.unstubAllEnvs());
@@ -42,6 +50,20 @@ describe("Sunday feedback crons", () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ status: "off" });
     }
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(live.liveSummaryDeps).not.toHaveBeenCalled();
+  });
+
+  it("open link on alone → only the read-only summary step runs (store deps only); send and remind stay off", async () => {
+    flags.openOnly = true;
+    expect(await (await call(send, "Bearer s3cret")).json()).toEqual({ status: "off" });
+    expect(await (await call(remind, "Bearer s3cret")).json()).toEqual({ status: "off" });
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(runs.runSundayFeedbackSend).not.toHaveBeenCalled();
+    expect(runs.runSundayFeedbackRemind).not.toHaveBeenCalled();
+    expect((await call(summary, "Bearer s3cret")).status).toBe(500); // the mocked summary run reports an error
+    expect(runs.runSundayFeedbackSummary).toHaveBeenCalledWith({ marker: "summary-deps" });
+    expect(live.liveSummaryDeps).toHaveBeenCalledTimes(1);
     expect(live.liveRunDeps).not.toHaveBeenCalled();
   });
 

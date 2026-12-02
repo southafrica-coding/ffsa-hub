@@ -7,7 +7,7 @@ import {
   type PcoServicesDeps,
   type PcoSundaysConfig,
 } from "@/lib/missio/serve-join/pco-services";
-import { sundayFeedbackActive, type SundayFeedbackFlags } from "../flags";
+import { sundayFeedbackActive, sundayFeedbackSummaryActive, type SundayFeedbackFlags } from "../flags";
 import {
   loadLastSundayRecipients,
   lookupLeadContacts,
@@ -281,7 +281,8 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
 }
 
 /**
- * Tuesday 08:00 SAST: the pastors' summary is ready. Sends nothing (no Slack,
+ * Tuesday 08:00 SAST: the pastors' summary is ready. Runs when the WhatsApp
+ * feedback is active OR the open link is on. Sends nothing (no Slack,
  * no WhatsApp): pastors read it on the Hub through
  * GET /api/missio/sunday-feedback-summary. This step only reports counts, so
  * the cron log shows whether anyone is still missing.
@@ -289,18 +290,20 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
 export async function runSundayFeedbackSummary(
   deps: Pick<RunDeps, "store" | "now" | "flags" | "env">
 ): Promise<SummaryRunResult> {
-  if (!sundayFeedbackActive(deps.flags, deps.env)) return { status: "off", serviceDate: null, counts: null };
+  // The read side: on with the WhatsApp feedback OR the open link. Sends nothing either way.
+  if (!sundayFeedbackSummaryActive(deps.flags, deps.env)) return { status: "off", serviceDate: null, counts: null };
   const now = deps.now?.() ?? new Date();
   if (!inStepWindow("summary", now)) return { status: "not_time", serviceDate: null, counts: null };
   const serviceDate = feedbackSunday(now);
   try {
     const orgId = await deps.store.missioOrgId();
     if (!orgId) return { status: "no_org", serviceDate, counts: null };
-    const [invites, feedback] = await Promise.all([
+    const [invites, feedback, openLink] = await Promise.all([
       deps.store.listInvites(orgId, serviceDate),
       deps.store.listFeedback(orgId, serviceDate),
+      deps.store.listOpenLinkFeedback(orgId, serviceDate, serviceDate),
     ]);
-    return { status: "done", serviceDate, counts: summaryCounts(invites, feedback) };
+    return { status: "done", serviceDate, counts: summaryCounts(invites, feedback, openLink) };
   } catch (error) {
     const result = failure(error, serviceDate);
     return { status: result.status, serviceDate, counts: null };

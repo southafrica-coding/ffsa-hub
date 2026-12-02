@@ -21,13 +21,14 @@ describe("POST /api/missio/sunday-feedback/open", () => {
     vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "true");
   });
 
-  it("404s flag_off before the limiter, the body or submit when the flag is off", async () => {
+  it("flag off: a plain 404 with no body and no code (nothing that fingerprints the route), before the limiter, the body or submit", async () => {
     for (const value of [undefined, "1", "TRUE", "false"]) {
       if (value === undefined) vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "");
       else vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", value);
       const res = await POST(post(JSON.stringify(valid)));
       expect(res.status).toBe(404);
-      expect((await res.json()).code).toBe("flag_off");
+      expect(await res.text()).toBe("");
+      expect(res.headers.get("content-type")).toBeNull();
     }
     expect(limit).not.toHaveBeenCalled();
     expect(submit).not.toHaveBeenCalled();

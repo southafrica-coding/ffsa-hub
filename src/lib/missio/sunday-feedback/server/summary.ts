@@ -1,5 +1,8 @@
 import { storedTeamName } from "./team-name";
-import type { FeedbackRow, InviteRow, InviteStatus } from "./store";
+import { asRating, detailsOf } from "./entries";
+import type { FeedbackRow, InviteRow, InviteStatus, OpenLinkFeedbackRow } from "./store";
+import { isTeamKind } from "../open-link/validate";
+import { SUNDAY_FEEDBACK_TEAM_KINDS, teamCopy, type SundayFeedbackTeamKind } from "../teams";
 
 /**
  * The pastors' summary for one Sunday: per team, every submitted note and
@@ -12,6 +15,8 @@ export type SummaryCounts = {
   invited: number;
   submitted: number;
   missing: number;
+  /** Open-link entries for this Sunday (all teams). 0 when the open link isn't in use. */
+  openLinkEntries: number;
 };
 
 export type SummaryNote = {
@@ -43,11 +48,32 @@ export type SummaryTeam = {
   missing: SummaryMissing[];
 };
 
+/** An open-link entry: someone answered from the open link instead of a personal invite. */
+export type SummaryOpenLinkNote = {
+  id: string;
+  /** What the person typed. */
+  name: string;
+  /** 1–5, or null when they skipped it. */
+  rating: number | null;
+  /** "Anything you want the pastors to know?", or null. */
+  details: string | null;
+  teamAnswers: Record<string, unknown>;
+  submittedAt: string;
+};
+
+export type SummaryOpenLinkTeam = {
+  teamKey: SundayFeedbackTeamKind;
+  name: string;
+  notes: SummaryOpenLinkNote[];
+};
+
 export type SundayFeedbackSummary = {
   serviceDate: string;
   serviceDateLabel: string;
   counts: SummaryCounts;
   teams: SummaryTeam[];
+  /** Open-link entries by team (canonical team order), newest first within a team. Additive: [] when none. */
+  openLink: SummaryOpenLinkTeam[];
   /** True when team or lead names couldn't be read from Planning Center. */
   namesPartial: boolean;
 };
@@ -57,7 +83,11 @@ function answered(invite: InviteRow, byInvite: Map<string, FeedbackRow>): boolea
   return byInvite.has(invite.id) || invite.status === "submitted";
 }
 
-export function summaryCounts(invites: readonly InviteRow[], feedback: readonly FeedbackRow[]): SummaryCounts {
+export function summaryCounts(
+  invites: readonly InviteRow[],
+  feedback: readonly FeedbackRow[],
+  openLink: readonly OpenLinkFeedbackRow[] = []
+): SummaryCounts {
   const byInvite = new Map(feedback.map((row) => [row.invite_id, row]));
   const submitted = invites.filter((invite) => answered(invite, byInvite)).length;
   return {
@@ -65,6 +95,7 @@ export function summaryCounts(invites: readonly InviteRow[], feedback: readonly 
     invited: invites.length,
     submitted,
     missing: invites.length - submitted,
+    openLinkEntries: openLink.filter((row) => isTeamKind(row.team_kind)).length,
   };
 }
 
@@ -73,6 +104,7 @@ export function buildSundayFeedbackSummary(input: {
   serviceDateLabel: string;
   invites: readonly InviteRow[];
   feedback: readonly FeedbackRow[];
+  openLink?: readonly OpenLinkFeedbackRow[];
   personNames: ReadonlyMap<string, string | null>;
   namesPartial: boolean;
 }): SundayFeedbackSummary {
@@ -117,11 +149,27 @@ export function buildSundayFeedbackSummary(input: {
     team.notes.sort((a, b) => a.submittedAt.localeCompare(b.submittedAt));
     team.missing.sort((a, b) => (a.name ?? "~").localeCompare(b.name ?? "~"));
   }
+  const openLink: SummaryOpenLinkTeam[] = [];
+  for (const kind of SUNDAY_FEEDBACK_TEAM_KINDS) {
+    const notes = (input.openLink ?? [])
+      .filter((row) => row.team_kind === kind)
+      .map((row) => ({
+        id: row.id,
+        name: row.submitter_name,
+        rating: asRating(row.rating),
+        details: detailsOf(row.team_answers),
+        teamAnswers: row.team_answers ?? {},
+        submittedAt: row.submitted_at,
+      }))
+      .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt) || b.id.localeCompare(a.id)); // newest first; every entry is kept
+    if (notes.length) openLink.push({ teamKey: kind, name: teamCopy(kind).displayName, notes });
+  }
   return {
     serviceDate: input.serviceDate,
     serviceDateLabel: input.serviceDateLabel,
-    counts: summaryCounts(input.invites, input.feedback),
+    counts: summaryCounts(input.invites, input.feedback, input.openLink ?? []),
     teams: sorted,
+    openLink,
     namesPartial: input.namesPartial,
   };
 }

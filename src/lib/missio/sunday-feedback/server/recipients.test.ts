@@ -5,6 +5,7 @@ vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 import { DEFAULT_PCO_SUNDAYS_CONFIG } from "@/lib/missio/serve-join/pco-services";
 import {
   contactsFromPeople,
+  emailsFromPeople,
   isLeadPosition,
   loadLastSundayRecipients,
   lookupLeadContacts,
@@ -144,5 +145,28 @@ describe("live phone lookup", () => {
   it("pickWhatsAppPhone", () => {
     expect(pickWhatsAppPhone([])).toBeNull();
     expect(contactsFromPeople({}).size).toBe(0);
+  });
+});
+
+describe("emailsFromPeople (the Remind button's live People read; never stored)", () => {
+  const person = (id: string, emailIds: string[]) => ({ id, type: "Person", relationships: { emails: { data: emailIds.map((e) => ({ id: e, type: "Email" })) } } });
+  const email = (id: string, attributes: Record<string, unknown>) => ({ id, type: "Email", attributes });
+
+  it("prefers the primary address, skips blocked and malformed ones, lower-cases", () => {
+    const out = emailsFromPeople({
+      data: [person("1", ["a", "b", "c"]), person("2", ["d"]), person("3", []), person("4", ["e"])],
+      included: [
+        email("a", { address: "Work@Example.org", primary: false }),
+        email("b", { address: "Primary@Example.org", primary: true }),
+        email("c", { address: "blocked@example.org", primary: true, blocked: true }),
+        email("d", { address: "not-an-email" }),
+        email("e", { address: "only@example.org" }),
+      ],
+    } as never);
+    expect(out.get("1")).toBe("primary@example.org");
+    expect(out.get("2")).toBeNull();
+    expect(out.get("3")).toBeNull();
+    expect(out.get("4")).toBe("only@example.org");
+    expect(emailsFromPeople({}).size).toBe(0);
   });
 });

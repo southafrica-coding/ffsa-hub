@@ -248,3 +248,45 @@ export async function lookupLeadContacts(
   }
   return out;
 }
+
+// --- live People read for the Remind button (email, never stored) -----------
+
+/** Pure: People API rows (include=emails) → the best address by person id. Primary first; blocked skipped. */
+export function emailsFromPeople(body: ListBody): Map<string, string | null> {
+  const included = new Map<string, Resource>();
+  for (const row of body.included ?? []) if (row.type && row.id) included.set(`${row.type}:${row.id}`, row);
+  const out = new Map<string, string | null>();
+  for (const person of body.data ?? []) {
+    if (!person.id) continue;
+    const refs = person.relationships?.emails?.data;
+    const rows = (Array.isArray(refs) ? refs : [])
+      .map((ref) => included.get(`Email:${ref?.id}`))
+      .filter((row): row is Resource => Boolean(row))
+      .filter((row) => row.attributes?.blocked !== true && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str(row.attributes?.address) ?? ""));
+    const best = rows.find((row) => row.attributes?.primary === true) ?? rows[0] ?? null;
+    out.set(String(person.id), best ? (str(best.attributes?.address) ?? "").toLowerCase() : null);
+  }
+  return out;
+}
+
+/** Live People GETs for email addresses, 100 ids per request. In memory only. */
+export async function lookupLeadEmails(
+  personIds: readonly string[],
+  auth: string,
+  deps: PcoServicesDeps = {}
+): Promise<Map<string, string | null>> {
+  const ids = [...new Set(personIds)].filter((id) => DIGITS.test(id));
+  const full = fullDeps(deps);
+  const out = new Map<string, string | null>();
+  for (let i = 0; i < ids.length; i += PEOPLE_BATCH) {
+    const chunk = ids.slice(i, i + PEOPLE_BATCH);
+    const body = await pcoGetAll(
+      `${PCO_PEOPLE}/people?where[id]=${chunk.join(",")}&include=emails&per_page=${PEOPLE_BATCH}`,
+      auth,
+      full,
+      PCO_PEOPLE
+    );
+    for (const [id, email] of emailsFromPeople(body)) out.set(id, email);
+  }
+  return out;
+}

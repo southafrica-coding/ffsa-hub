@@ -1,4 +1,5 @@
 import { isPcoSundaysEnabled } from "@/lib/missio/serve-join/flags";
+import { isOpenLinkEnabled } from "./open-link/flags";
 
 /**
  * Missio Sunday team-lead feedback: the public form, the token submit route,
@@ -27,6 +28,8 @@ export type SundayFeedbackFlags = {
   feedbackEnabled?: boolean;
   /** Overrides the PCO Sundays env. Tests only. */
   pcoSundaysEnabled?: boolean;
+  /** Overrides the open-link env. Tests only. */
+  openLinkEnabled?: boolean;
 };
 
 /** On only when MISSIO_SUNDAY_FEEDBACK_ENABLED is the exact string "true". */
@@ -47,4 +50,16 @@ export function sundayFeedbackActive(flags: SundayFeedbackFlags = {}, env: EnvMa
  */
 export function missioSundayFeedbackEnabled(env?: EnvMap, flags: SundayFeedbackFlags = {}): boolean {
   return sundayFeedbackActive(flags, env ?? process.env);
+}
+
+/**
+ * The READ side: the pastors' summary, the Tuesday summary step and the entries
+ * read path. On when the WhatsApp feedback is active OR the open link is on
+ * (MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED, exact "true"), so Jack can use the
+ * open link alone. This never turns on sending: the Monday send and the
+ * Monday reminder still use sundayFeedbackActive() (both WhatsApp/PCO flags).
+ */
+export function sundayFeedbackSummaryActive(flags: SundayFeedbackFlags = {}, env: EnvMap = process.env): boolean {
+  if (sundayFeedbackActive(flags, env)) return true;
+  return (flags.openLinkEnabled ?? isOpenLinkEnabled(env)) === true;
 }

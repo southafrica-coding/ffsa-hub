@@ -9,3 +9,6 @@ export function canSeeSundayFeedbackDebrief(roles: readonly string[] | null | un
   if (!roles) return false;
   return SUNDAY_FEEDBACK_DEBRIEF_ROLES.some((role) => roles.includes(role));
 }
+
+/** Who can send a team lead a reminder (POST /api/missio/sunday-feedback/remind). */
+export const SUNDAY_FEEDBACK_REMIND_ROLES = ["pastor", "admin", "coach", "team_leader"] as const;

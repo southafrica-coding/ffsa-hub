@@ -1,4 +1,4 @@
-import type { FeedbackRow, InviteRow, NewInvite, SundayFeedbackStore } from "../store";
+import type { FeedbackRow, InviteRow, NewInvite, OpenLinkFeedbackRow, ReminderRow, SundayFeedbackStore } from "../store";
 import { inviteTeamName, teamNameMeetsDbCheck } from "../team-name";
 
 /**
@@ -11,6 +11,10 @@ import { inviteTeamName, teamNameMeetsDbCheck } from "../team-name";
 export type MemoryStore = SundayFeedbackStore & {
   invites: InviteRow[];
   feedback: FeedbackRow[];
+  /** Open-link notes (migration 475). */
+  openLink: OpenLinkFeedbackRow[];
+  /** Reminder rows (migration 477). */
+  reminders: ReminderRow[];
   /** Every call, in order, by method name. */
   calls: string[];
   failNextFeedbackInsert: boolean;
@@ -45,6 +49,8 @@ export function memoryStore(options: { orgId?: string | null } = {}): MemoryStor
   const store: MemoryStore = {
     invites: [],
     feedback: [],
+    openLink: [],
+    reminders: [],
     calls: [],
     failNextFeedbackInsert: false,
     nextInsertError: null,
@@ -239,6 +245,51 @@ export function memoryStore(options: { orgId?: string | null } = {}): MemoryStor
     async listFeedback(org, serviceDate) {
       store.calls.push("listFeedback");
       return structuredClone(store.feedback.filter((f) => f.org_id === org && f.service_date === serviceDate));
+    },
+
+    async listInvitesRange(org, from, to) {
+      store.calls.push("listInvitesRange");
+      return structuredClone(store.invites.filter((i) => i.org_id === org && i.service_date >= from && i.service_date <= to));
+    },
+
+    async listFeedbackRange(org, from, to) {
+      store.calls.push("listFeedbackRange");
+      return structuredClone(store.feedback.filter((f) => f.org_id === org && f.invite_id && f.service_date >= from && f.service_date <= to));
+    },
+
+    async listReminders(org, from, to) {
+      store.calls.push("listReminders");
+      return structuredClone(store.reminders.filter((r) => r.org_id === org && r.service_date >= from && r.service_date <= to));
+    },
+
+    async insertReminder(row) {
+      store.calls.push("insertReminder");
+      const created: ReminderRow = {
+        id: nextId("rem"),
+        org_id: row.orgId,
+        service_date: row.serviceDate,
+        team_kind: row.teamKind,
+        reminded_at: row.at,
+        channels: [],
+      };
+      store.reminders.push(created);
+      return structuredClone(created);
+    },
+
+    async setReminderChannels(id, channels) {
+      store.calls.push("setReminderChannels");
+      const row = store.reminders.find((r) => r.id === id);
+      if (row) row.channels = [...channels];
+    },
+
+    async deleteReminder(id) {
+      store.calls.push("deleteReminder");
+      store.reminders = store.reminders.filter((r) => r.id !== id);
+    },
+
+    async listOpenLinkFeedback(org, from, to) {
+      store.calls.push("listOpenLinkFeedback");
+      return structuredClone(store.openLink.filter((f) => f.org_id === org && f.service_date >= from && f.service_date <= to));
     },
   };
   return store;
