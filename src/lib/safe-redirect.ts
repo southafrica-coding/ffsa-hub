@@ -8,6 +8,8 @@ const SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const ENCODED_SLASH_OR_BACKSLASH = /%2f%2f|%5c/i;
 const MAX_DECODE_ITERATIONS = 5;
 const BASE = "https://hub.invalid";
+/** Same-site post-login / callback targets longer than this are refused. */
+export const SAFE_REDIRECT_MAX_LENGTH = 2048;
 
 function blocked(value: string): boolean {
   return (
@@ -37,6 +39,7 @@ function blockedDecoded(value: string): boolean {
  */
 export function safeRedirect(value: unknown): string | null {
   if (typeof value !== "string") return null;
+  if (value.length > SAFE_REDIRECT_MAX_LENGTH) return null;
   if (blocked(value)) return null;
 
   let v = value;

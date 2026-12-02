@@ -44,6 +44,7 @@ import {
   resetPcoRunSheetCache,
   SCRUB_FREE_TEXT_MAX_CHARS,
   scrubFreeText,
+  scrubPersonNamesInText,
   shortPersonName,
   stripContactUrls,
   stripHtml,
@@ -271,6 +272,51 @@ describe("contact URL strip and leftover tidy", () => {
     const email = scrubFreeText(`${prefix} pastor@missio.org.za later`);
     expect(email).toBe(`${prefix} later`);
     expect(email).not.toMatch(/pastor@|missio\.or/);
+  });
+
+  it("drops a partial URL, email or phone at the 12k cut even when earlier contact URLs shrink the text under 10k", () => {
+    const READ = 12_000;
+    const contacts = "https://wa.me/27821234567 ".repeat(120); // 3,120 chars, all stripped
+    const place = (token: string, cutInto: number) => {
+      const start = READ - cutInto;
+      const mid = `${"x".repeat(start - contacts.length - 1)} `;
+      expect(contacts.length + mid.length).toBe(start);
+      return `${contacts}${mid}${token} trailing-after-the-window`;
+    };
+    for (const [token, leak] of [
+      ["https://wa.me/27821234567", /https:\/\/wa|wa\.m/],
+      ["pastor@missio.org.za", /pastor@|missio\.or/],
+      ["082 123 4567", /082 123|4567/],
+      ["[Jack](https://wa.me/27821234567)", /\[Jack\]|https:\/\/wa|wa\.m/],
+    ] as const) {
+      for (const cutInto of [4, 8, 11, 15]) {
+        const out = scrubFreeText(place(token, cutInto)) ?? "";
+        expect(out, `${token} cut ${cutInto}`).not.toMatch(leak);
+        expect(out.length).toBeLessThanOrEqual(SCRUB_FREE_TEXT_MAX_CHARS);
+      }
+    }
+  });
+
+  it("scrubs 12k of repeated 'x](' in well under 20ms (linear dangling-link walk)", () => {
+    const dangling = "x]( ".repeat(3_000);
+    const startedDangle = performance.now();
+    const dangleOut = scrubFreeText(dangling);
+    const dangleMs = performance.now() - startedDangle;
+    expect(dangleOut).toBeDefined();
+    expect((dangleOut ?? "").length).toBeLessThanOrEqual(SCRUB_FREE_TEXT_MAX_CHARS);
+    expect(dangleMs).toBeLessThan(20);
+  });
+
+  it("the name pass on 12k of one capital letter stays under 20ms", () => {
+    const input = "A".repeat(12_000);
+    const started = performance.now();
+    const named = scrubPersonNamesInText(input);
+    const nameMs = performance.now() - started;
+    expect(named).toBe(input);
+    expect(nameMs).toBeLessThan(20);
+
+    const out = scrubFreeText(input);
+    expect(out).toBe("A".repeat(SCRUB_FREE_TEXT_MAX_CHARS));
   });
 
   it("tidies leftover labels, empty parentheses, dangling separators and doubled spaces", () => {

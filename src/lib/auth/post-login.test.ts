@@ -8,6 +8,7 @@ import {
   resolvePostLoginTarget,
   safePostLoginRedirect,
 } from "./post-login";
+import { SAFE_REDIRECT_MAX_LENGTH } from "@/lib/safe-redirect";
 
 describe("resolvePostLoginPath", () => {
   const cases: Array<[string, string[], string[] | null, string]> = [
@@ -161,5 +162,25 @@ describe("safePostLoginRedirect", () => {
     expect(safePostLoginRedirect("//evil.com")).toBeNull();
     expect(safePostLoginRedirect("/login")).toBeNull();
     expect(safePostLoginRedirect("/auth/callback")).toBeNull();
+  });
+
+  it("rejects /api/* and /_next/* and falls back through resolvePostLoginTarget", () => {
+    for (const value of ["/api", "/api/", "/api/events/e1/attendees/export", "/api/events/e1/attendees/export?format=csv", "/_next", "/_next/static/chunk.js"]) {
+      expect(safePostLoginRedirect(value)).toBeNull();
+      expect(resolvePostLoginTarget(value, "/missio")).toBe("/missio");
+      expect(resolvePostLoginTarget(value, "/dashboard")).toBe("/dashboard");
+    }
+    expect(safePostLoginRedirect("/apprentice")).toBe("/apprentice");
+    expect(safePostLoginRedirect("/next")).toBe("/next");
+  });
+
+  it(`rejects a ?redirect= longer than ${2048} characters and keeps one at the cap`, () => {
+    const atCap = `/${"a".repeat(SAFE_REDIRECT_MAX_LENGTH - 1)}`;
+    const over = `/${"a".repeat(SAFE_REDIRECT_MAX_LENGTH)}`;
+    expect(atCap).toHaveLength(SAFE_REDIRECT_MAX_LENGTH);
+    expect(over).toHaveLength(SAFE_REDIRECT_MAX_LENGTH + 1);
+    expect(safePostLoginRedirect(atCap)).toBe(atCap);
+    expect(safePostLoginRedirect(over)).toBeNull();
+    expect(resolvePostLoginTarget(over, "/dashboard")).toBe("/dashboard");
   });
 });

@@ -275,6 +275,23 @@ describe("middleware", () => {
       }
     });
 
+    it("a ?redirect= to /api/* or /_next/* falls back to the default, with no leftover query", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      for (const value of ["/api/events/e1/attendees/export?format=csv", "/_next/static/chunk.js"]) {
+        const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(value)}`)))!;
+        expect(loc.pathname).toBe("/dashboard");
+        expect(loc.search).toBe("");
+      }
+    });
+
+    it("a ?redirect= longer than 2048 characters falls back to the default", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      const over = `/${"a".repeat(2048)}`;
+      const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(over)}`)))!;
+      expect(loc.pathname).toBe("/dashboard");
+      expect(loc.search).toBe("");
+    });
+
     it("admin-only or finance-only Missio people are not sent to Missio", async () => {
       signedIn({ missioRoles: { u1: ["admin", "finance"] } });
       expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
@@ -293,6 +310,16 @@ describe("middleware", () => {
       const loc = location(await middleware(req("/login?redirect=/store/orders")))!;
       expect(loc.pathname).toBe("/store/orders");
       expect(loc.search).toBe("");
+    });
+
+    it("a Store buyer does not take a staff ?redirect= — goes to the library in one hop", async () => {
+      signedIn({ buyers: ["u1"], missioRoles: { u1: ["pastor"] } });
+      for (const value of ["/dashboard", "/finance", "/missio"]) {
+        const loc = location(await middleware(req(`/login?redirect=${value}`)))!;
+        expect(loc.pathname).toBe("/store/library");
+        expect(loc.search).toBe("");
+      }
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
     });
 
     it("error=signout passes through, with no role reads", async () => {

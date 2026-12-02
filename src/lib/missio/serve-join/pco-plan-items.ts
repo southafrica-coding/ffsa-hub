@@ -203,7 +203,7 @@ const URLISH =
 
 /** Hard cap on notes, titles and other free text after scrubbing. PCO fields are far shorter. */
 export const SCRUB_FREE_TEXT_MAX_CHARS = 10_000;
-/** Read a little past the cap so a contact token that sits on the 10k mark is still recognised, then clip the result. */
+/** Read a little past the cap, drop a trailing partial token if we cut mid-way, then clip the scrubbed result. */
 const SCRUB_FREE_TEXT_READ_CHARS = SCRUB_FREE_TEXT_MAX_CHARS + 2_000;
 
 /** A markdown link or image: [text](target "title"). The target is group 1.
@@ -214,48 +214,59 @@ const MARKDOWN_LINK = /!?\[[^\]\n]{0,200}\]\(\s*<?([^)\s>]{1,2000})>?(?:\s+"[^"\
 /**
  * Drop a markdown link remnant whose target is already gone: [label](,
  * [label]( "title"), or a leftover "title"), including labels longer than
- * the regex bound. Walks the string so a long run of '[' stays linear.
+ * the regex bound. One forward pass, remembering the last '[' on the line,
+ * so a long run of "x](" stays linear.
  */
 function dropDanglingMarkdownLinks(value: string): string {
-  let text = value;
-  for (let guard = 0; guard < 32; guard += 1) {
-    let searchFrom = 0;
-    let replaced = false;
-    while (searchFrom < text.length) {
-      const close = text.indexOf("](", searchFrom);
-      if (close === -1) break;
-      let i = close + 2;
-      const first = text[i] ?? "";
+  let result = "";
+  let lastOpen = -1;
+  let i = 0;
+  const n = value.length;
+  while (i < n) {
+    const ch = value[i]!;
+    if (ch === "\n") {
+      lastOpen = -1;
+      result += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "[") {
+      lastOpen = result.length;
+      result += ch;
+      i += 1;
+      continue;
+    }
+    if (ch === "]" && value[i + 1] === "(") {
+      let j = i + 2;
+      const first = value[j] ?? "";
       // A stripped target leaves whitespace, punctuation, the end, or a leftover "title".
       let gone = first === "" || /[\s.,;:!?)]/.test(first) || first === '"';
-      while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
-      if (text[i] === '"') {
-        const endQuote = text.indexOf('"', i + 1);
-        if (endQuote !== -1 && !text.slice(i + 1, endQuote).includes("\n")) {
-          i = endQuote + 1;
-          while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+      while (j < n && (value[j] === " " || value[j] === "\t")) j += 1;
+      if (value[j] === '"') {
+        const endQuote = value.indexOf('"', j + 1);
+        if (endQuote !== -1 && !value.slice(j + 1, endQuote).includes("\n")) {
+          j = endQuote + 1;
+          while (j < n && (value[j] === " " || value[j] === "\t")) j += 1;
           gone = true;
         }
       }
-      if (text[i] === ")") i += 1;
-      if (!gone) {
-        searchFrom = close + 2;
+      if (value[j] === ")") j += 1;
+      if (gone && lastOpen !== -1) {
+        let start = lastOpen;
+        if (start > 0 && result[start - 1] === "!") start -= 1;
+        result = `${result.slice(0, start)} `;
+        lastOpen = -1;
+        i = j;
         continue;
       }
-      let open = close - 1;
-      while (open >= 0 && text[open] !== "[" && text[open] !== "\n") open -= 1;
-      if (open < 0 || text[open] !== "[") {
-        searchFrom = close + 2;
-        continue;
-      }
-      if (open > 0 && text[open - 1] === "!") open -= 1;
-      text = `${text.slice(0, open)} ${text.slice(i)}`;
-      replaced = true;
-      break;
+      result += "]";
+      i += 1;
+      continue;
     }
-    if (!replaced) break;
+    result += ch;
+    i += 1;
   }
-  return text.replace(/(^|\s)"[^"\n]{0,2000}"\s*\)(?=\s|$|[.,;:!?])/g, "$1");
+  return result.replace(/(^|\s)"[^"\n]{0,2000}"\s*\)(?=\s|$|[.,;:!?])/g, "$1");
 }
 
 export function stripContactUrls(value: string): string {
@@ -413,9 +424,12 @@ function looksLikePersonName(phrase: string): boolean {
   return significant.every((w) => !NOT_A_NAME.has(w.toLowerCase()));
 }
 
-const NAME_PHRASE = /\b[A-Z][a-zA-Z'’-]*(?:\s+(?:van|von|de|del|da|la|le|di|du|der|den|ter)\s+|\s+)[A-Z][a-zA-Z'’-]*(?:\s+[A-Z][a-zA-Z'’-]*)?\b/g;
+// Word length is bounded so 12k of one capital letter stays linear (the * quantifier would backtrack the whole run).
+const NAME_PHRASE = /\b[A-Z][a-zA-Z'’-]{0,40}(?:\s+(?:van|von|de|del|da|la|le|di|du|der|den|ter)\s+|\s+)[A-Z][a-zA-Z'’-]{0,40}(?:\s+[A-Z][a-zA-Z'’-]{0,40})?\b/g;
 
 export function scrubPersonNamesInText(value: string): string {
+  // A name is at least two words, so a run with no whitespace cannot match.
+  if (!/\s/.test(value)) return value;
   return value.replace(NAME_PHRASE, (match, offset: number, source: string) => {
     if (!looksLikePersonName(match)) return match;
     const short = shortPersonName(match);
@@ -425,12 +439,83 @@ export function scrubPersonNamesInText(value: string): string {
   });
 }
 
+/**
+ * If the raw read window was cut mid-token, drop a trailing incomplete URL,
+ * email, phone or markdown link *before* scrubbing. Otherwise earlier contact
+ * URLs can shrink the text under 10k and a half-token at the old 12k mark
+ * (`https://wa.m`, `pastor@missio.`, `082 123 45`) would survive the clip.
+ */
+function looksLikeContactPrefix(token: string): boolean {
+  const t = token.trim();
+  if (!t) return false;
+  if (/^(https?:|\/\/|www\.|mailto:?|tel:?|sms:?)/i.test(t)) return true;
+  if (t.includes("@")) return true;
+  if (/!?\[/.test(t) && t.includes("](")) return true;
+  if (/^(wa\.me|api\.whatsapp|facebook\.|instagram\.|linkedin\.|twitter\.|fb\.|x\.com)/i.test(t)) return true;
+  const digits = t.replace(/\D/g, "");
+  if (digits.length >= 3 && /^[+0]/.test(t)) return true;
+  if (digits.length >= 6) return true;
+  return false;
+}
+
+/** Drop a trailing cut markdown link, linearly (no large {0,N} bound on '['). */
+function dropTrailingCutMarkdown(value: string): string {
+  const close = value.lastIndexOf("](");
+  if (close === -1) return value;
+  // A complete link has a closing "); a cut one runs to the end of the window.
+  if (value.slice(close + 2).includes(")")) return value;
+  let open = close - 1;
+  while (open >= 0 && value[open] !== "[" && value[open] !== "\n") open -= 1;
+  if (open < 0 || value[open] !== "[") return value;
+  if (open > 0 && value[open - 1] === "!") open -= 1;
+  return value.slice(0, open);
+}
+
+function dropTrailingPartialToken(value: string): string {
+  let s = value;
+  // A cut mid-word drops that last word, unless the whole window is one
+  // non-contact token (12k of "x" or "[").
+  if (s.length > 0 && !/\s/.test(s[s.length - 1]!)) {
+    const lastWs = Math.max(s.lastIndexOf(" "), s.lastIndexOf("\t"), s.lastIndexOf("\n"));
+    if (lastWs === -1) {
+      if (looksLikeContactPrefix(s)) return "";
+    } else {
+      s = s.slice(0, lastWs);
+    }
+  }
+  for (let i = 0; i < 3; i += 1) {
+    const before = s;
+    s = dropTrailingCutMarkdown(s);
+    s = s.replace(/(?:https?:\/\/|\/\/|www\.)[^\s<>]*$/i, "");
+    s = s.replace(/https?:\/{0,2}$/i, "");
+    s = s.replace(/\b(?:mailto|tel|sms):[^\s<>]*$/i, "");
+    s = s.replace(
+      /\b(?:wa\.me|api\.whatsapp\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|maps\.apple\.com|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.google\.[a-z.]+|people\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com)[^\s<>]*$/i,
+      "",
+    );
+    s = s.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]*$/i, "");
+    const phone = s.match(/[\d+().\s-]+$/);
+    if (phone) {
+      const tail = phone[0]!;
+      const digits = tail.replace(/\D/g, "");
+      const trimmed = tail.trimStart();
+      const likely = digits.length >= 6 || (digits.length >= 3 && /^[+0]/.test(trimmed));
+      if (likely) s = s.slice(0, s.length - tail.length);
+    }
+    s = s.replace(/[\s.,;:!?]+$/, "");
+    if (s === before) break;
+  }
+  return s;
+}
+
 /** Notes and descriptions: plain text only, no HTML, no emails or phones, names shortened. */
 export function scrubFreeText(value: string | null | undefined): string | null {
   if (value == null) return null;
   const raw = String(value);
-  const windowed = raw.length > SCRUB_FREE_TEXT_READ_CHARS ? raw.slice(0, SCRUB_FREE_TEXT_READ_CHARS) : raw;
-  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(windowed))));
+  const truncated = raw.length > SCRUB_FREE_TEXT_READ_CHARS;
+  const windowed = truncated ? raw.slice(0, SCRUB_FREE_TEXT_READ_CHARS) : raw;
+  const ready = truncated ? dropTrailingPartialToken(windowed) : windowed;
+  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(ready))));
   const scrubbed = tidyAfterStrip(scrubPersonNamesInText(plain)).trim();
   const clipped = scrubbed.length > SCRUB_FREE_TEXT_MAX_CHARS ? scrubbed.slice(0, SCRUB_FREE_TEXT_MAX_CHARS) : scrubbed;
   return clipped || null;

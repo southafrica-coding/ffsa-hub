@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { safeRedirect } from "./safe-redirect";
+import { SAFE_REDIRECT_MAX_LENGTH, safeRedirect } from "./safe-redirect";
 
 describe("safeRedirect", () => {
   it.each([
@@ -76,5 +76,12 @@ describe("safeRedirect", () => {
   it("a malformed escape is rejected, not thrown", () => {
     expect(safeRedirect("/x?q=%E0%A4%A")).toBeNull();
     expect(safeRedirect("/x%zz")).not.toBe("//evil.com");
+  });
+
+  it("rejects a value longer than the 2048-character cap and keeps one at the cap", () => {
+    const atCap = `/${"a".repeat(SAFE_REDIRECT_MAX_LENGTH - 1)}`;
+    const over = `/${"a".repeat(SAFE_REDIRECT_MAX_LENGTH)}`;
+    expect(safeRedirect(atCap)).toBe(atCap);
+    expect(safeRedirect(over)).toBeNull();
   });
 });

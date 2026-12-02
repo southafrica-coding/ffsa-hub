@@ -331,12 +331,20 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     }
     // Redirect authenticated (active) users away from login. A safe
     // same-site ?redirect= (via safeRedirect) wins; otherwise the Missio-first
-    // default. A Store buyer with no safe redirect goes to their library.
+    // default. A Store buyer only follows a Store path; otherwise the library.
     // Never leave a leftover ?redirect= on the destination.
     const url = request.nextUrl.clone();
     const intended = safePostLoginRedirect(request.nextUrl.searchParams.get("redirect"));
-    if (intended) {
-      const dest = new URL(intended, "https://hub.invalid");
+    const intendedPath = intended ? (intended.split(/[?#]/, 1)[0] ?? "") : "";
+    // Store buyers only follow a Store path; a staff path would bounce to
+    // /store/library on the next hop, so skip that extra redirect.
+    const follow =
+      intended &&
+      (!isStoreBuyerOnly || intendedPath === "/store" || intendedPath.startsWith("/store/"))
+        ? intended
+        : null;
+    if (follow) {
+      const dest = new URL(follow, "https://hub.invalid");
       url.pathname = dest.pathname;
       url.search = dest.search;
       url.hash = dest.hash;

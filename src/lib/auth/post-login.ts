@@ -45,13 +45,15 @@ export const MISSIO_OPENER_ROLES = ["pastor", "coach", "house_church_leader", "t
  */
 /**
  * A same-site post-login path from ?redirect=, or null when it is missing,
- * unsafe, or would loop back to /login or /auth/*.
+ * unsafe, over the length cap, would loop back to /login or /auth/*,
+ * or would land on /api/* or /_next/*.
  */
 export function safePostLoginRedirect(redirectParam: unknown): string | null {
   const safe = safeRedirect(redirectParam);
   if (!safe) return null;
   const path = safe.split(/[?#]/, 1)[0] ?? "";
   if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return null;
+  if (path === "/api" || path.startsWith("/api/") || path === "/_next" || path.startsWith("/_next/")) return null;
   return safe;
 }
 
