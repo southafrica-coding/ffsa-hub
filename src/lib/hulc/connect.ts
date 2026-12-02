@@ -432,7 +432,13 @@ export function connectClientIp(request: Request): string {
 /* Card header: GET /api/hulc/connect?token=                           */
 /* ------------------------------------------------------------------ */
 
-export const HULC_CONNECT_CARD_READ_LIMIT = 60;
+/**
+ * Header reads per IP AND token per 10 min (#847 review M3; Lead 3 Dec, provisional):
+ * a venue on one Wi-Fi NAT or a carrier CGNAT scans the same token from one
+ * IP, so the cap is high. It is cosmetic data (names only), the junk-token
+ * bucket still slows enumeration, and Turnstile guards the submit.
+ */
+export const HULC_CONNECT_CARD_READ_LIMIT = 600;
 const TOKEN_FORMAT = /^[A-Za-z0-9_-]{32,64}$/;
 
 export type ConnectCardResult = { ok: true; card: HulcConnectCardInfo } | Extract<ConnectResult, { ok: false }>;
@@ -442,9 +448,11 @@ export type ConnectCardResult = { ok: true; card: HulcConnectCardInfo } | Extrac
  * name and date. Nothing else: no ids, counts or people. The card_closed
  * rules are the submit's (flag, Turnstile secret, unknown / revoked token,
  * closed night, inactive campus, no active consent text), all answering the
- * same 404. Rate limited per IP; a request that fails the token or the
- * closed rules counts against the same per-IP "bad token" bucket the submit
- * uses, so the header can't be used to enumerate tokens faster than a submit.
+ * same 404. Like the submit, the token is resolved FIRST: an unknown or
+ * closed token only counts against the per-IP "bad token" bucket the submit
+ * uses (so the header can't enumerate tokens faster than a submit, and junk
+ * tokens never mint rate-limit rows). A valid token is then limited per IP +
+ * token (600 / 10 min).
  */
 export async function readHulcConnectCard(args: { token: unknown; ip: string; adminClient: () => Client }): Promise<ConnectCardResult> {
   if (!hulcConnectCardOpen()) return refuse("card_closed");
@@ -458,13 +466,15 @@ export async function readHulcConnectCard(args: { token: unknown; ip: string; ad
   const admin = adminClient(args.adminClient);
   if (!admin) return refuse("server_error");
 
-  // Every header read counts per IP, whatever it finds.
-  const slowed = await limit([[`hulc:connect:cardread:${rateKey}`, HULC_CONNECT_CARD_READ_LIMIT]]);
-  if (slowed) return slowed;
+  const tokenKey = hulcRateKeyHash(`link:${args.token}`);
+  if (!tokenKey) return refuse("server_error");
 
   const card = await readConnectCard(admin, args.token);
   if (card.error) return refuse(mapHulcDbError(card.error, "connect card"));
   if (!card.data || !card.data.accepting) return (await limit([badToken])) ?? refuse("card_closed");
+  // A valid, open token: this IP's reads of THIS token.
+  const slowed = await limit([[`hulc:connect:cardread:${rateKey}:${tokenKey}`, HULC_CONNECT_CARD_READ_LIMIT]]);
+  if (slowed) return slowed;
   // No consent text yet: the submit would be closed, so the header is too.
   const consent = await activeConsentText(admin, "en");
   if (consent.error) return refuse(mapHulcDbError(consent.error, "connect consent"));

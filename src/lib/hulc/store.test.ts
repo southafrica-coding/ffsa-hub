@@ -313,7 +313,7 @@ describe("delta 3 store reads and writes", () => {
 
   it("readConnectCard: names only, night name falls back to the type, a closed night is not accepting", async () => {
     const row = (night: object | null, revoked: string | null = null) => ({
-      data: { revoked_at: revoked, campus: { name: "Wits", is_active: true }, night },
+      data: { revoked_at: revoked, night_id: night ? "n1" : null, campus: { name: "Wits", is_active: true }, night },
     });
     const card = async (r: { data: object }) => (await readConnectCard(admin((q) => (q.table === "hulc_connect_links" ? r : undefined)).client, "tok")).data;
     expect(await card(row({ title: null, starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: { name: "Jesus Night" } }))).toEqual({
@@ -323,6 +323,9 @@ describe("delta 3 store reads and writes", () => {
     expect(await card(row(null))).toMatchObject({ night_name: null, night_date: null, accepting: true });
     expect((await card(row({ title: null, starts_at: "x", status: "closed", night_type: null })))?.accepting).toBe(false);
     expect((await card(row(null, "2026-12-01T00:00:00Z")))?.accepting).toBe(false);
+    // Nit: a link to a night whose row didn't join is closed, like the submit (resolveConnectLink)
+    expect((await card({ data: { revoked_at: null, night_id: "n1", campus: { name: "Wits", is_active: true }, night: null } }))?.accepting).toBe(false);
+    expect((await card({ data: { revoked_at: null, night_id: "n1", campus: { name: "Wits", is_active: true }, night: { title: null, starts_at: "x", status: "open", night_type: null } } }))?.accepting).toBe(true);
   });
 
   it("agreement: reads own acceptance of a version; records with a no-op on repeat", async () => {
