@@ -18,7 +18,7 @@ export { loadMissioSundayTeamRoster, MISSIO_SUNDAY_ROSTER_ROLES as MISSIO_SUNDAY
 export async function loadSundaysBoard(
   options: LoadSundayOptions = {}
 ): Promise<{ enabled: false } | { enabled: true; result: PcoSundayResult }> {
-  const enabled = options.enabled ?? isPcoSundaysEnabled();
+  const enabled = options.enabled ?? isPcoSundaysEnabled(options.env);
   if (!enabled) return { enabled: false };
   const result = await loadMissioSundayPlan(options);
   return { enabled: true, result };

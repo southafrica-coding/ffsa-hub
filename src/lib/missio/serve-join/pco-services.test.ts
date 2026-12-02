@@ -230,6 +230,35 @@ describe("loadMissioSundayPlan", () => {
     expect(impl).not.toHaveBeenCalled();
   });
 
+  it("turns on when the injected env is the exact string 'true', and stays off for other values", async () => {
+    const clock = fakeClock();
+    const on = pcoFetch();
+    const enabled = await loadMissioSundayPlan({
+      fetchImpl: on.impl,
+      env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" },
+      clock,
+    });
+    expect(enabled.status).toBe("ok");
+    expect(on.impl).toHaveBeenCalled();
+
+    for (const value of [undefined, "1", "TRUE", " true", "false"]) {
+      const { impl } = pcoFetch();
+      const env = value === undefined ? { ...ENV } : { ...ENV, PCO_SUNDAYS_ENABLED: value };
+      const out = await loadMissioSundayPlan({ fetchImpl: impl, env });
+      expect(out, String(value)).toMatchObject({ status: "disabled", plan: null, teams: [] });
+      expect(impl).not.toHaveBeenCalled();
+    }
+
+    const forcedOff = pcoFetch();
+    const out = await loadMissioSundayPlan({
+      enabled: false,
+      fetchImpl: forcedOff.impl,
+      env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" },
+    });
+    expect(out.status).toBe("disabled");
+    expect(forcedOff.impl).not.toHaveBeenCalled();
+  });
+
   it("fails safe to not_configured when credentials are missing", async () => {
     const { impl } = pcoFetch();
     const out = await loadMissioSundayPlan({ enabled: true, fetchImpl: impl, env: { PCO_APP_ID: "x" } });

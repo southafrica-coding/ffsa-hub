@@ -355,6 +355,32 @@ describe("loadMissioSundayTeamRoster", () => {
     expect(calls).toHaveLength(0);
   });
 
+  it("turns on when the injected env is the exact string 'true', and stays off for other values", async () => {
+    const on = rosterFetch();
+    const enabled = await loadMissioSundayTeamRoster(
+      { teamId: WORSHIP },
+      opts({ enabled: undefined, env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: on.impl, clock: fakeClock() }),
+    );
+    expect("roster" in enabled && enabled.roster.status).toBe("ok");
+    expect(on.calls.length).toBeGreaterThan(0);
+
+    for (const value of [undefined, "1", "TRUE", " true", "false"]) {
+      const { impl, calls } = rosterFetch();
+      const env = value === undefined ? { ...ENV } : { ...ENV, PCO_SUNDAYS_ENABLED: value };
+      const out = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, { env, fetchImpl: impl });
+      expect("roster" in out && out.roster.status, String(value)).toBe("disabled");
+      expect(calls).toHaveLength(0);
+    }
+
+    const forcedOff = rosterFetch();
+    const out = await loadMissioSundayTeamRoster(
+      { teamId: WORSHIP },
+      opts({ enabled: false, env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: forcedOff.impl }),
+    );
+    expect("roster" in out && out.roster.status).toBe("disabled");
+    expect(forcedOff.calls).toHaveLength(0);
+  });
+
   it("reads PCO with GETs only, batches People, and builds the roster", async () => {
     const { impl, calls } = rosterFetch();
     const out = await loadMissioSundayTeamRoster({ teamId: WORSHIP }, opts({ fetchImpl: impl, clock: fakeClock() }));

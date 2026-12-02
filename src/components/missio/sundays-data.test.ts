@@ -3,10 +3,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const loadMissioSundayPlan = vi.fn();
 const loadRoster = vi.fn();
 
-vi.mock("@/lib/missio/serve-join/flags", () => ({
-  isPcoSundaysEnabled: () => false,
-}));
-
 vi.mock("@/lib/missio/serve-join/pco-services", () => ({
   loadMissioSundayPlan: (...args: unknown[]) => loadMissioSundayPlan(...args),
 }));
@@ -29,8 +25,27 @@ describe("Sundays flag and Backend loader wiring", () => {
   });
 
   it("keeps the board off when the flag is off, without calling Planning Center", async () => {
-    const view = await loadSundaysBoard();
+    const view = await loadSundaysBoard({ env: {} });
     expect(view).toEqual({ enabled: false });
+    expect(loadMissioSundayPlan).not.toHaveBeenCalled();
+  });
+
+  it("turns the board on when the injected env is the exact string 'true', and stays off for other values", async () => {
+    loadMissioSundayPlan.mockResolvedValue({ status: "ok", plan: null, teams: [] });
+    const on = await loadSundaysBoard({ env: { PCO_SUNDAYS_ENABLED: "true" } });
+    expect(on).toEqual({ enabled: true, result: { status: "ok", plan: null, teams: [] } });
+    expect(loadMissioSundayPlan).toHaveBeenCalledTimes(1);
+    expect(loadMissioSundayPlan).toHaveBeenCalledWith({ env: { PCO_SUNDAYS_ENABLED: "true" } });
+
+    loadMissioSundayPlan.mockReset();
+    for (const value of [undefined, "1", "TRUE", " true", "false"]) {
+      const env = value === undefined ? {} : { PCO_SUNDAYS_ENABLED: value };
+      expect(await loadSundaysBoard({ env }), String(value)).toEqual({ enabled: false });
+    }
+    expect(loadMissioSundayPlan).not.toHaveBeenCalled();
+
+    const forcedOff = await loadSundaysBoard({ enabled: false, env: { PCO_SUNDAYS_ENABLED: "true" } });
+    expect(forcedOff).toEqual({ enabled: false });
     expect(loadMissioSundayPlan).not.toHaveBeenCalled();
   });
 

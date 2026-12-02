@@ -593,7 +593,7 @@ export function resetPcoSundayCache(): void {
 
 export type LoadSundayOptions = PcoServicesDeps & {
   config?: PcoSundaysConfig;
-  /** Defaults to isPcoSundaysEnabled(). Tests only. */
+  /** Override isPcoSundaysEnabled(options.env). Tests only. */
   enabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   /** Client for the config read when no config is passed. Defaults to the service role. */
@@ -606,7 +606,7 @@ export type LoadSundayOptions = PcoServicesDeps & {
  * failure becomes a non-"ok" status with an empty plan.
  */
 export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Promise<PcoSundayResult> {
-  const enabled = options.enabled ?? isPcoSundaysEnabled();
+  const enabled = options.enabled ?? isPcoSundaysEnabled(options.env);
   if (!enabled) return emptyResult("disabled", (options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG).serviceTypeId);
 
   const auth = pcoBasicAuth(options.env ?? process.env);

@@ -1,6 +1,9 @@
 /**
- * Serve-join feature flags. All hard-off in this draft. Jack has to OK a
- * separate change before any of these become true in production.
+ * Serve-join feature flags.
+ *
+ * SERVE_JOIN_ONRAMP_ENABLED, PCO_MATCH_ENABLED and SERVE_PCO_INVITE_ENABLED
+ * stay hard-off in this draft. Jack has to OK a separate change before any of
+ * those become true in production.
  *
  * SERVE_JOIN_ONRAMP_ENABLED — WhatsApp “I’m new” / “I want to serve” issues a
  * personal form link after asking for a name. Needs migration 426 applied.

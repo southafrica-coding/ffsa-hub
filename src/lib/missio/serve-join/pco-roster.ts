@@ -499,7 +499,7 @@ export function resetPcoRosterCache(): void {
 
 export type LoadRosterOptions = PcoServicesDeps & {
   config?: PcoSundaysConfig;
-  /** Defaults to isPcoSundaysEnabled(). Tests only. */
+  /** Override isPcoSundaysEnabled(options.env). Tests only. */
   enabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -510,7 +510,7 @@ const TEAM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PLAN_ID = /^\d{1,20}$/;
 
 async function readRoster(teamId: string, planId: string | null, options: LoadRosterOptions): Promise<PcoSundayRoster> {
-  const enabled = options.enabled ?? isPcoSundaysEnabled();
+  const enabled = options.enabled ?? isPcoSundaysEnabled(options.env);
   if (!enabled) return emptyRoster("disabled");
   const auth = pcoBasicAuth(options.env ?? process.env);
   if (!auth) {
