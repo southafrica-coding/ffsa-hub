@@ -304,14 +304,14 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   // capture on the night with the typed name; its answers are held by Data.
 
   // Consent (PROVISIONAL, Lead 2 Dec): the host attests that the guest agreed
-  // to be contacted. That is NOT the guest's own consent: it is stored as an
-  // attestation (consent_given stays false) and never reported as consent.
-  let hostAttested: { textId: string; wording: string } | null = null;
+  // to be contacted. That is NOT the guest's own consent: Data stores it as
+  // consent_attested_by_host (+ attested_by) and consent_given stays false.
+  let hostAttested: { textId: string; wording: string; attestedBy: string } | null = null;
   if (whatsapp) {
     const text = await activeConsentText(ctx.admin, "en");
     if (text.error) return hulcError(mapHulcDbError(text.error, "guest consent"));
     if (!text.data) return hulcError("consent_unavailable");
-    hostAttested = { textId: text.data.id, wording: text.data.body };
+    hostAttested = { textId: text.data.id, wording: text.data.body, attestedBy: ctx.userId };
   }
   const captured = await capturePerson(ctx.admin, {
     idempotencyKey,

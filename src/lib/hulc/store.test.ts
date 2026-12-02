@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
-  HULC_HOST_ATTESTED_PREFIX,
   addNightHost,
   assignOwner,
   bumpNightCount,
@@ -120,13 +119,12 @@ describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
     expect(p).not.toHaveProperty("self_consent_reopen");
   });
 
-  it("a host-added guest: consent_given NOT sent; the attestation is stored with a HOST-ATTESTED prefix (PROVISIONAL)", async () => {
+  it("a host-added guest: Data's separate attested flag, consent_given NOT sent (PROVISIONAL)", async () => {
     const fake = admin();
-    await capturePerson(fake.client, input({ source: "host_added", consent: null, hostAttested: { textId: "t1", wording: "We may WhatsApp you." }, actorUserId: "host-1" }));
+    await capturePerson(fake.client, input({ source: "host_added", consent: null, hostAttested: { textId: "t1", wording: "We may WhatsApp you.", attestedBy: "host-1" }, actorUserId: "host-1" }));
     const p = rpcArgs(fake).p;
     expect(p).not.toHaveProperty("consent_given");
-    expect(p).toMatchObject({ consent_text_id: "t1", consent_wording: `${HULC_HOST_ATTESTED_PREFIX}We may WhatsApp you.` });
-    expect(String(p.consent_wording)).toMatch(/^\[HOST-ATTESTED/);
+    expect(p).toMatchObject({ consent_attested_by_host: true, attested_by: "host-1", consent_text_id: "t1", consent_wording: "We may WhatsApp you.", captured_by: "host-1" });
   });
 
   it("out-of-scope match (D4): person and owner are null, never a created person; answers were still only SENT to Data, which holds them", async () => {

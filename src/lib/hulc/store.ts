@@ -137,9 +137,6 @@ export async function captureByKey(admin: Client, idempotencyKey: string): Promi
   return ok(row ? { person_id: row.person_id ?? null, night_id: row.night_id ?? null, captured_by: row.captured_by ?? null } : null);
 }
 
-/** Marks consent_wording written by a host, not by the person. Interim until Data has an attested column. */
-export const HULC_HOST_ATTESTED_PREFIX = "[HOST-ATTESTED, not the person's own consent] ";
-
 export type CaptureInput = {
   idempotencyKey: string;
   source: HulcCaptureSource;
@@ -162,12 +159,12 @@ export type CaptureInput = {
   consent: { textId: string; wording: string } | null;
   /**
    * Host-added guest (PROVISIONAL, Lead 2 Dec): the host attests the guest
-   * agreed to be contacted. consent_given stays false; the wording is stored
-   * with a HOST-ATTESTED prefix in consent_wording (+ consent_text_id) until
-   * Data adds a real attested flag (see to-hub-data-attested.md). Ignored when
-   * consent is set.
+   * agreed to be contacted. Sent as Data's separate flag
+   * consent_attested_by_host + attested_by (357930ee); consent_given stays
+   * false. The wording the host confirmed is kept in consent_wording with its
+   * text id. Ignored when consent is set.
    */
-  hostAttested?: { textId: string; wording: string } | null;
+  hostAttested?: { textId: string; wording: string; attestedBy: string } | null;
   /**
    * Under-18s: the guardian-aware tick's wording (PROVISIONAL). Stored as
    * consent_wording with consent_given = false. Ignored when consent is set.
@@ -224,7 +221,9 @@ function captureRpcInput(input: CaptureInput): HulcCaptureInput {
     p.consent_wording = input.consent.wording;
   } else if (input.hostAttested) {
     p.consent_text_id = input.hostAttested.textId;
-    p.consent_wording = `${HULC_HOST_ATTESTED_PREFIX}${input.hostAttested.wording}`;
+    p.consent_wording = input.hostAttested.wording;
+    p.consent_attested_by_host = true;
+    p.attested_by = input.hostAttested.attestedBy;
   } else if (input.awarenessWording) {
     // Under-18 guardian-aware tick (PROVISIONAL): wording snapshot, consent_given stays false.
     p.consent_wording = input.awarenessWording;

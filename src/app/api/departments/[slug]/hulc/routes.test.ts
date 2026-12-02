@@ -288,7 +288,7 @@ describe("HULC routes: nights", () => {
     expect(input).toMatchObject({
       source: "host_added",
       consent: null,
-      hostAttested: { textId: "consent-1", wording: "We may WhatsApp you about HULC." },
+      hostAttested: { textId: "consent-1", wording: "We may WhatsApp you about HULC.", attestedBy: ME },
       contactId: null,
       email: "thabo@example.com",
     });
