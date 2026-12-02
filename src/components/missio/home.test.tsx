@@ -197,7 +197,7 @@ describe("Missio home", () => {
     // No plan, times or team counts are made up.
     expect(sunday.textContent).not.toMatch(/\d+ of \d+|\d{2}:\d{2}|preaching/);
     const serve = host.querySelector("[data-testid=home-serve]") as HTMLAnchorElement;
-    expect(serve.getAttribute("href")).toBe("/missio/volunteers");
+    expect(serve.getAttribute("href")).toBe("/missio/sundays/volunteers");
     expect(serve.textContent).toContain("No serving sign-ups in the Hub yet");
     expect(serve.textContent).not.toMatch(/\d/);
   });

@@ -33,11 +33,11 @@ describe("SundayDebrief link card", () => {
     expect(text).toContain("Last Sunday");
     expect(text).toContain("Team feedback");
     expect(text).toContain("Sunday 29 November");
-    expect(text).toContain("This week’s team notes now live in Volunteers, with earlier Sundays kept there too.");
+    expect(text).toContain("This week’s team notes now live in the Team feedback tab, with earlier Sundays kept there too.");
     const link = host.querySelector<HTMLAnchorElement>("[data-testid=sunday-feedback-open-volunteers]");
-    expect(link?.textContent).toBe("Open Volunteers");
+    expect(link?.textContent).toBe("Open Team feedback");
     expect(link?.getAttribute("href")).toBe(TEAM_FEEDBACK_HREF);
-    expect(TEAM_FEEDBACK_HREF).toBe("/missio/volunteers?tab=feedback");
+    expect(TEAM_FEEDBACK_HREF).toBe("/missio/sundays/feedback");
     expect(host.querySelector("dl")).toBeNull();
     await unmount();
   });

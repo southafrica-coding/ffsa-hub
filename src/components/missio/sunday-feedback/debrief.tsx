@@ -5,7 +5,7 @@ import type { SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
 import styles from "./debrief.module.css";
 
 /** Where the team notes live now (Volunteers → Team feedback tab). */
-export const TEAM_FEEDBACK_HREF = "/missio/volunteers?tab=feedback";
+export const TEAM_FEEDBACK_HREF = "/missio/sundays/feedback";
 
 function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: string; value: string } | null {
   if (value == null || value === "") return null;
@@ -56,9 +56,9 @@ export function SundayDebrief({ view }: { view: Pick<SundayDebriefView, "service
           Team feedback
         </h2>
         <p className={styles.date}>{view.serviceDateLabel}</p>
-        <p className={styles.body}>This week’s team notes now live in Volunteers, with earlier Sundays kept there too.</p>
+        <p className={styles.body}>This week’s team notes now live in the Team feedback tab, with earlier Sundays kept there too.</p>
         <Link href={TEAM_FEEDBACK_HREF} className={styles.open} data-testid="sunday-feedback-open-volunteers">
-          Open Volunteers
+          Open Team feedback
         </Link>
       </div>
     </section>

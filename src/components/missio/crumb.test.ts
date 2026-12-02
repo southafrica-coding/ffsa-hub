@@ -14,8 +14,10 @@ describe("Missio breadcrumb", () => {
     expect(missioCrumbLabel("/missio/follow-up?stage=joined")).toBe("Follow-up");
     expect(missioCrumbLabel("/missio/sundays")).toBe("Sundays");
     expect(missioCrumbLabel("/missio/sundays/team/7652627")).toBe("Sundays");
-    expect(missioCrumbLabel("/missio/volunteers")).toBe("Volunteers");
-    expect(missioCrumbLabel("/serve/missio/preview/pastor")).toBe("Volunteers");
+    expect(missioCrumbLabel("/missio/sundays/run-sheet")).toBe("Sundays");
+    expect(missioCrumbLabel("/missio/sundays/volunteers/form")).toBe("Sundays");
+    expect(missioCrumbLabel("/missio/sundays/feedback")).toBe("Sundays");
+    expect(missioCrumbLabel("/serve/missio/preview/pastor")).toBe("Sundays");
     expect(missioCrumbLabel("/missio/calendar")).toBe("Calendar");
     expect(missioCrumbLabel("/missio/finance")).toBe("Finance");
     expect(missioCrumbLabel("/missio/whatsapp")).toBe("WhatsApp");

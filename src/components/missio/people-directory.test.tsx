@@ -519,7 +519,7 @@ describe("people directory", () => {
       expect(host.querySelector("[data-testid=serving-count]")?.textContent).toBe("4 people · 0 serve");
       const note = host.querySelector("[data-testid=serving-empty]");
       expect(note?.textContent).toContain("No serving teams yet.");
-      expect(note?.querySelector("a")?.getAttribute("href")).toBe("/missio/volunteers");
+      expect(note?.querySelector("a")?.getAttribute("href")).toBe("/missio/sundays/volunteers");
     });
 
     it("hides the funnel when the route couldn't read the roster", async () => {

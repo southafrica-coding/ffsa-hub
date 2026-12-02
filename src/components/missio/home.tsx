@@ -514,7 +514,7 @@ export function MissioHome({
 
         <div className={home.side}>
           <RowCard
-            href="/missio/volunteers"
+            href="/missio/sundays/volunteers"
             icon={<UsersRound />}
             tone="link"
             title="Want to serve"

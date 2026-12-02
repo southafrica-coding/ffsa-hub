@@ -50,6 +50,10 @@ const nextConfig: NextConfig = {
       { source: "/bookings/requests", destination: "/bookings/spaces/requests", permanent: false },
       { source: "/bookings/my-requests", destination: "/bookings/spaces/my-requests", permanent: false },
       { source: "/bookings/venues", destination: "/bookings/spaces/venues", permanent: false },
+      // Volunteers moved into the Sundays module. permanent: true is a 308, and
+      // Next keeps the query string (e.g. ?tab=feedback).
+      { source: "/missio/volunteers", destination: "/missio/sundays/volunteers", permanent: true },
+      { source: "/missio/volunteers/:path*", destination: "/missio/sundays/volunteers/:path*", permanent: true },
     ];
   },
 };

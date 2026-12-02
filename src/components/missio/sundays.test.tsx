@@ -221,7 +221,7 @@ describe("Missio Sundays tab", () => {
     const card = on.host.querySelector("[data-testid=sunday-feedback-debrief]");
     expect(card?.textContent).toContain("Last Sunday");
     expect(card?.textContent).toContain("Sunday 29 November");
-    expect(card?.querySelector("a")?.getAttribute("href")).toBe("/missio/volunteers?tab=feedback");
+    expect(card?.querySelector("a")?.getAttribute("href")).toBe("/missio/sundays/feedback");
     await on.unmount();
 
     const empty = await render(<MissioSundays enabled={false} debrief={debrief} />);
