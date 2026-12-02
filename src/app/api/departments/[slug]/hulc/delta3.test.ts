@@ -18,21 +18,17 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
 const gate = vi.hoisted(() => ({ hulcSkipsStaffProfileGate: vi.fn() }));
 vi.mock("@/lib/hulc/profile-gate", () => gate);
 
-const keys = vi.hoisted(() => ({ reserveCountKey: vi.fn(), releaseCountKey: vi.fn() }));
-vi.mock("@/lib/hulc/count-keys", () => keys);
-
 const store = vi.hoisted(() => ({
   assignOwner: vi.fn(),
   attachHeldCapture: vi.fn(),
   confirmReconnect: vi.fn(),
   listNightHeldCaptures: vi.fn(),
-  bumpNightCount: vi.fn(),
-  setNightCount: vi.fn(),
+  addNightCount: vi.fn(),
   canRunNight: vi.fn(),
   getCampus: vi.fn(),
   getLiveNightLink: vi.fn(),
   getPersonForAssign: vi.fn(),
-  insertNightLink: vi.fn(),
+  ensureNightLink: vi.fn(),
   listActiveCampuses: vi.fn(),
   listInboxPeople: vi.fn(),
   listCampusTeam: vi.fn(),
@@ -42,9 +38,7 @@ const store = vi.hoisted(() => ({
   readAcceptance: vi.fn(),
   readNightCounts: vi.fn(),
   readNightState: vi.fn(),
-  recordAcceptance: vi.fn(),
-  setLinkRevoked: vi.fn(),
-  unassignAsOwner: vi.fn(),
+  acceptAgreement: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/hulc/store")>()),
@@ -96,12 +90,12 @@ const link = (over: Record<string, unknown> = {}) => ({ id: "11111111-1111-4111-
 
 beforeEach(() => {
   vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; the agreement block turns it on
   open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
   viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
   gate.hulcSkipsStaffProfileGate.mockResolvedValue(true);
-  keys.reserveCountKey.mockResolvedValue("new");
   store.canRunNight.mockResolvedValue(ok(true));
-  store.bumpNightCount.mockResolvedValue(ok(12));
+  store.addNightCount.mockResolvedValue(ok(12));
   store.readNightCounts.mockResolvedValue(ok({ in_room: 12 }));
   store.getCampus.mockImplementation(async (_c: unknown, id: string) => ok(campusRow(id)));
   store.readNightState.mockResolvedValue(ok({ night: nightRow() }));
@@ -114,62 +108,55 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("counts: a change plus a key (item A)", () => {
+describe("counts: Data's hulc_add_count (484)", () => {
   const send = (body: unknown) => countsPOST(post(`/nights/${NIGHT}/counts`, body), params({ nightId: NIGHT }));
+  const UUID = /^[A-Za-z0-9_-]{16,100}$/;
 
-  it("a live tap sends no key: a plain add, no key work at all", async () => {
+  it("a live tap sends no key: the server gives hulc_add_count a fresh valid key (an atomic add, no dedupe), a new key every tap", async () => {
     const res = await json(await send({ kind: "in_room", delta: 3 }));
     expect(res.status).toBe(200);
-    expect(store.bumpNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 3);
-    expect(keys.reserveCountKey).not.toHaveBeenCalled();
+    await send({ kind: "in_room", delta: 3 });
+    const [first, second] = store.addNightCount.mock.calls;
+    expect(first.slice(0, 4)).toEqual([USER, NIGHT, "in_room", 3]);
+    expect(first[4]).toMatch(UUID);
+    expect(second[4]).toMatch(UUID);
+    expect(first[4]).not.toBe(second[4]);
     expect(store.canRunNight).not.toHaveBeenCalled();
     expect((res.body.counts as Record<string, number>).in_room).toBe(12);
   });
 
-  it("an offline batch: one summed delta with one key; a repeat of the key adds nothing and answers the current counts", async () => {
+  it("an offline batch: one summed delta with the client's key, sent to hulc_add_count as is; a repeat answers the stored result", async () => {
     expect((await send({ kind: "in_room", delta: 7, idempotencyKey: KEY })).status).toBe(200);
-    expect(keys.reserveCountKey).toHaveBeenCalledWith(ME, NIGHT, "in_room", KEY);
-    expect(store.bumpNightCount).toHaveBeenCalledTimes(1);
-
-    keys.reserveCountKey.mockResolvedValue("seen");
-    store.readNightCounts.mockResolvedValue(ok({ in_room: 19 }));
+    expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 7, KEY);
+    store.addNightCount.mockResolvedValue(ok(19)); // Data: the repeat returns the stored result and adds nothing
     const again = await json(await send({ kind: "in_room", delta: 7, idempotencyKey: KEY }));
     expect(again.status).toBe(200);
     expect((again.body.counts as Record<string, number>).in_room).toBe(19);
-    expect(store.bumpNightCount).toHaveBeenCalledTimes(1);
+    expect(store.addNightCount).toHaveBeenCalledTimes(2);
+    expect(store.addNightCount.mock.calls[1]![4]).toBe(KEY);
   });
 
-  it("a failed add gives the key back, so the same key can be retried", async () => {
-    store.bumpNightCount.mockResolvedValueOnce(fail("40001"));
-    expect((await send({ kind: "in_room", delta: 7, idempotencyKey: KEY })).status).toBe(409);
-    expect(keys.releaseCountKey).toHaveBeenCalledWith(ADMIN, ME, NIGHT, "in_room", KEY);
+  it("Data's errors map: closed night 409, not allowed 403, unknown night 404, a bad key from the database 400; the app keeps no key state", async () => {
+    for (const [code, status] of [["HU004", 409], ["42501", 403], ["P0002", 404], ["22023", 400]] as const) {
+      store.addNightCount.mockResolvedValueOnce(fail(code));
+      expect((await send({ kind: "in_room", delta: 7, idempotencyKey: KEY })).status).toBe(status);
+    }
   });
 
-  it("a key is only reserved for someone who can run the night", async () => {
-    store.canRunNight.mockResolvedValue(ok(false));
-    expect((await send({ kind: "in_room", delta: 1, idempotencyKey: KEY })).status).toBe(404);
-    expect(keys.reserveCountKey).not.toHaveBeenCalled();
-    expect(store.bumpNightCount).not.toHaveBeenCalled();
-  });
-
-  it("rejects a bad key, a zero delta, and mixing value with delta", async () => {
+  it("rejects a bad key, a zero delta, and the legacy value body (removed: the UI sends deltas)", async () => {
     expect((await send({ kind: "in_room", delta: 1, idempotencyKey: "short" })).status).toBe(400);
     expect((await send({ kind: "in_room", delta: 0 })).status).toBe(400);
     expect((await send({ kind: "in_room", delta: 1, value: 4 })).status).toBe(400);
     expect((await send({ kind: "in_room", value: 4, idempotencyKey: KEY })).status).toBe(400);
-  });
-
-  it("the old absolute value still works (legacy)", async () => {
-    store.setNightCount.mockResolvedValue(ok(40));
-    expect((await send({ kind: "in_room", value: 40 })).status).toBe(200);
-    expect(store.setNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 40);
+    expect((await send({ kind: "in_room", value: 40 })).status).toBe(400);
+    expect(store.addNightCount).not.toHaveBeenCalled();
   });
 });
 
-describe("volunteer agreement (item C, provisional, default off)", () => {
+describe("volunteer agreement (item C, provisional, default ON; \"false\" turns it off)", () => {
   const inbox = () => inboxGET(get(`/inbox?campusId=${CAMPUS}`), params({}));
   const GATED = () => {
-    vi.stubEnv("HULC_AGREEMENT_REQUIRED", "true");
+    vi.stubEnv("HULC_AGREEMENT_REQUIRED", ""); // unset-like: the default is ON
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     store.readAcceptance.mockResolvedValue(ok(false));
   };
@@ -179,7 +166,8 @@ describe("volunteer agreement (item C, provisional, default off)", () => {
     store.listReconnectRequests.mockResolvedValue(ok([]));
   });
 
-  it("flag off (the default): nothing is gated and nothing is read", async () => {
+  it("explicitly off (\"false\"): nothing is gated and nothing is read", async () => {
+    vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false");
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     expect((await inbox()).status).toBe(200);
     expect(store.readAcceptance).not.toHaveBeenCalled();
@@ -191,7 +179,7 @@ describe("volunteer agreement (item C, provisional, default off)", () => {
     expect(await json(await inbox())).toMatchObject({ status: 403, body: { code: "agreement_required" } });
     expect((await json(await myPeopleGET(get("/my-people"), params({})))).body.code).toBe("agreement_required");
     expect((await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).body.code).toBe("agreement_required");
-    expect(store.bumpNightCount).not.toHaveBeenCalled();
+    expect(store.addNightCount).not.toHaveBeenCalled();
   });
 
   it("flag on: accepted the current version passes; the version asked is the server's constant", async () => {
@@ -199,6 +187,13 @@ describe("volunteer agreement (item C, provisional, default off)", () => {
     store.readAcceptance.mockResolvedValue(ok(true));
     expect((await inbox()).status).toBe(200);
     expect(store.readAcceptance).toHaveBeenCalledWith(USER, ME, HULC_AGREEMENT_VERSION);
+  });
+
+  it("follow-up flag off: the whole feature (and so the gate) is 404, nothing is read", async () => {
+    vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "false");
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
+    expect((await inbox()).status).toBe(404);
+    expect(store.readAcceptance).not.toHaveBeenCalled();
   });
 
   it("flag on: FFSA admins and staff (who do not skip the staff profile gate) are not asked", async () => {
@@ -226,7 +221,8 @@ describe("volunteer agreement (item C, provisional, default off)", () => {
     expect((await json(await agreementGET(get("/agreement"), params({})))).body).toMatchObject({ accepted: true, required: false });
   });
 
-  it("GET /agreement with the flag off and no table yet: not accepted, not required, no error", async () => {
+  it("GET /agreement explicitly off and no table yet: not accepted, not required, no error", async () => {
+    vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false");
     store.readAcceptance.mockResolvedValue(fail("42P01"));
     expect(await json(await agreementGET(get("/agreement"), params({})))).toMatchObject({
       status: 200,
@@ -236,18 +232,20 @@ describe("volunteer agreement (item C, provisional, default off)", () => {
 
   it("POST /agreement records the current version for the caller (201) and is never gated", async () => {
     GATED();
-    store.recordAcceptance.mockResolvedValue(ok(true));
-    store.readAcceptance.mockResolvedValue(ok(true));
+    store.acceptAgreement.mockResolvedValue(ok(true));
     const res = await json(await agreementPOST(post("/agreement", { version: HULC_AGREEMENT_VERSION }), params({})));
     expect(res).toMatchObject({ status: 201, body: { accepted: true } });
-    expect(store.recordAcceptance).toHaveBeenCalledWith(ADMIN, ME, HULC_AGREEMENT_VERSION);
+    // Data's hulc_accept_agreement with the caller's own session (no service role write, no table insert from the app)
+    expect(store.acceptAgreement).toHaveBeenCalledWith(USER, HULC_AGREEMENT_VERSION);
+    store.acceptAgreement.mockResolvedValue(fail("42501"));
+    expect((await agreementPOST(post("/agreement", { version: HULC_AGREEMENT_VERSION }), params({}))).status).toBe(403);
   });
 
   it("POST /agreement with another version: 409 agreement_outdated, nothing stored", async () => {
     GATED();
     const res = await json(await agreementPOST(post("/agreement", { version: "2020-old" }), params({})));
     expect(res).toMatchObject({ status: 409, body: { code: "agreement_outdated", version: HULC_AGREEMENT_VERSION } });
-    expect(store.recordAcceptance).not.toHaveBeenCalled();
+    expect(store.acceptAgreement).not.toHaveBeenCalled();
     expect((await agreementPOST(post("/agreement", {}), params({}))).status).toBe(400);
   });
 
@@ -333,23 +331,21 @@ describe("unassign (item 9)", () => {
     store.assignOwner.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
     expect(await json(await send())).toMatchObject({ status: 200, body: { person: { id: PERSON, ownerUserId: null, stage: "new" } } });
     expect(store.assignOwner).toHaveBeenCalledWith(USER, PERSON, null);
-    expect(store.unassignAsOwner).not.toHaveBeenCalled();
   });
 
-  it("the current owner (core team): the narrow fallback, with the caller as the owner", async () => {
+  it("the current owner (core team): the same RPC, hulc_assign_owner(person, null) with the session; no service-role write (484)", async () => {
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     store.getPersonForAssign.mockResolvedValue(person(ME));
-    store.unassignAsOwner.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
+    store.assignOwner.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
     expect((await send()).status).toBe(200);
-    expect(store.unassignAsOwner).toHaveBeenCalledWith(ADMIN, PERSON, ME);
-    expect(store.assignOwner).not.toHaveBeenCalled();
+    expect(store.assignOwner).toHaveBeenCalledWith(USER, PERSON, null);
   });
 
   it("core team who do not own the person: 403; a person nobody can see: 404", async () => {
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     store.getPersonForAssign.mockResolvedValue(person(OTHER));
     expect((await send()).status).toBe(403);
-    expect(store.unassignAsOwner).not.toHaveBeenCalled();
+    expect(store.assignOwner).not.toHaveBeenCalled();
     store.getPersonForAssign.mockResolvedValue(ok(null));
     expect((await send()).status).toBe(404);
   });
@@ -392,56 +388,47 @@ describe("host QR (item 4)", () => {
     expect((await send("GET")).status).toBe(404);
   });
 
-  it("POST creates one (24 random bytes = 32 base64url chars) when there is none", async () => {
-    store.getLiveNightLink.mockResolvedValue(ok(null));
-    store.insertNightLink.mockImplementation(async (_c: unknown, row: Record<string, string>) => ok(link({ token: row.token })));
+  it("POST: Data's hulc_ensure_night_link(night, rotate=false) with the session creates or returns the live link (201); the app mints no token", async () => {
+    store.ensureNightLink.mockResolvedValue(ok(link()));
     const res = await json(await send("POST"));
     expect(res.status).toBe(201);
-    const row = store.insertNightLink.mock.calls[0]![1];
-    expect(row).toMatchObject({ campus_id: CAMPUS, night_id: NIGHT, created_by: ME });
-    expect(row.token).toMatch(/^[A-Za-z0-9_-]{32}$/);
-    expect(store.setLinkRevoked).not.toHaveBeenCalled();
+    expect(store.ensureNightLink).toHaveBeenCalledWith(USER, NIGHT, false);
+    expect((res.body.link as { token: string }).token).toBe("T".repeat(32));
+    expect(store.getLiveNightLink).not.toHaveBeenCalled();
   });
 
-  it("POST again returns the same link (idempotent), no new token", async () => {
-    store.getLiveNightLink.mockResolvedValue(ok(link()));
+  it("POST again returns the same link (the RPC is idempotent); Data's refusals map (42501 403, P0002 404)", async () => {
+    store.ensureNightLink.mockResolvedValue(ok(link()));
     expect((await send("POST")).status).toBe(201);
-    expect(store.insertNightLink).not.toHaveBeenCalled();
+    expect((await send("POST")).status).toBe(201);
+    store.ensureNightLink.mockResolvedValueOnce(fail("42501"));
+    expect((await send("POST")).status).toBe(403);
+    store.ensureNightLink.mockResolvedValueOnce(fail("P0002"));
+    expect((await send("POST")).status).toBe(404);
   });
 
-  it("rotate: a host may not; a captain revokes the old one and mints a new one", async () => {
-    store.getLiveNightLink.mockResolvedValue(ok(link()));
+  it("rotate: a host may not (Backend's rule, checked before the RPC); a captain rotates in one RPC call", async () => {
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
     expect((await send("POST", { rotate: true })).status).toBe(403);
-    expect(store.setLinkRevoked).not.toHaveBeenCalled();
+    expect(store.ensureNightLink).not.toHaveBeenCalled();
 
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
-    store.setLinkRevoked.mockResolvedValue(ok(true));
-    store.insertNightLink.mockImplementation(async (_c: unknown, row: Record<string, string>) => ok(link({ token: row.token })));
+    store.ensureNightLink.mockResolvedValue(ok(link({ token: "N".repeat(32) })));
     const res = await json(await send("POST", { rotate: true }));
     expect(res.status).toBe(201);
-    expect(store.setLinkRevoked).toHaveBeenCalledWith(ADMIN, link().id, true);
-    expect((res.body.link as { token: string }).token).not.toBe("T".repeat(32));
+    expect(store.ensureNightLink).toHaveBeenCalledWith(USER, NIGHT, true);
+    expect((res.body.link as { token: string }).token).toBe("N".repeat(32));
   });
 
-  it("a failed rotate puts the old QR back", async () => {
-    store.getLiveNightLink.mockResolvedValue(ok(link()));
-    store.setLinkRevoked.mockResolvedValue(ok(true));
-    store.insertNightLink.mockResolvedValue(fail("XX000"));
+  it("a failed rotate is an error and the app keeps nothing half done (the RPC is one transaction)", async () => {
+    store.ensureNightLink.mockResolvedValue(fail("XX000"));
     expect((await send("POST", { rotate: true })).status).toBe(500);
-    expect(store.setLinkRevoked.mock.calls.map((c) => c[2])).toEqual([true, false]);
   });
 
   it("a closed night gets no new link", async () => {
     store.readNightState.mockResolvedValue(ok({ night: nightRow({ status: "closed" }) }));
     expect((await send("POST")).status).toBe(409);
-    expect(store.insertNightLink).not.toHaveBeenCalled();
-  });
-
-  it("two taps at once: the loser answers with the winner's link", async () => {
-    store.getLiveNightLink.mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(ok(link()));
-    store.insertNightLink.mockResolvedValue(fail("23505"));
-    expect(await json(await send("POST"))).toMatchObject({ status: 201, body: { link: { token: "T".repeat(32) } } });
+    expect(store.ensureNightLink).not.toHaveBeenCalled();
   });
 });
 
@@ -461,6 +448,14 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     for (const body of [{ reason: "" }, { reason: "\u200B\u200B" }, {}, { reason: "x".repeat(501) }]) expect((await confirm(body)).status).toBe(400);
     expect((await confirm({ reason: "ok" }, "not-a-uuid")).status).toBe(404);
     expect(store.confirmReconnect).not.toHaveBeenCalled();
+  });
+
+  it("confirm / attach: an unauthorised caller gets P0002 from Data even with a blank reason or an already-resolved row: always a plain 404, never a 400 or 409 that would confirm the row exists", async () => {
+    store.confirmReconnect.mockResolvedValue(fail("P0002"));
+    store.attachHeldCapture.mockResolvedValue(fail("P0002"));
+    expect((await confirm({ reason: "ok" })).status).toBe(404);
+    expect((await attach({ reason: "ok" })).status).toBe(404);
+    expect((await json(await attach({ reason: "ok" }))).body).toMatchObject({ code: "not_found" });
   });
 
   it("confirm: Data's refusals map: 42501 403, P0002 404, already resolved 409, under-18 (HU005) 400 minor_not_allowed", async () => {

@@ -416,17 +416,13 @@ export async function readNightState(user: Client, nightId: string): Promise<Res
   });
 }
 
-export async function setNightCount(user: Client, nightId: string, kind: HulcCountKind, value: number): Promise<Result<number>> {
-  const args: HulcRpcs["hulc_set_count"]["args"] = { p_night_id: nightId, p_kind: kind, p_value: value };
-  const { data, error } = await user.rpc("hulc_set_count", args);
-  if (error) return fail(error);
-  return ok(typeof data === "number" ? data : value);
-}
-
-/** Tap-to-add: atomic, floored at 0, 1 <= |delta| <= 1000. Not idempotent: replays use setNightCount. */
-export async function bumpNightCount(user: Client, nightId: string, kind: HulcCountKind, delta: number): Promise<Result<number>> {
-  const args: HulcRpcs["hulc_bump_count"]["args"] = { p_night_id: nightId, p_kind: kind, p_delta: delta };
-  const { data, error } = await user.rpc("hulc_bump_count", args);
+/**
+ * Add to a count: atomic, floored at 0, 1 <= |delta| <= 1000 (Data's hulc_add_count, 484). The key is required
+ * ([A-Za-z0-9_-]{16,100}); a repeat of (night, kind, key) returns the stored result and changes nothing.
+ */
+export async function addNightCount(user: Client, nightId: string, kind: HulcCountKind, delta: number, idempotencyKey: string): Promise<Result<number>> {
+  const args: HulcRpcs["hulc_add_count"]["args"] = { p_night_id: nightId, p_kind: kind, p_delta: delta, p_idempotency_key: idempotencyKey };
+  const { data, error } = await user.rpc("hulc_add_count", args);
   if (error) return fail(error);
   return ok(typeof data === "number" ? data : 0);
 }
@@ -520,34 +516,17 @@ export type OwnerLoadRow = HulcRpcs["hulc_owner_load"]["returns"][number];
 export type TeamRow = OwnerLoadRow & { display_name: string };
 
 /**
- * hulc_owner_load with the caller's session (it checks the caller covers the
- * campus), then names for exactly those user ids from users (service role:
- * staff-only users RLS would hide them from core team).
+ * hulc_owner_load with the caller's session (it checks the caller covers the campus), then names for exactly
+ * those user ids through hulc_display_names with the same session (no service-role read of users).
  */
-export async function listCampusTeam(user: Client, admin: Client, campusId: string): Promise<Result<TeamRow[]>> {
+export async function listCampusTeam(user: Client, campusId: string): Promise<Result<TeamRow[]>> {
   const load = await user.rpc("hulc_owner_load", { p_campus_id: campusId } satisfies HulcRpcs["hulc_owner_load"]["args"]);
   if (load.error) return fail(load.error);
   const rows = (load.data ?? []) as OwnerLoadRow[];
   if (rows.length === 0) return ok([]);
-  const names = await admin.from("users").select("id, display_name, first_name, last_name").in("id", rows.map((r) => r.user_id));
+  const names = await displayNames(user, rows.map((r) => r.user_id));
   if (names.error) return fail(names.error);
-  const byId = new Map(
-    ((names.data ?? []) as { id: string; display_name: string | null; first_name: string | null; last_name: string | null }[]).map((u) => [
-      u.id,
-      (u.display_name || [u.first_name, u.last_name].filter(Boolean).join(" ")).trim() || "Team member",
-    ])
-  );
-  return ok(rows.map((row) => ({ ...row, display_name: byId.get(row.user_id) ?? "Team member" })));
-}
-
-export async function ownerName(admin: Client, userId: string): Promise<string | null> {
-  try {
-    const { data, error } = await admin.from("users").select("display_name, first_name").eq("id", userId).maybeSingle();
-    if (error || !data) return null;
-    return (data.display_name || data.first_name || "").trim() || null;
-  } catch {
-    return null;
-  }
+  return ok(rows.map((row) => ({ ...row, display_name: names.data.get(row.user_id) ?? "Team member" })));
 }
 
 export async function assignOwner(user: Client, personId: string, ownerUserId: string | null): Promise<Result<PersonOwnerRow>> {
@@ -825,6 +804,25 @@ export async function findUserByEmailPattern(admin: Client, ilikePattern: string
 export type UserCard = { name: string; email: string | null };
 
 /**
+ * Data's hulc_display_names (484), with the caller's own session: display_name only, and only for users the
+ * caller has a HULC reason to see (owners and timeline actors of people they can see, grantees in an area they
+ * cover, themselves; FFSA admins all). Unknown or unauthorised ids are simply missing from the map.
+ */
+export async function displayNames(user: Client, ids: readonly string[]): Promise<Result<Map<string, string>>> {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (unique.length === 0) return ok(new Map());
+  const args: HulcRpcs["hulc_display_names"]["args"] = { p_user_ids: unique };
+  const { data, error } = await user.rpc("hulc_display_names", args);
+  if (error) return fail(error);
+  const out = new Map<string, string>();
+  for (const row of (data ?? []) as HulcRpcs["hulc_display_names"]["returns"]) {
+    const name = (row.display_name ?? "").trim();
+    if (name) out.set(row.user_id, name);
+  }
+  return ok(out);
+}
+
+/**
  * Display names (and emails) for exactly these user ids. Service role: the
  * staff-only users RLS would hide them from a core-team or captain session.
  * Callers decide who may be shown the email.
@@ -897,36 +895,7 @@ export async function listMyPeople(user: Client, userId: string): Promise<Result
 
 /* unassign: Data's RPC covers captains / admins; an owner letting go of their own person has no RPC yet */
 
-/**
- * NARROW service-role fallback for "the current owner lets their person go
- * back to the inbox" (hulc_assign_owner refuses a non-manager's NULL). Only
- * ever called after the session read showed owner_user_id = the caller. The
- * UPDATE itself repeats that predicate (and not opted out / merged), sets
- * updated_by to the caller so Data's triggers attribute the timeline row, and
- * touches nothing but owner_user_id. Remove when Data allows it (see
- * to-hub-data-delta3.md).
- */
-// The hulc_people trigger clears owner_assigned_at and resets stage assigned -> new when
-// owner_user_id goes NULL (481), so only the owner is written here. next_step / next_step_at
-// are left as they are, the same as Data's hulc_assign_owner(person, NULL): clearing them in
-// this one path would make the two unassign paths differ. If they should be cleared, that is
-// Data's call in hulc_assign_owner (484), after which this UPDATE goes away.
-export async function unassignAsOwner(admin: Client, personId: string, ownerUserId: string): Promise<Result<PersonOwnerRow>> {
-  const { data, error } = await admin
-    .from("hulc_people")
-    .update({ owner_user_id: null, updated_by: ownerUserId })
-    .eq("id", personId)
-    .eq("owner_user_id", ownerUserId)
-    .is("merged_into", null)
-    .is("opted_out_at", null)
-    .select("id, campus_id, owner_user_id, stage")
-    .maybeSingle();
-  if (error) return fail(error);
-  if (!data) return fail({ code: "P0002", message: "not_found" });
-  return ok(data as PersonOwnerRow);
-}
-
-/* host QR: hulc_connect_links is service role only */
+/* host QR: hulc_connect_links has no user policy; reads are service role, create / rotate is Data's hulc_ensure_night_link */
 
 export type NightLinkRow = { id: string; token: string; campus_id: string; night_id: string; created_at: string };
 const LINK_COLUMNS = "id, token, campus_id, night_id, created_at";
@@ -937,22 +906,18 @@ export async function getLiveNightLink(admin: Client, nightId: string): Promise<
   return ok((data ?? null) as NightLinkRow | null);
 }
 
-export async function insertNightLink(
-  admin: Client,
-  row: { token: string; campus_id: string; night_id: string; created_by: string }
-): Promise<Result<NightLinkRow>> {
-  const { data, error } = await admin.from("hulc_connect_links").insert(row).select(LINK_COLUMNS).single();
+/**
+ * Data's hulc_ensure_night_link (484), with the caller's own session: the live link for the night, created if
+ * there is none; with rotate the old one is revoked and a new token minted, in one transaction. Data checks the
+ * caller can run the night (42501 / P0002); a closed night and who may ROTATE are Backend's checks, made first.
+ */
+export async function ensureNightLink(user: Client, nightId: string, rotate: boolean): Promise<Result<NightLinkRow>> {
+  const args: HulcRpcs["hulc_ensure_night_link"]["args"] = { p_night_id: nightId, p_rotate: rotate };
+  const { data, error } = await user.rpc("hulc_ensure_night_link", args);
   if (error) return fail(error);
-  return ok(data as NightLinkRow);
-}
-
-export async function setLinkRevoked(admin: Client, linkId: string, revoked: boolean): Promise<Result<true>> {
-  const { error } = await admin
-    .from("hulc_connect_links")
-    .update({ revoked_at: revoked ? new Date().toISOString() : null })
-    .eq("id", linkId);
-  if (error) return fail(error);
-  return ok(true);
+  const row = (Array.isArray(data) ? data[0] : data) as NightLinkRow | undefined;
+  if (!row?.token) return fail({ code: "P0002", message: "not_found" });
+  return ok(row);
 }
 
 /* public card header */
@@ -998,9 +963,13 @@ export async function readAcceptance(user: Client, userId: string, version: stri
   return ok((data ?? []).length > 0);
 }
 
-/** Service role insert after the caller is known; a repeat is a no-op. */
-export async function recordAcceptance(admin: Client, userId: string, version: string): Promise<Result<true>> {
-  const { error } = await admin.from(HULC_AGREEMENT_TABLE).upsert({ user_id: userId, version }, { onConflict: "user_id,version", ignoreDuplicates: true });
+/**
+ * Data's hulc_accept_agreement (484), with the caller's own session: records the caller's acceptance of a
+ * version (idempotent, keeps the first accepted_at). 42501 when the caller holds no live HULC role.
+ */
+export async function acceptAgreement(user: Client, version: string): Promise<Result<true>> {
+  const args: HulcRpcs["hulc_accept_agreement"]["args"] = { p_version: version };
+  const { error } = await user.rpc("hulc_accept_agreement", args);
   if (error) return fail(error);
   return ok(true);
 }

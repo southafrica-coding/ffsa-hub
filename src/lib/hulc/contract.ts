@@ -82,9 +82,10 @@ export const HULC_FOLLOW_UP_FLAG = "HULC_FOLLOW_UP_ENABLED" as const;
 /** Live public connect card. Default off until POPIA sign-off. */
 export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
 /**
- * PROVISIONAL (Lead, pending Jack). While "true", HULC data routes answer
- * 403 agreement_required until a volunteer who skips the staff profile gate
- * has accepted HULC_AGREEMENT_VERSION. Default off, so no current flow changes.
+ * PROVISIONAL (Lead, pending Jack). ON BY DEFAULT while HULC follow-up is on;
+ * only the exact value "false" turns it off. HULC data routes answer 403
+ * agreement_required until a volunteer who skips the staff profile gate has
+ * accepted HULC_AGREEMENT_VERSION.
  */
 export const HULC_AGREEMENT_FLAG = "HULC_AGREEMENT_REQUIRED" as const;
 /**
@@ -132,7 +133,7 @@ export const HULC_ERROR_CODES = [
   "owner_at_cap", // 409 HU001: a core team owner already has HULC_CORE_TEAM_CAP active people
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
-  "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; only while HULC_AGREEMENT_REQUIRED is "true")
+  "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; on by default; HULC_AGREEMENT_REQUIRED="false" turns it off)
   "agreement_outdated", // 409 POST /agreement with a version that is not the current one
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
   "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
@@ -326,25 +327,17 @@ export type HulcCreateNightBody = {
 };
 
 /**
- * Counts (delta 3, PROVISIONAL): tap and offline replay both send a CHANGE, so
- * offline batches add to what other hosts counted instead of overwriting it.
- *   delta           1 <= |delta| <= 1000, added atomically (hulc_bump_count), floored at 0.
- *   idempotencyKey  optional, [A-Za-z0-9_-]{16,100}. Live taps send none. An offline
- *                   batch sends ONE summed delta with ONE key per sealed batch and reuses
- *                   that key on every retry. A repeated key is a no-op that answers with
- *                   the night's current counts (not a stored copy of the first answer).
- *
- * INTERIM DEDUPE: Data has no idempotent add RPC yet (see to-hub-data-delta3.md,
- * hulc_add_count). Until it lands the key is deduped best-effort in the shared
- * rate limiter (24 h, per user + night + kind + key; released again if the add fails).
- * It fails open when the limiter is down, which is the old double-count risk.
- *
- * `value` (absolute, hulc_set_count) is still accepted for the old client. It overwrites
- * other hosts' taps, so new code should not send it.
+ * Counts (PROVISIONAL): tap and offline replay both send a CHANGE, so offline
+ * batches add to what other hosts counted instead of overwriting it.
+ *   delta           1 <= |delta| <= 1000, added atomically (Data's hulc_add_count, 484), floored at 0.
+ *   idempotencyKey  optional, [A-Za-z0-9_-]{16,100}. Live taps send none (the server uses a fresh key:
+ *                   a plain atomic add, no dedupe). An offline batch sends ONE summed delta with ONE
+ *                   key per sealed batch and reuses that key on every retry. A repeated key changes
+ *                   nothing and answers with the result stored for that key (Data), also after the
+ *                   night closed.
+ * The legacy absolute { value } body (hulc_set_count) is removed: the UI sends deltas.
  */
-export type HulcCountBody =
-  | { kind: HulcCountKind; delta: number; idempotencyKey?: string; value?: never }
-  | { kind: HulcCountKind; value: number; delta?: never; idempotencyKey?: never };
+export type HulcCountBody = { kind: HulcCountKind; delta: number; idempotencyKey?: string };
 
 /**
  * Host adds a guest (adults only in phase 1). First name and number are enough.
@@ -703,7 +696,7 @@ export type HulcMyPerson = {
 /**
  * HULC volunteer confidentiality agreement (PROVISIONAL, pending Jack).
  * `version` is the server's CURRENT version (HULC_AGREEMENT_VERSION).
- * `required` says whether the gate is on (HULC_AGREEMENT_REQUIRED === "true")
+ * `required` says whether the gate is on (default on; "false" turns it off)
  * AND applies to this caller (a volunteer who skips the staff profile gate).
  * While required and not accepted, HULC data routes answer 403
  * agreement_required. These two routes, /campuses and /night-types stay open.
