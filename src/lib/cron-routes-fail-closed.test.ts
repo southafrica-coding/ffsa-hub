@@ -30,7 +30,14 @@ describe("cron routes fail closed", () => {
     const src = readFileSync(join(CRON_DIR, rel), "utf8");
     expect(src).not.toMatch(/process\.env\.CRON_SECRET/);
     if (/\brentalCron\(request,/.test(src)) return; // checked below
+    if (/\bhandleSundayFeedbackCron\(request,/.test(src)) return; // checked below
     expect(src).toMatch(/\b(cronAuthorized|sendScheduledAuthorized)\(request\)/);
+  });
+
+  it("the shared Sunday feedback cron handler checks cronAuthorized first", () => {
+    const src = readFileSync(join(process.cwd(), "src/lib/missio/sunday-feedback/server/cron.ts"), "utf8");
+    expect(src).not.toMatch(/process\.env\.CRON_SECRET/);
+    expect(src).toMatch(/if \(!cronAuthorized\(request\)\) \{\s*return NextResponse\.json\(\{ error: "Unauthorized" \}, \{ status: 401 \}\);/);
   });
 
   it("the shared vehicle rental cron checks cronAuthorized first", () => {
