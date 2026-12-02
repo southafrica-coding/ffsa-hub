@@ -14,7 +14,6 @@ vi.mock("@/lib/missio/serve-join/pco-roster", () => ({
 
 vi.mock("@/lib/missio/serve-join/pco-plan-items", () => ({
   loadMissioSundayRunSheet: vi.fn(),
-  loadRunSheet: vi.fn(),
 }));
 
 import { loadMissioSundayTeamRoster, loadSundaysBoard, MISSIO_SUNDAYS_ROLES } from "./sundays-data";
@@ -27,6 +26,12 @@ describe("Sundays flag and Backend loader wiring", () => {
 
   it("re-exports Backend roster roles: pastor and team_leader only", () => {
     expect(MISSIO_SUNDAYS_ROLES).toEqual(["pastor", "team_leader"]);
+  });
+
+  it("re-exports the gated run-sheet loader and not the ungated loadRunSheet", async () => {
+    const mod = await import("./sundays-data");
+    expect(mod).toHaveProperty("loadMissioSundayRunSheet");
+    expect(mod).not.toHaveProperty("loadRunSheet");
   });
 
   it("keeps the board off when the flag is off, without calling Planning Center", async () => {

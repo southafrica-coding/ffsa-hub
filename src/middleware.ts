@@ -16,7 +16,7 @@ import {
 } from "@/lib/user-activity";
 import { missioSundayFeedbackEnabled } from "@/lib/missio/sunday-feedback/flags";
 import { isOpenLinkEnabled } from "@/lib/missio/sunday-feedback/open-link/flags";
-import { readMissioRoleNames, resolvePostLoginPath } from "@/lib/auth/post-login";
+import { readMissioRoleNames, resolvePostLoginPath, safePostLoginRedirect } from "@/lib/auth/post-login";
 
 /** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
 const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
@@ -329,18 +329,29 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     if (request.nextUrl.searchParams.get("error") === "signout") {
       return supabaseResponse;
     }
-    // Redirect authenticated (active) users away from login. A Store buyer
-    // has no dashboard: send them to their library instead. A Missio person
-    // with no FFSA staff role lands in Missio; everyone else keeps /dashboard.
+    // Redirect authenticated (active) users away from login. A safe
+    // same-site ?redirect= (via safeRedirect) wins; otherwise the Missio-first
+    // default. A Store buyer with no safe redirect goes to their library.
+    // Never leave a leftover ?redirect= on the destination.
     const url = request.nextUrl.clone();
-    if (isStoreBuyerOnly) {
+    const intended = safePostLoginRedirect(request.nextUrl.searchParams.get("redirect"));
+    if (intended) {
+      const dest = new URL(intended, "https://hub.invalid");
+      url.pathname = dest.pathname;
+      url.search = dest.search;
+      url.hash = dest.hash;
+    } else if (isStoreBuyerOnly) {
       url.pathname = "/store/library";
       url.search = "";
+      url.hash = "";
     } else if (await landsInMissio(supabase, user.id)) {
       url.pathname = "/missio";
       url.search = "";
+      url.hash = "";
     } else {
       url.pathname = "/dashboard";
+      url.search = "";
+      url.hash = "";
     }
     return NextResponse.redirect(url);
   }

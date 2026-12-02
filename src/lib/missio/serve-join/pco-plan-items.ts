@@ -33,11 +33,10 @@ import {
  * deferred. Names that appear in notes are reduced to first name plus last
  * initial. Phone numbers and emails are stripped. Person ids are never returned.
  *
- * loadRunSheet({ serviceDate? }) returns the run sheet, or null when there is
- * no matching plan. With no serviceDate it uses the next upcoming plan in the
- * same service type as the Sundays page. The gated loader
- * loadMissioSundayRunSheet keeps the /missio Sundays role gate and the
- * not_configured / disabled / unavailable behaviour.
+ * HTTP and page surfaces must call loadMissioSundayRunSheet, which keeps the
+ * /missio Sundays role gate and the not_configured / disabled / unavailable
+ * behaviour. The ungated reader stays private to this module so only that
+ * gated loader (and the run-sheet route that uses it) can reach Planning Center.
  */
 
 const JOHANNESBURG = "Africa/Johannesburg";
@@ -202,19 +201,71 @@ export function isContactUrl(token: string): boolean {
 const URLISH =
   /(?:mailto|tel|sms):[^\s<>]*|(?:\bhttps?:\/\/|(?<![\w:/])\/\/)[^\s<>]+|\bwww\.[^\s<>]+|\b(?:wa\.me|api\.whatsapp\.com|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.apple\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|people\.planningcenteronline\.com|api\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com\/(?:people|profiles|me))[^\s<>]*/gi;
 
-/** Hard cap on notes, titles and other free text before scrubbing. PCO fields are far shorter. */
+/** Hard cap on notes, titles and other free text after scrubbing. PCO fields are far shorter. */
 export const SCRUB_FREE_TEXT_MAX_CHARS = 10_000;
+/** Read a little past the cap so a contact token that sits on the 10k mark is still recognised, then clip the result. */
+const SCRUB_FREE_TEXT_READ_CHARS = SCRUB_FREE_TEXT_MAX_CHARS + 2_000;
 
 /** A markdown link or image: [text](target "title"). The target is group 1.
- *  Link text and title are length-bounded so a long run of unmatched '[' is linear. */
+ *  Link text and title are length-bounded so a long run of unmatched '[' is linear.
+ *  Longer labels are cleaned up by dropDanglingMarkdownLinks after the URL is stripped. */
 const MARKDOWN_LINK = /!?\[[^\]\n]{0,200}\]\(\s*<?([^)\s>]{1,2000})>?(?:\s+"[^"\n]{0,200}")?\s*\)/g;
 
+/**
+ * Drop a markdown link remnant whose target is already gone: [label](,
+ * [label]( "title"), or a leftover "title"), including labels longer than
+ * the regex bound. Walks the string so a long run of '[' stays linear.
+ */
+function dropDanglingMarkdownLinks(value: string): string {
+  let text = value;
+  for (let guard = 0; guard < 32; guard += 1) {
+    let searchFrom = 0;
+    let replaced = false;
+    while (searchFrom < text.length) {
+      const close = text.indexOf("](", searchFrom);
+      if (close === -1) break;
+      let i = close + 2;
+      const first = text[i] ?? "";
+      // A stripped target leaves whitespace, punctuation, the end, or a leftover "title".
+      let gone = first === "" || /[\s.,;:!?)]/.test(first) || first === '"';
+      while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+      if (text[i] === '"') {
+        const endQuote = text.indexOf('"', i + 1);
+        if (endQuote !== -1 && !text.slice(i + 1, endQuote).includes("\n")) {
+          i = endQuote + 1;
+          while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+          gone = true;
+        }
+      }
+      if (text[i] === ")") i += 1;
+      if (!gone) {
+        searchFrom = close + 2;
+        continue;
+      }
+      let open = close - 1;
+      while (open >= 0 && text[open] !== "[" && text[open] !== "\n") open -= 1;
+      if (open < 0 || text[open] !== "[") {
+        searchFrom = close + 2;
+        continue;
+      }
+      if (open > 0 && text[open - 1] === "!") open -= 1;
+      text = `${text.slice(0, open)} ${text.slice(i)}`;
+      replaced = true;
+      break;
+    }
+    if (!replaced) break;
+  }
+  return text.replace(/(^|\s)"[^"\n]{0,2000}"\s*\)(?=\s|$|[.,;:!?])/g, "$1");
+}
+
 export function stripContactUrls(value: string): string {
-  return value
-    // A markdown link to a contact URL goes whole (text and target), so no "[Jack](" is left behind.
-    // Links to anything else (a lyric video) are left as they are.
-    .replace(MARKDOWN_LINK, (match, target: string) => (isContactUrl(target) ? " " : match))
-    .replace(URLISH, (match) => (isContactUrl(match) || /^(mailto|tel|sms):/i.test(match) ? " " : match))
+  return dropDanglingMarkdownLinks(
+    value
+      // A markdown link to a contact URL goes whole (text and target), so no "[Jack](" is left behind.
+      // Links to anything else (a lyric video) are left as they are.
+      .replace(MARKDOWN_LINK, (match, target: string) => (isContactUrl(target) ? " " : match))
+      .replace(URLISH, (match) => (isContactUrl(match) || /^(mailto|tel|sms):/i.test(match) ? " " : match)),
+  )
     .replace(/[ \t]+\n/g, "\n")
     .replace(/[^\S\n]{2,}/g, " ")
     .trim();
@@ -229,8 +280,10 @@ export function tidyAfterStrip(value: string): string {
   let text = value;
   for (let i = 0; i < 3; i += 1) {
     text = text.replace(/[\(\[{]\s*[\)\]}]/g, " ");
-    // Safety net: a markdown link whose target was removed ("[Jack](") and a bare "//" left by a protocol-relative URL.
+    // Safety net: a markdown link whose target was removed ("[Jack](" or a
+    // long label / leftover "title"), and a bare "//" left by a protocol-relative URL.
     text = text.replace(/!?\[[^\]\n]{0,200}\]\(\s*(?=\s|$|[.,;:!?])/g, " ");
+    text = dropDanglingMarkdownLinks(text);
     text = text.replace(/(^|\s)\/{2,}(?=\s|$|[.,;:!?])/g, "$1");
     text = text.replace(/\(\s*$/g, "").replace(/^\s*\)/g, "");
     text = text.replace(/\(\s*(?=[.,;:!?])/g, "");
@@ -376,14 +429,15 @@ export function scrubPersonNamesInText(value: string): string {
 export function scrubFreeText(value: string | null | undefined): string | null {
   if (value == null) return null;
   const raw = String(value);
-  const clipped = raw.length > SCRUB_FREE_TEXT_MAX_CHARS ? raw.slice(0, SCRUB_FREE_TEXT_MAX_CHARS) : raw;
-  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(clipped))));
+  const windowed = raw.length > SCRUB_FREE_TEXT_READ_CHARS ? raw.slice(0, SCRUB_FREE_TEXT_READ_CHARS) : raw;
+  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(windowed))));
   const scrubbed = tidyAfterStrip(scrubPersonNamesInText(plain)).trim();
-  return scrubbed || null;
+  const clipped = scrubbed.length > SCRUB_FREE_TEXT_MAX_CHARS ? scrubbed.slice(0, SCRUB_FREE_TEXT_MAX_CHARS) : scrubbed;
+  return clipped || null;
 }
 
 export function noteFromResource(row: Resource): RunSheetNote | null {
-  const category = str(row.attributes?.category_name) ?? "Note";
+  const category = scrubFreeText(str(row.attributes?.category_name)) ?? "Note";
   const content = scrubFreeText(str(row.attributes?.content) ?? str(row.attributes?.body));
   if (!content) return null;
   return { category, content };
@@ -538,17 +592,6 @@ export function resetPcoRunSheetCache(): void {
 
 function emptyResult(status: RunSheetStatus, serviceTypeId: string, fetchedAt: string | null = null): RunSheetResult {
   return { status, serviceTypeId, runSheet: null, fetchedAt };
-}
-
-/**
- * Next upcoming plan (or the plan on serviceDate) as a run sheet.
- * Returns null when there is no matching plan. Throws PcoServicesUnavailableError
- * when Planning Center can't be read. Does not check the caller's role; use
- * loadMissioSundayRunSheet on HTTP surfaces.
- */
-export async function loadRunSheet(options: LoadRunSheetOptions = {}): Promise<RunSheet | null> {
-  const result = await readRunSheet(options);
-  return result.status === "ok" ? result.runSheet : null;
 }
 
 async function readRunSheet(options: LoadRunSheetOptions = {}): Promise<RunSheetResult> {

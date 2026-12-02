@@ -43,12 +43,20 @@ export const MISSIO_OPENER_ROLES = ["pastor", "coach", "house_church_leader", "t
  * //host, /\\host, scheme: or hidden-//-after-decoding value, and never loops back
  * to /login or /auth/*.
  */
-export function resolvePostLoginTarget(redirectParam: unknown, fallback: PostLoginPath): string {
+/**
+ * A same-site post-login path from ?redirect=, or null when it is missing,
+ * unsafe, or would loop back to /login or /auth/*.
+ */
+export function safePostLoginRedirect(redirectParam: unknown): string | null {
   const safe = safeRedirect(redirectParam);
-  if (!safe) return fallback;
+  if (!safe) return null;
   const path = safe.split(/[?#]/, 1)[0] ?? "";
-  if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return fallback;
+  if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return null;
   return safe;
+}
+
+export function resolvePostLoginTarget(redirectParam: unknown, fallback: PostLoginPath): string {
+  return safePostLoginRedirect(redirectParam) ?? fallback;
 }
 
 export type PostLoginPath = "/dashboard" | "/missio" | "/profile";

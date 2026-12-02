@@ -38,7 +38,7 @@ import {
   itemFromResource,
   lengthSecondsOf,
   loadMissioSundayRunSheet,
-  loadRunSheet,
+  noteFromResource,
   normalizeItemKind,
   normalizeServicePosition,
   resetPcoRunSheetCache,
@@ -244,6 +244,35 @@ describe("contact URL strip and leftover tidy", () => {
     expect(elapsed).toBeLessThan(200);
   });
 
+  it("removes a contact markdown link whose label or title is longer than 200 characters, with no dangling '[label](' or leftover title", () => {
+    const label = "A".repeat(201);
+    const title = "T".repeat(201);
+    expect(stripContactUrls(`Please message [${label}](https://wa.me/27821234567) if late`)).toBe("Please message if late");
+    expect(stripContactUrls(`Message [Jack](https://wa.me/27821234567 "${title}") if late`)).toBe("Message if late");
+    expect(stripContactUrls(`Please message [${label}](https://wa.me/27821234567 "${title}") if late`)).toBe("Please message if late");
+    expect(stripContactUrls(`Watch [${label}](https://youtu.be/abc123) first`)).toBe(`Watch [${label}](https://youtu.be/abc123) first`);
+    for (const text of [
+      `Please message [${label}](https://wa.me/27821234567) if late`,
+      `Message [Jack](https://wa.me/27821234567 "${title}") if late`,
+      `Message [${"B".repeat(200)}](https://wa.me/27821234567 "${"C".repeat(200)}") if late`,
+    ]) {
+      const out = scrubFreeText(text) ?? "";
+      expect(out).toBe(text.startsWith("Please") ? "Please message if late" : "Message if late");
+      expect(out).not.toMatch(/\[|\]\(|https:\/\/wa/);
+    }
+  });
+
+  it("does not leave a half contact token when one straddles the 10k cap", () => {
+    const prefix = "x".repeat(9_990);
+    const url = scrubFreeText(`${prefix} https://wa.me/27821234567 later`);
+    expect(url).toBe(`${prefix} later`);
+    expect(url).not.toMatch(/https:\/\/wa|wa\.m/);
+    expect(url!.length).toBeLessThanOrEqual(SCRUB_FREE_TEXT_MAX_CHARS);
+    const email = scrubFreeText(`${prefix} pastor@missio.org.za later`);
+    expect(email).toBe(`${prefix} later`);
+    expect(email).not.toMatch(/pastor@|missio\.or/);
+  });
+
   it("tidies leftover labels, empty parentheses, dangling separators and doubled spaces", () => {
     expect(tidyAfterStrip("Phone .")).toBe("");
     expect(tidyAfterStrip("Email or .")).toBe("");
@@ -260,6 +289,38 @@ describe("contact URL strip and leftover tidy", () => {
       "See and https://youtu.be/keep"
     );
     expect(scrubFreeText("Email pastor@example.test or +27111222333.")).toBeNull();
+  });
+});
+
+describe("noteFromResource", () => {
+  it("scrubs the PCO note category the same way as the note text", () => {
+    const note = noteFromResource({
+      id: "n1",
+      type: "ItemNote",
+      attributes: {
+        category_name: 'Stage note — <a href="https://wa.me/27821234567">wa.me</a> or jack@example.test',
+        content: "Meet at the hall. Phone 082 555 0100.",
+      },
+    } as Resource);
+    expect(note).toEqual({ category: "Stage note", content: "Meet at the hall." });
+    expect(JSON.stringify(note)).not.toMatch(/wa\.me|082 555|example\.test/);
+  });
+
+  it("falls back to Note when the category scrubs away, and drops a note with no content", () => {
+    expect(
+      noteFromResource({
+        id: "n2",
+        type: "ItemNote",
+        attributes: { category_name: "082 555 0100", content: "Set the chairs." },
+      } as Resource)
+    ).toEqual({ category: "Note", content: "Set the chairs." });
+    expect(
+      noteFromResource({
+        id: "n3",
+        type: "ItemNote",
+        attributes: { category_name: "Rooms", content: "jack@example.test" },
+      } as Resource)
+    ).toBeNull();
   });
 });
 
@@ -364,10 +425,17 @@ describe("itemFromResource / buildRunSheet", () => {
   });
 });
 
-describe("loadRunSheet", () => {
+describe("ungated loadRunSheet is not part of the public API", () => {
+  it("is not exported, so only the role-gated loader can be reached from other modules", async () => {
+    const mod = await import("./pco-plan-items");
+    expect(mod).not.toHaveProperty("loadRunSheet");
+    expect(typeof mod.loadMissioSundayRunSheet).toBe("function");
+  });
+
   it("loads the next upcoming plan when serviceDate is omitted, GET only", async () => {
     const { impl, calls } = pcoFetch();
-    const sheet = await loadRunSheet(opts({ fetchImpl: impl }));
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: impl }));
+    const sheet = "result" in out ? out.result.runSheet : null;
     expect(sheet?.plan.pcoPlanId).toBe("93665456");
     expect(sheet?.plan.serviceDate).toBe("2026-12-06");
     expect(sheet?.plan.updatedAt).toBeNull();
@@ -380,36 +448,43 @@ describe("loadRunSheet", () => {
     );
   });
 
-  it("returns the plan on a given serviceDate, and null when none matches", async () => {
+  it("returns the plan on a given serviceDate, and no sheet when none matches", async () => {
     const hit = pcoFetch();
-    const sheet = await loadRunSheet(opts({ fetchImpl: hit.impl, serviceDate: "2026-12-06" }));
-    expect(sheet?.plan.serviceDate).toBe("2026-12-06");
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: hit.impl, serviceDate: "2026-12-06" }));
+    expect("result" in out && out.result.runSheet?.plan.serviceDate).toBe("2026-12-06");
     expect(hit.calls.some((c) => c.url.includes("filter=after,before"))).toBe(true);
 
     const miss = pcoFetch();
-    expect(await loadRunSheet(opts({ fetchImpl: miss.impl, serviceDate: "2026-12-13" }))).toBeNull();
-    expect(await loadRunSheet(opts({ fetchImpl: pcoFetch().impl, serviceDate: "not-a-date" }))).toBeNull();
+    const missed = await loadMissioSundayRunSheet(opts({ fetchImpl: miss.impl, serviceDate: "2026-12-13" }));
+    expect("result" in missed && missed.result.runSheet).toBeNull();
+    const bad = await loadMissioSundayRunSheet(opts({ fetchImpl: pcoFetch().impl, serviceDate: "not-a-date" }));
+    expect("result" in bad && bad.result.runSheet).toBeNull();
   });
 
-  it("returns null when there is no upcoming plan", async () => {
+  it("returns no sheet when there is no upcoming plan, without calling /items", async () => {
     const { impl, calls } = pcoFetch({ plans: () => json({ data: [], included: [] }) });
-    expect(await loadRunSheet(opts({ fetchImpl: impl }))).toBeNull();
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: impl }));
+    expect("result" in out && out.result.runSheet).toBeNull();
     expect(calls.some((c) => c.url.includes("/items"))).toBe(false);
   });
 
-  it("returns null without calling PCO when the flag is off or credentials are missing", async () => {
+  it("returns no sheet without calling PCO when the flag is off or credentials are missing", async () => {
     const off = pcoFetch();
-    expect(await loadRunSheet(opts({ enabled: false, env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: off.impl }))).toBeNull();
+    const disabled = await loadMissioSundayRunSheet(
+      opts({ enabled: false, env: { ...ENV, PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: off.impl })
+    );
+    expect("result" in disabled && disabled.result.runSheet).toBeNull();
     expect(off.calls).toHaveLength(0);
 
     const noCreds = pcoFetch();
-    expect(
-      await loadRunSheet(opts({ enabled: true, env: { PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: noCreds.impl }))
-    ).toBeNull();
+    const missing = await loadMissioSundayRunSheet(
+      opts({ enabled: true, env: { PCO_SUNDAYS_ENABLED: "true" }, fetchImpl: noCreds.impl })
+    );
+    expect("result" in missing && missing.result.runSheet).toBeNull();
     expect(noCreds.calls).toHaveLength(0);
   });
 
-  it("returns null (and does not throw) when a PCO request times out or errors", async () => {
+  it("returns no sheet (and does not throw) when a PCO request times out or errors", async () => {
     const timeout = pcoFetch({
       plans: () => {
         const error = new Error("The operation was aborted");
@@ -417,10 +492,12 @@ describe("loadRunSheet", () => {
         throw error;
       },
     });
-    await expect(loadRunSheet(opts({ fetchImpl: timeout.impl }))).resolves.toBeNull();
+    const failed = await loadMissioSundayRunSheet(opts({ fetchImpl: timeout.impl }));
+    expect("result" in failed && failed.result.runSheet).toBeNull();
 
     const boom = pcoFetch({ plans: () => json({ errors: [{ title: "down" }] }, 503) });
-    await expect(loadRunSheet(opts({ fetchImpl: boom.impl }))).resolves.toBeNull();
+    const down = await loadMissioSundayRunSheet(opts({ fetchImpl: boom.impl }));
+    expect("result" in down && down.result.runSheet).toBeNull();
   });
 });
 

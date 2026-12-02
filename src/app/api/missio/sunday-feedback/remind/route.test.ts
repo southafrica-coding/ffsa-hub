@@ -153,4 +153,11 @@ describe("POST /api/missio/sunday-feedback/remind", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "server_error" });
   });
+
+  it("the route comment says only an active pastor, not pastor or admin", async () => {
+    const { readFile } = await import("node:fs/promises");
+    const src = await readFile(new URL("./route.ts", import.meta.url), "utf8");
+    expect(src).not.toMatch(/pastor or admin/);
+    expect(src).toMatch(/only an active pastor ever/);
+  });
 });

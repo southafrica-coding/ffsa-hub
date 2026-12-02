@@ -230,13 +230,22 @@ describe("middleware", () => {
     const signedIn = (extra: Parameters<typeof makeClient>[0] = {}) =>
       (current = makeClient({ token: jwtFor("u1"), validUserId: "u1", ...extra }));
 
-    it("a non-staff pastor goes to /missio with no query", async () => {
+    it("a non-staff pastor with no redirect goes to /missio with no query", async () => {
       signedIn({ missioRoles: { u1: ["pastor"] } });
-      const res = await middleware(req("/login?redirect=/finance&x=1"));
+      const res = await middleware(req("/login?x=1"));
       expect(res.status).toBe(307);
       const loc = location(res)!;
       expect(loc.pathname).toBe("/missio");
       expect(loc.search).toBe("");
+    });
+
+    it("follows a safe same-site ?redirect=, including a query on the destination", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const loc = location(await middleware(req("/login?redirect=/missio/sundays%3Ftab%3Dfeedback&x=1")))!;
+      expect(loc.pathname).toBe("/missio/sundays");
+      expect(loc.search).toBe("?tab=feedback");
+      expect(loc.searchParams.has("redirect")).toBe(false);
+      expect(loc.searchParams.has("x")).toBe(false);
     });
 
     it.each(["coach", "house_church_leader", "team_leader"])("a non-staff %s goes to /missio", async (role) => {
@@ -249,11 +258,21 @@ describe("middleware", () => {
       expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
     });
 
-    it("someone with no Missio roles keeps /dashboard, query and all, as before", async () => {
+    it("someone with no Missio roles follows a safe ?redirect=/finance, with no leftover query", async () => {
       signedIn({ userRoles: { u1: ["student"] } });
       const loc = location(await middleware(req("/login?redirect=/finance")))!;
-      expect(loc.pathname).toBe("/dashboard");
-      expect(loc.searchParams.get("redirect")).toBe("/finance");
+      expect(loc.pathname).toBe("/finance");
+      expect(loc.search).toBe("");
+    });
+
+    it("an unsafe ?redirect= falls back to the Missio-first default, and /dashboard keeps no leftover ?redirect=", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      for (const value of ["//evil.com", "/\\evil.com", "https://evil.com", "%2F%2Fevil.com", "javascript:alert(1)"]) {
+        const loc = location(await middleware(req(`/login?redirect=${value}`)))!;
+        expect(loc.pathname).toBe("/dashboard");
+        expect(loc.search).toBe("");
+        expect(loc.searchParams.has("redirect")).toBe(false);
+      }
     });
 
     it("admin-only or finance-only Missio people are not sent to Missio", async () => {
@@ -261,12 +280,19 @@ describe("middleware", () => {
       expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
     });
 
-    it("a Store buyer still goes to the library, with no Missio read", async () => {
+    it("a Store buyer still goes to the library when redirect is missing or unsafe, with no Missio read", async () => {
       signedIn({ buyers: ["u1"], missioRoles: { u1: ["pastor"] } });
-      const loc = location(await middleware(req("/login?redirect=/x")))!;
+      const loc = location(await middleware(req("/login?redirect=//evil.com")))!;
       expect(loc.pathname).toBe("/store/library");
       expect(loc.search).toBe("");
       expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it("a Store buyer follows a safe ?redirect= to a Store path", async () => {
+      signedIn({ buyers: ["u1"] });
+      const loc = location(await middleware(req("/login?redirect=/store/orders")))!;
+      expect(loc.pathname).toBe("/store/orders");
+      expect(loc.search).toBe("");
     });
 
     it("error=signout passes through, with no role reads", async () => {

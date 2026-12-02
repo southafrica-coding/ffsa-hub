@@ -29,7 +29,7 @@ const json = (body: unknown, status: number) => NextResponse.json(body, { status
 
 export async function POST(request: Request) {
   // The flag is checked after sign-in on purpose: the contract needs a 404 { error: "not_enabled" }
-  // so the Hub UI can hide the button, but only an active pastor or admin ever
+  // so the Hub UI can hide the button, but only an active pastor ever
   // sees it. Anyone else gets the usual 401 / 403 whether the flag is on or off, so the disabled
   // route can't be fingerprinted from outside. Off sends, writes and reads nothing.
   const access = await requireOrgRole(MISSIO_SLUG, SUNDAY_FEEDBACK_REMIND_ROLES);

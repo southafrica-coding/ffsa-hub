@@ -6,6 +6,7 @@ import {
   readMissioRoleNames,
   resolvePostLoginPath,
   resolvePostLoginTarget,
+  safePostLoginRedirect,
 } from "./post-login";
 
 describe("resolvePostLoginPath", () => {
@@ -149,5 +150,16 @@ describe("resolvePostLoginTarget (the redirect the middleware remembered)", () =
       expect(resolvePostLoginTarget(value, "/missio")).toBe("/missio");
     }
     expect(resolvePostLoginTarget("/loginx", "/missio")).toBe("/loginx");
+  });
+});
+
+describe("safePostLoginRedirect", () => {
+  it("returns a same-site path, or null when the value is missing, unsafe, or would loop", () => {
+    expect(safePostLoginRedirect("/finance")).toBe("/finance");
+    expect(safePostLoginRedirect("/missio/sundays?tab=feedback")).toBe("/missio/sundays?tab=feedback");
+    expect(safePostLoginRedirect(null)).toBeNull();
+    expect(safePostLoginRedirect("//evil.com")).toBeNull();
+    expect(safePostLoginRedirect("/login")).toBeNull();
+    expect(safePostLoginRedirect("/auth/callback")).toBeNull();
   });
 });
