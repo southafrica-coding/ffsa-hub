@@ -1,0 +1,30 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("NEXT_NOT_FOUND"); } }));
+vi.mock("@/components/missio/sunday-feedback/open-form", () => ({
+  OpenLinkForm: (props: unknown) => ({ type: "OpenLinkForm", props }),
+  OpenLinkState: (props: unknown) => ({ type: "OpenLinkState", props }),
+}));
+
+import Page from "./page";
+
+afterEach(() => vi.unstubAllEnvs());
+const search = (sunday?: string | string[]) => Promise.resolve({ sunday });
+
+describe("/missio/sunday-feedback/open page", () => {
+  it("is a 404 while the open-link flag is off, whatever the other flags say", async () => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "");
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_ENABLED", "true");
+    vi.stubEnv("PCO_SUNDAYS_ENABLED", "true");
+    await expect(Page({ searchParams: search("2026-11-29") })).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+
+  it("shows a closed state (not the form) for a missing, non-Sunday, future or old date", async () => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "true");
+    for (const value of [undefined, "2026-11-30", "nope", ["a", "b"], "2099-01-03", "2020-01-05"]) {
+      const el = (await Page({ searchParams: search(value as string) })) as unknown as { type: { name?: string } | string };
+      const kind = typeof el.type === "function" ? (el.type as { name: string }).name : el.type;
+      expect(String(kind), String(value)).toMatch(/OpenLinkState/);
+    }
+  });
+});

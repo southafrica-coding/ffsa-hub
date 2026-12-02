@@ -145,6 +145,7 @@
 }
 
 .page input:not([type="radio"]),
+.page select,
 .page textarea {
   box-sizing: border-box;
   width: 100%;
@@ -171,6 +172,7 @@
 }
 
 .page input:not([type="radio"]):focus,
+.page select:focus,
 .page textarea:focus {
   border-color: var(--accent) !important;
   outline: 2px solid var(--accent);
@@ -178,6 +180,7 @@
 }
 
 .page input.invalid,
+.page select.invalid,
 .page textarea.invalid,
 .scale.invalid .score {
   border-color: #9b2c2c !important;
@@ -411,6 +414,15 @@
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+/* Open link: spam trap, off-screen and out of the tab order. */
+.honeypot {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
 }
 
 @media (min-width: 800px) {

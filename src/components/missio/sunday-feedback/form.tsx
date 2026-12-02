@@ -94,7 +94,7 @@ export type SundayFeedbackPreview = {
   fieldErrors?: FieldErrors;
 };
 
-function Score({
+export function Score({
   name,
   value,
   selected,
@@ -123,7 +123,7 @@ function Score({
   );
 }
 
-function FieldError({ message }: { message?: string }) {
+export function FieldError({ message }: { message?: string }) {
   if (!message) return null;
   return (
     <p className={styles.fieldError} role="alert">
@@ -132,7 +132,7 @@ function FieldError({ message }: { message?: string }) {
   );
 }
 
-function StatePage({ title, body }: { title: string; body: string }) {
+export function StatePage({ title, body }: { title: string; body: string }) {
   return (
     <main className={styles.page} data-skin="missio" data-scheme="B" data-testid="sunday-feedback-state">
       <div className={styles.column}>

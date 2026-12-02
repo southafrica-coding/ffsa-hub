@@ -15,11 +15,14 @@ import {
   type ActivityClient,
 } from "@/lib/user-activity";
 import { missioSundayFeedbackEnabled } from "@/lib/missio/sunday-feedback/flags";
+import { isOpenLinkEnabled } from "@/lib/missio/sunday-feedback/open-link/flags";
 import { readMissioRoleNames, resolvePostLoginPath } from "@/lib/auth/post-login";
 
 /** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
 const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
 const SUNDAY_FEEDBACK_FORM_PATH = /^\/missio\/sunday-feedback\/[A-Za-z0-9_-]+\/?$/;
+/** The open (shareable) link has its own flag; a token form for a token called "open" can't exist (tokens are 43 characters). */
+const SUNDAY_FEEDBACK_OPEN_PATH = /^\/missio\/sunday-feedback\/open\/?$/;
 
 type RoleNameRow = { roles: { name: string } | { name: string }[] | null };
 
@@ -177,7 +180,9 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     pathname === "/login" || pathname.startsWith("/auth/") || isStoreBuyerArea;
   // Only the form page itself (/missio/sunday-feedback/<token>), and only
   // while the feature is on.
-  const isSundayFeedbackForm = SUNDAY_FEEDBACK_FORM_PATH.test(pathname) && missioSundayFeedbackEnabled();
+  const isSundayFeedbackForm = SUNDAY_FEEDBACK_OPEN_PATH.test(pathname)
+    ? isOpenLinkEnabled()
+    : SUNDAY_FEEDBACK_FORM_PATH.test(pathname) && missioSundayFeedbackEnabled();
 
   if (
     !isAuthAware &&
