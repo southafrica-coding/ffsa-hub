@@ -145,19 +145,18 @@ export type HulcErrorBody = {
  * Success is always 201 { ok: true } (also for a tripped honeypot, a repeat
  * idempotency key, and every capture outcome: new, matched, already saved,
  * opted out, out of scope, reconnect). No ids, outcome flags or contact fields
- * are ever returned. Every answer, success or refusal, takes at least 400 ms
+ * are ever returned. Every answer, success or refusal, takes at least 1000 ms
  * (HULC_CONNECT_RESPONSE_FLOOR_MS) so timing can't tell a new number from a
  * known one.
  *
  * 404 { code: "card_closed" } while HULC_CONNECT_CARD_LIVE is not "true",
- * while HULC_TURNSTILE_SECRET_KEY is not set (fail closed), and while there
+ * while HULC_TURNSTILE_SECRET_KEY or HULC_TURNSTILE_HOSTNAMES is not set (fail closed), and while there
  * is no active consent text (wording pending POPIA).
  *
  * `turnstileToken` (required): the Cloudflare Turnstile widget's response
  * token (the widget's `cf-turnstile-response`). The widget MUST be rendered
  * with action HULC_TURNSTILE_ACTION ("hulc-connect"); a token for another
- * action, or for a hostname other than the one the card is served on (or
- * HULC_TURNSTILE_HOSTNAMES), is refused like any bad token. One token per
+ * action, or for a hostname not in the required HULC_TURNSTILE_HOSTNAMES, is refused like any bad token. One token per
  * submit, BUT a replay of an idempotencyKey we already saved answers the same
  * 201 no-op before the token is checked, so a double tap or offline retry of a
  * saved card never shows an error. A retry of a card that was NOT saved needs a
@@ -250,7 +249,8 @@ export type HulcCounts = Record<HulcCountKind, number>;
 export type HulcGapLine = {
   kind: HulcGapKind;
   counted: number;
-  added: number;
+  /** Captains, national admins and FFSA admins only. Left out for hosts (#844 review F1c): it differs by match type. */
+  added?: number;
   explained: number;
   missing: number;
 };
@@ -265,7 +265,12 @@ export type HulcNightDetail = HulcNightSummary & {
 };
 
 /** peopleAdded matches hulc_night_capture_counts (Data efef1b18): distinct attached people plus each out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
-export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingForOwner: number };
+export type HulcCloseResult = {
+  peopleAdded: number;
+  /** withOwner / waitingForOwner: captains, national admins and FFSA admins only. For a host `peopleAdded` is the capture total and these are left out (#844 review F1c; contract §8 item 1 is not followed for hosts on purpose). */
+  withOwner?: number;
+  waitingForOwner?: number;
+};
 
 // GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
 // POST /nights                     HulcCreateNightBody         -> 201 { night: HulcNightSummary }

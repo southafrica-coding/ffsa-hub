@@ -1,5 +1,5 @@
 import { HULC_CONNECT_LIVE_FLAG, HULC_FOLLOW_UP_FLAG } from "./contract";
-import { hulcTurnstileSecret } from "./turnstile";
+import { allowedTurnstileHostnames, hulcTurnstileSecret } from "./turnstile";
 
 // Both flags are read on every call (request time), never cached at module
 // load, and are on only for the exact string "true". Nothing in the repo sets
@@ -16,9 +16,10 @@ export function hulcConnectCardLive(): boolean {
 }
 
 /**
- * The card is open only when the flag is on AND the Turnstile secret is set:
- * it cannot go live without the bot check (fail closed, #844 review C2).
+ * The card is open only when the flag is on AND the Turnstile secret AND the
+ * allowed hostname list (HULC_TURNSTILE_HOSTNAMES) are set: it cannot go live
+ * without the bot check (fail closed, #844 review C2 / D3).
  */
 export function hulcConnectCardOpen(): boolean {
-  return hulcConnectCardLive() && hulcTurnstileSecret() != null;
+  return hulcConnectCardLive() && hulcTurnstileSecret() != null && allowedTurnstileHostnames().length > 0;
 }

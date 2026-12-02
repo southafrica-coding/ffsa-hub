@@ -78,8 +78,15 @@ export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
 export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
 export const HULC_CONNECT_LINK_LIMIT = 200;
 export const HULC_CONNECT_IP_LIMIT = 200;
-/** Every public card answer takes at least this long, so a new number and a known one can't be told apart by timing (S2). */
-export const HULC_CONNECT_RESPONSE_FLOOR_MS = 400;
+/**
+ * Every public card answer takes at least this long, so a new number and a
+ * known one can't be told apart by timing (S2). A code constant, NOT an env
+ * variable. 1000 ms (Lead's default, provisional) covers the slowest measured
+ * created path (about 700 ms with a slow DB and CRM step in review's mock);
+ * re-measure p95 on a preview once one can be deployed. A slower answer is
+ * not shortened.
+ */
+export const HULC_CONNECT_RESPONSE_FLOOR_MS = 1000;
 export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
 
@@ -269,8 +276,6 @@ async function crmContactId(admin: Client, value: Extract<Parsed, { kind: "adult
 export async function submitHulcConnect(args: {
   body: unknown;
   ip: string;
-  /** The hostname the request came in on, for the Turnstile hostname check. */
-  hostname?: string | null;
   adminClient: () => Client;
   now?: number;
 }): Promise<ConnectResult> {
@@ -315,7 +320,7 @@ export async function submitHulcConnect(args: {
   }
 
   // 2. Bot check before the shared buckets and before any write.
-  const human = await verifyTurnstile(value.data.turnstileToken, args.ip, args.hostname ?? null);
+  const human = await verifyTurnstile(value.data.turnstileToken, args.ip);
   if (human === "rejected") return invalid({ turnstileToken: MESSAGES.turnstileToken! });
   if (human !== "ok") return refuse("server_error");
 

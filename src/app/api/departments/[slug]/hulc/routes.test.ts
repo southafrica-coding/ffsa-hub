@@ -391,6 +391,74 @@ describe("HULC routes: nights", () => {
     expect(store.closeNight).toHaveBeenCalledWith(USER, NIGHT);
   });
 
+  describe("F1c (#844 review): a host gets no match-type signal from the close summary or the gap lines", () => {
+    // Review's zz844n scenario: one host-added number of each kind, then close (Data's summary differs by kind).
+    const kinds: Array<[string, { people_added: number; with_owner: number; waiting_for_owner: number }]> = [
+      ["new", { people_added: 1, with_owner: 0, waiting_for_owner: 1 }],
+      ["same campus, unowned", { people_added: 1, with_owner: 0, waiting_for_owner: 1 }],
+      ["same campus, owned", { people_added: 1, with_owner: 1, waiting_for_owner: 0 }],
+      ["other campus", { people_added: 1, with_owner: 0, waiting_for_owner: 0 }],
+      ["opted out", { people_added: 1, with_owner: 0, waiting_for_owner: 1 }],
+    ];
+    const oneCapture = () => state({ gaps: [], added: { connect_card: 0, host_added: 1, after_the_night: 0 } });
+
+    it("closing: every kind answers a host the identical body, the capture total only", async () => {
+      viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+      const bodies: string[] = [];
+      for (const [, summary] of kinds) {
+        store.readNightState.mockResolvedValue(ok(oneCapture()));
+        store.closeNight.mockResolvedValueOnce(ok({ night_id: NIGHT, closed_at: "x", ...summary }));
+        const res = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        bodies.push(text);
+        expect(JSON.parse(text).closed).toEqual({ peopleAdded: 1 });
+        expect(text).not.toMatch(/withOwner|waitingForOwner|with_owner|waiting_for_owner/);
+      }
+      expect(new Set(bodies).size).toBe(1);
+    });
+
+    it("closing: a captain, a covering national admin and an FFSA admin keep the full summary", async () => {
+      for (const viewer of [asViewer([grant("captain")]), asViewer([grant("national_admin", "national", null)]), asViewer([], true)]) {
+        viewerMock.readHulcViewer.mockResolvedValue(viewer);
+        store.readNightState.mockResolvedValue(ok(oneCapture()));
+        store.closeNight.mockResolvedValueOnce(ok({ night_id: NIGHT, closed_at: "x", people_added: 1, with_owner: 1, waiting_for_owner: 0 }));
+        const res = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+        expect(await json(res)).toMatchObject({ status: 200, body: { closed: { peopleAdded: 1, withOwner: 1, waitingForOwner: 0 } } });
+      }
+    });
+
+    it("a host whose campus read fails is treated as a host (fail closed)", async () => {
+      viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
+      store.getCampus.mockResolvedValue({ data: null, error: { code: "XX000", message: "x" } });
+      store.readNightState.mockResolvedValue(ok(oneCapture()));
+      store.closeNight.mockResolvedValueOnce(ok({ night_id: NIGHT, closed_at: "x", people_added: 1, with_owner: 1, waiting_for_owner: 0 }));
+      const res = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+      expect((await json(res)).body.closed).toEqual({ peopleAdded: 1 });
+    });
+
+    it("gap lines (GET, the 409 gap list and the explain answer): a host sees counted / explained / missing, never the per-line added count", async () => {
+      // Review's zz844o scenario: one ticked response; added is 1 for every kind but 0 for an opted-out person.
+      viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+      const row = (added: number) => ({ kind: "gave_life", counted: 1, added, explained: 0, missing: 1 - added });
+      for (const added of [1, 0]) {
+        store.readNightState.mockResolvedValue(ok(state({ gaps: [row(added)] })));
+        const res = await json(await nightGET(get(`/nights/${NIGHT}`), params({ nightId: NIGHT })));
+        const lines = (res.body.night as { gaps: Record<string, unknown>[] }).gaps;
+        for (const line of lines) expect(Object.keys(line).sort()).toEqual(["counted", "explained", "kind", "missing"]);
+        expect((res.body.night as { added: { total: number } }).added.total).toBe(2);
+      }
+      store.readNightState.mockResolvedValue(ok(state({ gaps: [row(0)] })));
+      const refused = await json(await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT })));
+      expect(refused).toMatchObject({ status: 409, body: { code: "gap_unresolved" } });
+      expect(JSON.stringify(refused.body)).not.toContain('"added"');
+      // a captain keeps it
+      viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
+      const full = await json(await nightGET(get(`/nights/${NIGHT}`), params({ nightId: NIGHT })));
+      expect((full.body.night as { gaps: Record<string, unknown>[] }).gaps[0]).toMatchObject({ kind: "gave_life", added: 0 });
+    });
+  });
+
   it("an unknown database error is a 500 with no database text", async () => {
     store.listNights.mockResolvedValueOnce({ data: null, error: { code: "XX000", message: "relation secret_detail" } });
     const { status, body } = await json(await nightsGET(get("/nights"), params({})));
