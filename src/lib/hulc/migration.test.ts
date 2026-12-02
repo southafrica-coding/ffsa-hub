@@ -229,6 +229,7 @@ describe("HULC phase 1 migration 484 (backend support)", () => {
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+TO service_role;/);
     expect(sql).toMatch(/raw_app_meta_data -> 'hulc_invite'/);
+    expect(sql).toMatch(/ORDER BY u\.created_at, u\.id/);
     expect(sql).toMatch(/pg_advisory_xact_lock\(hashtext\('hulc_invite:'/);
     expect(sql).toMatch(/v_self_unassign/);
     // pgcrypto lives in schema "extensions" on prod: never an unqualified or public. call.

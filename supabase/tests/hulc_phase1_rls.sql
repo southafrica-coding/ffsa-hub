@@ -44,7 +44,8 @@ GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
 CREATE TABLE auth.users (
   id uuid PRIMARY KEY,
   email text,
-  raw_app_meta_data jsonb DEFAULT '{}'::jsonb
+  raw_app_meta_data jsonb DEFAULT '{}'::jsonb,
+  created_at timestamptz NOT NULL DEFAULT now()
 );
 
 -- Hosted defaults before 456 (tables open to anon) and after 452
@@ -2293,6 +2294,14 @@ SELECT pg_temp.expect('484 find_auth_user_by_email with no marker returns hulc_i
   pg_temp.scalar('service', $$SELECT coalesce(hulc_invite::text, 'null') FROM public.hulc_find_auth_user_by_email('plain.user@test.example')$$)
   || '/' || pg_temp.scalar('service', $$SELECT count(*)::text FROM public.hulc_find_auth_user_by_email('nobody@test.example')$$),
   'false/0');
+-- Two auth.users rows, same email. Earlier created_at has the later id, so
+-- ORDER BY id alone would be the wrong first row.
+INSERT INTO auth.users (id, email, raw_app_meta_data, created_at) VALUES
+  ('b0000000-0000-4000-8000-00000000000c', 'Dup.User@test.example', '{"hulc_invite": true}'::jsonb, '2026-01-02 00:00:00+00'),
+  ('b0000000-0000-4000-8000-00000000000d', 'dup.user@test.example', '{}'::jsonb, '2026-01-01 00:00:00+00');
+SELECT pg_temp.expect('484 find_auth_user_by_email is deterministic: ORDER BY created_at, id (earlier row first, even with a later id)',
+  pg_temp.scalar('service', $$SELECT array_to_string(ARRAY(SELECT id::text || '/' || hulc_invite::text FROM public.hulc_find_auth_user_by_email('DUP.user@test.example')), ',')$$),
+  'b0000000-0000-4000-8000-00000000000d/false,b0000000-0000-4000-8000-00000000000c/true');
 
 SELECT pg_temp.expect('484 hulc_lock_invite is gone (replaced by hulc_invite_grant)',
   (to_regprocedure('public.hulc_lock_invite(text)') IS NULL)::text, 'true');

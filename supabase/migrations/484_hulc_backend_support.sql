@@ -647,6 +647,8 @@ $$;
 -- marker (#845 HULC_INVITE_MARK) as a boolean: true only when
 -- the JSON value is the boolean true (the check #845 uses).
 -- Does not return email or the rest of app_metadata.
+-- Ordered by created_at, id so a repeat email is deterministic
+-- (GoTrue can leave more than one row). Return shape is unchanged.
 CREATE OR REPLACE FUNCTION public.hulc_find_auth_user_by_email(p_email text)
 RETURNS TABLE (id uuid, hulc_invite boolean)
 LANGUAGE plpgsql
@@ -664,7 +666,8 @@ BEGIN
   SELECT u.id,
          COALESCE((u.raw_app_meta_data -> 'hulc_invite') = 'true'::jsonb, false)
   FROM auth.users u
-  WHERE lower(u.email) = v_email;
+  WHERE lower(u.email) = v_email
+  ORDER BY u.created_at, u.id;
 END;
 $$;
 
