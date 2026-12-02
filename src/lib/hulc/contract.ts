@@ -279,7 +279,7 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
-/** peopleAdded counts only people attached to the night (Data b7b4446b): out-of-scope matches are in the night counts but not here. Host-facing counts come from hulc_night_capture_counts. */
+/** peopleAdded matches hulc_night_capture_counts (Data efef1b18): distinct attached people plus each out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
 export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingForOwner: number };
 
 // GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
@@ -351,10 +351,11 @@ export type HulcAddGuestResult = {
  * whether the number was new, known at this campus, known at another campus
  * or opted out, so a host cannot use the list to probe numbers.
  *
- * Until Data's D5 change lands (typed name for every row, opted-out / minor /
- * merged captures included), firstName for a known in-scope person is still
- * Data's stored name and an opted-out capture can be missing from this list.
- * That part can only be closed in the database (see NOTES / the Data ask).
+ * Data's efef1b18 / 0867389f (D5 / MF1 addendum) close the database side: one
+ * row per capture, typed name (or "Guest" for a self-submitted minor),
+ * opted-out, minor, merged and out-of-scope captures included, person_id and
+ * stage always null, so the list length equals the night counts. (Provisional,
+ * pending Jack.)
  */
 export type HulcNightGuest = {
   captureId: string;
