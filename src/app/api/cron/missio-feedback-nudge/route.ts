@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { hubFormsNudgeEnabled } from "@/lib/forms/flags";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { runFeedbackNudge } from "@/lib/missio/feedback-nudge";
+import { cronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 
@@ -14,8 +15,8 @@ export const maxDuration = 60;
 // this is the live site (flags.ts), and it only sends from Sunday 18:00.
 
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  if (!cronSecret || request.headers.get("authorization") !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; refused when CRON_SECRET is unset.
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!hubFormsNudgeEnabled()) return NextResponse.json({ status: "off" });

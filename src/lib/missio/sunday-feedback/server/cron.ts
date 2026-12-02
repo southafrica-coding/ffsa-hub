@@ -1,5 +1,6 @@
 import "server-only";
 import { NextResponse } from "next/server";
+import { cronAuthorized } from "@/lib/cron-auth";
 import { sundayFeedbackActive } from "../flags";
 import { liveRunDeps } from "./live";
 import { runSundayFeedbackRemind, runSundayFeedbackSend, runSundayFeedbackSummary } from "./run";
@@ -14,8 +15,7 @@ import type { SundayFeedbackStep } from "./schedule";
  * until both env flags are the exact string "true". Responses carry counts only.
  */
 export async function handleSundayFeedbackCron(request: Request, step: SundayFeedbackStep): Promise<NextResponse> {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!sundayFeedbackActive()) return NextResponse.json({ status: "off" });

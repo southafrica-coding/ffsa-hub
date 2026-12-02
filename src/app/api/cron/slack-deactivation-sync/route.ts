@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import * as slack from "@/lib/slack/client";
 import { handleSlackDeactivation, notifyAdmins } from "@/lib/slack/deactivation";
+import { cronAuthorized } from "@/lib/cron-auth";
 
 export const maxDuration = 60;
 
@@ -25,9 +26,8 @@ const BULK_LIMIT = 5;
 type Client = any;
 
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization");
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; refused when CRON_SECRET is unset.
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   if (!process.env.SLACK_BOT_TOKEN) {
