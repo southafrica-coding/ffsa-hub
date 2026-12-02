@@ -27,43 +27,19 @@ async function render(node: React.ReactNode) {
   };
 }
 
-const panel = <div data-testid="stub-feedback-panel">Team feedback panel</div>;
-
-describe("VolunteersPage tabs", () => {
-  it("has no tabs when there is no Team feedback panel (flag off or not a pastor)", async () => {
+describe("VolunteersPage (Sundays → Volunteers tab)", () => {
+  it("is Sign-ups only: no inner tabs, since Team feedback is its own Sundays tab", async () => {
     const { host, unmount } = await render(<VolunteersPage initialSignups={[]} live={false} />);
     expect(host.querySelector("[role=tablist]")).toBeNull();
+    expect(host.querySelector("[data-testid=stub-share]")).toBeTruthy();
     expect(host.querySelector("[data-testid=stub-signups]")).toBeTruthy();
+    expect(host.querySelector("[data-testid=stub-season]")).toBeTruthy();
     await unmount();
   });
 
-  it("hosts the panel in a Team feedback tab, opened from ?tab=feedback", async () => {
-    const { host, unmount } = await render(<VolunteersPage initialSignups={[]} live={false} teamFeedback={panel} initialTab="feedback" />);
-    const feedback = host.querySelector<HTMLButtonElement>("[data-testid=volunteers-tab-feedback]")!;
-    const signups = host.querySelector<HTMLButtonElement>("[data-testid=volunteers-tab-signups]")!;
-    expect(feedback.getAttribute("aria-selected")).toBe("true");
-    expect(feedback.tabIndex).toBe(0);
-    expect(signups.tabIndex).toBe(-1);
-    expect(host.querySelector("[data-testid=stub-feedback-panel]")).toBeTruthy();
-    expect(host.querySelector("[data-testid=stub-signups]")).toBeNull();
-    expect(host.textContent).toContain("Notes from this Sunday’s team leads, and earlier weeks.");
-    await unmount();
-  });
-
-  it("switches tabs by click and arrow keys, and keeps ?tab in the URL", async () => {
-    window.history.replaceState(null, "", "/missio/volunteers");
-    const { host, unmount } = await render(<VolunteersPage initialSignups={[]} live={false} teamFeedback={panel} />);
-    expect(host.querySelector("[data-testid=stub-signups]")).toBeTruthy();
-    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=volunteers-tab-feedback]")!.click());
-    expect(window.location.search).toBe("?tab=feedback");
-    expect(host.querySelector("[data-testid=stub-feedback-panel]")).toBeTruthy();
-    const feedback = host.querySelector<HTMLButtonElement>("[data-testid=volunteers-tab-feedback]")!;
-    await act(async () => {
-      feedback.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
-    });
-    expect(host.querySelector("[data-testid=volunteers-tab-signups]")?.getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(host.querySelector("[data-testid=volunteers-tab-signups]"));
-    expect(window.location.search).toBe("");
+  it("links Form settings inside the Sundays module", async () => {
+    const { host, unmount } = await render(<VolunteersPage initialSignups={[]} live={false} />);
+    expect(host.querySelector("[data-testid=form-settings-link]")?.getAttribute("href")).toBe("/missio/sundays/volunteers/form");
     await unmount();
   });
 });

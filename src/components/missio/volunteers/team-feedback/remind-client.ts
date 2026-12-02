@@ -102,6 +102,7 @@ export function parseRemindFailure(status: number, body: unknown): RemindFailure
 export async function sendRemind(
   input: { serviceDate: string; team: string },
   fetchImpl: FetchLike = (url, init) => fetch(url, init),
+  signal?: AbortSignal,
 ): Promise<RemindResult> {
   let response: Response;
   try {
@@ -110,6 +111,7 @@ export async function sendRemind(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ serviceDate: input.serviceDate, team: input.team }),
       cache: "no-store",
+      ...(signal ? { signal } : {}),
     });
   } catch {
     return { ok: false, code: "network", nextAllowedAt: null };

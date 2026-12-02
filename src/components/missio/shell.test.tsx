@@ -111,7 +111,7 @@ describe("Missio access state", () => {
     expect(shell.style.getPropertyValue("--page").trim()).toBe("#F3F0E8");
     expect(shell.style.getPropertyValue("--panel").trim()).toBe("#FBF9F4");
     expect(host.textContent).toContain("People live here");
-    expect(host.textContent).toContain("Volunteers");
+    expect(host.querySelector("[data-testid=missio-nav-volunteers]")).toBeNull();
     expect(host.textContent).toContain("House churches");
     expect(host.textContent).toContain("Teams");
     const houseLink = host.querySelector("a[href='/missio/house-churches']") as HTMLAnchorElement;
@@ -337,8 +337,8 @@ describe("Missio access state", () => {
     expect(tabs.map((tab) => tab.getAttribute("href"))).toEqual(["/missio", "/missio/sundays"]);
   });
 
-  it("marks Volunteers in the menu and no tab, not Home, on the volunteers page", async () => {
-    nav.pathname = "/missio/volunteers";
+  it("has no Volunteers item and keeps Sundays lit on the Sundays → Volunteers tab", async () => {
+    nav.pathname = "/missio/sundays/volunteers";
     const { host, root } = render(
       <MissioFrame client={client(async () => pastor)} loadFfsaRoles={noRoles}>
         <p>Volunteers live here</p>
@@ -347,9 +347,9 @@ describe("Missio access state", () => {
     roots.push(root);
     hosts.push(host);
     await settle();
-    const on = [...host.querySelectorAll("[data-testid=missio-tab-bar] a[aria-current=page]")];
-    expect(on).toEqual([]);
-    expect(host.querySelector("[data-testid=missio-nav-volunteers]")?.getAttribute("aria-current")).toBe("page");
+    expect(host.querySelector("[data-testid=missio-nav-volunteers]")).toBeNull();
+    expect(host.querySelector("a[href='/missio/volunteers']")).toBeNull();
+    expect(host.querySelector("[data-testid=missio-nav-sundays]")?.getAttribute("aria-current")).toBe("page");
   });
 
   it("marks House churches current on the feedback form tab, with the five pastor tabs unchanged", async () => {

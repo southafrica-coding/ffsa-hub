@@ -36,6 +36,19 @@ describe("parseSundayParam", () => {
   });
 });
 
+describe("parseSundayParam: Sundays only", () => {
+  it("keeps a valid Sunday", () => {
+    expect(parseSundayParam("2026-12-06")).toBe("2026-12-06");
+  });
+  it("rejects a Monday, so the generic card is used", () => {
+    expect(parseSundayParam("2026-11-30")).toBeNull();
+    expect(sundayFeedbackOpenLabel("2026-11-30")).toBeNull();
+  });
+  it("rejects 2026-02-29 (not a real date)", () => {
+    expect(parseSundayParam("2026-02-29")).toBeNull();
+  });
+});
+
 describe("sundayFeedbackOpenLabel", () => {
   it("formats a valid date as 'Sunday 29 November'", () => {
     expect(sundayFeedbackOpenLabel("2026-11-29")).toBe("Sunday 29 November");

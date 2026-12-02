@@ -24,6 +24,7 @@ import {
 import {
   answeredOnly,
   fetchEntries,
+  HISTORY_EMPTY_WINDOWS_TO_STOP,
   historyWindow,
   type EntriesErrorCode,
   type EntriesResult,
@@ -48,7 +49,7 @@ type WeekPhase =
 
 type HistoryPhase =
   | { phase: "idle" }
-  | { phase: "loading"; sundays: FeedbackSunday[] }
+  | { phase: "loading"; sundays: FeedbackSunday[]; before?: string }
   | { phase: "ready"; sundays: FeedbackSunday[]; nextBefore: string | null }
   | { phase: "error"; sundays: FeedbackSunday[]; before: string };
 
@@ -103,28 +104,85 @@ export function TeamFeedbackView({
   const sunday = week.phase === "ready" ? week.sunday : null;
   const loadedDate = sunday?.serviceDate ?? null;
 
+  // In-flight requests. Everything is aborted on unmount (a path-based tab
+  // switch unmounts the panel); a history page is also aborted when the team
+  // filter changes, and paging resumes from the same window.
+  const inFlight = useRef(new Set<AbortController>());
+  const historyRequest = useRef<AbortController | null>(null);
+  const track = useCallback(() => {
+    const controller = new AbortController();
+    inFlight.current.add(controller);
+    return controller;
+  }, []);
+  const settle = useCallback((controller: AbortController) => {
+    inFlight.current.delete(controller);
+    return !controller.signal.aborted;
+  }, []);
+  useEffect(() => {
+    const pending = inFlight.current;
+    return () => {
+      for (const controller of pending) controller.abort();
+      pending.clear();
+    };
+  }, []);
+
   const loadHistory = useCallback(
-    async (before: string, keep: FeedbackSunday[]) => {
-      setHistory({ phase: "loading", sundays: keep });
+    async (before: string, keep: FeedbackSunday[], emptyRun = 0): Promise<void> => {
+      historyRequest.current?.abort();
+      const controller = track();
+      historyRequest.current = controller;
+      setHistory({ phase: "loading", sundays: keep, before });
       const range = historyWindow(before);
-      const result = await fetchEntries(range, fetchImpl);
+      const result = await fetchEntries(range, fetchImpl, controller.signal);
+      if (!settle(controller)) return;
+      historyRequest.current = null;
       if (!result.ok) {
         setHistory({ phase: "error", sundays: keep, before });
         return;
       }
       const found = answeredOnly(result.sundays);
-      // An empty window ends the paging: nothing older is likely to come back.
-      setHistory({ phase: "ready", sundays: [...keep, ...found], nextBefore: found.length ? range.from : null });
+      const run = found.length ? 0 : emptyRun + 1;
+      // One empty 91-day window doesn't end the paging: the next window is read
+      // straight away. Paging stops after HISTORY_EMPTY_WINDOWS_TO_STOP empty
+      // windows in a row (about six months with no notes).
+      if (run > 0 && run < HISTORY_EMPTY_WINDOWS_TO_STOP) {
+        await loadHistory(range.from, keep, run);
+        return;
+      }
+      setHistory({ phase: "ready", sundays: [...keep, ...found], nextBefore: run === 0 ? range.from : null });
     },
-    [fetchImpl],
+    [fetchImpl, track, settle],
   );
 
-  const loadWeek = useCallback(async () => {
+  const abortHistoryPage = useCallback(() => {
+    const controller = historyRequest.current;
+    if (!controller) return;
+    controller.abort();
+    inFlight.current.delete(controller);
+    historyRequest.current = null;
+    setHistory((current) =>
+      current.phase === "loading" && current.before
+        ? { phase: "ready", sundays: current.sundays, nextBefore: current.before }
+        : current,
+    );
+  }, []);
+
+  const chooseTeam = useCallback(
+    (value: string | null) => {
+      abortHistoryPage();
+      setTeamFilter(value);
+    },
+    [abortHistoryPage],
+  );
+
+  const loadWeek = useCallback(async (): Promise<EntriesResult | null> => {
+    const controller = track();
     setWeek({ phase: "loading" });
-    const result = await fetchEntries(serviceDate ? { sunday: serviceDate } : {}, fetchImpl);
+    const result = await fetchEntries(serviceDate ? { sunday: serviceDate } : {}, fetchImpl, controller.signal);
+    if (!settle(controller)) return null;
     setWeek(weekFrom(result, serviceDate));
     return result;
-  }, [serviceDate, fetchImpl]);
+  }, [serviceDate, fetchImpl, track, settle]);
 
   const started = useRef(false);
   useEffect(() => {
@@ -132,10 +190,16 @@ export function TeamFeedbackView({
     started.current = true;
     void (async () => {
       const result = await loadWeek();
+      if (!result) return;
       const first = result.ok ? (serviceDate ?? result.sundays[0]?.serviceDate) : null;
       if (first) await loadHistory(first, []);
       else if (!result.ok) setHistory({ phase: "idle" });
     })();
+    // The unmount cleanup above aborts these reads; let a remount (React
+    // Strict Mode in dev) start them again instead of leaving them aborted.
+    return () => {
+      started.current = false;
+    };
   }, [live, loadWeek, loadHistory, serviceDate]);
 
   // Re-check cooldowns once a minute so "Reminded at …" turns back into "Remind again".
@@ -155,7 +219,9 @@ export function TeamFeedbackView({
   async function onRemind(team: FeedbackTeam) {
     if (!loadedDate || !team.teamKey) return;
     setRemind((current) => ({ ...current, [team.key]: { kind: "sending" } }));
-    const result = await sendRemind({ serviceDate: loadedDate, team: team.teamKey }, fetchImpl);
+    const controller = track();
+    const result = await sendRemind({ serviceDate: loadedDate, team: team.teamKey }, fetchImpl, controller.signal);
+    if (!settle(controller)) return;
     const next = applyRemindResult(result);
     setRemind((current) => ({ ...current, [team.key]: next }));
     setClock(new Date());
@@ -168,7 +234,7 @@ export function TeamFeedbackView({
     <div className={styles.root} data-testid="team-feedback-panel">
       <section aria-labelledby="team-feedback-week">
         <div className={styles.sectionHead}>
-          <h2 id="team-feedback-week">This week</h2>
+          <h2 id="team-feedback-week">This Sunday</h2>
           <p className={styles.meta}>{weekMeta(week)}</p>
         </div>
         {featureOff && featureOff.kind === "unavailable" && hasPending ? (
@@ -190,7 +256,7 @@ export function TeamFeedbackView({
         <History
           history={history}
           teamFilter={teamFilter}
-          setTeamFilter={setTeamFilter}
+          setTeamFilter={chooseTeam}
           onMore={(before, keep) => void loadHistory(before, keep)}
         />
       )}

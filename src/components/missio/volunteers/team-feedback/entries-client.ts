@@ -22,7 +22,7 @@ export const HISTORY_WINDOW_DAYS = 91;
 
 export type EntriesErrorCode = "unauthenticated" | "forbidden" | "not_deployed" | "server_error" | "network";
 export type EntriesResult =
-  | { ok: true; range: FeedbackRange | null; sundays: FeedbackSunday[]; namesPartial: boolean }
+  | { ok: true; range: FeedbackRange | null; sundays: FeedbackSunday[] }
   | { ok: false; code: EntriesErrorCode };
 export type EntriesQuery = { sunday: string } | { from: string; to: string } | Record<string, never>;
 
@@ -126,7 +126,6 @@ export function parseEntries(body: unknown): EntriesResult | null {
     ok: true,
     range: from && to ? { from, to } : null,
     sundays: list(r.sundays, parseSunday).sort((a, b) => b.serviceDate.localeCompare(a.serviceDate)),
-    namesPartial: r.namesPartial === true,
   };
 }
 
@@ -153,10 +152,11 @@ export function entriesUrl(query: EntriesQuery = {}): string {
 export async function fetchEntries(
   query: EntriesQuery = {},
   fetchImpl: FetchLike = (url, init) => fetch(url, init),
+  signal?: AbortSignal,
 ): Promise<EntriesResult> {
   let response: Response;
   try {
-    response = await fetchImpl(entriesUrl(query), { cache: "no-store" });
+    response = await fetchImpl(entriesUrl(query), signal ? { cache: "no-store", signal } : { cache: "no-store" });
   } catch {
     return { ok: false, code: "network" };
   }
@@ -171,6 +171,9 @@ export function addDays(isoDate: string, days: number): string {
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
 }
+
+/** Past feedback stops paging after this many empty 91-day windows in a row. */
+export const HISTORY_EMPTY_WINDOWS_TO_STOP = 2;
 
 /** The 91-day (inclusive) history window ending the day before `before` (exclusive bound). */
 export function historyWindow(before: string): { from: string; to: string } {

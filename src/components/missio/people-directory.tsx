@@ -687,7 +687,7 @@ function ServingFunnel({
       </p>
       {serving.teams.length === 0 ? (
         <p className={people.funnelNote} data-testid="serving-empty">
-          No serving teams yet. <Link href="/missio/volunteers">Add teams on Volunteers</Link>
+          No serving teams yet. <Link href="/missio/sundays/volunteers">Add teams on Volunteers</Link>
         </p>
       ) : null}
     </div>

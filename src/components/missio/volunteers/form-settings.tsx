@@ -125,7 +125,7 @@ export function FormSettingsPage({
 
   return (
     <div className={`${content.page} ${content.reveal} ${styles.wrap}`} data-testid="form-settings-page">
-      <Link href="/missio/volunteers" className={styles.back}>
+      <Link href="/missio/sundays/volunteers" className={styles.back}>
         ← Volunteers
       </Link>
       <header className={styles.head}>

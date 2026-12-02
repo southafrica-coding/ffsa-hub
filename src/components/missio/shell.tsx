@@ -190,8 +190,8 @@ function MissioSidebar({
   const showCare = canSeeMissioCare(me);
   const sundaysOnly = canAccessMissioSundays(me) && !canAccessMissio(me);
 
-  // Board M11a menu: Home · People · House churches · Follow-up · Care · Sundays ·
-  // Volunteers, then the modules that aren't built yet under "Later".
+  // Board M11a menu: Home · People · House churches · Follow-up · Care · Sundays
+  // (Volunteers lives inside Sundays), then the modules that aren't built yet under "Later".
   // Next leaders has no other way in, so it stays beside House churches.
   const items: Array<{ key: string; href: string; label: string; on: boolean; icon: ReactNode; show: boolean }> = [
     { key: "home", href: "/missio", label: "Home", on: home, icon: <Sunrise />, show: true },
@@ -214,7 +214,15 @@ function MissioSidebar({
     },
     { key: "follow-up", href: "/missio/follow-up", label: "Follow-up", on: section === "follow", icon: <UserCheck />, show: pastor },
     { key: "care", href: "/missio/care", label: "Care", on: pathname.startsWith("/missio/care"), icon: <Heart />, show: showCare },
-    { key: "sundays", href: "/missio/sundays", label: "Sundays", on: section === "sundays", icon: <Calendar />, show: true },
+    // Sundays is one module (This Sunday · Run sheet · Volunteers · Team feedback), lit on every tab.
+    {
+      key: "sundays",
+      href: "/missio/sundays",
+      label: "Sundays",
+      on: section === "sundays" || pathname.startsWith("/serve/missio/preview/pastor"),
+      icon: <Calendar />,
+      show: true,
+    },
     // Pastors only, and in the menu only: a sixth phone tab would crowd the M11a set.
     {
       key: "calendar",
@@ -222,14 +230,6 @@ function MissioSidebar({
       label: "Calendar",
       on: pathname.startsWith("/missio/calendar"),
       icon: <CalendarDays />,
-      show: pastor,
-    },
-    {
-      key: "volunteers",
-      href: "/missio/volunteers",
-      label: "Volunteers",
-      on: pathname.startsWith("/missio/volunteers") || pathname.startsWith("/serve/missio/preview/pastor"),
-      icon: <UsersRound />,
       show: pastor,
     },
     // Pastors only. Not a phone tab: the M11a bar keeps its five, so Finance
