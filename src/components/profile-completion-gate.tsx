@@ -26,6 +26,7 @@ import { AGREEMENTS_UNAVAILABLE_MESSAGE } from "@/lib/consent/unavailable";
 import { ReloadPageButton } from "./profile/reload-page-button";
 import { userIsStaff } from "@/lib/users/is-staff";
 import { familyGatePlan } from "@/lib/users/marital-status";
+import { hulcSkipsStaffProfileGate } from "@/lib/hulc/profile-gate";
 
 // Full-screen blocking overlay: blurs and disables the page behind the panel.
 function BlockingOverlay({
@@ -85,6 +86,9 @@ export async function ProfileCompletionGate({
 
   // No profile record yet (still in onboarding) — don't block
   if (!profile) return <>{children}</>;
+
+  // HULC-role-only people (hosts, core team) skip the staff profile block (Backend decides).
+  if (await hulcSkipsStaffProfileGate(supabase, user.id)) return <>{children}</>;
 
   // NOTE: we used to bail when `accepted_at` was null on the assumption
   // that the user was still being shepherded through /onboarding. But

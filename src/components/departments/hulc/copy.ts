@@ -1,0 +1,425 @@
+/**
+ * Every user-facing English string for HULC Follow-up, in one place for translation later.
+ * Error sentences live in errors.ts (they're picked by code).
+ *
+ * Plain and short: "a friend talking to a friend", not hip. Wording follows the approved
+ * mockups (views-a / views-b), with Jack's changes: guardian fields for under-18s, the inbox
+ * open to core team, no cap on captains, no Google button, placeholder WhatsApp wording and
+ * no Instagram. Labels are keyed by the contract's enums (@/lib/hulc/contract).
+ */
+import type {
+  HulcCountKind,
+  HulcGapKind,
+  HulcGapReason,
+  HulcGuardianRelationship,
+  HulcResponse,
+  HulcRole,
+  HulcStage,
+} from "@/lib/hulc/contract";
+import type { HulcTab } from "./roles";
+import type { InviteRole } from "./view-models";
+
+/** Marks wording that is a stand-in until Jack signs off the real text. Search for it before launch. */
+export const PLACEHOLDER = "PLACEHOLDER" as const;
+
+export const STAGE_LABEL: Record<HulcStage, string> = {
+  new: "New",
+  assigned: "Assigned",
+  contacted: "Contacted",
+  met_up: "Met up",
+  connected: "Connected",
+  rooted: "Rooted",
+};
+
+/** First person, for the public card. */
+export const TONIGHT_LABEL: Record<HulcResponse, string> = {
+  gave_life: "Gave my life to Jesus for the first time",
+  recommitted: "Recommitted my life",
+  healed: "Was healed or God touched me",
+  wants_to_join: "Want to join the society or a small group",
+  need_prayer: "Need prayer",
+  just_visiting: "Just visiting",
+};
+
+/** "They" wording, for hosts adding a guest and for leaders reading a person. */
+export const TONIGHT_LABEL_THEY: Record<HulcResponse, string> = {
+  gave_life: "Gave their life to Jesus",
+  recommitted: "Recommitted their life",
+  healed: "Were healed",
+  wants_to_join: "Want to join",
+  need_prayer: "Need prayer",
+  just_visiting: "Just visiting",
+};
+
+export const COUNTER_LABEL: Record<HulcCountKind, string> = {
+  in_room: "In the room",
+  gave_life: "Gave their life",
+  recommitted: "Recommitted",
+  healed: "Healed",
+  need_prayer: "Need prayer",
+};
+
+/** "1 person who … isn’t added yet." / "3 people who … aren’t added yet." */
+const GAP_WHO: Record<HulcGapKind, { one: string; many: string }> = {
+  gave_life: { one: "gave their life", many: "gave their life" },
+  recommitted: { one: "recommitted", many: "recommitted" },
+  healed: { one: "was healed", many: "were healed" },
+  need_prayer: { one: "needs prayer", many: "need prayer" },
+};
+
+export const GAP_REASON_LABEL: Record<HulcGapReason, string> = {
+  left_before_details: "They left before I could get their details",
+  declined_number: "They didn’t want to share a number",
+  counted_by_mistake: "I counted by mistake. Lower the count",
+};
+
+export const RELATIONSHIP_LABEL: Record<HulcGuardianRelationship, string> = {
+  parent: "Parent",
+  guardian: "Guardian",
+  other: "Other",
+};
+
+export const ROLE_LABEL: Record<HulcRole, string> = {
+  national_admin: "National admin",
+  captain: "Captain",
+  core_team: "Core team",
+  host: "Host",
+  follow_up_helper: "Follow-up helper",
+  member: "Member",
+};
+
+export const ROLE_HINT: Record<InviteRole, string> = {
+  host: "One night. Access ends 7 days after.",
+  core_team: "Follows up people at one campus.",
+  follow_up_helper: "A church contact who helps follow up.",
+};
+
+export const TAB_LABEL: Record<HulcTab, string> = {
+  school: "School",
+  finance: "Finance",
+  prayer: "Prayer",
+  hulc: "HULC",
+  me: "Me",
+};
+
+export const COMMON = {
+  loading: "Loading…",
+  retry: "Try again",
+  close: "Close",
+  cancel: "Cancel",
+  back: "Back",
+  optional: "optional",
+  yes: "Yes",
+  no: "No",
+  done: "Done",
+  errorSummaryTitle: (n: number) => (n === 1 ? "Fix 1 thing, then send" : `Fix ${n} things, then send`),
+  errorSummaryBody: "Everything you typed is still here.",
+  countryCode: "+27",
+  countryButton: "South Africa +27",
+  captainOnly: "Captain only",
+  under18: "Under 18",
+  optedOut: "Opted out",
+  noNumber: "No contact",
+  you: "You",
+};
+
+export const CONNECT = {
+  /** No endpoint names the campus or night for a token yet, so the header is neutral. */
+  eyebrow: "HULC · Groot Universities",
+  title: "Welcome!",
+  lede: "Takes about a minute. Someone from HULC will WhatsApp you within 2 days.",
+  firstName: "First name",
+  surname: "Surname",
+  whatsapp: "WhatsApp number",
+  whatsappHint: "9 digits after +27. We only use it to message you about HULC.",
+  tonightTitle: "Tonight I…",
+  tonightHint: "Pick any.",
+  prayerLabel: "What can we pray for?",
+  prayerHint: "Only your follow-up person and your captain can read this.",
+  adultQuestion: "Are you 18 or older?",
+  consent:
+    "I agree that Groot Universities may WhatsApp me to follow up, and keep my name and number in the Fire & Fragrance contact system. My answers stay private and I can ask to be removed at any time.",
+  consentDraftNote: "Draft wording",
+  send: "Send",
+  sendUnder18: "Send my name",
+  sending: "Sending…",
+  under18Banner:
+    "We keep things short for under 18s. We’ll only keep your name and school. We won’t ask about tonight or take your number. A leader will say hello at the next night.",
+  school: "School or campus",
+  guardianTitle: "Parent or guardian",
+  guardianHint: "Optional. Add both the name and the number, or neither. Only a captain sees this.",
+  guardianName: "Parent or guardian’s name",
+  guardianWhatsapp: "Parent or guardian’s WhatsApp number",
+  guardianRelationship: "They are my…",
+  honeypot: "Leave this empty",
+};
+
+export const SENT = {
+  eyebrow: "Sent",
+  title: (firstName?: string | null) => (firstName ? `Thank you, ${firstName}!` : "Thank you!"),
+  body: "Someone from HULC will WhatsApp you within 2 days.",
+  bodyUnder18: "A leader will say hello at the next night.",
+  saveHubTitle: "Save The Hub",
+  saveHubBody: "See what’s on and stay in touch with your group. No account needed.",
+  saveHub: "Add to home screen",
+  thisWeek: "This week",
+  queuedTitle: (firstName?: string | null) => (firstName ? `Saved, ${firstName}` : "Saved"),
+  /** Not the mockup's "You can close this page": the outbox only sends while the page is open. */
+  queuedBody:
+    "1 card waiting to send. It’s stored safely on this phone and sends when you’re back online. Keep this page open until it sends.",
+  /** The one closed state: every card_closed, and any link that isn't a card. */
+  closedTitle: "This card isn’t open right now",
+  closedBody: "The night may have ended, or the code was replaced. Ask someone on the team for tonight’s QR code.",
+};
+
+export const HOST = {
+  eyebrow: (nightLabel: string) => `Host · ${nightLabel}`,
+  title: "Tonight",
+  allSaved: "All saved",
+  waiting: (n: number) => `${n} waiting to send`,
+  offlineBanner: (n: number) =>
+    `No signal. ${n} waiting to send. Your counts and guests are saved on this phone. They send by themselves when signal returns.`,
+  failedBanner: (n: number) =>
+    n === 1 ? "1 change couldn’t be saved. Check the numbers and tap again." : `${n} changes couldn’t be saved. Check the numbers and tap again.`,
+  minus: (label: string) => `One less ${label}`,
+  plus: (label: string) => `One more ${label}`,
+  addGuest: "+ Add a guest",
+  finish: "Finish the night",
+  closedBanner: "This night is closed. The counts can’t change now.",
+  addedTitle: "Added tonight",
+  addedTotal: "People added",
+  addedCard: "Scanned the card",
+  addedHost: "Added by a host",
+};
+
+export const GUEST = {
+  eyebrow: "Host",
+  title: "Add a guest",
+  lede: "For someone 18 or older who didn’t scan. Someone younger can scan the QR code.",
+  firstName: "Their first name",
+  surname: "Their surname",
+  whatsapp: "Their WhatsApp number",
+  tonightTitle: "Tonight they…",
+  consent: "They agreed we can contact them",
+  noContact: "They’d rather not share a number",
+  noContactBanner: "No number? That’s fine. They count toward tonight’s numbers, and you can add a number later.",
+  save: (firstName: string) => (firstName ? `Add ${firstName}` : "Add guest"),
+  saving: "Saving…",
+  savedTitle: (name: string) => `${name} added`,
+  savedBody: "They’re in your campus inbox. Someone will WhatsApp them within 2 days.",
+  savedNoContact: "They count toward tonight. Without a number they won’t go to the inbox.",
+  queuedTitle: (name: string) => `${name} saved on this phone`,
+  queuedBody: "No signal right now. They send by themselves when signal returns.",
+  addAnother: "+ Add another",
+  backToNight: "Back to the counter",
+  matchedTitle: (name: string) => `${name} has been to a night before`,
+  matchedOwner: (owner: string) => `We’ve added tonight to their story. ${owner} follows them up.`,
+  matchedNoOwner: "We’ve added tonight to their story. You don’t need to do anything else.",
+};
+
+export const CLOSE = {
+  eyebrow: "Close the night",
+  title: "Tonight’s people",
+  lede: "We compare what you counted with the people added. Every gap needs adding or explaining before you can close.",
+  counted: "counted",
+  added: "added",
+  explainedCount: "explained",
+  donePill: "Done",
+  explainedPill: "Explained",
+  missingPill: (n: number) => `${n} missing`,
+  gapTitle: (kind: HulcGapKind, n: number) =>
+    n === 1 ? `1 person who ${GAP_WHO[kind].one} isn’t added yet.` : `${n} people who ${GAP_WHO[kind].many} aren’t added yet.`,
+  gapBody: "Add them now, or tell us why there are no details.",
+  addNow: "Add them now",
+  leftNoDetails: "No details",
+  reasonTitle: "Why isn’t this person added?",
+  reasonTitleMany: "Why aren’t these people added?",
+  reasonBody: "We keep your count and note the reason. Your captain can see it.",
+  howMany: (missing: number) => `How many? (up to ${missing})`,
+  fewer: "One fewer",
+  more: "One more",
+  reasonNote: "Anything else?",
+  reasonSave: "Save reason",
+  saving: "Saving…",
+  closeNight: "Close night",
+  closing: "Closing…",
+  resolveFirst: (n: number) => (n === 1 ? "Add or explain 1 gap to close." : `Add or explain ${n} gaps to close.`),
+  stillSending: (n: number) =>
+    n === 1 ? "1 change is still waiting to send. Close the night once it has sent." : `${n} changes are still waiting to send. Close the night once they’ve sent.`,
+  ready: "Everything matches.",
+  back: "Back to the counter",
+  closedTitle: "Night closed",
+  closedBody: (added?: number) =>
+    added === undefined
+      ? "Thanks for hosting."
+      : `Thanks for hosting. ${added === 1 ? "1 person is" : `${added} people are`} in follow-up.`,
+  summaryAdded: "Added",
+  summaryWithOwner: "With an owner",
+  summaryWaiting: "Waiting for an owner",
+};
+
+export const CORE = {
+  eyebrow: "Follow-up",
+  hello: (name: string) => `Hi ${name}`,
+  overdue: "Overdue",
+  today: "Today",
+  active: "Active",
+  activeOf: (n: number, cap: number) => `${n}/${cap}`,
+  dueNow: "Due now",
+  thisWeek: "This week",
+  capacityTitle: (n: number, cap: number) => `Active people: ${n} of ${cap}`,
+  capacityBody: (left: number, cap: number) =>
+    left <= 0
+      ? "You’re full. Your captain won’t assign anyone new for now."
+      : `You can look after up to ${cap} people at a time, so nobody gets a rushed message.`,
+  addPerson: "+ Add a person",
+  emptyTitle: "You’re all caught up",
+  emptyBody: "When your captain gives you someone, they show up here and we’ll let you know.",
+  errorLastSaved: (when: string) => `Last saved on this phone · ${when}`,
+};
+
+export const PERSON = {
+  stage: "Stage",
+  stageOf: (n: number, total: number, label: string) => `Stage ${n} of ${total} · ${label}`,
+  whatsapp: "WhatsApp",
+  whatsappOff: "WhatsApp is turned off",
+  logContact: "Log contact",
+  more: "More…",
+  nextStep: "Next step",
+  number: "WhatsApp",
+  owner: "Owner",
+  prayerTitle: "Prayer need",
+  prayerReveal: "Tap to show. This view is logged.",
+  prayerHide: "Hide",
+  story: "Their story",
+  storyEmpty: "Nothing logged yet.",
+  tonight: "Tonight they…",
+  privacy: "Only you, your captain and FFSA admins can see this. Every view is logged.",
+  optedOutBanner:
+    "Do not contact. They asked us to stop. No messages, reminders or lists include them. We keep only what we need to remember not to contact them.",
+  kept: "Kept",
+  deleted: "Deleted",
+  noContactBanner: "No number yet.",
+  addNumber: "Add a number",
+  under18Banner:
+    "Kept to the minimum. No answers from the night are saved, and there is no phone number for them. Only the captain sees this record.",
+  under18Hidden: "This person is under 18. Only a captain can see them.",
+  guardian: "Parent or guardian",
+  whatsappSheetTitle: (name: string) => `First message to ${name}`,
+  whatsappSheetBody: "WhatsApp opens with this message ready. Change it if you like, then tap send there.",
+  placeholderLabel: "Placeholder wording",
+  openWhatsapp: "Open WhatsApp",
+  didYouTitle: (name: string) => `Did you message ${name}?`,
+  didYouBody: "We’ll move them to Contacted and note the time.",
+  didYouYes: "Yes, I sent it",
+  didYouNo: "Not yet",
+};
+
+/**
+ * The first WhatsApp message. PLACEHOLDER until Jack approves the real wording.
+ * The screen shows PERSON.placeholderLabel beside it while `status` is PLACEHOLDER.
+ */
+export const WHATSAPP_FIRST_MESSAGE = {
+  status: PLACEHOLDER,
+  text: (firstName: string, senderName: string, campusName: string) =>
+    `Hi ${firstName}, it’s ${senderName} from ${campusName}. So good to meet you this week! [${PLACEHOLDER}: final wording to come]`,
+};
+
+export const INBOX = {
+  eyebrow: (campusName: string) => `Follow-up inbox · ${campusName}`,
+  eyebrowPlain: "Follow-up inbox",
+  title: "Needs an owner",
+  waiting: "Waiting",
+  over24h: "Over 24 hours",
+  suggested: "Suggested",
+  assign: (name: string) => `Assign ${name}`,
+  take: (firstName: string) => `Take ${firstName}`,
+  choose: "Choose",
+  waited: (hours: number) => (hours < 1 ? "Just now" : hours < 48 ? `${hours} h ago` : `${Math.floor(hours / 24)} days ago`),
+  under18Note: "Under 18. Only a captain can follow up.",
+  assignedBanner: (person: string, owner: string) => `${person} is now ${owner}’s.`,
+  takenBanner: (person: string) => `${person} is yours now.`,
+  emptyTitle: "Everyone has a name",
+  emptyBody: "New people land here the moment they send a card.",
+  pickCampusTitle: "Choose a campus",
+  pickCampusBody: "Your role covers more than one campus. Choose one to see its inbox.",
+  pickCampusNone: "Your role covers more than one campus. Open the inbox from a campus link.",
+};
+
+export const CHOOSER = {
+  title: (name: string) => `Choose an owner for ${name}`,
+  activeOf: (n: number, cap: number) => `${n} of ${cap} active`,
+  active: (n: number) => `${n} active`,
+  full: "Full",
+  under18Note: "Under 18: only captains can be chosen.",
+  empty: "Nobody to choose yet.",
+};
+
+export const HOME = {
+  eyebrow: "HULC",
+  title: "Follow-up",
+  nightsTitle: "Your nights",
+  nightsEmpty: "No nights open right now. A captain sets them up.",
+  nightOpen: "Open",
+  nightScheduled: "Coming up",
+  nightEnded: "Needs closing",
+  nothingTitle: "Nothing here for your role yet",
+  nothingBody: "The inbox is for captains and core team. Hosts see their nights here.",
+};
+
+export const INVITE = {
+  eyebrow: "Access",
+  title: "Invite someone",
+  lede: "They get a WhatsApp link to set up a login. No newcomer ever needs one.",
+  role: "Their role",
+  name: "First name",
+  whatsapp: "WhatsApp number",
+  email: "Email",
+  emailHint: "They must sign in with this email address.",
+  campus: "Campus or town",
+  night: "Which night",
+  nightPick: "Choose a night",
+  send: "Create invite",
+  sending: "Creating…",
+  sentTitle: "Invite ready",
+  sentBody: "Send them this on WhatsApp.",
+  expires: (when: string) => `The link works until ${when}.`,
+  copyLink: "Copy link",
+  copied: "Copied",
+  message: "Message",
+  openWhatsapp: "Send on WhatsApp",
+  done: "Done",
+};
+
+export const SETUP = {
+  eyebrow: "You’re invited",
+  title: (name: string) => `Welcome, ${name}`,
+  body: (role: string, campus: string) => `You’ve been invited as ${role} at ${campus}. Set a password to get started.`,
+  email: "Email",
+  password: "Choose a password",
+  passwordHint: "At least 8 characters.",
+  submit: "Create my login",
+  submitting: "Setting up…",
+  google: "Continue with Google",
+  or: "or",
+  mismatchTitle: "That’s a different email",
+  mismatchBody: (email: string) => `This invite was sent to ${email}. Sign in with that address.`,
+  expiredTitle: "This link has expired",
+  expiredBody: "Ask a captain to extend your access or send a new link.",
+};
+
+export const CHROME = {
+  nav: "HULC",
+  desktopTitle: "HULC Follow-up",
+};
+
+export const FOLLOW_UP_CARD = {
+  eyebrow: "Service",
+  title: "HULC Follow-up",
+  waiting: "Waiting",
+  overdue: "Overdue",
+  active: "Active",
+  open: "Open Follow-up",
+  needsRole: "Needs a HULC role",
+  needsRoleBody: "Ask a HULC captain or an FFSA admin to give you one.",
+};

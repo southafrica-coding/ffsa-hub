@@ -1,0 +1,27 @@
+import type { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { isUuid, requireHulcFollowUp } from "@/components/departments/hulc/follow-up-gate";
+import { HostNightFlow } from "@/components/departments/hulc/host-night-flow";
+import { HulcServiceWorker } from "@/components/departments/hulc/service-worker";
+import { HULC_FOLLOW_UP_SW_SCOPE } from "@/components/departments/hulc/sw";
+
+// A host's night: counters, add a guest, gaps and close. Field-only chrome: no department
+// tab strip. Whether this viewer may run the night is Backend's (hulc_can_run_night); a night
+// they can't see comes back 404 from the API and the screen says so.
+//
+// TODO(contract gap): no "Show QR" here: the contract gives the host no card token for a night.
+
+export const metadata: Metadata = { title: "HULC · Tonight", manifest: "/hulc.webmanifest" };
+export const dynamic = "force-dynamic";
+
+export default async function HulcNightPage({ params }: { params: Promise<{ slug: string; nightId: string }> }) {
+  const { slug, nightId } = await params;
+  await requireHulcFollowUp(slug, `/departments/${slug}/follow-up/nights/${encodeURIComponent(nightId)}`);
+  if (!isUuid(nightId)) notFound();
+  return (
+    <>
+      <HostNightFlow nightId={nightId} />
+      <HulcServiceWorker scope={HULC_FOLLOW_UP_SW_SCOPE} />
+    </>
+  );
+}
