@@ -1,6 +1,6 @@
 /**
  * Hand-written row types for the HULC phase 1 tables and RPCs
- * (migrations 479–482, NOT APPLIED). Same stance as
+ * (migrations 479–483, NOT APPLIED). Same stance as
  * src/lib/missio/db-types.ts: do not edit src/types/database.ts for
  * these tables and do not wait for `supabase gen types`.
  *
@@ -94,13 +94,18 @@ export const HULC_TIMELINE_KINDS = [
   "owner_changed",
   "next_step_changed",
   "contact_logged",
+  "opt_out_reversed",
 ] as const;
 export type HulcTimelineKind = (typeof HULC_TIMELINE_KINDS)[number];
 
 export const HULC_GUARDIAN_RELATIONSHIPS = ["parent", "guardian", "other"] as const;
 export type HulcGuardianRelationship = (typeof HULC_GUARDIAN_RELATIONSHIPS)[number];
 
-/** hulc_person_access() result. null = no access. */
+/**
+ * hulc_person_access() result. null = no access.
+ * 'host' is NOT a table-read level: it only unlocks hulc_host_night_people()
+ * and hulc_night_capture_counts() (host-level fields, decision D2).
+ */
 export type HulcPersonAccess = "full" | "inbox" | "host" | null;
 
 /** public.hulc_core_team_cap(). Captains, national admins and FFSA admins have no cap. */
@@ -373,7 +378,7 @@ export type HulcAccessLogRow = {
   created_at: string;
 };
 
-// ── RPCs (479–482) ──────────────────────────────────────────
+// ── RPCs (479–483) ──────────────────────────────────────────
 
 export type HulcRpcs = {
   hulc_caller_has_role: { args: { p_roles?: HulcRole[] | null }; returns: boolean };
@@ -391,7 +396,12 @@ export type HulcRpcs = {
   hulc_can_see_capture: { args: { p_person_id: string; p_night_id: string | null }; returns: boolean };
   hulc_assign_owner: { args: { p_person_id: string; p_owner_user_id: string | null }; returns: HulcPersonRow };
   hulc_set_stage: {
-    args: { p_person_id: string; p_stage: HulcStage; p_side_state?: HulcSideState | null };
+    /**
+     * p_side_state: omitted / null = keep the current side state;
+     * 'clear' = clear it. An opted-out person is locked (22023
+     * opt_out_locked): use hulc_reverse_opt_out.
+     */
+    args: { p_person_id: string; p_stage: HulcStage; p_side_state?: HulcSideState | "clear" | null };
     returns: HulcPersonRow;
   };
   hulc_set_next_step: {
@@ -416,6 +426,19 @@ export type HulcRpcs = {
     args: { p_night_id: string; p_kind: HulcGapKind; p_reason: HulcGapReason; p_quantity?: number; p_note?: string | null };
     returns: string;
   };
+  hulc_bump_count: {
+    /** Atomic add, floor 0, ceiling 100000. 1 <= |delta| <= 1000. Not idempotent (use hulc_set_count to replay). */
+    args: { p_night_id: string; p_kind: HulcCountKind; p_delta: number };
+    returns: number;
+  };
+  hulc_capture: { args: { p: HulcCaptureInput }; returns: HulcCaptureResult[] };
+  hulc_night_capture_counts: {
+    args: { p_night_id: string };
+    returns: { people_added: number; connect_card: number; host_added: number; after_the_night: number }[];
+  };
+  hulc_host_night_people: { args: { p_night_id: string }; returns: HulcHostPerson[] };
+  /** PROVISIONAL, pending Jack (D1). */
+  hulc_reverse_opt_out: { args: { p_person_id: string; p_reason: string }; returns: HulcPersonRow };
   hulc_close_night: {
     args: { p_night_id: string };
     returns: {
@@ -426,4 +449,75 @@ export type HulcRpcs = {
       waiting_for_owner: number;
     }[];
   };
+};
+
+// ── 483: capture, host-level reads ─────────────────────────
+
+/**
+ * hulc_capture(p jsonb) input. SERVICE ROLE ONLY. Unknown keys are ignored.
+ * campus comes from the night when night_id is set (a different campus_id
+ * is 22023). A closed night refuses connect_card / host_added (HU004);
+ * after_the_night is still accepted. Minors: guardian_* only, no
+ * whatsapp_e164 / email / responses / prayer_need (HU005); adults: no
+ * guardian_* (HU006). Consent is optional for everyone (consent_given
+ * true needs consent_wording or a known consent_text_id).
+ */
+export type HulcCaptureInput = {
+  idempotency_key?: string;
+  source: HulcCaptureSource;
+  night_id?: string;
+  campus_id?: string;
+  region_id?: string;
+  inbox_scope?: HulcInboxScope;
+  first_name: string;
+  last_name?: string;
+  is_minor?: boolean;
+  school_name?: string;
+  year_of_study?: number;
+  residence?: string;
+  home_church?: string;
+  new_place?: string;
+  no_contact?: boolean;
+  whatsapp_e164?: string;
+  email?: string;
+  shared_phone?: boolean;
+  guardian_name?: string;
+  guardian_whatsapp_e164?: string;
+  guardian_relationship?: HulcGuardianRelationship;
+  consent_given?: boolean;
+  consent_text_id?: string;
+  consent_wording?: string;
+  captured_by?: string;
+  /** CRM contacts.id Backend already created (adults only; filled on a matched person only if empty). */
+  contact_id?: string;
+  responses?: HulcResponse[];
+  prayer_need?: string;
+};
+
+export type HulcCaptureOutcome = "created" | "matched" | "already_saved";
+
+export type HulcCaptureResult = {
+  person_id: string;
+  outcome: HulcCaptureOutcome;
+  owner_user_id: string | null;
+  /** Additive to the agreed (person_id, outcome, owner_user_id). */
+  capture_id: string;
+  contact_id: string | null;
+};
+
+/**
+ * Host-level fields (decision D2, provisional): the only newcomer data a
+ * host sees. No last name, next_step, contact_id, school, residence, home
+ * church, phone, responses or owner. Under-18s, opted-out and merged
+ * people are not listed.
+ */
+export type HulcHostPerson = {
+  person_id: string;
+  capture_id: string;
+  first_name: string;
+  campus_id: string | null;
+  night_id: string;
+  stage: HulcStage;
+  source: HulcCaptureSource;
+  captured_at: string;
 };
