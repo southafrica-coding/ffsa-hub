@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authorise, checkRole, checkTarget, grantRole, listRoles, roleError } from "@/lib/missio/access-roles/admin-roles";
+import { authorise, checkRole, checkTarget, grantRole, listRoles, parseUserId, roleError } from "@/lib/missio/access-roles/admin-roles";
 
 type Context = { params: Promise<{ userId: string }> };
 
@@ -7,7 +7,8 @@ type Context = { params: Promise<{ userId: string }> };
 export async function GET(_request: Request, context: Context) {
   const ctx = await authorise();
   if (ctx instanceof NextResponse) return ctx;
-  const { userId } = await context.params;
+  const userId = parseUserId((await context.params).userId);
+  if (!userId) return roleError("user_not_found");
   const blocked = await checkTarget(ctx, userId, false);
   if (blocked) return blocked;
   return listRoles(ctx, userId);
@@ -17,7 +18,8 @@ export async function GET(_request: Request, context: Context) {
 export async function POST(request: Request, context: Context) {
   const ctx = await authorise();
   if (ctx instanceof NextResponse) return ctx;
-  const { userId } = await context.params;
+  const userId = parseUserId((await context.params).userId);
+  if (!userId) return roleError("user_not_found");
   if (userId === ctx.actorId) return roleError("self_edit");
 
   const body: unknown = await request.json().catch(() => null);

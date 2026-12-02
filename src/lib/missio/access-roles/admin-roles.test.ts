@@ -6,13 +6,16 @@ type Row = Record<string, unknown>;
 let tables: Record<string, Row[]>;
 let failing: Set<string>; // "table:op" pairs that return an error
 let raceOnInsert: boolean; // org_staff_roles insert hits the unique key
+let emptyDelete: boolean; // delete matches nothing (lost a race)
 let seq: number;
+let seenEq: Array<{ table: string; key: string; value: unknown }>;
 
 function from(table: string) {
   const filters: Array<[string, unknown]> = [];
   let op: "select" | "insert" | "delete" = "select";
   let payload: Row = {};
   let mode: "many" | "maybe" | "single" = "many";
+  let returning = false;
   const run = () => {
     if (failing.has(`${table}:${op}`)) return { data: null, error: { message: `${table} ${op} failed`, code: "XX000" } };
     const rows = (tables[table] ??= []);
@@ -27,8 +30,9 @@ function from(table: string) {
       return { data: row, error: null };
     }
     if (op === "delete") {
-      tables[table] = rows.filter((r) => !match.includes(r));
-      return { data: null, error: null };
+      const toRemove = emptyDelete ? [] : match;
+      if (!emptyDelete) tables[table] = rows.filter((r) => !match.includes(r));
+      return { data: returning ? toRemove : null, error: null };
     }
     const shaped = table === "user_roles" ? match.map((r) => ({ roles: { name: r.name } })) : match;
     if (mode === "many") return { data: shaped, error: null };
@@ -36,9 +40,9 @@ function from(table: string) {
     return shaped[0] ? { data: shaped[0], error: null } : { data: null, error: { message: "no rows", code: "PGRST116" } };
   };
   const q = {
-    select: () => q,
+    select: () => ((returning = op === "delete" || op === "insert"), q),
     order: () => q,
-    eq: (k: string, v: unknown) => (filters.push([k, v]), q),
+    eq: (k: string, v: unknown) => (filters.push([k, v]), seenEq.push({ table, key: k, value: v }), q),
     insert: (p: Row) => ((op = "insert"), (payload = p), q),
     delete: () => ((op = "delete"), q),
     maybeSingle: () => ((mode = "maybe"), Promise.resolve(run())),
@@ -69,6 +73,9 @@ import { DELETE } from "@/app/api/admin/users/[userId]/missio-roles/[role]/route
 
 const ADMIN = "11111111-1111-4111-8111-111111111111";
 const TARGET = "22222222-2222-4222-8222-222222222222";
+// Hex letters so an upper-case form is a different string (all-digit ids wouldn't catch the bug).
+const ADMIN_HEX = "abcdefab-1111-4111-8111-111111111111";
+const TARGET_HEX = "cdefabcd-2222-4222-8222-222222222222";
 const MISSIO = "org-missio";
 const URL_BASE = "https://hub.test/api/admin/users";
 
@@ -93,6 +100,8 @@ beforeEach(() => {
   seq = 0;
   failing = new Set();
   raceOnInsert = false;
+  emptyDelete = false;
+  seenEq = [];
   adminEnv = true;
   signedIn = ADMIN;
   isAdmin = true;
@@ -250,6 +259,28 @@ describe("POST", () => {
     expect(tables.audit_logs).toHaveLength(0);
   });
 
+  it("an upper-case self id → 403 self_edit, nothing written", async () => {
+    signedIn = ADMIN_HEX;
+    tables.users = [{ id: ADMIN_HEX }, { id: TARGET }];
+    const res = await post({ role: "coach" }, ADMIN_HEX.toUpperCase());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "self_edit" });
+    expect(tables.org_staff_roles).toHaveLength(0);
+    expect(tables.audit_logs).toHaveLength(0);
+  });
+
+  it("an upper-case id of another user grants against the lower-case id", async () => {
+    tables.users = [{ id: ADMIN }, { id: TARGET_HEX }];
+    const res = await post({ role: "coach" }, TARGET_HEX.toUpperCase());
+    expect(res.status).toBe(201);
+    expect(await res.json()).toEqual({ role: "coach", grantedAt: expect.any(String) });
+    expect(tables.org_staff_roles).toEqual([expect.objectContaining({ user_id: TARGET_HEX, org_id: MISSIO, role: "coach" })]);
+    expect(tables.audit_logs[0]).toMatchObject({ resource_id: TARGET_HEX, changes: expect.objectContaining({ targetUserId: TARGET_HEX }) });
+    const idLookups = seenEq.filter((e) => (e.table === "users" && e.key === "id") || (e.table === "org_staff_roles" && e.key === "user_id"));
+    expect(idLookups.length).toBeGreaterThan(0);
+    expect(idLookups.every((e) => e.value === TARGET_HEX)).toBe(true);
+  });
+
   it("unknown user → 404 user_not_found", async () => {
     const res = await post({ role: "coach" }, "33333333-3333-4333-8333-333333333333");
     expect(res.status).toBe(404);
@@ -358,6 +389,47 @@ describe("DELETE", () => {
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({ error: "self_edit" });
     expect(held(ADMIN)).toEqual(["coach"]);
+    expect(tables.audit_logs).toHaveLength(0);
+  });
+
+  it("an upper-case self id → 403 self_edit, the row stays", async () => {
+    signedIn = ADMIN_HEX;
+    tables.users = [{ id: ADMIN_HEX }, { id: TARGET }];
+    tables.org_staff_roles.push({ id: "mine", user_id: ADMIN_HEX, org_id: MISSIO, role: "coach" });
+    const res = await del("coach", ADMIN_HEX.toUpperCase());
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "self_edit" });
+    expect(held(ADMIN_HEX)).toEqual(["coach"]);
+    expect(tables.audit_logs).toHaveLength(0);
+  });
+
+  it("an upper-case id of another user removes against the lower-case id", async () => {
+    tables.users = [{ id: ADMIN }, { id: TARGET_HEX }];
+    tables.org_staff_roles.push({
+      id: "seed-coach",
+      user_id: TARGET_HEX,
+      org_id: MISSIO,
+      role: "coach",
+      granted_by: ADMIN,
+      campus: null,
+      created_at: "2026-11-01T08:00:00.000Z",
+    });
+    const res = await del("coach", TARGET_HEX.toUpperCase());
+    expect(res.status).toBe(204);
+    expect(held(TARGET_HEX)).toEqual([]);
+    expect(tables.audit_logs[0]).toMatchObject({ resource_id: TARGET_HEX, changes: expect.objectContaining({ targetUserId: TARGET_HEX }) });
+    const idLookups = seenEq.filter((e) => (e.table === "users" && e.key === "id") || (e.table === "org_staff_roles" && e.key === "user_id"));
+    expect(idLookups.length).toBeGreaterThan(0);
+    expect(idLookups.every((e) => e.value === TARGET_HEX)).toBe(true);
+  });
+
+  it("a delete that matches no row (lost a race) → 404 not_granted, no audit row", async () => {
+    seed("coach");
+    emptyDelete = true;
+    const res = await del("coach");
+    expect(res.status).toBe(404);
+    expect(await res.json()).toEqual({ error: "not_granted" });
+    expect(held()).toEqual(["coach"]);
     expect(tables.audit_logs).toHaveLength(0);
   });
 

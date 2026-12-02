@@ -54,6 +54,12 @@ export const roleError = (code: AdminRoleErrorCode) => NextResponse.json({ error
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Canonical lower-case uuid, or null if the value is not a uuid. */
+export function parseUserId(value: unknown): string | null {
+  if (typeof value !== "string" || !UUID.test(value)) return null;
+  return value.toLowerCase();
+}
+
 type Db = ReturnType<typeof createAdminClient>;
 
 export type Ctx = { actorId: string; db: Db; orgId: string };
@@ -80,7 +86,7 @@ export async function authorise(): Promise<Ctx | NextResponse> {
     console.error("[missio-roles] missio org lookup failed", org.error?.message ?? "not found");
     return roleError("server_error");
   }
-  return { actorId: user.id, db, orgId };
+  return { actorId: user.id.toLowerCase(), db, orgId };
 }
 
 export type RoleCheck = { ok: true; role: (typeof EDITABLE_MISSIO_ROLES)[number] } | { ok: false; res: NextResponse };
@@ -98,8 +104,9 @@ export function checkRole(value: unknown): RoleCheck {
 
 /** True when the target is a real user. `null` means the lookup failed. */
 async function userExists(db: Db, userId: string): Promise<boolean | null> {
-  if (!UUID.test(userId)) return false;
-  const row = await db.from("users").select("id").eq("id", userId).maybeSingle();
+  const id = parseUserId(userId);
+  if (!id) return false;
+  const row = await db.from("users").select("id").eq("id", id).maybeSingle();
   if (row.error) {
     console.error("[missio-roles] user lookup failed", row.error.message);
     return null;
@@ -109,8 +116,10 @@ async function userExists(db: Db, userId: string): Promise<boolean | null> {
 
 /** `null` when the target can be edited; otherwise the response to send. */
 export async function checkTarget(ctx: Ctx, userId: string, forEdit: boolean): Promise<NextResponse | null> {
-  if (forEdit && userId === ctx.actorId) return roleError("self_edit");
-  const exists = await userExists(ctx.db, userId);
+  const id = parseUserId(userId);
+  if (!id) return roleError("user_not_found");
+  if (forEdit && id === ctx.actorId) return roleError("self_edit");
+  const exists = await userExists(ctx.db, id);
   if (exists === null) return roleError("server_error");
   return exists ? null : roleError("user_not_found");
 }
@@ -207,11 +216,13 @@ export async function removeRole(ctx: Ctx, userId: string, role: string): Promis
   const row = held.data as (RoleRow & { id: string }) | null;
   if (!row) return roleError("not_granted");
 
-  const removed = await ctx.db.from("org_staff_roles").delete().eq("id", row.id);
+  const removed = await ctx.db.from("org_staff_roles").delete().eq("id", row.id).select("id");
   if (removed.error) {
     console.error("[missio-roles] remove failed", removed.error.message);
     return roleError("server_error");
   }
+  const deleted = removed.data ?? [];
+  if (deleted.length === 0) return roleError("not_granted");
   if (!(await audit(ctx, userId, role, "missio.role_removed"))) {
     // Put the row back as it was rather than leave an unlogged removal.
     const undo = await ctx.db.from("org_staff_roles").insert({
