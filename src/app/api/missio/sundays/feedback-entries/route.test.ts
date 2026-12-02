@@ -44,15 +44,15 @@ describe("GET /api/missio/sundays/feedback-entries", () => {
     expect(loader.loadFeedbackEntries).not.toHaveBeenCalled();
   });
 
-  it("asks for pastor or admin", async () => {
+  it("asks for pastor only", async () => {
     loader.loadFeedbackEntries.mockResolvedValue({ status: "ok", result: {} });
     await get();
-    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin"]);
+    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor"]);
   });
 
   it.each([
     [["pastor"], 200],
-    [["admin"], 200],
+    [["admin"], 403],
     [["team_leader"], 403],
     [["coach"], 403],
     [[], 403],

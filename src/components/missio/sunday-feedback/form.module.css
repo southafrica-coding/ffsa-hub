@@ -165,6 +165,14 @@
   line-height: 1.5 !important;
 }
 
+/* Same left padding as the inputs, and our own chevron with room to its right (the native one sat tight to the border). */
+.page select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 44px 0 14px !important;
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5 6 6.5l5-5' stroke='%231d2520' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 16px center / 12px 8px !important;
+}
+
 .page textarea {
   height: 96px;
   padding: 12px 14px !important;
@@ -310,6 +318,10 @@
 .page button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+.send[aria-busy="true"] {
+  cursor: progress;
 }
 
 .send:disabled {

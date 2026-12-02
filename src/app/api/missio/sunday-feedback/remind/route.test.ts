@@ -62,14 +62,14 @@ describe("POST /api/missio/sunday-feedback/remind", () => {
     expect(core.remindTeam).not.toHaveBeenCalled();
   });
 
-  it("asks for pastor or admin, the same pair as the read route", async () => {
+  it("asks for pastor only, the same as the read routes", async () => {
     await post();
-    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin"]);
+    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor"]);
   });
 
   it.each([
     [["pastor"], 200],
-    [["admin"], 200],
+    [["admin"], 403],
     [["pastor", "team_leader"], 200],
     [["coach"], 403],
     [["team_leader"], 403],

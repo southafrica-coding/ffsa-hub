@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
+import { SUNDAY_FEEDBACK_TEAM_KINDS } from "../teams";
 import { REMIND_COOLDOWN_MS } from "./entries";
 import { remindTeam, reminderMessage, type FindLeadsResult, type RemindDeps, type RemindLead } from "./remind";
 import { memoryStore, type MemoryStore } from "./testing/memory-store";
@@ -24,7 +25,7 @@ function setup(
 ) {
   const store = opts.store ?? memoryStore();
   let clock = opts.at ?? NOW;
-  const emails: Array<{ to: string; subject: string; text: string }> = [];
+  const emails: Array<{ to: string; subject: string; text: string; html: string }> = [];
   const notes: Array<{ userId: string; title: string; link: string }> = [];
   const findLeads = vi.fn(async () => opts.leads ?? ({ status: "ok", leads: [LEAD] } as FindLeadsResult));
   const deps: RemindDeps = {
@@ -32,7 +33,7 @@ function setup(
     findLeads,
     async sendEmail(to, message) {
       if (opts.sendEmail && !opts.sendEmail(to)) return false;
-      emails.push({ to, subject: message.subject, text: message.text });
+      emails.push({ to, subject: message.subject, text: message.text, html: message.html });
       return true;
     },
     async notify(userId, message) {
@@ -217,7 +218,7 @@ describe("success", () => {
         skipped: [{ channel: "whatsapp", reason: "template_not_suitable" }],
       },
     });
-    const link = "https://www.ffsahub.com/missio/sunday-feedback/open?sunday=2026-11-29";
+    const link = "https://www.ffsahub.com/missio/sunday-feedback/open?sunday=2026-11-29&team=welcoming";
     expect(t.emails).toHaveLength(1);
     expect(t.emails[0]).toMatchObject({ to: "thandi@example.org" });
     expect(t.emails[0]!.text).toContain(link);
@@ -230,10 +231,22 @@ describe("success", () => {
     ]);
   });
 
+  it("the link carries the team key for every team, in the email text, the email href and the notification", async () => {
+    for (const team of SUNDAY_FEEDBACK_TEAM_KINDS) {
+      const t = setup();
+      const res = await t.remind({ team });
+      expect(res.status, team).toBe(200);
+      const link = `https://www.ffsahub.com/missio/sunday-feedback/open?sunday=${SUNDAY}&team=${team}`;
+      expect(t.emails[0]!.text).toContain(link);
+      expect(t.emails[0]!.html).toContain(link.replace("&", "&amp;"));
+      expect(t.notes[0]!.link).toBe(link);
+    }
+  });
+
   it("respects the deployment's site URL", async () => {
     const t = setup({ env: { ...OPEN, NEXT_PUBLIC_APP_URL: "https://hub.example.org/" } });
     await t.remind();
-    expect(t.emails[0]!.text).toContain("https://hub.example.org/missio/sunday-feedback/open?sunday=2026-11-29");
+    expect(t.emails[0]!.text).toContain("https://hub.example.org/missio/sunday-feedback/open?sunday=2026-11-29&team=welcoming");
   });
 
   it("a lead with no Hub account gets email only, and the response says the notification was skipped", async () => {

@@ -1,12 +1,16 @@
 "use client";
 
 import Image from "next/image";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FORM_TITLE, OPTIONAL, SEND_LABEL } from "@/lib/missio/sunday-feedback/copy";
 import {
   NAME_LABEL,
   NAME_PLACEHOLDER,
+  OPEN_DETAILS_HINT,
+  OPEN_DETAILS_LABEL,
   OPEN_LEDE,
+  SENDING_LABEL,
+  TEAM_PICKER_HINT,
   TEAM_PICKER_LABEL,
   TEAM_PICKER_PLACEHOLDER,
   openMessageForCode,
@@ -21,7 +25,6 @@ import {
 } from "@/lib/missio/sunday-feedback/open-link/validate";
 import {
   SUNDAY_FEEDBACK_TEAM_KINDS,
-  TEAM_DETAILS_QUESTION,
   teamCopy,
   teamOverallQuestion,
 } from "@/lib/missio/sunday-feedback/teams";
@@ -48,17 +51,32 @@ export type OpenLinkPreview = {
 export function OpenLinkForm({
   sunday,
   serviceDateLabel,
+  initialTeam,
   preview,
 }: {
   sunday: string;
   serviceDateLabel: string;
+  /** From the reminder link's &team=. Used only when it is one of the nine team keys; anything else is ignored. */
+  initialTeam?: string;
   preview?: OpenLinkPreview;
 }) {
-  const [draft, setDraft] = useState<OpenLinkDraft>(preview?.draft ?? emptyOpenDraft());
+  const [draft, setDraft] = useState<OpenLinkDraft>(
+    preview?.draft ?? { ...emptyOpenDraft(), teamKind: isTeamKind(initialTeam) ? initialTeam : "" },
+  );
   const [fieldErrors, setFieldErrors] = useState<OpenLinkFieldErrors>(preview?.fieldErrors ?? {});
   const [banner, setBanner] = useState(preview?.banner ?? "");
   const [busy, setBusy] = useState(false);
   const [thanks, setThanks] = useState(Boolean(preview?.thanks));
+  // A failed send puts the message where the person is looking: focus the banner and scroll it to the middle.
+  const [failures, setFailures] = useState(0);
+  const bannerRef = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (failures === 0) return;
+    const node = bannerRef.current;
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    node.scrollIntoView?.({ block: "center" });
+  }, [failures]);
 
   const kind = isTeamKind(draft.teamKind) ? draft.teamKind : null;
   const team = kind ? teamCopy(kind) : null;
@@ -73,6 +91,7 @@ export function OpenLinkForm({
     if (!checked.ok) {
       setFieldErrors(checked.fieldErrors);
       setBanner(openMessageForCode("invalid_input"));
+      setFailures((n) => n + 1);
       return;
     }
     setBusy(true);
@@ -91,6 +110,7 @@ export function OpenLinkForm({
         setThanks(true);
         return;
       }
+      setFailures((n) => n + 1);
       if (body.code === "invalid_input" && body.fieldErrors) {
         setFieldErrors(body.fieldErrors);
         setBanner(openMessageForCode("invalid_input"));
@@ -101,6 +121,7 @@ export function OpenLinkForm({
       }
     } catch {
       setBanner(openMessageForCode("unavailable"));
+      setFailures((n) => n + 1);
     } finally {
       setBusy(false);
     }
@@ -116,9 +137,9 @@ export function OpenLinkForm({
           <p className={styles.lede}>{OPEN_LEDE}</p>
         </header>
 
-        <form className={styles.form} onSubmit={onSubmit} noValidate>
+        <form className={styles.form} onSubmit={onSubmit} noValidate aria-busy={busy}>
           {banner ? (
-            <p className={styles.banner} role="alert">
+            <p className={styles.banner} role="alert" tabIndex={-1} ref={bannerRef}>
               {banner}
             </p>
           ) : null}
@@ -134,6 +155,7 @@ export function OpenLinkForm({
               id="open-team"
               name="team"
               className={fieldErrors.teamKind ? styles.invalid : undefined}
+              aria-describedby={team ? undefined : "open-team-hint"}
               value={draft.teamKind}
               onChange={(event) => update({ teamKind: event.target.value })}
             >
@@ -144,6 +166,11 @@ export function OpenLinkForm({
                 </option>
               ))}
             </select>
+            {team ? null : (
+              <p className={styles.help} id="open-team-hint">
+                {TEAM_PICKER_HINT}
+              </p>
+            )}
             <FieldError message={fieldErrors.teamKind} />
           </div>
 
@@ -185,20 +212,20 @@ export function OpenLinkForm({
                     />
                   ))}
                 </div>
-                <div className={styles.scaleEnds}>
-                  <span>1</span>
-                  <span>5</span>
-                </div>
                 <FieldError message={fieldErrors.overall} />
               </div>
 
               <div className={styles.field}>
                 <label htmlFor="open-details">
-                  {TEAM_DETAILS_QUESTION} <span className={styles.optional}>{OPTIONAL}</span>
+                  {OPEN_DETAILS_LABEL} <span className={styles.optional}>{OPTIONAL}</span>
                 </label>
+                <p className={styles.help} id="open-details-hint">
+                  {OPEN_DETAILS_HINT}
+                </p>
                 <textarea
                   id="open-details"
                   name="details"
+                  aria-describedby="open-details-hint"
                   className={fieldErrors.details ? styles.invalid : undefined}
                   maxLength={TEXT_MAX}
                   value={draft.details}
@@ -222,8 +249,8 @@ export function OpenLinkForm({
           </div>
 
           <div className={styles.sendBlock}>
-            <button type="submit" className={styles.send} disabled={busy}>
-              {SEND_LABEL}
+            <button type="submit" className={styles.send} disabled={busy} aria-busy={busy}>
+              {busy ? SENDING_LABEL : SEND_LABEL}
             </button>
           </div>
         </form>

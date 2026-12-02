@@ -14,7 +14,7 @@ import { liveRemindDeps } from "@/lib/missio/sunday-feedback/server/remind-live"
 // One reminder per team per Sunday every 6 hours; every send is an audit row
 // (migration 477).
 //
-// Who: active Missio pastors and org admins (the same pair as the read route).
+// Who: active Missio pastors only (the same as the read routes).
 // Does nothing unless MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED is exactly "true" (checked after sign-in; see below).
 // Errors are { error: <code> } only:
 //   401 unauthenticated · 403 forbidden · 400 invalid_request · 404 not_enabled

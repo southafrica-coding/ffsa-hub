@@ -92,8 +92,10 @@ const STATUS: Record<Exclude<RemindError, "cooldown">, 400 | 404 | 409 | 503 | 5
 
 const fail = (error: Exclude<RemindError, "cooldown">): RemindResult => ({ status: STATUS[error], error });
 
-export function openLinkUrl(serviceDate: string, env?: Readonly<Record<string, string | undefined>>): string {
-  return `${sundayFeedbackSite(env)}/missio/sunday-feedback/open?sunday=${encodeURIComponent(serviceDate)}`;
+/** The open link for a Sunday. With a team it also carries `&team=<teamKey>`, which the form uses to preselect that team. */
+export function openLinkUrl(serviceDate: string, env?: Readonly<Record<string, string | undefined>>, team?: SundayFeedbackTeamKind): string {
+  const base = `${sundayFeedbackSite(env)}/missio/sunday-feedback/open?sunday=${encodeURIComponent(serviceDate)}`;
+  return team ? `${base}&team=${encodeURIComponent(team)}` : base;
 }
 
 const escapeHtml = (value: string) =>
@@ -177,7 +179,7 @@ export async function remindTeam(deps: RemindDeps, input: RemindInput): Promise<
     const used = new Set<RemindChannel>();
     const skipped = new Map<string, { channel: RemindChannel; reason: SkipReason }>();
     const skip = (channel: RemindChannel, reason: SkipReason) => skipped.set(`${channel}:${reason}`, { channel, reason });
-    const link = openLinkUrl(serviceDate, env);
+    const link = openLinkUrl(serviceDate, env, team);
     const teamName = teamCopy(team).displayName;
 
     // WhatsApp is never used: its reminder template promises a personal, one-time link. Say so in the response.

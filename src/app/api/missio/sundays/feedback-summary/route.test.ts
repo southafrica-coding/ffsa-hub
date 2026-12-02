@@ -44,15 +44,15 @@ describe("GET /api/missio/sundays/feedback-summary", () => {
     expect(loader.loadSundayFeedbackSummary).not.toHaveBeenCalled();
   });
 
-  it("asks has_org_role for pastor or admin (472 RLS and the debrief use the same pair)", async () => {
+  it("asks has_org_role for pastor only", async () => {
     loader.loadSundayFeedbackSummary.mockResolvedValue({ status: "ok", summary: {} });
     await get();
-    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor", "admin"]);
+    expect(access.requireOrgRole).toHaveBeenCalledWith("missio", ["pastor"]);
   });
 
   it.each([
     [["pastor"], 200],
-    [["admin"], 200],
+    [["admin"], 403],
     [["pastor", "team_leader"], 200],
     [["team_leader"], 403],
     [["coach"], 403],
@@ -65,9 +65,9 @@ describe("GET /api/missio/sundays/feedback-summary", () => {
     expect(loader.loadSundayFeedbackSummary).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
   });
 
-  it("an inactive pastor or admin is refused", async () => {
+  it("an inactive pastor is refused", async () => {
     grant.accountIsActive.mockResolvedValue(false);
-    for (const roles of [["pastor"], ["admin"]]) {
+    for (const roles of [["pastor"]]) {
       held = roles;
       expect((await get()).status).toBe(403);
     }

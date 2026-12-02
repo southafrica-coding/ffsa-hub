@@ -4,7 +4,7 @@ import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 import { sundayFeedbackSummaryActive } from "@/lib/missio/sunday-feedback/flags";
 import { loadFeedbackEntries } from "@/lib/missio/sunday-feedback/server/entries-load";
 import { liveSummaryDeps } from "@/lib/missio/sunday-feedback/server/live";
-import { SUNDAY_FEEDBACK_DEBRIEF_ROLES, canSeeSundayFeedbackDebrief } from "@/lib/missio/sunday-feedback/roles";
+import { SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES, canReadTeamFeedback } from "@/lib/missio/sunday-feedback/roles";
 
 // GET /api/missio/sundays/feedback-entries[?sunday=YYYY-MM-DD | ?from=YYYY-MM-DD&to=YYYY-MM-DD]
 //
@@ -12,8 +12,8 @@ import { SUNDAY_FEEDBACK_DEBRIEF_ROLES, canSeeSundayFeedbackDebrief } from "@/li
 // (WhatsApp personal links) and open-link notes, merged and grouped by Sunday
 // then team (all nine teams for every Sunday, with answered, lastRemindedAt and
 // nextAllowedAt). No query = the Sunday this week's feedback is about (most recent Sunday strictly before today, SAST). A
-// range is at most 91 days. Who: active Missio pastors and org admins (the same
-// pair as 472 RLS, the debrief and the summary). After that check it reads with
+// range is at most 91 days. Who: active Missio pastors only
+// (not org admins, coaches or team leaders). After that check it reads with
 // the service role (472 is FORCE RLS).
 //   200 { range, sundays: [...], namesPartial }
 //   400 { error, code: "invalid_input" }
@@ -31,9 +31,9 @@ export async function GET(request: Request) {
   if (!sundayFeedbackSummaryActive()) {
     return new NextResponse(null, { status: 404, headers: noStore });
   }
-  const access = await requireOrgRole(MISSIO_SLUG, SUNDAY_FEEDBACK_DEBRIEF_ROLES);
+  const access = await requireOrgRole(MISSIO_SLUG, SUNDAY_FEEDBACK_TEAM_FEEDBACK_ROLES);
   if ("response" in access) return access.response;
-  if (!canSeeSundayFeedbackDebrief(access.roles) || !(await accountIsActive(access.supabase, access.user.id))) {
+  if (!canReadTeamFeedback(access.roles) || !(await accountIsActive(access.supabase, access.user.id))) {
     return NextResponse.json({ error: "Not authorized", code: "forbidden" }, { status: 403, headers: noStore });
   }
   const params = new URL(request.url).searchParams;

@@ -8,6 +8,12 @@ export const TEAM_PICKER_PLACEHOLDER = "Choose your team";
 export const NAME_LABEL = "Your name";
 export const NAME_PLACEHOLDER = "First and last name";
 
+export const TEAM_PICKER_HINT = "Pick your team to see its two questions.";
+export const SENDING_LABEL = "Sending…";
+/** The details question, split into a short label and a lighter hint (teams.ts keeps the one-sentence wording for the pastors' views). */
+export const OPEN_DETAILS_LABEL = "Anything the pastors should know?";
+export const OPEN_DETAILS_HINT = "Wins, issues, people to follow up with.";
+
 export const OPEN_FIELD_ERROR = {
   team: "Choose your team.",
   name: "Please add your name.",

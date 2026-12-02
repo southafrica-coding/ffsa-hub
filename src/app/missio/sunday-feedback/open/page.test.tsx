@@ -9,7 +9,7 @@ vi.mock("@/components/missio/sunday-feedback/open-form", () => ({
 import Page from "./page";
 
 afterEach(() => vi.unstubAllEnvs());
-const search = (sunday?: string | string[]) => Promise.resolve({ sunday });
+const search = (sunday?: string | string[], team?: string | string[]) => Promise.resolve({ sunday, team });
 
 describe("/missio/sunday-feedback/open page", () => {
   it("is a 404 while the open-link flag is off, whatever the other flags say", async () => {
@@ -17,6 +17,18 @@ describe("/missio/sunday-feedback/open page", () => {
     vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_ENABLED", "true");
     vi.stubEnv("PCO_SUNDAYS_ENABLED", "true");
     await expect(Page({ searchParams: search("2026-11-29") })).rejects.toThrow("NEXT_NOT_FOUND");
+  });
+
+  it("passes a valid &team= to the form and ignores a bad one", async () => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED", "true");
+    const initial = async (team?: string | string[]) => {
+      const el = (await Page({ searchParams: search("2026-11-29", team) })) as unknown as { props: { initialTeam?: string; sunday?: string } };
+      expect(el.props.sunday).toBe("2026-11-29");
+      return el.props.initialTeam;
+    };
+    expect(await initial("worship")).toBe("worship");
+    expect(await initial(["welcoming"])).toBe("welcoming");
+    for (const bad of [undefined, "", "Worship", "nope", "worship,host", ["worship", "host"]]) expect(await initial(bad), String(bad)).toBe("");
   });
 
   it("shows a closed state (not the form) for a missing, non-Sunday, future or old date", async () => {
