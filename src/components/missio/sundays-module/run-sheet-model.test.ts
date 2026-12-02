@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { RunSheetItem } from "@/lib/missio/serve-join/pco-plan-items";
 import { EXAMPLE_RUN_SHEET } from "./run-sheet.fixtures";
-import { buildRunSheetModel, lengthLabel, runningClocks, serviceMinutes, stampLabel, timeLines } from "./run-sheet-model";
-import { runSheetStateFromResult, runSheetStateFromStatus } from "./run-sheet-state";
+import { buildRunSheetModel, lengthLabel, runningClocks, sanitizeNoteCategory, serviceMinutes, stampLabel, timeLines } from "./run-sheet-model";
+import { runSheetPageDecision, runSheetStateFromResult, runSheetStateFromStatus } from "./run-sheet-state";
 
 const START = "2026-12-06T07:00:00Z"; // 09:00 SAST
 
@@ -138,5 +138,65 @@ describe("run sheet state", () => {
     expect(runSheetStateFromStatus(401).kind).toBe("unauthenticated");
     expect(runSheetStateFromStatus(403).kind).toBe("forbidden");
     expect(runSheetStateFromStatus(500).kind).toBe("unavailable");
+  });
+});
+
+describe("sanitizeNoteCategory", () => {
+  it("keeps ordinary PCO labels and falls back after scrubbing contact or HTML", () => {
+    expect(sanitizeNoteCategory("Rooms")).toBe("Rooms");
+    expect(sanitizeNoteCategory("Rows")).toBe("Rows");
+    expect(sanitizeNoteCategory("Service")).toBe("Service");
+    expect(sanitizeNoteCategory("Point person")).toBe("Point person");
+    expect(sanitizeNoteCategory("  ")).toBe("Note");
+    expect(sanitizeNoteCategory(null)).toBe("Note");
+    expect(sanitizeNoteCategory("Contact <b>Lead</b>")).toBe("Contact Lead");
+    expect(sanitizeNoteCategory("Email pastor@example.test")).toBe("Email");
+    expect(sanitizeNoteCategory("Call +27 11 122 2333")).toBe("Call");
+    expect(sanitizeNoteCategory("See https://wa.me/27821234567")).toBe("See");
+    expect(sanitizeNoteCategory("pastor@example.test")).toBe("Note");
+    expect(sanitizeNoteCategory("<script>alert(1)</script>")).toBe("Note");
+  });
+
+  it("scrubs categories on the view model, including fact chips and item notes", () => {
+    const sheet = {
+      ...EXAMPLE_RUN_SHEET,
+      plan: {
+        ...EXAMPLE_RUN_SHEET.plan,
+        notes: [
+          { category: "Rooms", content: "Hall A" },
+          { category: "Contact", content: "Kept body" },
+          { category: "Email pastor@example.test", content: "Dropped label" },
+        ],
+      },
+      items: [
+        {
+          id: "n1",
+          kind: "item" as const,
+          title: "Welcome",
+          description: null,
+          lengthSeconds: 60,
+          servicePosition: "during" as const,
+          song: null,
+          notes: [{ category: "Call +27111222333", content: "Desk" }],
+        },
+      ],
+    };
+    const model = buildRunSheetModel(sheet);
+    expect(model.facts.map((note) => note.category)).toEqual(["Rooms"]);
+    expect(model.planNotes.map((note) => note.category)).toEqual(["Rooms", "Contact", "Email"]);
+    const row = model.sections[0]!.rows[0];
+    expect(row?.type === "item" && row.notes[0]?.category).toBe("Call");
+  });
+});
+
+describe("runSheetPageDecision", () => {
+  it("redirects a 401 to /login and maps other statuses in-page", () => {
+    expect(runSheetPageDecision({ response: { status: 401 } })).toEqual({ redirectTo: "/login" });
+    expect(runSheetPageDecision({ response: { status: 403 } })).toEqual({ state: { kind: "forbidden" } });
+    expect(runSheetPageDecision({ response: { status: 500 } })).toEqual({ state: { kind: "unavailable" } });
+    const ok = runSheetPageDecision({
+      result: { status: "ok", serviceTypeId: "x", fetchedAt: null, runSheet: EXAMPLE_RUN_SHEET },
+    });
+    expect(ok).toEqual({ state: { kind: "ok", sheet: EXAMPLE_RUN_SHEET } });
   });
 });

@@ -1,11 +1,8 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import { loadMissioSundayRunSheet } from "@/components/missio/sundays-data";
 import { RunSheetView } from "@/components/missio/sundays-module/run-sheet-view";
-import {
-  runSheetStateFromResult,
-  runSheetStateFromStatus,
-  type RunSheetState,
-} from "@/components/missio/sundays-module/run-sheet-state";
+import { runSheetPageDecision } from "@/components/missio/sundays-module/run-sheet-state";
 
 export const dynamic = "force-dynamic";
 
@@ -15,12 +12,13 @@ export const metadata: Metadata = {
 
 /** Run sheet tab. #832's loader is the gate (the Sundays roles). Read-only. */
 export default async function MissioSundaysRunSheetPage() {
-  let state: RunSheetState;
+  let decision: ReturnType<typeof runSheetPageDecision> | { state: { kind: "unavailable" } };
   try {
-    const out = await loadMissioSundayRunSheet();
-    state = "response" in out ? runSheetStateFromStatus(out.response.status) : runSheetStateFromResult(out.result);
+    // redirect() throws: decide first, then redirect outside this catch.
+    decision = runSheetPageDecision(await loadMissioSundayRunSheet());
   } catch {
-    state = { kind: "unavailable" };
+    decision = { state: { kind: "unavailable" } };
   }
-  return <RunSheetView state={state} />;
+  if ("redirectTo" in decision) redirect(decision.redirectTo);
+  return <RunSheetView state={decision.state} />;
 }

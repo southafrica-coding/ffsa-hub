@@ -186,7 +186,8 @@
 }
 
 .mono {
-  font-family: var(--mono), var(--font-missio-mono), "Roboto Mono", ui-monospace, monospace;
+  /* Missio body face, not Roboto Mono. Tabular nums keep the clocks aligned. */
+  font-family: var(--font-missio-body), Archivo, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   font-weight: 500;
   letter-spacing: 0;
@@ -681,4 +682,9 @@
 
 .copyNote:empty {
   margin: 0;
+}
+
+/* Kept-mounted Volunteers/Feedback panels when another Sundays tab is showing. */
+.tabPanel[hidden] {
+  display: none !important;
 }

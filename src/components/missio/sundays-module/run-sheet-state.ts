@@ -68,3 +68,14 @@ export const RUN_SHEET_COPY: Record<RunSheetProblem, { title: string; body: stri
     body: ["The run sheet is for Missio pastors, coaches, house church leaders and team leaders."],
   },
 };
+
+/** 401 on the Run sheet page follows the other module pages to /login. */
+export function runSheetPageDecision(
+  out: { response: { status: number } } | { result: Parameters<typeof runSheetStateFromResult>[0] },
+): { redirectTo: "/login" } | { state: RunSheetState } {
+  if ("response" in out) {
+    if (out.response.status === 401) return { redirectTo: "/login" };
+    return { state: runSheetStateFromStatus(out.response.status) };
+  }
+  return { state: runSheetStateFromResult(out.result) };
+}

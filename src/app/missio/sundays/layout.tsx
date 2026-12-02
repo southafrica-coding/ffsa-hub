@@ -1,5 +1,5 @@
 import { MISSIO_SUNDAYS_ACCESS_ROLES } from "@/components/missio/access";
-import { SundaysTabs } from "@/components/missio/sundays-module/sundays-tabs";
+import { SundaysShell } from "@/components/missio/sundays-module/sundays-shell";
 import { sundaysTabsFor } from "@/components/missio/sundays-module/tabs-model";
 import { MISSIO_PEOPLE_ROLES, MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 import { sundayFeedbackSummaryActive } from "@/lib/missio/sunday-feedback/flags";
@@ -14,10 +14,5 @@ export default async function MissioSundaysLayout({ children }: { children: Reac
   if ("response" in access) return children;
   const pastor = access.roles.some((role) => (MISSIO_PEOPLE_ROLES as readonly string[]).includes(role));
   const tabs = sundaysTabsFor({ pastor, feedback: sundayFeedbackSummaryActive() }).map((tab) => tab.key);
-  return (
-    <>
-      <SundaysTabs tabs={tabs} />
-      {children}
-    </>
-  );
+  return <SundaysShell tabs={tabs}>{children}</SundaysShell>;
 }
