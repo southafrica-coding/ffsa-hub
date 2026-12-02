@@ -51,6 +51,7 @@ import {
 } from "@/lib/hulc/contract";
 import { agreementStatus, hulcAgreementRequired } from "@/lib/hulc/agreement";
 import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
+import { requiredText } from "@/lib/hulc/text";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
 import { displayName, ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
 import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/nights";
@@ -273,7 +274,7 @@ export async function countRoute(request: Request, slug: string, nightId: string
 const guestSchema = z.object({
   // Optional: generated here when the client sent none, so Data can require a key.
   idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
-  firstName: z.string().trim().min(1).max(80),
+  firstName: requiredText(80),
   lastName: optionalText(80),
   whatsapp: z.preprocess(
     (v) => (v === "" ? null : v),
@@ -379,7 +380,15 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     noContact: !whatsapp,
     actorUserId: ctx.userId,
   });
-  if (captured.error) return hulcError(mapHulcDbError(captured.error, "guest capture"));
+  if (captured.error) {
+    // Data lets only a live host of the night or a covering captain attest a guest's consent
+    // (42501): say so, instead of a bare "forbidden". National / FFSA admins who are neither
+    // can still add a guest without a number. (Data may widen this; see NOTES.)
+    if (captured.error.code === "42501" && hostAttested) {
+      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night or a captain can add a guest with a number." } });
+    }
+    return hulcError(mapHulcDbError(captured.error, "guest capture"));
+  }
   // CRM row only AFTER the capture succeeded, and only for a person this add
   // just created (not a match, not out of scope, not a retry): no orphan CRM
   // rows. Source 'hulc:host_added'. A failure never fails the add.
@@ -404,9 +413,10 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
 
 /**
  * The night's guest list for hosts and captains, through Data's
- * hulc_host_night_people (483): host-level fields only (first name, stage,
- * how and when they came in). Minors, opted-out and merged people are left
- * out by Data. 42501 when the caller cannot run the night.
+ * hulc_host_night_people (483): one row per capture with the first name, how
+ * and when it came in, keyed by capture id. No person id and no stage (F1b).
+ * Data leaves minors, opted-out and merged people out until its D5 change.
+ * 42501 when the caller cannot run the night.
  */
 export async function listGuestsRoute(_request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
@@ -414,10 +424,11 @@ export async function listGuestsRoute(_request: Request, slug: string, nightId: 
   if (!isUuid(nightId)) return hulcError("not_found");
   const rows = await listHostNightPeople(opened.ctx.supabase, nightId);
   if (rows.error) return hulcError(mapHulcDbError(rows.error, "night guests"));
+  // Keyed by capture id; never person_id or stage (F1b): nothing here may tell
+  // a new number from a known one. Never join back to people.
   const guests: HulcNightGuest[] = rows.data.map((r) => ({
-    personId: r.person_id ?? null,
+    captureId: r.capture_id,
     firstName: r.first_name,
-    stage: r.stage ?? null,
     source: r.source,
     capturedAt: r.captured_at,
   }));

@@ -24,6 +24,7 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   already_owned: "Someone already has this person.",
   agreement_required: "Please read and accept the HULC volunteer agreement first.",
   agreement_outdated: "The agreement has been updated. Please read it again.",
+  existing_login_needs_admin_link: "That email already has a Hub or Store login. An FFSA admin has to link it before it can be given a HULC role.",
   server_error: "Something went wrong.",
 };
 
@@ -47,6 +48,7 @@ const STATUS: Record<HulcErrorCode, number> = {
   already_owned: 409,
   agreement_required: 403,
   agreement_outdated: 409,
+  existing_login_needs_admin_link: 409,
   server_error: 500,
 };
 

@@ -1,6 +1,21 @@
 // Email invite for a HULC role (Jack: email invite only; Google sign-in
 // stays off, so there is no OAuth path here at all).
 //
+// WHICH LOGINS MAY BE REUSED (Lead 2 Dec, provisional): an auth user with no
+// users row is reused ONLY when this invite flow made it (user_metadata
+// hulc_invite = true, left behind by an earlier failure). Any other bare auth
+// user, such as a Store buyer, is not converted and gets no login link from
+// us: the invite stops with "needs_admin_link" (409
+// existing_login_needs_admin_link) and an FFSA admin links it. The auth user is
+// found by listing users (no generateLink: that would replace a pending login
+// link on someone else's account).
+//
+// RACES (#845 review N1): nothing is ever rolled back after a 23505 (a unique
+// violation means someone else now holds the row): a lost users-row insert
+// re-reads the row and carries on as an existing account, and the grant
+// rollback also skips an account that already holds any hulc_roles row. A true
+// per-email lock needs SQL (Data): see NOTES.
+//
 // ORDER (#845 review MF2; Lead 2 Dec, provisional): the grant needs the
 // user's id (foreign key), so it cannot be written before the account exists.
 // The route therefore: (1) runs every check, creating nothing; (2)
@@ -9,7 +24,7 @@
 // rolls back what (2) created in this request (rollbackInvitee): the users row
 // always, the auth user only if this request created it. A users-row failure
 // deletes an auth user created in this request, and an orphaned auth user from
-// an earlier failure is reused (found through generateLink), so a re-invite
+// an earlier failure is reused (found by listing auth users, and only if this flow marked it), so a re-invite
 // never dies on "already registered". The email goes to anyone who has not
 // finished setup, so a re-invite resends it. An account that finished setup is
 // only granted: no email. The route answers the same either way.
@@ -60,6 +75,9 @@ export async function lookupInvitee(admin: Client, rawEmail: string): Promise<In
   return { ok: true, email, existing: found.data };
 }
 
+/** user_metadata flag on auth users created here, so only they are reused after a failed invite. */
+export const HULC_INVITE_MARK = "hulc_invite";
+
 export type PreparedInvitee = {
   userId: string;
   /** This request created the auth user (rolled back on a later failure). */
@@ -78,6 +96,30 @@ async function setupFinished(admin: Client, userId: string): Promise<boolean> {
   return Array.isArray(data) && data.length > 0;
 }
 
+const AUTH_LIST_PAGE = 1000;
+const AUTH_LIST_MAX_PAGES = 10;
+
+type FoundAuthUser = { id: string; marked: boolean };
+
+/** The auth user for an email, found by listing (bounded). Null when not found or the list failed. */
+async function findAuthUserByEmail(admin: Client, email: string): Promise<FoundAuthUser | null> {
+  try {
+    for (let page = 1; page <= AUTH_LIST_MAX_PAGES; page++) {
+      const res = await admin.auth.admin.listUsers({ page, perPage: AUTH_LIST_PAGE });
+      if (res?.error) return null;
+      const users = (res?.data?.users ?? []) as Array<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> | null }>;
+      const hit = users.find((u) => (u.email ?? "").toLowerCase() === email);
+      if (hit) return { id: hit.id, marked: hit.user_metadata?.[HULC_INVITE_MARK] === true };
+      if (users.length < AUTH_LIST_PAGE) return null;
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+export type PrepareResult = { ok: true; invitee: PreparedInvitee } | { ok: false; reason: "needs_admin_link" | "failed" };
+
 /**
  * Create or reuse the account. Call only after every grant check passed.
  * Never sends email.
@@ -85,7 +127,7 @@ async function setupFinished(admin: Client, userId: string): Promise<boolean> {
 export async function prepareInvitee(
   admin: Client,
   args: { email: string; firstName: string; lastName: string | null; existing: HubUser | null }
-): Promise<{ ok: true; invitee: PreparedInvitee } | { ok: false }> {
+): Promise<PrepareResult> {
   if (args.existing) {
     return { ok: true, invitee: { userId: args.existing.id, createdAuth: false, createdRow: false, needsSetup: !(await setupFinished(admin, args.existing.id)) } };
   }
@@ -94,19 +136,24 @@ export async function prepareInvitee(
   const created = await admin.auth.admin.createUser({
     email: args.email,
     email_confirm: true,
-    user_metadata: { first_name: args.firstName, last_name: args.lastName },
+    user_metadata: { first_name: args.firstName, last_name: args.lastName, [HULC_INVITE_MARK]: true },
   });
   if (!created?.error && created?.data?.user?.id) {
     userId = created.data.user.id;
     createdAuth = true;
   } else if (/already|registered|exists/i.test(created?.error?.message ?? "") || created?.error?.code === "email_exists") {
-    // An auth user with no users row, left by an earlier failure: reuse it.
-    const link = await admin.auth.admin.generateLink({ type: "magiclink", email: args.email });
-    userId = link?.data?.user?.id;
+    const found = await findAuthUserByEmail(admin, args.email);
+    if (!found) {
+      console.error("[hulc] invite: existing login not found");
+      return { ok: false, reason: "failed" };
+    }
+    // A login this flow did not make (a Store buyer, say): never convert it.
+    if (!found.marked) return { ok: false, reason: "needs_admin_link" };
+    userId = found.id; // an orphan this flow left after a failed invite
   }
   if (!userId) {
     console.error("[hulc] invite auth user failed", created?.error?.code ?? created?.error?.status ?? "error");
-    return { ok: false };
+    return { ok: false, reason: "failed" };
   }
   const row = await admin.from("users").insert({
     id: userId,
@@ -118,9 +165,17 @@ export async function prepareInvitee(
   });
   if (row.error) {
     console.error("[hulc] invite users row failed", row.error.code ?? "error");
-    // Nothing else exists yet: remove an auth user made here; an older orphan stays reusable.
+    if (row.error.code === "23505") {
+      // Lost a race: someone else's row exists. Carry on as an existing account. Delete nothing.
+      const winner = await lookupInvitee(admin, args.email);
+      if (winner.ok && winner.existing) {
+        return { ok: true, invitee: { userId: winner.existing.id, createdAuth: false, createdRow: false, needsSetup: !(await setupFinished(admin, winner.existing.id)) } };
+      }
+      return { ok: false, reason: "failed" };
+    }
+    // Nothing else exists yet: remove an auth user made here; an older marked orphan stays reusable.
     if (createdAuth) await deleteAuthUser(admin, userId);
-    return { ok: false };
+    return { ok: false, reason: "failed" };
   }
   return { ok: true, invitee: { userId, createdAuth, createdRow: true, needsSetup: true } };
 }
@@ -136,9 +191,18 @@ async function deleteAuthUser(admin: Client, userId: string): Promise<void> {
 
 /**
  * Undo what prepareInvitee created in THIS request, after the grant failed.
- * An account that already existed is never touched.
+ * An account that already existed is never touched, and neither is one that
+ * already holds ANY hulc_roles row (a concurrent invite may have granted it:
+ * deleting the users row would cascade to that grant).
  */
 export async function rollbackInvitee(admin: Client, invitee: PreparedInvitee): Promise<void> {
+  if (!invitee.createdRow && !invitee.createdAuth) return;
+  const held = await admin.from("hulc_roles").select("id").eq("user_id", invitee.userId).limit(1);
+  if (held.error || (held.data ?? []).length > 0) {
+    // In use (or unsure): leave it. A re-invite reuses it.
+    console.error("[hulc] invite rollback skipped", held.error?.code ?? "in_use");
+    return;
+  }
   if (invitee.createdRow) {
     const res = await admin.from("users").delete().eq("id", invitee.userId);
     if (res.error) {

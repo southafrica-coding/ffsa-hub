@@ -290,6 +290,10 @@ export async function linkPersonContact(admin: Client, personId: string, contact
 
 /* ----------------------- reconnect requests (D-reconnect) ----------------------- */
 
+// Read more rows than are shown, so repeated resubmits for one person can't push others out.
+const RECONNECT_FETCH_LIMIT = 1000;
+const RECONNECT_SHOW_LIMIT = 100;
+
 export type ReconnectRequestRow = {
   id: string;
   person_id: string;
@@ -309,9 +313,18 @@ export async function listReconnectRequests(user: Client, campusId: string): Pro
     .eq("person.campus_id", campusId)
     .is("resolved_at", null)
     .order("created_at", { ascending: true })
-    .limit(100);
+    .limit(RECONNECT_FETCH_LIMIT);
   if (error) return fail(error);
-  return ok((data ?? []) as unknown as ReconnectRequestRow[]);
+  // One row per person while a request is open (resubmits stack in the table):
+  // keep the oldest unresolved one, oldest first, then cap what the inbox shows.
+  const seen = new Set<string>();
+  const unique: ReconnectRequestRow[] = [];
+  for (const row of (data ?? []) as unknown as ReconnectRequestRow[]) {
+    if (seen.has(row.person_id)) continue;
+    seen.add(row.person_id);
+    unique.push(row);
+  }
+  return ok(unique.slice(0, RECONNECT_SHOW_LIMIT));
 }
 
 /* -------------------------------- nights ------------------------------- */
@@ -799,7 +812,7 @@ export type HubUser = { id: string; email: string | null; first_name: string | n
 export async function findUserByEmailPattern(admin: Client, ilikePattern: string): Promise<Result<HubUser | null>> {
   // ilike is case-insensitive. Two accounts that differ only in case must not
   // error the invite: prefer the all-lower-case row, else the oldest active one.
-  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).limit(5);
+  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).order("created_at", { ascending: true }).limit(5);
   if (error) return fail(error);
   const rows = (data ?? []) as HubUser[];
   const pick = rows.find((r) => r.email != null && r.email === r.email.toLowerCase() && r.is_active) ?? rows.find((r) => r.is_active) ?? rows[0] ?? null;

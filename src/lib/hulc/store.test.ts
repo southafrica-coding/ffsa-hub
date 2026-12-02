@@ -6,6 +6,7 @@ import {
   bumpNightCount,
   capturePerson,
   findLiveGrant,
+  findUserByEmailPattern,
   linkPersonContact,
   listReconnectRequests,
   listHostNightPeople,
@@ -186,6 +187,21 @@ describe("listReconnectRequests", () => {
     expect(rows.data).toHaveLength(1);
     expect(fake.queries[0]?.table).toBe("hulc_reconnect_requests");
   });
+
+  it("N-c: one row per person while a request is open (the oldest), oldest first; resubmits can't push others past the cap", async () => {
+    const mk = (id: string, person: string, at: string) => ({ id, person_id: person, created_at: at, person: { first_name: person, last_name: null, campus_id: "c1" } });
+    const rows = [mk("r1", "p1", "2026-12-01T10:00:00Z"), mk("r2", "p1", "2026-12-01T10:05:00Z"), mk("r3", "p2", "2026-12-01T10:06:00Z"), mk("r4", "p1", "2026-12-01T10:07:00Z")];
+    const fake = createFakeSupabase({ resolve: () => ({ data: rows }) });
+    const out = await listReconnectRequests(fake.client, "c1");
+    expect(out.data!.map((r) => r.id)).toEqual(["r1", "r3"]);
+    const q = fake.queries[0]!;
+    expect(q.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
+    expect(q.filters).toContainEqual({ op: "limit", args: [1000] });
+    // 150 distinct people: capped to 100, oldest first
+    const many = Array.from({ length: 150 }, (_, i) => mk(`r${i}`, `p${i}`, `2026-12-01T10:${String(i % 60).padStart(2, "0")}:00Z`));
+    const big = createFakeSupabase({ resolve: () => ({ data: many }) });
+    expect((await listReconnectRequests(big.client, "c1")).data).toHaveLength(100);
+  });
 });
 
 describe("night counts and host reads (483)", () => {
@@ -258,6 +274,13 @@ describe("grants and access log (service role / session)", () => {
   it("findLiveGrant matches the live area exactly (nulls as IS NULL)", async () => {
     const fake = createFakeSupabase({ resolve: () => ({ data: [{ id: "r1" }] }) });
     expect(await findLiveGrant(fake.client, { user_id: "u1", role: "host", scope_type: "campus", region_id: null, campus_id: "c1" })).toMatchObject({ data: { id: "r1" } });
+  });
+
+  it("nit 6: findUserByEmailPattern is deterministic: oldest account first", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
+    await findUserByEmailPattern(fake.client, "thandi@example.com");
+    const q = fake.queries.find((x) => x.table === "users");
+    expect(q?.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
   });
 
   it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
