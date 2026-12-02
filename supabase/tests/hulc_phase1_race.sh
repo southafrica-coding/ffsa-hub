@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Concurrency checks for HULC phase 1 (migrations 479–483).
+# Concurrency checks for HULC phase 1 (migrations 479–484).
 # Not a migration, not part of vitest. Run AFTER hulc_phase1_rls.sql
 # on the same disposable database (it reuses that script's stubs,
 # fixtures, campus one and the campus captain).
@@ -17,6 +17,16 @@
 #   3. hulc_capture: 8 parallel calls with the same key give one
 #      capture (1 created, 7 already_saved).
 #   4. hulc_bump_count: 20 parallel +1 add up to 20.
+#   5. hulc_invite_grant: 8 parallel invites for one email give one
+#      grant (1 created, 7 not) and one users row.
+#   6. hulc_invite_grant vs hulc_invite_rollback in parallel: the grant
+#      is never cascaded away by a rollback (a grant and a users row
+#      exist together, or neither).
+#   7. hulc_ensure_night_link: parallel first calls on a fresh night
+#      return one token and no 23505.
+#
+# The stubs (including pgcrypto in schema extensions, as on prod) come
+# from hulc_phase1_rls.sql; this script creates no extensions itself.
 set -u
 DB="${HULC_RACE_DB:?set HULC_RACE_DB to a disposable database}"
 case "$DB" in
@@ -93,6 +103,47 @@ for i in $(seq 1 20); do
 done
 wait
 check "20 parallel bumps add to 20" "$($P -c "SELECT value FROM public.hulc_night_counts WHERE night_id = '$NIGHT' AND kind = 'gave_life'")" "20"
+
+# 5. concurrent invites for one email
+INV=$(newuuid)
+INVMAIL="race-invite-$INV@test.example"
+for i in $(seq 1 8); do
+  $P -c "SET ROLE service_role; SELECT created FROM public.hulc_invite_grant('$INVMAIL', '$INV', 'member', '$C1', NULL, NULL, NULL, NULL, NULL);" >"$TMP/i$i.out" 2>&1 &
+done
+wait
+check "parallel invites: one created" "$(cat $TMP/i*.out | grep -c '^t$')" "1"
+check "parallel invites: seven not created" "$(cat $TMP/i*.out | grep -c '^f$')" "7"
+check "parallel invites: no errors" "$(cat $TMP/i*.out | grep -ci 'error')" "0"
+check "parallel invites: one live grant" "$($P -c "SELECT count(*) FROM public.hulc_roles WHERE user_id = '$INV' AND revoked_at IS NULL")" "1"
+check "parallel invites: one users row and one ledger row" "$($P -c "SELECT (SELECT count(*) FROM public.users WHERE id = '$INV') || '/' || (SELECT count(*) FROM public.hulc_invite_users WHERE user_id = '$INV')")" "1/1"
+
+# 6. invites racing rollbacks: grant and users row survive together or go together
+for r in 1 2 3 4 5 6; do
+  RU=$(newuuid); RM="race-rb-$RU@test.example"
+  for i in 1 2 3; do
+    $P -c "SET ROLE service_role; SELECT created FROM public.hulc_invite_grant('$RM', '$RU', 'member', '$C1', NULL, NULL, NULL, NULL, NULL);" >"$TMP/rg$i.out" 2>&1 &
+    $P -c "SET ROLE service_role; SELECT users_row_deleted FROM public.hulc_invite_rollback('$RU', '$RM');" >"$TMP/rr$i.out" 2>&1 &
+  done
+  wait
+  BAD=$($P -c "SELECT count(*) FROM (SELECT 1 FROM public.hulc_roles WHERE user_id = '$RU' AND NOT EXISTS (SELECT 1 FROM public.users WHERE id = '$RU')) x")
+  ROLES=$($P -c "SELECT count(*) FROM public.hulc_roles WHERE user_id = '$RU'")
+  USERS=$($P -c "SELECT count(*) FROM public.users WHERE id = '$RU'")
+  check "invite/rollback race $r: never a grant without its users row" "$BAD" "0"
+  check "invite/rollback race $r: users row exists iff a grant exists (or a grant won last)" "$([ "$ROLES" -le 1 ] && echo ok)" "ok"
+  if [ "$ROLES" -ge 1 ]; then check "invite/rollback race $r: grant implies users row" "$USERS" "1"; fi
+done
+
+# 7. concurrent first ensure_night_link on a fresh night
+LNIGHT=$(newuuid)
+$P -c "INSERT INTO public.hulc_nights (id, campus_id, night_type_id) SELECT '$LNIGHT', '$C1', id FROM public.hulc_night_types LIMIT 1;
+       INSERT INTO public.hulc_night_hosts (night_id, user_id) VALUES ('$LNIGHT', '$HOST');" >/dev/null
+for i in $(seq 1 8); do
+  $P -c "SELECT set_config('request.jwt.claim.sub','$HOST',false); SET ROLE authenticated; SELECT token FROM public.hulc_ensure_night_link('$LNIGHT', false);" >"$TMP/l$i.out" 2>&1 &
+done
+wait
+check "parallel first ensure_night_link: no errors" "$(cat $TMP/l*.out | grep -ci 'error')" "0"
+check "parallel first ensure_night_link: eight answers, one distinct token" "$(grep -hE '^[A-Za-z0-9_-]{32}$' $TMP/l*.out | wc -l | tr -d ' ')/$(grep -hE '^[A-Za-z0-9_-]{32}$' $TMP/l*.out | sort -u | wc -l | tr -d ' ')" "8/1"
+check "parallel first ensure_night_link: one live link" "$($P -c "SELECT count(*) FROM public.hulc_connect_links WHERE night_id = '$LNIGHT' AND revoked_at IS NULL")" "1"
 
 if [ "$FAILS" -gt 0 ]; then echo "$FAILS race checks FAILED"; exit 1; fi
 echo "all race checks passed"
