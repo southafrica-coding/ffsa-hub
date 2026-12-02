@@ -76,7 +76,7 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   it("a new address: auth user (confirmed, no password) then users row; NO email is sent here", async () => {
     const fake = admin();
     expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true } });
-    expect(fake.createUser).toHaveBeenCalledWith({ email: "thandi@example.com", email_confirm: true, user_metadata: { first_name: "Thandi", last_name: null, hulc_invite: true } });
+    expect(fake.createUser).toHaveBeenCalledWith({ email: "thandi@example.com", email_confirm: true, app_metadata: { hulc_invite: true }, user_metadata: { first_name: "Thandi", last_name: null } });
     expect(fake.queries.find((q) => q.table === "users" && q.action === "insert")?.payload).toMatchObject({ id: NEW_ID, email: "thandi@example.com", status: "active" });
     expect(setup.sendSetupLink).not.toHaveBeenCalled();
   });
@@ -105,8 +105,8 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
 
   const exists = () => vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
 
-  it("an orphan auth user THIS FLOW made (user_metadata.hulc_invite) is reused, found by listing, never by generateLink; kept if the users row fails again", async () => {
-    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "x", email: "other@example.com" }, { id: ORPHAN_ID, email: "Thandi@Example.com", user_metadata: { hulc_invite: true } }] }, error: null }));
+  it("an orphan auth user THIS FLOW made (app_metadata.hulc_invite) is reused, found by listing, never by generateLink; kept if the users row fails again", async () => {
+    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "x", email: "other@example.com" }, { id: ORPHAN_ID, email: "Thandi@Example.com", app_metadata: { hulc_invite: true } }] }, error: null }));
     const ok = admin(undefined, { createUser: exists(), listUsers });
     expect(await prepareInvitee(ok.client, args)).toEqual({ ok: true, invitee: { userId: ORPHAN_ID, createdAuth: false, createdRow: true, needsSetup: true } });
     expect(ok.generateLink).not.toHaveBeenCalled();
@@ -122,9 +122,13 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
     expect(fake.generateLink).not.toHaveBeenCalled();
     expect(fake.deleteUser).not.toHaveBeenCalled();
     expect(fake.queries.some((q) => q.table === "users" && q.action !== "select")).toBe(false);
-    // user_metadata is not trusted as a boolean-ish: only the literal true counts
-    const stringy = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "b", email: "thandi@example.com", user_metadata: { hulc_invite: "true" } }] }, error: null })) });
+    // app_metadata is not trusted as a boolean-ish: only the literal true counts
+    const stringy = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "b", email: "thandi@example.com", app_metadata: { hulc_invite: "true" } }] }, error: null })) });
     expect(await prepareInvitee(stringy.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
+    // MF4 probe: user_metadata is user-writable (signUp / updateUser with the public key), so a self-set marker there never counts
+    const selfSet = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "c", email: "thandi@example.com", user_metadata: { hulc_invite: true } }] }, error: null })) });
+    expect(await prepareInvitee(selfSet.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
+    expect(selfSet.queries.some((q) => q.table === "users" && q.action !== "select")).toBe(false);
   });
 
   it("an 'already registered' login that can't be found (list failed or empty) is a failure, not a conversion", async () => {
@@ -138,7 +142,7 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   it("the auth list is paged (found on page 2) and bounded", async () => {
     const full = Array.from({ length: 1000 }, (_, i) => ({ id: `n${i}`, email: `n${i}@example.com` }));
     const listUsers = vi.fn(async ({ page }: { page: number }) => ({
-      data: { users: page === 1 ? full : [{ id: ORPHAN_ID, email: "thandi@example.com", user_metadata: { hulc_invite: true } }] },
+      data: { users: page === 1 ? full : [{ id: ORPHAN_ID, email: "thandi@example.com", app_metadata: { hulc_invite: true } }] },
       error: null,
     }));
     const fake = admin(undefined, { createUser: exists(), listUsers });

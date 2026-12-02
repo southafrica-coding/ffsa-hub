@@ -2,8 +2,10 @@
 // stays off, so there is no OAuth path here at all).
 //
 // WHICH LOGINS MAY BE REUSED (Lead 2 Dec, provisional): an auth user with no
-// users row is reused ONLY when this invite flow made it (user_metadata
-// hulc_invite = true, left behind by an earlier failure). Any other bare auth
+// users row is reused ONLY when this invite flow made it (app_metadata
+// hulc_invite = true, left behind by an earlier failure). app_metadata is
+// service-role only; user_metadata is user-writable (auth.updateUser / signUp
+// with the public key), so it is NEVER trusted for this check (#845 review MF4). Any other bare auth
 // user, such as a Store buyer, is not converted and gets no login link from
 // us: the invite stops with "needs_admin_link" (409
 // existing_login_needs_admin_link) and an FFSA admin links it. The auth user is
@@ -14,7 +16,10 @@
 // violation means someone else now holds the row): a lost users-row insert
 // re-reads the row and carries on as an existing account, and the grant
 // rollback also skips an account that already holds any hulc_roles row. A true
-// per-email lock needs SQL (Data): see NOTES.
+// per-email lock needs SQL: Data's hulc_lock_invite (migration 484) is PENDING
+// and will close the check-then-delete gap in rollbackInvitee (review R11), wire
+// it when it lands. The bounded listUsers scan below is likewise to be replaced
+// by a service-role lookup-by-email RPC from Data (pending).
 //
 // ORDER (#845 review MF2; Lead 2 Dec, provisional): the grant needs the
 // user's id (foreign key), so it cannot be written before the account exists.
@@ -75,7 +80,7 @@ export async function lookupInvitee(admin: Client, rawEmail: string): Promise<In
   return { ok: true, email, existing: found.data };
 }
 
-/** user_metadata flag on auth users created here, so only they are reused after a failed invite. */
+/** app_metadata flag (service role only) on auth users created here, so only they are reused after a failed invite. */
 export const HULC_INVITE_MARK = "hulc_invite";
 
 export type PreparedInvitee = {
@@ -107,9 +112,9 @@ async function findAuthUserByEmail(admin: Client, email: string): Promise<FoundA
     for (let page = 1; page <= AUTH_LIST_MAX_PAGES; page++) {
       const res = await admin.auth.admin.listUsers({ page, perPage: AUTH_LIST_PAGE });
       if (res?.error) return null;
-      const users = (res?.data?.users ?? []) as Array<{ id: string; email?: string | null; user_metadata?: Record<string, unknown> | null }>;
+      const users = (res?.data?.users ?? []) as Array<{ id: string; email?: string | null; app_metadata?: Record<string, unknown> | null }>;
       const hit = users.find((u) => (u.email ?? "").toLowerCase() === email);
-      if (hit) return { id: hit.id, marked: hit.user_metadata?.[HULC_INVITE_MARK] === true };
+      if (hit) return { id: hit.id, marked: hit.app_metadata?.[HULC_INVITE_MARK] === true };
       if (users.length < AUTH_LIST_PAGE) return null;
     }
   } catch {
@@ -136,7 +141,8 @@ export async function prepareInvitee(
   const created = await admin.auth.admin.createUser({
     email: args.email,
     email_confirm: true,
-    user_metadata: { first_name: args.firstName, last_name: args.lastName, [HULC_INVITE_MARK]: true },
+    app_metadata: { [HULC_INVITE_MARK]: true },
+    user_metadata: { first_name: args.firstName, last_name: args.lastName },
   });
   if (!created?.error && created?.data?.user?.id) {
     userId = created.data.user.id;

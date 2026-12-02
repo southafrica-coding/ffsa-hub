@@ -201,6 +201,18 @@ export async function createNightRoute(request: Request, slug: string) {
   return hulcJson({ night: toNightSummary(created.data) }, 201);
 }
 
+/**
+ * Captains, national admins covering the campus and FFSA admins see the full
+ * night summary (per-line added count, owner split at close). Hosts do not
+ * (#844 review F1c). A failed campus read counts as "host": fail closed.
+ */
+async function seesFullSummary(ctx: Ctx, campusId: string): Promise<boolean> {
+  if (ctx.viewer.isFfsaAdmin) return true;
+  const campus = await getCampus(ctx.supabase, campusId);
+  if (campus.error || !campus.data) return false;
+  return covers(ctx, campus.data, HULC_ASSIGNER_ROLES);
+}
+
 async function readNight(ctx: Ctx, nightId: string): Promise<{ response: Response } | { state: NightState }> {
   if (!isUuid(nightId)) return { response: hulcError("not_found") };
   const state = await readNightState(ctx.supabase, nightId);
@@ -214,7 +226,7 @@ export async function getNightRoute(_request: Request, slug: string, nightId: st
   if ("response" in opened) return opened.response;
   const night = await readNight(opened.ctx, nightId);
   if ("response" in night) return night.response;
-  return hulcJson({ night: toNightDetail(night.state) });
+  return hulcJson({ night: toNightDetail(night.state, await seesFullSummary(opened.ctx, night.state.night.campus_id)) });
 }
 
 const IDEMPOTENCY_KEY = z.string().regex(/^[A-Za-z0-9_-]{16,100}$/);
@@ -384,7 +396,7 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     // Data lets a live host of the night, a captain, a covering national admin or an FFSA admin
     // attest a guest's consent (efef1b18); anyone else gets 42501: say so, not a bare "forbidden".
     if (captured.error.code === "42501" && hostAttested) {
-      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number." } });
+      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a host or captain to add them." } });
     }
     return hulcError(mapHulcDbError(captured.error, "guest capture"));
   }
@@ -450,7 +462,7 @@ export async function explainGapRoute(request: Request, slug: string, nightId: s
   if ("response" in night) return night.response;
   if (night.state.night.status === "closed") return hulcError("night_closed");
   const quantity = parsed.value.quantity ?? 1;
-  const line = gapLines(night.state.gaps).find((g) => g.kind === parsed.value.kind);
+  const line = gapLines(night.state.gaps, false).find((g) => g.kind === parsed.value.kind);
   // Nothing (or less) to explain: refuse rather than over-explain (Data also refuses quantity > missing with 22023).
   if (!line || line.missing < quantity) return bad({ kind: "There's no gap to explain here." });
   const saved = await explainGap(opened.ctx.supabase, {
@@ -463,12 +475,13 @@ export async function explainGapRoute(request: Request, slug: string, nightId: s
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "gap explain"));
   const after = await readNight(opened.ctx, nightId);
   if ("response" in after) return after.response;
-  return hulcJson({ night: toNightDetail(after.state) });
+  return hulcJson({ night: toNightDetail(after.state, await seesFullSummary(opened.ctx, after.state.night.campus_id)) });
 }
 
 async function gapRefusal(ctx: Ctx, nightId: string) {
   const fresh = await readNight(ctx, nightId);
-  const gaps = "state" in fresh ? gapLines(fresh.state.gaps).filter((g) => g.missing > 0) : [];
+  const full = "state" in fresh ? await seesFullSummary(ctx, fresh.state.night.campus_id) : false;
+  const gaps = "state" in fresh ? gapLines(fresh.state.gaps, full).filter((g) => g.missing > 0) : [];
   return hulcError("gap_unresolved", { gaps });
 }
 
@@ -477,7 +490,8 @@ export async function closeNightRoute(_request: Request, slug: string, nightId: 
   if ("response" in opened) return opened.response;
   const night = await readNight(opened.ctx, nightId);
   if ("response" in night) return night.response;
-  const detail = toNightDetail(night.state);
+  const full = await seesFullSummary(opened.ctx, night.state.night.campus_id);
+  const detail = toNightDetail(night.state, full);
   if (detail.status !== "closed" && !detail.canClose) {
     return hulcError("gap_unresolved", { gaps: detail.gaps.filter((g) => g.missing > 0) });
   }
@@ -491,12 +505,12 @@ export async function closeNightRoute(_request: Request, slug: string, nightId: 
   }
   const after = await readNight(opened.ctx, nightId);
   if ("response" in after) return after.response;
-  const result: HulcCloseResult = {
-    peopleAdded: closed.data.people_added,
-    withOwner: closed.data.with_owner,
-    waitingForOwner: closed.data.waiting_for_owner,
-  };
-  return hulcJson({ night: toNightDetail(after.state), closed: result });
+  // F1c: the SQL summary differs by match type (a known number that is owned, or at another campus), so
+  // a host gets only the capture total, which is uniform. Owner split: captains and admins.
+  const result: HulcCloseResult = full
+    ? { peopleAdded: closed.data.people_added, withOwner: closed.data.with_owner, waitingForOwner: closed.data.waiting_for_owner }
+    : { peopleAdded: toNightDetail(after.state, false).added.total };
+  return hulcJson({ night: toNightDetail(after.state, full), closed: result });
 }
 
 /* ------------------------------ inbox, assign ---------------------------- */
