@@ -10,7 +10,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { FFSA_TAGLINE } from "@/lib/brand/ffsa";
 import { loginErrorFromParam } from "./login-error";
-import { readMissioRoleNames, resolvePostLoginPath } from "@/lib/auth/post-login";
+import { readMissioRoleNames, resolvePostLoginPath, resolvePostLoginTarget } from "@/lib/auth/post-login";
 
 // The tagline sets as a stacked poster headline on the black panel. Derived from
 // the brand constant rather than retyped, so a wording change follows automatically.
@@ -103,7 +103,10 @@ export default function LoginPage() {
       Array.isArray(ur.roles) ? ur.roles.map((r: any) => r.name) : ur.roles ? [ur.roles.name] : []
     );
 
-    router.push(resolvePostLoginPath({ roleNames: roles, missioRoles }));
+    // A deep link the middleware remembered (/login?redirect=/x?tab=y) wins when
+    // it is a safe same-site path; otherwise the role-based landing above.
+    const fallback = resolvePostLoginPath({ roleNames: roles, missioRoles });
+    router.push(resolvePostLoginTarget(new URLSearchParams(window.location.search).get("redirect"), fallback));
     router.refresh();
   }
 

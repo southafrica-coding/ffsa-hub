@@ -5,6 +5,7 @@ import {
   MISSIO_OPENER_ROLES,
   readMissioRoleNames,
   resolvePostLoginPath,
+  resolvePostLoginTarget,
 } from "./post-login";
 
 describe("resolvePostLoginPath", () => {
@@ -112,5 +113,41 @@ describe("readMissioRoleNames", () => {
     const { client } = fakeClient({ data: [{ role: "pastor" }] });
     await expect(readMissioRoleNames(client, "")).resolves.toEqual([]);
     expect(client.from).not.toHaveBeenCalled();
+  });
+});
+
+describe("resolvePostLoginTarget (the redirect the middleware remembered)", () => {
+  it.each(["/dashboard", "/missio", "/profile"] as const)("no redirect: the role-based default %s stands", (fallback) => {
+    for (const value of [null, undefined, "", 5, ["/x"]]) expect(resolvePostLoginTarget(value, fallback)).toBe(fallback);
+  });
+
+  it("takes a same-site path with its query, and keeps an encoded query as it was", () => {
+    expect(resolvePostLoginTarget("/missio/sundays/volunteers?tab=feedback", "/missio")).toBe("/missio/sundays/volunteers?tab=feedback");
+    expect(resolvePostLoginTarget("/x?tab=a&sunday=2026-11-29&q=a%20b%26c", "/dashboard")).toBe("/x?tab=a&sunday=2026-11-29&q=a%20b%26c");
+  });
+
+  it.each([
+    "//evil.com",
+    "/\\evil.com",
+    "https://evil.com",
+    "http://evil.com/x",
+    "%2F%2Fevil.com",
+    "%2f%2fevil.com",
+    "javascript:alert(1)",
+    "/%2F%2Fevil.com",
+    "/%252F%252Fevil.com",
+    "/.//evil.com",
+    "evil.com",
+    "profile",
+  ])("open-redirect payload %j falls back to the Missio-first default", (value) => {
+    expect(resolvePostLoginTarget(value, "/missio")).toBe("/missio");
+    expect(resolvePostLoginTarget(value, "/dashboard")).toBe("/dashboard");
+  });
+
+  it("never loops back to /login or /auth", () => {
+    for (const value of ["/login", "/login?redirect=/x", "/login/", "/auth/callback?next=/x", "/auth"]) {
+      expect(resolvePostLoginTarget(value, "/missio")).toBe("/missio");
+    }
+    expect(resolvePostLoginTarget("/loginx", "/missio")).toBe("/loginx");
   });
 });

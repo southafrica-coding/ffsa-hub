@@ -1,4 +1,6 @@
-// Where a person lands after signing in. Pure and dependency-free, so the
+import { safeRedirect } from "@/lib/safe-redirect";
+
+// Where a person lands after signing in. Pure (its one import is pure too), so the
 // login page (client) and middleware (edge) can share it.
 //
 //   FFSA staff (FFSA_LANDING_ROLES)            -> /dashboard
@@ -33,6 +35,21 @@ export const FFSA_LANDING_ROLES = [
  * their own, so they don't send anyone to /missio.
  */
 export const MISSIO_OPENER_ROLES = ["pastor", "coach", "house_church_leader", "team_leader"] as const;
+
+/**
+ * Where to go after signing in: the page the middleware sent them from
+ * (/login?redirect=/x?tab=y) when it is a same-origin relative path, else the
+ * default from resolvePostLoginPath (the Missio-first rule). Never follows a
+ * //host, /\\host, scheme: or hidden-//-after-decoding value, and never loops back
+ * to /login or /auth/*.
+ */
+export function resolvePostLoginTarget(redirectParam: unknown, fallback: PostLoginPath): string {
+  const safe = safeRedirect(redirectParam);
+  if (!safe) return fallback;
+  const path = safe.split(/[?#]/, 1)[0] ?? "";
+  if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return fallback;
+  return safe;
+}
 
 export type PostLoginPath = "/dashboard" | "/missio" | "/profile";
 

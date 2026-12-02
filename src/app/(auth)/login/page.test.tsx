@@ -52,6 +52,7 @@ afterEach(() => {
   document.body.innerHTML = "";
   router.push.mockReset();
   router.refresh.mockReset();
+  window.history.replaceState({}, "", "/");
 });
 
 async function signIn(): Promise<string | undefined> {
@@ -104,5 +105,47 @@ describe("login destination", () => {
     router.push.mockReset();
     db.userRoles = ["admin"];
     expect(await signIn()).toBe("/dashboard");
+  });
+});
+
+describe("login destination with a remembered redirect", () => {
+  const at = (search: string) => window.history.replaceState({}, "", `/login${search}`);
+  const enc = encodeURIComponent;
+
+  it("goes back to the page the person came from, query included", async () => {
+    db.userRoles = ["self_service"];
+    db.missio = ["pastor"];
+    at(`?redirect=${enc("/missio/sundays/volunteers?tab=feedback")}`);
+    expect(await signIn()).toBe("/missio/sundays/volunteers?tab=feedback");
+  });
+
+  it("keeps a multi-param, encoded query as it was", async () => {
+    db.userRoles = ["staff"];
+    at(`?redirect=${enc("/finance/reports?a=1&q=hello%20world&b=x%26y")}`);
+    expect(await signIn()).toBe("/finance/reports?a=1&q=hello%20world&b=x%26y");
+  });
+
+  it.each(["//evil.com", "/\\evil.com", "https://evil.com", "%2F%2Fevil.com", "javascript:alert(1)", "/%2F%2Fevil.com", "/login?redirect=/x"])(
+    "ignores %j and lands where the role rule says (Missio first for a pastor)",
+    async (value) => {
+      db.userRoles = ["self_service"];
+      db.missio = ["pastor"];
+      at(`?redirect=${enc(value)}`);
+      expect(await signIn()).toBe("/missio");
+    },
+  );
+
+  it("an already-encoded payload in the raw query string is also refused", async () => {
+    db.userRoles = ["self_service"];
+    db.missio = ["pastor"];
+    at("?redirect=%252F%252Fevil.com");
+    expect(await signIn()).toBe("/missio");
+  });
+
+  it("no redirect at all is the #821 behaviour: a non-staff pastor lands in /missio", async () => {
+    db.userRoles = ["self_service"];
+    db.missio = ["pastor"];
+    at("");
+    expect(await signIn()).toBe("/missio");
   });
 });

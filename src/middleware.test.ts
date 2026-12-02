@@ -133,6 +133,57 @@ describe("middleware", () => {
     expect(loc.searchParams.get("redirect")).toBe("/finance");
   });
 
+  describe("signed out: the whole destination, query included, goes in redirect and nothing else rides on /login", () => {
+    const login = async (path: string) => {
+      const res = await middleware(req(path));
+      expect(res.status).toBe(307);
+      return location(res)!;
+    };
+
+    it("?tab=feedback round-trips inside redirect", async () => {
+      const loc = await login("/missio/sundays/volunteers?tab=feedback");
+      expect(loc.pathname).toBe("/login");
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays/volunteers?tab=feedback");
+      expect(loc.search).toBe("?redirect=%2Fmissio%2Fsundays%2Fvolunteers%3Ftab%3Dfeedback");
+    });
+
+    it("a multi-param query survives whole, in order", async () => {
+      const loc = await login("/missio/sundays/volunteers?tab=feedback&sunday=2026-11-29&team=worship");
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays/volunteers?tab=feedback&sunday=2026-11-29&team=worship");
+    });
+
+    it("an encoded value survives encoded (%20, %26, %2B, %3D, a nested URL)", async () => {
+      const q = "?q=hello%20world&amp=a%26b&plus=1%2B1&eq=x%3Dy&u=https%3A%2F%2Fexample.org%2Fa%3Fb%3Dc";
+      const loc = await login(`/finance/reports${q}`);
+      const redirect = loc.searchParams.get("redirect")!;
+      expect(redirect).toBe(`/finance/reports${q}`);
+      const back = new URL(redirect, "https://hub.test");
+      expect(back.searchParams.get("q")).toBe("hello world");
+      expect(back.searchParams.get("amp")).toBe("a&b");
+      expect(back.searchParams.get("u")).toBe("https://example.org/a?b=c");
+    });
+
+    it("no stray params land on /login: only redirect, even when the query has error, redirect or tab", async () => {
+      const loc = await login("/missio/sundays?tab=feedback&error=deactivated&redirect=/evil&x=1");
+      expect([...loc.searchParams.keys()]).toEqual(["redirect"]);
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays?tab=feedback&error=deactivated&redirect=/evil&x=1");
+      expect(loc.searchParams.get("tab")).toBeNull();
+    });
+
+    it("a path with no query is as before", async () => {
+      const loc = await login("/finance");
+      expect(loc.search).toBe("?redirect=%2Ffinance");
+    });
+
+    it("a browser navigation to an API route keeps its query too", async () => {
+      const res = await middleware(req("/api/events/e1/attendees/export?format=csv&status=going", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }));
+      const loc = location(res)!;
+      expect(loc.pathname).toBe("/login");
+      expect([...loc.searchParams.keys()]).toEqual(["redirect"]);
+      expect(loc.searchParams.get("redirect")).toBe("/api/events/e1/attendees/export?format=csv&status=going");
+    });
+  });
+
   it("a token the Auth server rejects is treated as signed out", async () => {
     current = makeClient({ token: jwtFor("u1"), validUserId: null });
     expect(location(await middleware(req("/finance")))?.pathname).toBe("/login");

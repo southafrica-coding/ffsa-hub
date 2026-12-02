@@ -312,9 +312,13 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     // Redirect to login. Skip for public routes — notably /login itself and
     // /auth/* — which are auth-aware (they bypass the fast-path above) but must
     // never redirect-loop back to /login when there's no session.
+    // Remember the whole destination, query included (/x?tab=y), and put
+    // nothing else on /login: the copied query must not ride along as login
+    // params. URLSearchParams encodes the value once, so ?a=b%20c survives.
     const url = request.nextUrl.clone();
     url.pathname = "/login";
-    url.searchParams.set("redirect", pathname);
+    url.search = "";
+    url.searchParams.set("redirect", pathname + request.nextUrl.search);
     return NextResponse.redirect(url);
   }
 
