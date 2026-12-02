@@ -24,7 +24,7 @@
   box-shadow: var(--shadow-1);
 }
 
-.tab {
+.tabs .tab {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -42,12 +42,13 @@
   white-space: nowrap;
 }
 
-.tab:hover {
+.tabs .tab:hover {
   color: var(--ink);
 }
 
-.tabOn,
-.tabOn:hover {
+/* .shell a sets color: inherit (0,1,1), so these need two classes. */
+.tabs .tabOn,
+.tabs .tabOn:hover {
   background: var(--ink);
   color: #fff8ee;
 }
@@ -78,7 +79,7 @@
     border-radius: 14px;
   }
 
-  .tab {
+  .tabs .tab {
     flex: 1 1 0;
     padding: 6px 4px;
     border-radius: 10px;
@@ -98,7 +99,7 @@
 }
 
 @media (max-width: 430px) {
-  .tab {
+  .tabs .tab {
     font-size: 12px;
     line-height: 15px;
   }
@@ -146,6 +147,17 @@
   color: var(--ink);
 }
 
+/* Link buttons: beat .shell a { color: inherit }. */
+.page a.btn,
+.page a.btn:hover {
+  color: var(--accent-ink);
+}
+
+.page a.ghost,
+.page a.ghost:hover {
+  color: var(--ink);
+}
+
 /* ---- Run sheet ---- */
 
 .eyebrow {
@@ -155,7 +167,8 @@
   color: var(--ink-3);
 }
 
-.title {
+/* Two classes so the frame's .shell h1/h2 rules don't win. */
+.page .title {
   margin: 4px 0 0;
   font-family: var(--font-missio-display), Fraunces, Georgia, serif;
   font-size: 40px;
@@ -336,10 +349,14 @@
   font-size: 13px;
 }
 
-.section {
+.page .section {
   margin: 22px 0 8px;
+  font-family: inherit;
   font-size: 13px;
   font-weight: 600;
+  line-height: 18px;
+  letter-spacing: 0.02em;
+  text-transform: none;
   color: var(--ink-3);
 }
 
@@ -456,7 +473,7 @@
   min-width: 0;
 }
 
-.status h1 {
+.page.status h1 {
   margin: 0;
   font-family: var(--font-missio-display), Fraunces, Georgia, serif;
   font-size: 26px;
@@ -541,7 +558,7 @@
   min-width: 0;
 }
 
-.pageTitle {
+.page .pageTitle {
   margin: 0;
   font-family: var(--font-missio-display), Fraunces, Georgia, serif;
   font-size: 44px;
@@ -568,7 +585,7 @@
   min-width: 0;
 }
 
-.linkCard h2 {
+.page .linkCard h2 {
   margin: 0;
   font-family: var(--font-missio-display), Fraunces, Georgia, serif;
   font-size: 22px;
@@ -632,12 +649,12 @@
 }
 
 @media (max-width: 767px) {
-  .title {
+  .page .title {
     font-size: 32px;
     line-height: 38px;
   }
 
-  .pageTitle {
+  .page .pageTitle {
     font-size: 34px;
   }
 }
