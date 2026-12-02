@@ -264,7 +264,11 @@ export async function countRoute(request: Request, slug: string, nightId: string
   // host added since. Prefer a fresh read of the current sums (S1); fall back
   // to the RPC result only if that read fails.
   const counts = await readNightCounts(ctx.supabase, nightId);
-  if (counts.error) return hulcJson({ counts: toCounts({ [value.kind]: saved.data }) });
+  if (counts.error) {
+    // The fallback can be stale on a replay; log the failure (code only, no PII) and still answer.
+    console.error("[hulc] night count re-read failed; returning the RPC result", counts.error.code ?? "error");
+    return hulcJson({ counts: toCounts({ [value.kind]: saved.data }) });
+  }
   return hulcJson({ counts: toCounts(counts.data) });
 }
 
