@@ -20,6 +20,7 @@ DROP TABLE IF EXISTS public.hulc_captures;
 DROP TABLE IF EXISTS public.hulc_person_contacts;
 DROP TABLE IF EXISTS public.hulc_people;
 DROP TABLE IF EXISTS public.hulc_consent_texts;
+DROP TABLE IF EXISTS public.hulc_core_cap_locks;
 
 DROP FUNCTION IF EXISTS public.hulc_can_see_capture(uuid, uuid);
 DROP FUNCTION IF EXISTS public.hulc_can_see_private(uuid);
