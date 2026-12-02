@@ -255,9 +255,12 @@ export async function countRoute(request: Request, slug: string, nightId: string
 
   const saved = await addNightCount(ctx.supabase, nightId, value.kind, value.delta, value.idempotencyKey ?? crypto.randomUUID());
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "night count"));
+  // A key replay returns Data's stored first result, which is stale if another
+  // host added since. Prefer a fresh read of the current sums (S1); fall back
+  // to the RPC result only if that read fails.
   const counts = await readNightCounts(ctx.supabase, nightId);
   if (counts.error) return hulcJson({ counts: toCounts({ [value.kind]: saved.data }) });
-  return hulcJson({ counts: toCounts({ ...counts.data, [value.kind]: saved.data }) });
+  return hulcJson({ counts: toCounts(counts.data) });
 }
 
 const guestSchema = z.object({

@@ -125,15 +125,23 @@ describe("counts: Data's hulc_add_count (484)", () => {
     expect((res.body.counts as Record<string, number>).in_room).toBe(12);
   });
 
-  it("an offline batch: one summed delta with the client's key, sent to hulc_add_count as is; a repeat answers the stored result", async () => {
+  it("an offline batch: one summed delta with the client's key; a replay answers the current sums, not the stale first result (S1)", async () => {
     expect((await send({ kind: "in_room", delta: 7, idempotencyKey: KEY })).status).toBe(200);
     expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 7, KEY);
-    store.addNightCount.mockResolvedValue(ok(19)); // Data: the repeat returns the stored result and adds nothing
+    // Data still returns the stored first result (40); another host has since added, so the table is 50.
+    store.addNightCount.mockResolvedValue(ok(40));
+    store.readNightCounts.mockResolvedValue(ok({ in_room: 50, gave_life: 3 }));
     const again = await json(await send({ kind: "in_room", delta: 7, idempotencyKey: KEY }));
     expect(again.status).toBe(200);
-    expect((again.body.counts as Record<string, number>).in_room).toBe(19);
+    expect(again.body.counts).toMatchObject({ in_room: 50, gave_life: 3 });
     expect(store.addNightCount).toHaveBeenCalledTimes(2);
     expect(store.addNightCount.mock.calls[1]![4]).toBe(KEY);
+    // Fresh read failed: fall back to the RPC result for that kind only.
+    store.addNightCount.mockResolvedValueOnce(ok(40));
+    store.readNightCounts.mockResolvedValueOnce(fail("XX000"));
+    const fallback = await json(await send({ kind: "in_room", delta: 7, idempotencyKey: KEY }));
+    expect(fallback.status).toBe(200);
+    expect((fallback.body.counts as Record<string, number>).in_room).toBe(40);
   });
 
   it("Data's errors map: closed night 409, not allowed 403, unknown night 404, a bad key from the database 400; the app keeps no key state", async () => {
@@ -241,11 +249,15 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
     expect((await agreementPOST(post("/agreement", { version: HULC_AGREEMENT_VERSION }), params({}))).status).toBe(403);
   });
 
-  it("POST /agreement with another version: 409 agreement_outdated, nothing stored", async () => {
+  it("POST /agreement with any version other than the current one: 400 invalid_input, nothing stored", async () => {
     GATED();
     const res = await json(await agreementPOST(post("/agreement", { version: "2020-old" }), params({})));
-    expect(res).toMatchObject({ status: 409, body: { code: "agreement_outdated", version: HULC_AGREEMENT_VERSION } });
+    expect(res).toMatchObject({
+      status: 400,
+      body: { code: "invalid_input", fieldErrors: { version: expect.any(String) }, version: HULC_AGREEMENT_VERSION },
+    });
     expect(store.acceptAgreement).not.toHaveBeenCalled();
+    expect((await json(await agreementPOST(post("/agreement", { version: "2026-12-draft-2" }), params({})))).status).toBe(400);
     expect((await agreementPOST(post("/agreement", {}), params({}))).status).toBe(400);
   });
 

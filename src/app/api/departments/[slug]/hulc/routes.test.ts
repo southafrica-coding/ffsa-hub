@@ -414,7 +414,8 @@ describe("HULC routes: nights", () => {
 
   it("counts: { delta } adds atomically through hulc_add_count; never zero; HU004 is night_closed", async () => {
     store.addNightCount.mockResolvedValueOnce(ok(52));
-    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52 } } });
+    store.readNightCounts.mockResolvedValueOnce(ok({ in_room: 52, gave_life: 3 }));
+    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52, gave_life: 3 } } });
     expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 1, expect.stringMatching(/^[A-Za-z0-9_-]{16,100}$/));
     for (const bad of [{ kind: "in_room", delta: 0 }, { kind: "in_room", delta: 1001 }, { kind: "in_room", delta: 1, value: 3 }, { kind: "in_room", value: 3 }]) {
       expect((await countsPOST(post(`/nights/${NIGHT}/counts`, bad), params({ nightId: NIGHT }))).status).toBe(400);

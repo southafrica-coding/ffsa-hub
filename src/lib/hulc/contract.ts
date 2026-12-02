@@ -134,7 +134,7 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; on by default; HULC_AGREEMENT_REQUIRED="false" turns it off)
-  "agreement_outdated", // 409 POST /agreement with a version that is not the current one
+  "agreement_outdated", // 409 reserved; POST /agreement with a version that is not the current one is 400 invalid_input
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
   "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
   "already_resolved", // 409 reconnect request already confirmed / resolved
@@ -333,8 +333,9 @@ export type HulcCreateNightBody = {
  *   idempotencyKey  optional, [A-Za-z0-9_-]{16,100}. Live taps send none (the server uses a fresh key:
  *                   a plain atomic add, no dedupe). An offline batch sends ONE summed delta with ONE
  *                   key per sealed batch and reuses that key on every retry. A repeated key changes
- *                   nothing and answers with the result stored for that key (Data), also after the
- *                   night closed.
+ *                   nothing (Data returns the first result). The route re-reads the current sums and
+ *                   answers with those, also after the night closed, so a late retry is not stale if
+ *                   another host added in between (S1).
  * The legacy absolute { value } body (hulc_set_count) is removed: the UI sends deltas.
  */
 export type HulcCountBody = { kind: HulcCountKind; delta: number; idempotencyKey?: string };
@@ -635,7 +636,7 @@ export type HulcInviteResult = { status: "invited" };
 // GET  /night-types                               -> { nightTypes: HulcNightTypeOption[] }
 // GET  /my-people                                 -> { people: HulcMyPerson[] }
 // GET  /agreement                                 -> HulcAgreementStatus                  (never gated)
-// POST /agreement  { version }                    -> 201 { accepted: true } | 409 agreement_outdated   (never gated)
+// POST /agreement  { version }                    -> 201 { accepted: true } | 400 invalid_input (any other version string)  (never gated)
 
 /**
  * Public card header: names only. No ids, no counts, no people. Same

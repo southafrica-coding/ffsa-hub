@@ -230,14 +230,16 @@ export async function getAgreementRoute(_request: Request, slug: string) {
 
 const agreementSchema = z.object({ version: z.string().trim().min(1).max(64) }).strict();
 
-/** Records acceptance of the CURRENT version for the caller: 201 { accepted: true }. Another version: 409 agreement_outdated. */
+/** Records acceptance of the CURRENT version for the caller: 201 { accepted: true }. Any other version string: 400 invalid_input. */
 export async function postAgreementRoute(request: Request, slug: string) {
   const opened = await openHulc(slug, { open: true });
   if ("response" in opened) return opened.response;
   const ctx = opened.ctx;
   const parsed = await body(request, agreementSchema);
   if ("response" in parsed) return parsed.response;
-  if (parsed.value.version !== HULC_AGREEMENT_VERSION) return hulcError("agreement_outdated", { version: HULC_AGREEMENT_VERSION });
+  if (parsed.value.version !== HULC_AGREEMENT_VERSION) {
+    return hulcError("invalid_input", { fieldErrors: { version: "Please check this." }, version: HULC_AGREEMENT_VERSION });
+  }
   const saved = await acceptAgreement(ctx.supabase, HULC_AGREEMENT_VERSION);
   if (saved.error) {
     if (agreementStorageMissing(saved.error)) console.error("[hulc] agreement storage missing (Data's 484 not applied)");

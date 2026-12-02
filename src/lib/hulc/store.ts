@@ -418,7 +418,8 @@ export async function readNightState(user: Client, nightId: string): Promise<Res
 
 /**
  * Add to a count: atomic, floored at 0, 1 <= |delta| <= 1000 (Data's hulc_add_count, 484). The key is required
- * ([A-Za-z0-9_-]{16,100}); a repeat of (night, kind, key) returns the stored result and changes nothing.
+ * ([A-Za-z0-9_-]{16,100}); a repeat of (night, kind, key) changes nothing and the RPC returns the stored first
+ * result. The route re-reads the current sums and answers with those (S1).
  */
 export async function addNightCount(user: Client, nightId: string, kind: HulcCountKind, delta: number, idempotencyKey: string): Promise<Result<number>> {
   const args: HulcRpcs["hulc_add_count"]["args"] = { p_night_id: nightId, p_kind: kind, p_delta: delta, p_idempotency_key: idempotencyKey };
@@ -912,8 +913,17 @@ export async function getLiveNightLink(admin: Client, nightId: string): Promise<
  * caller can run the night (42501 / P0002); a closed night and who may ROTATE are Backend's checks, made first.
  */
 export async function ensureNightLink(user: Client, nightId: string, rotate: boolean): Promise<Result<NightLinkRow>> {
-  const args: HulcRpcs["hulc_ensure_night_link"]["args"] = { p_night_id: nightId, p_rotate: rotate };
-  const { data, error } = await user.rpc("hulc_ensure_night_link", args);
+  const run = (rotateFlag: boolean) => {
+    const args: HulcRpcs["hulc_ensure_night_link"]["args"] = { p_night_id: nightId, p_rotate: rotateFlag };
+    return user.rpc("hulc_ensure_night_link", args);
+  };
+  let { data, error } = await run(rotate);
+  // Two callers can both see no live link; the second insert hits 23505 on
+  // hulc_connect_links_live_night_uidx. Re-read once via the same RPC with
+  // rotate=false (never re-rotate; the session cannot select the link table).
+  // A second 23505 is returned as-is and the route maps it to 500. Data is
+  // also making the RPC race-safe; this stays as defence in depth (S2).
+  if (error?.code === "23505") ({ data, error } = await run(false));
   if (error) return fail(error);
   const row = (Array.isArray(data) ? data[0] : data) as NightLinkRow | undefined;
   if (!row?.token) return fail({ code: "P0002", message: "not_found" });
