@@ -414,8 +414,8 @@ export type HulcInbox = {
    * Opted-out people who sent the card again and said yes (provisional, pending
    * Jack): they STAY opted out; only a captain or national admin clears it with
    * POST /people/:id/reverse-opt-out (reason required), which resolves the
-   * request. (That route is in #845, not in this PR; it uses Data's
-   * hulc_reverse_opt_out until Data's hulc_confirm_reconnect lands.) Captains and national admins only; [] for everyone else.
+   * request. (It uses Data's hulc_reverse_opt_out until Data's
+   * hulc_confirm_reconnect lands.) Captains and national admins only; [] for everyone else.
    * "Name L." only, no contact details.
    */
   reconnectRequests: HulcReconnectRequest[];
