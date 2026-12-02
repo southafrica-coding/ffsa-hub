@@ -2,7 +2,7 @@
 
 These files are **not migrations** and are **not applied** anywhere.
 Vercel previews share the production database, so running either file
-is Jack's call, after migrations 479–482 are applied with his OK.
+is Jack's call, after migrations 479–483 are applied with his OK.
 
 | File | What | Before running |
 |---|---|---|

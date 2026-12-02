@@ -1,7 +1,7 @@
 -- ============================================================
 -- FFSA Hub — Migration 482: HULC follow-up and night RPCs
 -- ============================================================
--- HULC phase 1, Data lane, part 4 of 4 (479–482). Needs 479–481.
+-- HULC phase 1, Data lane, part 4 of 5 (479–483). Needs 479–481.
 -- Signed-in mutations that must hold in the database, not only
 -- in the app. All are SECURITY DEFINER, search_path = '', check
 -- the caller (auth.uid(), active Hub user, HULC role or FFSA
@@ -26,6 +26,8 @@
 --
 --   hulc_assign_owner(person, owner)          → hulc_people
 --   hulc_set_stage(person, stage, side_state) → hulc_people
+--                                  (NULL side_state keeps it; 'clear' clears;
+--                                  opted-out people are locked: 22023)
 --   hulc_set_next_step(person, text, at)      → hulc_people
 --   hulc_log_contact(person, channel, note, mark_contacted) → uuid
 --   hulc_log_access(person, action)           → void
@@ -103,9 +105,18 @@ BEGIN
 END;
 $$;
 
--- Owner, captain, national admin or FFSA admin move the stage or
--- side state. side_state = 'opted_out' stamps opted_out_at
--- (trigger). Values are checked by the table CHECKs (23514).
+-- Owner, captain, national admin or FFSA admin move the stage and
+-- optionally the side state.
+--   p_side_state NULL     keep the current side state (not_now,
+--                         meetup_needed, ... survive a stage move)
+--   p_side_state 'clear'  clear the side state
+--   p_side_state <value>  set it (including 'opted_out', which stamps
+--                         opted_out_at by trigger)
+-- An opted-out person is locked here: this RPC never leaves
+-- opted_out (22023, message starts opt_out_locked). Reversing an
+-- opt-out is hulc_reverse_opt_out (483), captain / national admin /
+-- FFSA admin only, with a reason. Moving a person back to active can
+-- raise HU001 (core team cap) via the trigger.
 CREATE OR REPLACE FUNCTION public.hulc_set_stage(
   p_person_id  uuid,
   p_stage      text,
@@ -120,6 +131,7 @@ DECLARE
   v_uid    uuid := public.hulc_require_caller();
   v_access text := public.hulc_person_access(p_person_id);
   v_person public.hulc_people;
+  v_side   text;
 BEGIN
   IF v_access IS NULL THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
@@ -131,9 +143,19 @@ BEGIN
     RAISE EXCEPTION 'stage is required' USING ERRCODE = '22023';
   END IF;
 
+  SELECT * INTO v_person FROM public.hulc_people WHERE id = p_person_id FOR UPDATE;
+  IF v_person.side_state = 'opted_out' OR v_person.opted_out_at IS NOT NULL THEN
+    RAISE EXCEPTION 'opt_out_locked: this person opted out; a captain reverses that with a reason'
+      USING ERRCODE = '22023';
+  END IF;
+
+  v_side := CASE WHEN p_side_state IS NULL THEN v_person.side_state
+                 WHEN p_side_state = 'clear' THEN NULL
+                 ELSE p_side_state END;
+
   UPDATE public.hulc_people
      SET stage = p_stage,
-         side_state = p_side_state,
+         side_state = v_side,
          updated_by = v_uid
    WHERE id = p_person_id
   RETURNING * INTO v_person;
@@ -281,6 +303,7 @@ BEGIN
     FROM public.hulc_roles r
     WHERE r.campus_id = p_campus_id
       AND r.role IN ('captain', 'core_team', 'follow_up_helper')
+      AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = r.user_id AND u.is_active IS NOT FALSE)
       AND r.revoked_at IS NULL
       AND (r.expires_at IS NULL OR r.expires_at > now())
     GROUP BY r.user_id

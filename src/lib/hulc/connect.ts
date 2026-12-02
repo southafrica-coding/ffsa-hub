@@ -21,11 +21,19 @@
 // The response is always 201 { ok: true } once the body is valid: also for
 // the honeypot, a repeated idempotency key, and the same number on the same
 // campus within 10 minutes. No ids, no contact fields.
+//
+// Timing (#844 review N6, noted, not evened out): a new adult also runs the
+// CRM upsert, so a new number answers a little slower than a known one. It
+// is a weak signal behind the per-link and per-IP limits; hulc_capture (Data)
+// is the place to even it out.
+//
+// Capture is Data's transactional hulc_capture (483, adopted in the #844
+// delta). HULC_CONNECT_CARD_LIVE still stays off until 483 is applied and
+// the POPIA consent wording is signed off.
 
 import { z } from "zod";
 import { normalizeEmail, normalizePhoneE164 } from "@/lib/phone";
 import { clientIp, getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
-import { upsertContactWithDedup } from "@/services/contact-upsert";
 import {
   HULC_CONNECT_FIELDS,
   HULC_GUARDIAN_RELATIONSHIPS,
@@ -34,6 +42,7 @@ import {
   type HulcErrorCode,
 } from "./contract";
 import { hulcConnectCardLive } from "./flags";
+import { hulcCrmContactId } from "./crm";
 import { hulcRateKeyHash } from "./rate-key";
 import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
 import {
@@ -43,15 +52,26 @@ import {
   capturePerson,
   getCampus,
   personByWhatsapp,
+  reopenOptedOut,
   resolveConnectLink,
   type Client,
+  type KnownPerson,
 } from "./store";
 
-/** Per IP, about eight cards in ten minutes (a shared phone at a night can send a few). */
-export const HULC_CONNECT_IP_LIMIT = 8;
+// Rate limits (#844 review must-fix 3; Lead's defaults 2 Dec, provisional
+// until Jack sets the numbers). The token is resolved FIRST, so junk tokens
+// never count against a real link or the global cap:
+//   unknown / closed token   per IP (HMAC)        20 / 10 min  (slows enumeration;
+//                                                               only bad-token requests count)
+//   valid link               per link token        200 / 10 min (a full room)
+//                            per IP + link         60 / 10 min  (loose backstop: campus
+//                                                               Wi-Fi / carrier NAT share one IP)
+//                            global, valid only    1000 / 10 min (several nights at once)
 export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
-/** Flood cap across every IP. A full Jesus Night can still submit. */
-export const HULC_CONNECT_GLOBAL_LIMIT = 300;
+export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
+export const HULC_CONNECT_LINK_LIMIT = 200;
+export const HULC_CONNECT_IP_LIMIT = 60;
+export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
 export const HULC_CONNECT_DEDUPE_MS = 10 * 60 * 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
 
@@ -113,14 +133,24 @@ const adultSchema = z.object({
   consent: z.literal(true),
 });
 
+// PROVISIONAL (Lead, 2 Dec; until POPIA sign-off): guardian name and number
+// are required, plus the "my parent / guardian is aware" tick.
 const minorSchema = z.object({
   ...common,
   isAdult: z.literal(false),
   school: z.string().trim().min(1).max(120),
-  guardianName: optionalText(80),
-  guardianWhatsapp: z.preprocess(blank, phoneField.optional()),
+  guardianName: z.string().trim().min(1).max(80),
+  guardianWhatsapp: phoneField,
   guardianRelationship: z.preprocess(blank, z.enum(HULC_GUARDIAN_RELATIONSHIPS).optional()),
+  guardianAware: z.literal(true),
 });
+
+/**
+ * PLACEHOLDER WORDING, PROVISIONAL RULE. Snapshotted on an under-18's
+ * capture (consent_given stays false: this records awareness, not consent).
+ */
+export const HULC_MINOR_GUARDIAN_AWARE_WORDING =
+  "[PROVISIONAL PLACEHOLDER, pending POPIA sign-off] Under 18: my parent or guardian knows I am sharing their name and number with HULC so they can be contacted about follow-up.";
 
 const FIELDS = new Set<string>(HULC_CONNECT_FIELDS);
 
@@ -150,11 +180,12 @@ const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   guardianName: "Please add the parent or guardian's name.",
   guardianWhatsapp: "Please check the parent or guardian's number.",
   guardianRelationship: "Please check who this is.",
+  guardianAware: "Please confirm your parent or guardian knows.",
 };
 
 type Parsed =
   | { kind: "adult"; data: z.infer<typeof adultSchema>; whatsapp: string; email: string | null }
-  | { kind: "minor"; data: z.infer<typeof minorSchema>; guardianWhatsapp: string | null };
+  | { kind: "minor"; data: z.infer<typeof minorSchema>; guardianWhatsapp: string };
 
 export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | ConnectResult {
   const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
@@ -164,11 +195,8 @@ export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | C
   if (raw.isAdult === false) {
     const parsed = minorSchema.safeParse(raw);
     if (!parsed.success) return invalid(fieldErrorsFrom(parsed.error));
-    const guardianWhatsapp = parsed.data.guardianWhatsapp ? normalizePhoneE164(parsed.data.guardianWhatsapp) : null;
-    // Both or neither: a name with no number, or a number with no name, is a half contact.
-    if (Boolean(parsed.data.guardianName) !== Boolean(guardianWhatsapp)) {
-      return invalid(parsed.data.guardianName ? { guardianWhatsapp: MESSAGES.guardianWhatsapp! } : { guardianName: MESSAGES.guardianName! });
-    }
+    const guardianWhatsapp = normalizePhoneE164(parsed.data.guardianWhatsapp);
+    if (!guardianWhatsapp) return invalid({ guardianWhatsapp: MESSAGES.guardianWhatsapp! });
     return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp } };
   }
 
@@ -185,13 +213,10 @@ export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | C
   return { ok: true, value: { kind: "adult", data: parsed.data, whatsapp, email } };
 }
 
-/** Keyed on an HMAC of the IP (never the raw IP in the limiter store). */
-async function limit(rateKey: string): Promise<ConnectResult | null> {
+/** Keys are HMACs (never the raw IP or token in the limiter store). */
+async function limit(buckets: ReadonlyArray<readonly [string, number]>): Promise<ConnectResult | null> {
   const limiter = getRateLimiter();
-  for (const [key, max] of [
-    [`hulc:connect:ip:${rateKey}`, HULC_CONNECT_IP_LIMIT],
-    ["hulc:connect:global", HULC_CONNECT_GLOBAL_LIMIT],
-  ] as const) {
+  for (const [key, max] of buckets) {
     const hit = await limiter.hit(key, { limit: max, windowSeconds: HULC_CONNECT_WINDOW_SECONDS });
     if (!hit.allowed) return refuse("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
   }
@@ -203,33 +228,6 @@ function adminClient(make: () => Client): Client | null {
     return make();
   } catch {
     console.error("[hulc] admin client unavailable");
-    return null;
-  }
-}
-
-/** Name and contact details only. A CRM failure never loses the card: it is logged by code and captured without contact_id. */
-async function crmContactId(admin: Client, value: Extract<Parsed, { kind: "adult" }>): Promise<string | null> {
-  try {
-    const upsert = await upsertContactWithDedup(admin, {
-      contact: {
-        first_name: value.data.firstName,
-        last_name: value.data.lastName ?? null,
-        phone: value.whatsapp,
-        email: value.email,
-      } as never,
-      labelId: null,
-      addedVia: "hulc:connect",
-      userId: null,
-      source: "hulc:connect",
-      reviewSource: { type: "form", id: null },
-    });
-    if (upsert.error || !upsert.data) {
-      console.error("[hulc] connect crm upsert failed", (upsert.error as { code?: string } | null)?.code ?? "error");
-      return null;
-    }
-    return upsert.data.action === "queued_for_review" ? null : upsert.data.contactId;
-  } catch (error) {
-    console.error("[hulc] connect crm upsert threw", error instanceof Error ? error.name : "error");
     return null;
   }
 }
@@ -257,17 +255,30 @@ export async function submitHulcConnect(args: {
     console.error("[hulc] connect rate key missing");
     return refuse("server_error");
   }
-  const limited = await limit(rateKey);
-  if (limited) return limited;
+  const tokenKey = hulcRateKeyHash(`link:${value.data.token}`);
+  if (!tokenKey) return refuse("server_error");
 
   const admin = adminClient(args.adminClient);
   if (!admin) return refuse("server_error");
 
+  // Token first: a junk or closed token only ever counts against its own IP.
   const link = await resolveConnectLink(admin, value.data.token);
   if (link.error) return refuse(mapHulcDbError(link.error, "connect link"));
-  if (!link.data || !link.data.accepting) return refuse("card_closed");
+  if (!link.data || !link.data.accepting) {
+    const slowed = await limit([[`hulc:connect:badtoken:${rateKey}`, HULC_CONNECT_BAD_TOKEN_IP_LIMIT]]);
+    return slowed ?? refuse("card_closed");
+  }
+  const limited = await limit([
+    [`hulc:connect:link:${tokenKey}`, HULC_CONNECT_LINK_LIMIT],
+    [`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT],
+    ["hulc:connect:global", HULC_CONNECT_GLOBAL_LIMIT],
+  ]);
+  if (limited) return limited;
 
   let campusId = link.data.campus_id;
+  // The link's night belongs to the link's campus: an adult who picks another
+  // campus is captured there with no night (#844 review N5).
+  let nightId = link.data.night_id;
   if (value.kind === "adult" && value.data.campusId && value.data.campusId !== campusId) {
     const campus = await getCampus(admin, value.data.campusId);
     if (campus.error) return refuse(mapHulcDbError(campus.error, "connect campus"));
@@ -275,6 +286,7 @@ export async function submitHulcConnect(args: {
       return invalid({ campusId: MESSAGES.campusId! });
     }
     campusId = campus.data.id;
+    nightId = null;
   }
 
   const consent = await activeConsentText(admin, "en");
@@ -286,47 +298,68 @@ export async function submitHulcConnect(args: {
   if (seen.data) return { ok: true };
 
   const now = args.now ?? Date.now();
-  let existingPersonId: string | null = null;
+  let known: KnownPerson | null = null;
   if (value.kind === "adult") {
-    const known = await personByWhatsapp(admin, value.whatsapp);
-    if (known.error) return refuse(mapHulcDbError(known.error, "connect dedupe"));
-    if (known.data) {
+    const found = await personByWhatsapp(admin, value.whatsapp);
+    if (found.error) return refuse(mapHulcDbError(found.error, "connect dedupe"));
+    known = found.data;
+    if (known) {
+      // National dedupe; a known person stays on their own campus (capturePlacement).
       const since = new Date(now - HULC_CONNECT_DEDUPE_MS).toISOString();
-      const recent = await capturedSince(admin, known.data.id, campusId, since);
+      const recent = await capturedSince(admin, known.id, known.campus_id ?? campusId, since);
       if (recent.error) return refuse(mapHulcDbError(recent.error, "connect dedupe"));
       if (recent.data) return { ok: true };
-      existingPersonId = known.data.id;
     }
   }
+  const existingPersonId = known?.id ?? null;
 
   // CRM only for a new adult. A known person keeps the contact they have.
-  const contactId = value.kind === "adult" && !existingPersonId ? await crmContactId(admin, value) : null;
+  const contactId =
+    value.kind === "adult" && !existingPersonId
+      ? await hulcCrmContactId(admin, {
+          firstName: value.data.firstName,
+          lastName: value.data.lastName ?? null,
+          whatsappE164: value.whatsapp,
+          email: value.email,
+          source: "hulc:connect",
+          actorUserId: null,
+        })
+      : null;
   const responses = value.kind === "adult" ? [...new Set(value.data.responses)] : [];
   const captured = await capturePerson(admin, {
     idempotencyKey: value.data.idempotencyKey,
     source: "connect_card",
     campusId,
-    nightId: link.data.night_id,
+    nightId,
     firstName: value.data.firstName,
     lastName: value.data.lastName ?? null,
     isMinor: value.kind === "minor",
     schoolName: value.kind === "minor" ? value.data.school : null,
     whatsappE164: value.kind === "adult" ? value.whatsapp : null,
     email: value.kind === "adult" ? value.email : null,
-    guardianName: value.kind === "minor" ? (value.data.guardianName ?? null) : null,
+    guardianName: value.kind === "minor" ? value.data.guardianName : null,
     guardianWhatsappE164: value.kind === "minor" ? value.guardianWhatsapp : null,
-    guardianRelationship: value.kind === "minor" && value.guardianWhatsapp ? (value.data.guardianRelationship ?? null) : null,
+    guardianRelationship: value.kind === "minor" ? (value.data.guardianRelationship ?? null) : null,
     // Under-18s answer no questions. Prayer text is kept only when "Need prayer" was ticked.
     responses,
     prayerNeed: value.kind === "adult" && responses.includes("need_prayer") ? (value.data.prayerNeed ?? null) : null,
-    // Adults tick consent on the card. Open question (Lead / POPIA): what an under-18 card records.
+    // Adults tick consent on the card. An under-18 records the guardian-aware tick
+    // (PROVISIONAL, placeholder wording), not consent.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
+    awarenessWording: value.kind === "minor" ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
     contactId,
     noContact: false,
     actorUserId: null,
     existingPersonId,
+    existingCampusId: known?.campus_id ?? null,
   });
   if (captured.error) return refuse(mapHulcDbError(captured.error, "connect capture"));
+  // Opted out before, consent ticked now: new self-consent (Lead's default,
+  // provisional). The answer stays the same 201 { ok: true } either way.
+  if (known?.opted_out_at && captured.data.outcome === "matched") {
+    const reopened = await reopenOptedOut(admin, known.id);
+    if (reopened.error) mapHulcDbError(reopened.error, "connect reopen opted out");
+  }
   return { ok: true };
 }
 

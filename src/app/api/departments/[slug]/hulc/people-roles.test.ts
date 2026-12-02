@@ -1,0 +1,318 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// Mocks only: the department opener, the HULC viewer, Data's store
+// functions and the invite helper. Data's RLS / RPCs are the real wall.
+const open = vi.hoisted(() => ({ openDepartment: vi.fn() }));
+vi.mock("@/lib/departments/internal/open", () => ({
+  openDepartment: open.openDepartment,
+  isOpened: (r: object) => !("response" in r),
+}));
+
+const viewerMock = vi.hoisted(() => ({ readHulcViewer: vi.fn() }));
+vi.mock("@/lib/hulc/viewer", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hulc/viewer")>()),
+  readHulcViewer: viewerMock.readHulcViewer,
+}));
+
+const invite = vi.hoisted(() => ({ ensureInvitedUser: vi.fn() }));
+vi.mock("@/lib/hulc/invite", () => invite);
+
+const store = vi.hoisted(() => ({
+  addNightHost: vi.fn(),
+  extendGrant: vi.fn(),
+  findLiveGrant: vi.fn(),
+  getCampus: vi.fn(),
+  getGrant: vi.fn(),
+  getNightForHost: vi.fn(),
+  insertGrant: vi.fn(),
+  listGrantsForCampus: vi.fn(),
+  logAccess: vi.fn(),
+  logContact: vi.fn(),
+  ownerName: vi.fn(),
+  personAccess: vi.fn(),
+  readPerson: vi.fn(),
+  readPersonContact: vi.fn(),
+  readPrayerNeeds: vi.fn(),
+  readTimeline: vi.fn(),
+  reverseOptOut: vi.fn(),
+  revokeGrant: vi.fn(),
+  setNextStep: vi.fn(),
+  setStage: vi.fn(),
+}));
+vi.mock("@/lib/hulc/store", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hulc/store")>()),
+  ...store,
+}));
+
+import { GET as personGET } from "./people/[personId]/route";
+import { POST as stagePOST } from "./people/[personId]/stage/route";
+import { POST as nextStepPOST } from "./people/[personId]/next-step/route";
+import { POST as contactLogPOST } from "./people/[personId]/contact-log/route";
+import { POST as reversePOST } from "./people/[personId]/reverse-opt-out/route";
+import { GET as rolesGET, POST as rolesPOST } from "./roles/route";
+import { POST as revokePOST } from "./roles/[roleId]/revoke/route";
+import type { HulcRoleGrant, HulcViewer } from "@/lib/hulc/contract";
+
+const ME = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const NEWBIE = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const CAMPUS = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const REGION = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const NIGHT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const PERSON = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const ROLE = "12121212-1212-4212-8212-121212121212";
+const OTHER_CAMPUS = "34343434-3434-4434-8434-343434343434";
+
+const ok = <T>(data: T) => ({ data, error: null });
+const sqlstate = (code: string) => ({ data: null, error: { code, message: code } });
+
+const grant = (role: HulcRoleGrant["role"], scopeType: HulcRoleGrant["scopeType"] = "campus", scopeId: string | null = CAMPUS): HulcRoleGrant => ({
+  role, scopeType, scopeId, expiresAt: null,
+});
+const asViewer = (grants: HulcRoleGrant[], isFfsaAdmin = false): HulcViewer => ({ canUseHulcFollowUp: isFfsaAdmin || grants.length > 0, fieldOnly: false, isFfsaAdmin, grants });
+
+const url = (path: string) => `https://hub.test/api/departments/hulk/hulc${path}`;
+const get = (path: string) => new Request(url(path));
+const post = (path: string, body: unknown) =>
+  new Request(url(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const params = <T extends Record<string, string>>(p: T) => ({ params: Promise.resolve({ slug: "hulk", ...p }) });
+async function json(res: Response) {
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+const USER = { session: "user" };
+const ADMIN = { session: "service" };
+
+const personRow = (over: Record<string, unknown> = {}) => ({
+  id: PERSON, campus_id: CAMPUS, first_name: "Lerato", last_name: "Mokoena", is_minor: false, school_name: null,
+  year_of_study: null, residence: null, stage: "assigned", side_state: null, owner_user_id: ME, next_step: null,
+  next_step_at: null, no_contact: false, opted_out_at: null, merged_into: null, first_source: "connect_card",
+  created_at: "2026-12-02T18:00:00Z", responses: [{ response: "gave_life" }, { response: "gave_life" }], ...over,
+});
+const contactRow = { whatsapp_e164: "+27825550101", email: "l@example.com", shared_phone: false, guardian_name: null, guardian_whatsapp_e164: null, guardian_relationship: null };
+const roleRow = (over: Record<string, unknown> = {}) => ({
+  id: ROLE, user_id: NEWBIE, role: "core_team", scope_type: "campus", region_id: null, campus_id: CAMPUS, expires_at: null, revoked_at: null, ...over,
+});
+
+beforeEach(() => {
+  vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
+  viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
+  store.getCampus.mockImplementation(async (_c: unknown, id: string) => ok({ id, name: "Wits", region_id: REGION, is_active: true }));
+  store.personAccess.mockResolvedValue(ok("full"));
+  store.readPerson.mockResolvedValue(ok(personRow()));
+  store.readPersonContact.mockResolvedValue(ok(contactRow));
+  store.readPrayerNeeds.mockResolvedValue(ok([{ body: "For my family", created_at: "2026-12-02T18:00:00Z" }]));
+  store.readTimeline.mockResolvedValue(ok([{ kind: "stage_changed", from_value: "new", to_value: "assigned", created_at: "2026-12-02T18:05:00Z" }]));
+  store.logAccess.mockResolvedValue(ok(true));
+  store.ownerName.mockResolvedValue("Jack Kilman");
+  invite.ensureInvitedUser.mockResolvedValue({ ok: true, userId: NEWBIE, created: true, emailSent: true, suppressed: false });
+  store.insertGrant.mockImplementation(async (_c: unknown, row: Record<string, unknown>) => ok(roleRow({ ...row, id: ROLE })));
+  store.getNightForHost.mockResolvedValue(ok({ id: NIGHT, campus_id: CAMPUS, starts_at: "2026-12-02T17:00:00Z", status: "open" }));
+  store.addNightHost.mockResolvedValue(ok(true));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+});
+
+describe("GET /people/:id", () => {
+  it("full access: contact, wa.me link (placeholder), prayer and timeline, each logged first", async () => {
+    const res = await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })));
+    expect(res.status).toBe(200);
+    const person = res.body.person as Record<string, unknown>;
+    expect(person).toMatchObject({ access: "full", lastName: "Mokoena", responses: ["gave_life"], contact: { whatsapp: "+27825550101" } });
+    expect(String(person.whatsappLink)).toMatch(/^https:\/\/wa\.me\/27825550101\?text=.*Jack.*PLACEHOLDER/);
+    expect(person.prayerNeeds).toEqual([{ body: "For my family", createdAt: "2026-12-02T18:00:00Z" }]);
+    expect(person.timeline).toHaveLength(1);
+    expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person", "view_contact", "view_private"]);
+    expect(store.logAccess.mock.calls[0]![0]).toBe(USER);
+  });
+
+  it("a failed contact or private log hides that data", async () => {
+    store.logAccess.mockResolvedValueOnce(ok(true)).mockResolvedValueOnce(sqlstate("42501")).mockResolvedValueOnce(sqlstate("42501"));
+    const person = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
+    expect(person).toMatchObject({ contact: null, whatsappLink: null, prayerNeeds: null });
+  });
+
+  it("a failed view_person log is an error, not an unlogged view", async () => {
+    store.logAccess.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await personGET(get(`/people/${PERSON}`), params({ personId: PERSON }))).status).toBe(403);
+    expect(store.readPersonContact).not.toHaveBeenCalled();
+  });
+
+  it("inbox / host access: initial only, no contact, prayer or timeline reads", async () => {
+    store.personAccess.mockResolvedValueOnce(ok("inbox"));
+    const person = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
+    expect(person).toMatchObject({ access: "inbox", lastName: "M.", contact: null, prayerNeeds: null, timeline: null, whatsappLink: null });
+    expect(store.readPersonContact).not.toHaveBeenCalled();
+    expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person"]);
+  });
+
+  it("no link for a minor or an opted-out person; minors show no responses or prayer", async () => {
+    store.readPerson.mockResolvedValueOnce(ok(personRow({ is_minor: true })));
+    const minor = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
+    expect(minor).toMatchObject({ whatsappLink: null, responses: [], prayerNeeds: [] });
+    store.readPerson.mockResolvedValueOnce(ok(personRow({ opted_out_at: "2026-12-02T19:00:00Z" })));
+    const out = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
+    expect(out).toMatchObject({ optedOut: true, whatsappLink: null });
+  });
+
+  it("no access or no row is 404; a bad id is 404 with no read", async () => {
+    store.personAccess.mockResolvedValueOnce(ok(null));
+    expect((await personGET(get(`/people/${PERSON}`), params({ personId: PERSON }))).status).toBe(404);
+    expect((await personGET(get("/people/nope"), params({ personId: "nope" }))).status).toBe(404);
+    expect(store.logAccess).not.toHaveBeenCalled();
+  });
+});
+
+describe("stage, next step, contact log (Data's 482 RPCs, caller's session)", () => {
+  it("stage: valid values go to hulc_set_stage; a bad stage never reaches it", async () => {
+    store.setStage.mockResolvedValueOnce(ok({ id: PERSON, stage: "connected", side_state: null, owner_user_id: ME }));
+    const res = await json(await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON })));
+    expect(res).toMatchObject({ status: 200, body: { person: { id: PERSON, stage: "connected" } } });
+    expect(store.setStage).toHaveBeenCalledWith(USER, PERSON, "connected", null);
+    expect((await stagePOST(post(`/people/${PERSON}/stage`, { stage: "saved" }), params({ personId: PERSON }))).status).toBe(400);
+    expect(store.setStage).toHaveBeenCalledTimes(1);
+  });
+
+  it("stage: sideState null keeps, 'clear' clears (483); an opted-out person is 409 opt_out_locked", async () => {
+    store.setStage.mockResolvedValue(ok({ id: PERSON, stage: "connected", side_state: null, owner_user_id: ME }));
+    await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected", sideState: "clear" }), params({ personId: PERSON }));
+    expect(store.setStage).toHaveBeenLastCalledWith(USER, PERSON, "connected", "clear");
+    await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON }));
+    expect(store.setStage).toHaveBeenLastCalledWith(USER, PERSON, "connected", null);
+    store.setStage.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "opt_out_locked: this person opted out" } });
+    expect(await json(await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON })))).toMatchObject({
+      status: 409,
+      body: { code: "opt_out_locked" },
+    });
+  });
+
+  it("reverse opt-out: captain action with a required reason; Data's errors map through", async () => {
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "  " }), params({ personId: PERSON }))).status).toBe(400);
+    expect(store.reverseOptOut).not.toHaveBeenCalled();
+    store.reverseOptOut.mockResolvedValueOnce(ok({ id: PERSON, stage: "assigned", side_state: null, owner_user_id: ME }));
+    const res = await json(await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "Asked us to stay in touch" }), params({ personId: PERSON })));
+    expect(res).toMatchObject({ status: 200, body: { person: { id: PERSON, sideState: null } } });
+    expect(store.reverseOptOut).toHaveBeenCalledWith(USER, PERSON, "Asked us to stay in touch");
+    store.reverseOptOut.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "x" }), params({ personId: PERSON }))).status).toBe(403);
+    store.reverseOptOut.mockResolvedValueOnce(sqlstate("HU001"));
+    expect((await reversePOST(post(`/people/${PERSON}/reverse-opt-out`, { reason: "x" }), params({ personId: PERSON }))).status).toBe(409);
+  });
+
+  it("stage: Data's errors map through (42501 → 403)", async () => {
+    store.setStage.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await stagePOST(post(`/people/${PERSON}/stage`, { stage: "connected" }), params({ personId: PERSON }))).status).toBe(403);
+  });
+
+  it("next step: 1–200 chars or cleared; a date needs a step", async () => {
+    store.setNextStep.mockResolvedValue(ok({ id: PERSON, next_step: "Coffee Thursday", next_step_at: "2026-12-04T10:00:00+02:00" }));
+    const res = await json(await nextStepPOST(post(`/people/${PERSON}/next-step`, { nextStep: " Coffee Thursday ", nextStepAt: "2026-12-04T10:00:00+02:00" }), params({ personId: PERSON })));
+    expect(res).toMatchObject({ status: 200, body: { person: { nextStep: "Coffee Thursday" } } });
+    expect(store.setNextStep).toHaveBeenCalledWith(USER, PERSON, "Coffee Thursday", "2026-12-04T10:00:00+02:00");
+    await nextStepPOST(post(`/people/${PERSON}/next-step`, { nextStep: "" }), params({ personId: PERSON }));
+    expect(store.setNextStep).toHaveBeenLastCalledWith(USER, PERSON, null, null);
+    expect((await nextStepPOST(post(`/people/${PERSON}/next-step`, { nextStep: "x".repeat(201) }), params({ personId: PERSON }))).status).toBe(400);
+    expect((await nextStepPOST(post(`/people/${PERSON}/next-step`, { nextStep: null, nextStepAt: "2026-12-04T10:00:00Z" }), params({ personId: PERSON }))).status).toBe(400);
+    expect(store.setNextStep).toHaveBeenCalledTimes(2);
+  });
+
+  it("contact log: 201 with the id and the person's new state; note ≤ 500", async () => {
+    store.logContact.mockResolvedValueOnce(ok("log-1"));
+    store.readPerson.mockResolvedValueOnce(ok(personRow({ stage: "contacted" })));
+    const res = await json(await contactLogPOST(post(`/people/${PERSON}/contact-log`, { channel: "whatsapp", note: "Said hi" }), params({ personId: PERSON })));
+    expect(res).toMatchObject({ status: 201, body: { contactLogId: "log-1", person: { stage: "contacted" } } });
+    expect(store.logContact).toHaveBeenCalledWith(USER, { personId: PERSON, channel: "whatsapp", note: "Said hi", markContacted: true });
+    expect((await contactLogPOST(post(`/people/${PERSON}/contact-log`, { channel: "fax" }), params({ personId: PERSON }))).status).toBe(400);
+    expect((await contactLogPOST(post(`/people/${PERSON}/contact-log`, { channel: "call", note: "x".repeat(501) }), params({ personId: PERSON }))).status).toBe(400);
+    expect(store.logContact).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("roles: invite and grant (email only), list, revoke", () => {
+  const body = (extra: Record<string, unknown> = {}) => ({ email: "new@example.com", firstName: "Thandi", role: "core_team", scopeType: "campus", campusId: CAMPUS, ...extra });
+
+  it("a campus captain invites core team: email invite, service-role grant, 201", async () => {
+    const res = await json(await rolesPOST(post("/roles", body()), params({})));
+    expect(res).toMatchObject({ status: 201, body: { grant: { id: ROLE, role: "core_team", campusId: CAMPUS }, invite: { createdAccount: true, emailSent: true } } });
+    expect(invite.ensureInvitedUser).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ email: "new@example.com", invitedBy: ME, roleLabel: "core team" }));
+    expect(store.insertGrant).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ user_id: NEWBIE, role: "core_team", scope_type: "campus", campus_id: CAMPUS, region_id: null, expires_at: null, granted_by: ME }));
+  });
+
+  it("refused (403) before any invite: another campus, a captain grant, or a non-captain", async () => {
+    expect((await rolesPOST(post("/roles", body({ campusId: OTHER_CAMPUS })), params({}))).status).toBe(403);
+    expect((await rolesPOST(post("/roles", body({ role: "captain" })), params({}))).status).toBe(403);
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(403);
+    expect(invite.ensureInvitedUser).not.toHaveBeenCalled();
+  });
+
+  it("a host: needs a night on that campus; expires 7 days after it starts; added to the night", async () => {
+    expect((await rolesPOST(post("/roles", body({ role: "host" })), params({}))).status).toBe(400);
+    const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
+    expect(res.status).toBe(201);
+    expect(store.insertGrant.mock.calls[0]![1]).toMatchObject({ role: "host", expires_at: "2026-12-09T17:00:00.000Z" });
+    expect(store.addNightHost).toHaveBeenCalledWith(ADMIN, NIGHT, NEWBIE, ME);
+
+    store.getNightForHost.mockResolvedValueOnce(ok({ id: NIGHT, campus_id: OTHER_CAMPUS, starts_at: "2026-12-02T17:00:00Z", status: "open" }));
+    expect((await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({}))).status).toBe(400);
+    store.getNightForHost.mockResolvedValueOnce(ok({ id: NIGHT, campus_id: CAMPUS, starts_at: "2026-12-02T17:00:00Z", status: "closed" }));
+    expect((await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({}))).status).toBe(409);
+    expect((await rolesPOST(post("/roles", body({ nightId: NIGHT })), params({}))).status).toBe(400);
+  });
+
+  it("already live: 409 already_granted; a host for another night keeps the later expiry", async () => {
+    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "already_granted" } });
+
+    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
+    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow({ role: "host", expires_at: "2026-12-01T00:00:00Z" })));
+    store.extendGrant.mockImplementationOnce(async (_c: unknown, id: string, expiresAt: string | null) => ok(roleRow({ id, role: "host", expires_at: expiresAt })));
+    const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
+    expect(res).toMatchObject({ status: 201, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
+    expect(store.extendGrant).toHaveBeenCalledWith(ADMIN, ROLE, "2026-12-09T17:00:00.000Z");
+  });
+
+  it("invite failures: bad email 400, deactivated 400, other 500; no grant written", async () => {
+    invite.ensureInvitedUser.mockResolvedValueOnce({ ok: false, reason: "invalid_email" });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(400);
+    invite.ensureInvitedUser.mockResolvedValueOnce({ ok: false, reason: "deactivated" });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(400);
+    invite.ensureInvitedUser.mockResolvedValueOnce({ ok: false, reason: "failed" });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
+    expect(store.insertGrant).not.toHaveBeenCalled();
+  });
+
+  it("national grants are for FFSA / national admins only", async () => {
+    const national = body({ role: "national_admin", scopeType: "national", campusId: null });
+    expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(403);
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([], true));
+    expect((await rolesPOST(post("/roles", national), params({}))).status).toBe(201);
+    expect(store.insertGrant.mock.calls[0]![1]).toMatchObject({ scope_type: "national", region_id: null, campus_id: null });
+  });
+
+  it("list: captains covering the campus only", async () => {
+    store.listGrantsForCampus.mockResolvedValueOnce(ok([roleRow()]));
+    expect(await json(await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({})))).toMatchObject({ status: 200, body: { grants: [{ id: ROLE }] } });
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
+    expect((await rolesGET(get(`/roles?campusId=${CAMPUS}`), params({}))).status).toBe(403);
+    expect((await rolesGET(get("/roles"), params({}))).status).toBe(400);
+  });
+
+  it("revoke: who could grant it may revoke it; others get 404", async () => {
+    store.getGrant.mockResolvedValue(ok(roleRow()));
+    store.revokeGrant.mockResolvedValueOnce(ok(roleRow({ revoked_at: "2026-12-02T20:00:00Z" })));
+    expect((await revokePOST(post(`/roles/${ROLE}/revoke`, {}), params({ roleId: ROLE }))).status).toBe(200);
+    expect(store.revokeGrant).toHaveBeenCalledWith(ADMIN, ROLE, ME);
+
+    store.getGrant.mockResolvedValue(ok(roleRow({ campus_id: OTHER_CAMPUS })));
+    expect((await revokePOST(post(`/roles/${ROLE}/revoke`, {}), params({ roleId: ROLE }))).status).toBe(404);
+    store.getGrant.mockResolvedValue(ok(roleRow({ revoked_at: "2026-12-01T00:00:00Z" })));
+    expect((await revokePOST(post(`/roles/${ROLE}/revoke`, {}), params({ roleId: ROLE }))).status).toBe(404);
+    expect(store.revokeGrant).toHaveBeenCalledTimes(1);
+  });
+});

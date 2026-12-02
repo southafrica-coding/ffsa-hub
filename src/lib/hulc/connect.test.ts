@@ -10,6 +10,7 @@ const store = vi.hoisted(() => ({
   personByWhatsapp: vi.fn(),
   capturedSince: vi.fn(),
   capturePerson: vi.fn(),
+  reopenOptedOut: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", () => store);
 vi.mock("./store", () => store);
@@ -26,7 +27,7 @@ vi.mock("@/lib/rate-limit", async (importActual) => {
   return { ...actual, getRateLimiter: () => limiter };
 });
 
-import { honeypotTripped, parseConnectBody, submitHulcConnect } from "./connect";
+import { HULC_MINOR_GUARDIAN_AWARE_WORDING, honeypotTripped, parseConnectBody, submitHulcConnect } from "./connect";
 import { POST } from "@/app/api/hulc/connect/route";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz012345";
@@ -55,6 +56,9 @@ const minorBody = (extra: Record<string, unknown> = {}) => ({
   isAdult: false,
   firstName: "Sipho",
   school: "Parktown Boys",
+  guardianName: "Mrs Dlamini",
+  guardianWhatsapp: "+27825550199",
+  guardianAware: true,
   ...extra,
 });
 
@@ -134,18 +138,19 @@ describe("submitHulcConnect: honeypot and validation", () => {
     expect(parseConnectBody(adultBody({ email: "nope@nodot" }))).toMatchObject({ body: { fieldErrors: { email: expect.any(String) } } });
   });
 
-  it("an under-18 needs a school; a guardian is both name and number or neither", () => {
+  it("an under-18 needs a school, a guardian name and number, and the guardian-aware tick (PROVISIONAL, Lead 2 Dec)", () => {
     expect(parseConnectBody(minorBody({ school: "" }))).toMatchObject({ body: { fieldErrors: { school: expect.any(String) } } });
-    expect(parseConnectBody(minorBody())).toMatchObject({ ok: true, value: { kind: "minor", guardianWhatsapp: null } });
-    expect(parseConnectBody(minorBody({ guardianName: "Mrs Dlamini" }))).toMatchObject({
+    expect(parseConnectBody(minorBody({ guardianName: "" }))).toMatchObject({ body: { fieldErrors: { guardianName: expect.any(String) } } });
+    expect(parseConnectBody(minorBody({ guardianWhatsapp: undefined }))).toMatchObject({
       body: { fieldErrors: { guardianWhatsapp: expect.any(String) } },
     });
-    expect(parseConnectBody(minorBody({ guardianWhatsapp: "+27825550199" }))).toMatchObject({
-      body: { fieldErrors: { guardianName: expect.any(String) } },
-    });
-    expect(parseConnectBody(minorBody({ guardianName: "Mrs Dlamini", guardianWhatsapp: "+27825550199" }))).toMatchObject({
+    expect(parseConnectBody(minorBody({ guardianWhatsapp: "12" }))).toMatchObject({ body: { fieldErrors: { guardianWhatsapp: expect.any(String) } } });
+    for (const aware of [undefined, false, "true"]) {
+      expect(parseConnectBody(minorBody({ guardianAware: aware }))).toMatchObject({ body: { fieldErrors: { guardianAware: expect.any(String) } } });
+    }
+    expect(parseConnectBody(minorBody())).toMatchObject({
       ok: true,
-      value: { kind: "minor", guardianWhatsapp: "+27825550199" },
+      value: { kind: "minor", data: { guardianName: "Mrs Dlamini", guardianAware: true }, guardianWhatsapp: "+27825550199" },
     });
   });
 
@@ -158,19 +163,50 @@ describe("submitHulcConnect: honeypot and validation", () => {
 });
 
 describe("submitHulcConnect: rate limits", () => {
-  it("limits per IP and globally, with Retry-After", async () => {
+  it("token first: a valid link counts per link (200), per IP + link (60), then globally (1000); never the raw IP or token", async () => {
     const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(result).toEqual({ ok: true });
+    expect(store.resolveConnectLink.mock.invocationCallOrder[0]!).toBeLessThan(limiter.hit.mock.invocationCallOrder[0]!);
     const calls = limiter.hit.mock.calls.map((c) => [c[0], c[1].limit]);
-    expect(calls[0]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}$/);
-    expect(calls[0]![1]).toBe(8);
-    expect(calls[1]).toEqual(["hulc:connect:global", 300]);
+    expect(calls[0]![0]).toMatch(/^hulc:connect:link:[A-Za-z0-9_-]{43}$/);
+    expect(calls[0]![1]).toBe(200);
+    expect(calls[1]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);
+    expect(calls[1]![1]).toBe(60);
+    expect(calls[2]).toEqual(["hulc:connect:global", 1000]);
     expect(JSON.stringify(calls)).not.toContain("1.2.3.4");
+    expect(JSON.stringify(calls)).not.toContain(TOKEN);
 
     limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
     const limited = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(limited).toMatchObject({ ok: false, status: 429, body: { code: "rate_limited" } });
     expect(Number((limited as { headers: Record<string, string> }).headers["Retry-After"])).toBeGreaterThan(0);
+  });
+
+  it("a full room on one IP: 60 cards through the backstop, not 8", async () => {
+    const counts = new Map<string, number>();
+    limiter.hit.mockImplementation(async (key: string, opts: { limit: number }) => {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { allowed: n <= opts.limit, remaining: Math.max(0, opts.limit - n), resetAt: new Date(Date.now() + 60_000) };
+    });
+    for (let i = 0; i < 60; i++) {
+      expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toEqual({ ok: true });
+    }
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toMatchObject({ status: 429 });
+  });
+
+  it("junk tokens never touch the link or global buckets, so they can't close a real card", async () => {
+    store.resolveConnectLink.mockResolvedValue(ok(null));
+    for (let i = 0; i < 5; i++) {
+      expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "6.6.6.6" })).toMatchObject({ body: { code: "card_closed" } });
+    }
+    const keys = limiter.hit.mock.calls.map((c) => c[0] as string);
+    expect(keys.every((k) => k.startsWith("hulc:connect:badtoken:"))).toBe(true);
+    expect(limiter.hit.mock.calls[0]![1].limit).toBe(20);
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 60_000) });
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "6.6.6.6" })).toMatchObject({ status: 429 });
   });
 
   it("never stores the IP", async () => {
@@ -204,6 +240,8 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     store.getCampus.mockResolvedValueOnce(ok({ id: OTHER_CAMPUS, name: "Nearby", region_id: REGION, is_active: true }));
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ campusId: OTHER_CAMPUS }), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(payload().campusId).toBe(OTHER_CAMPUS);
+    // The link's night is on the link's campus: a picked campus gets no night (#844 review N5).
+    expect(payload().nightId).toBeNull();
   });
 
   it("a repeated idempotency key is ok and stores nothing new", async () => {
@@ -237,6 +275,36 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(payload()).toMatchObject({ existingPersonId: "known", contactId: null });
     expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
+  });
+
+  it("a known person on another campus: their campus is passed for placement (no night there)", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: OTHER_CAMPUS, opted_out_at: null }));
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload()).toMatchObject({ existingPersonId: "known", existingCampusId: OTHER_CAMPUS, nightId: "night-1" });
+    expect(store.capturedSince.mock.calls[0]![2]).toBe(OTHER_CAMPUS);
+  });
+
+  it("an opted-out person resubmitting with consent: new self-consent, the opt-out is reversed after the capture (PROVISIONAL)", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
+    store.reopenOptedOut.mockResolvedValueOnce(ok(true));
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload()).toMatchObject({ consent: { textId: "consent-1" } });
+    expect(store.reopenOptedOut).toHaveBeenCalledWith(expect.anything(), "known");
+    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(store.reopenOptedOut.mock.invocationCallOrder[0]!);
+  });
+
+  it("a failed reopen (e.g. owner at cap, HU001) still answers ok; the card is saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: null, campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
+    store.reopenOptedOut.mockResolvedValueOnce({ data: null, error: { code: "HU001" } });
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+  });
+
+  it("not opted out: no reopen", async () => {
+    await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
+    expect(store.reopenOptedOut).not.toHaveBeenCalled();
   });
 
   it("a field the database refuses for a minor (HU005) is invalid input", async () => {
@@ -290,7 +358,7 @@ describe("submitHulcConnect: what is stored", () => {
   it("an under-18 is not written to the CRM; the guardian stays on the HULC record", async () => {
     const result = await submitHulcConnect({
       adminClient: admin.createAdminClient,
-      body: minorBody({ guardianName: "Mrs Dlamini", guardianWhatsapp: "+27825550199", responses: ["gave_life"], prayerNeed: "x" }),
+      body: minorBody({ responses: ["gave_life"], prayerNeed: "x" }),
       ip: "1.2.3.4",
     });
     expect(result).toEqual({ ok: true });
@@ -307,7 +375,9 @@ describe("submitHulcConnect: what is stored", () => {
       prayerNeed: null,
       contactId: null,
       consent: null,
+      awarenessWording: HULC_MINOR_GUARDIAN_AWARE_WORDING,
     });
+    expect(HULC_MINOR_GUARDIAN_AWARE_WORDING).toMatch(/PLACEHOLDER/);
   });
 
   it("the route answers exactly 201 { ok: true }, no ids", async () => {

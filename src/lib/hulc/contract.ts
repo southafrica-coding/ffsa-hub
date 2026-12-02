@@ -110,6 +110,10 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "person_not_contactable", // 409 HU009: opted out or merged
+  "already_granted", // 409 the person already holds that live role there (hosts: expiry is extended instead)
+  "consent_unavailable", // 409 no active consent text yet, so a host cannot record a guest's consent
+  "opt_out_locked", // 409 22023 opt_out_locked: a captain reverses the opt-out with a reason
+  "busy", // 409 40001 after one retry: try again
   "server_error", // 500, never database text
 ] as const;
 export type HulcErrorCode = (typeof HULC_ERROR_CODES)[number];
@@ -156,6 +160,11 @@ export type HulcConnectAdultBody = {
   website?: string;
 };
 
+/**
+ * PROVISIONAL (Lead, 2 Dec; until POPIA sign-off): an under-18 card records
+ * the parent / guardian's name and WhatsApp (both required) and a required
+ * "my parent / guardian is aware" tick. The wording is a placeholder.
+ */
 export type HulcConnectMinorBody = {
   token: string;
   idempotencyKey: string;
@@ -164,10 +173,11 @@ export type HulcConnectMinorBody = {
   lastName?: string | null;
   /** School or campus as typed / picked. Max 120. */
   school: string;
-  /** Optional parent / guardian contact (Jack, 2 Dec). Name and number: both or neither. */
-  guardianName?: string | null;
-  guardianWhatsapp?: string | null;
+  guardianName: string;
+  guardianWhatsapp: string;
   guardianRelationship?: "parent" | "guardian" | "other" | null;
+  /** Must be true. PROVISIONAL. */
+  guardianAware: true;
   website?: string;
 };
 
@@ -191,6 +201,7 @@ export const HULC_CONNECT_FIELDS = [
   "guardianName",
   "guardianWhatsapp",
   "guardianRelationship",
+  "guardianAware",
 ] as const;
 export type HulcConnectField = (typeof HULC_CONNECT_FIELDS)[number];
 
@@ -235,6 +246,7 @@ export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingF
 // POST /nights                     HulcCreateNightBody         -> 201 { night: HulcNightSummary }
 // GET  /nights/:nightId                                        -> { night: HulcNightDetail }
 // POST /nights/:nightId/counts     HulcCountBody               -> { counts: HulcCounts }
+// GET  /nights/:nightId/guests                                 -> { guests: HulcNightGuest[] }
 // POST /nights/:nightId/guests     HulcAddGuestBody            -> 201 { guest: HulcAddGuestResult }
 // POST /nights/:nightId/gaps       HulcExplainGapBody          -> { night: HulcNightDetail }
 // POST /nights/:nightId/close      {}                          -> { night: HulcNightDetail, closed: HulcCloseResult }
@@ -253,25 +265,56 @@ export type HulcCreateNightBody = {
  * Absolute value (hulc_set_count is idempotent, so an offline retry is
  * safe). The screen sends the number it shows after a tap.
  */
-export type HulcCountBody = { kind: HulcCountKind; value: number };
+/**
+ * Exactly one of:
+ *   value  absolute count (hulc_set_count): use it for offline replays;
+ *   delta  tap-to-add (hulc_bump_count): atomic, floored at 0, 1 <= |delta| <= 1000, NOT idempotent.
+ */
+export type HulcCountBody = { kind: HulcCountKind; value: number; delta?: never } | { kind: HulcCountKind; delta: number; value?: never };
 
-/** Host adds a guest (adults only in phase 1). First name and number are enough. */
+/**
+ * Host adds a guest (adults only in phase 1). First name and number are enough.
+ * PROVISIONAL (Lead, 2 Dec; until POPIA sign-off): with a number, the host
+ * must tick `consentConfirmed` (the guest agreed to the active consent text
+ * read to them); the guest then gets a CRM row like a card does.
+ */
 export type HulcAddGuestBody = {
   idempotencyKey: string;
   firstName: string;
   lastName?: string | null;
   /** Optional: "no contact" guests count for the night but do not reach the inbox. */
   whatsapp?: string | null;
+  email?: string | null;
   responses?: HulcResponse[];
+  /** Required (true) when whatsapp is given. */
+  consentConfirmed?: boolean;
 };
 
 export type HulcAddGuestResult = {
-  personId: string;
-  /** matched: same WhatsApp already known (one person, a new capture). */
-  outcome: "created" | "matched";
+  /**
+   * Only for a person this add created. Null for already_connected and
+   * already_saved: a host never learns who else holds a number (#844 review
+   * must-fix 1; Lead's default 2 Dec, provisional).
+   */
+  personId: string | null;
+  /**
+   * created: a new person on this night.
+   * already_connected: the WhatsApp is already known (national dedupe). The
+   *   capture goes on that person; on their own campus with no night when
+   *   that is another campus. No owner, campus or id comes back.
+   * already_saved: an offline retry of an add that was already saved.
+   */
+  outcome: "created" | "already_connected" | "already_saved";
   noContact: boolean;
-  /** Display name of the existing owner when matched and owned, else null. */
-  ownerName: string | null;
+};
+
+/** Host-level fields only (Data's hulc_host_night_people). No last name, phone, responses or owner. */
+export type HulcNightGuest = {
+  personId: string;
+  firstName: string;
+  stage: HulcStage;
+  source: HulcCaptureSource;
+  capturedAt: string;
 };
 
 export type HulcExplainGapBody = { kind: HulcGapKind; reason: HulcGapReason; quantity?: number; note?: string | null };
@@ -352,3 +395,104 @@ export type HulcViewer = {
   isFfsaAdmin: boolean;
   grants: HulcRoleGrant[];
 };
+
+/* ------------------------------------------------------------------ */
+/* Person screen: /people/:personId…                                   */
+/* ------------------------------------------------------------------ */
+
+// GET  /people/:personId                 -> { person: HulcPersonDetail }   (logs view_person; view_contact / view_private when shown)
+// POST /people/:personId/stage           HulcStageBody      -> { person: HulcPersonState }
+// POST /people/:personId/next-step       HulcNextStepBody   -> { person: HulcPersonState }
+// POST /people/:personId/contact-log     HulcContactLogBody -> 201 { contactLogId: string, person: HulcPersonState }
+// POST /people/:personId/reverse-opt-out HulcReverseOptOutBody -> { person: HulcPersonState }  captain / national admin; 409 not opted out is invalid_input
+
+export type HulcAccessLevel = "full" | "inbox" | "host";
+
+export type HulcPersonState = {
+  id: string;
+  stage: HulcStage;
+  sideState: HulcSideState | null;
+  ownerUserId: string | null;
+  nextStep: string | null;
+  nextStepAt: string | null;
+};
+
+export type HulcPersonDetail = HulcPersonState & {
+  access: HulcAccessLevel;
+  campusId: string | null;
+  firstName: string;
+  /** Full surname only with 'full' access; otherwise the initial. */
+  lastName: string | null;
+  isMinor: boolean;
+  schoolName: string | null;
+  residence: string | null;
+  yearOfStudy: number | null;
+  source: HulcCaptureSource;
+  createdAt: string;
+  responses: HulcResponse[];
+  optedOut: boolean;
+  /** 'full' access only. */
+  contact: {
+    whatsapp: string | null;
+    email: string | null;
+    guardianName: string | null;
+    guardianWhatsapp: string | null;
+    guardianRelationship: "parent" | "guardian" | "other" | null;
+  } | null;
+  /** wa.me link with PLACEHOLDER opening text; 'full' access, adults with a number, not opted out. */
+  whatsappLink: string | null;
+  /** 'full' access only. */
+  prayerNeeds: Array<{ body: string; createdAt: string }> | null;
+  /** 'full' access only. */
+  timeline: Array<{ kind: string; from: string | null; to: string | null; at: string }> | null;
+};
+
+/** sideState omitted / null keeps the current one; "clear" clears it. Opted out: 409 opt_out_locked. */
+export type HulcStageBody = { stage: HulcStage; sideState?: HulcSideState | "clear" | null };
+/** Reason 1-500 characters, required (PROVISIONAL pending Jack D1). */
+export type HulcReverseOptOutBody = { reason: string };
+export type HulcNextStepBody = { nextStep: string | null; nextStepAt?: string | null };
+export type HulcContactLogBody = {
+  channel: "whatsapp" | "call" | "sms" | "in_person" | "other";
+  note?: string | null;
+  /** Default true: moves new / assigned to contacted. */
+  markContacted?: boolean;
+};
+
+/* ------------------------------------------------------------------ */
+/* Team: /roles… (invite and grant; email invite only)                 */
+/* ------------------------------------------------------------------ */
+
+// GET  /roles?campusId=                  -> { grants: HulcGrant[] }   (captain / national admin / FFSA admin covering the campus)
+// POST /roles                            HulcGrantBody -> 201 { grant: HulcGrant, invite: HulcInviteResult }
+// POST /roles/:roleId/revoke             {}            -> { grant: HulcGrant }
+
+export type HulcGrant = {
+  id: string;
+  userId: string;
+  role: HulcRole;
+  scopeType: HulcScopeType;
+  regionId: string | null;
+  campusId: string | null;
+  expiresAt: string | null;
+};
+
+/**
+ * Grant a role to an email address. A new address gets an account and a
+ * setup link by email (no Google sign-in). Hosts: give `nightId`; access
+ * ends 7 days after that night starts, and they are added as its host.
+ */
+export type HulcGrantBody = {
+  email: string;
+  firstName: string;
+  lastName?: string | null;
+  role: HulcRole;
+  scopeType: HulcScopeType;
+  regionId?: string | null;
+  campusId?: string | null;
+  /** Required for host. */
+  nightId?: string | null;
+  note?: string | null;
+};
+
+export type HulcInviteResult = { createdAccount: boolean; emailSent: boolean; suppressed: boolean };
