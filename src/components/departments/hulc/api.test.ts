@@ -163,6 +163,8 @@ describe("success", () => {
     expect(await api({ guest: saved }, 201).addGuest(NIGHT_ID, {} as never)).toEqual({ ok: true, data: saved });
     const closed = { peopleAdded: 5, withOwner: 2, waitingForOwner: 3 };
     expect(await api({ night, closed }).closeNight(NIGHT_ID)).toEqual({ ok: true, data: { night, closed } });
+    const hostClosed = { capturesAdded: 7 };
+    expect(await api({ night, closed: hostClosed }).closeNight(NIGHT_ID)).toEqual({ ok: true, data: { night, closed: hostClosed } });
     const person = { id: PERSON_ID, ownerUserId: "u", stage: "assigned" };
     expect(await api({ person }).assign(PERSON_ID, { ownerUserId: "me" })).toEqual({ ok: true, data: person });
     const guests = [{ captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: "2026-12-04T18:00:00Z" }];
@@ -178,13 +180,15 @@ describe("success", () => {
     expect(await api({ grant }).revokeRole("r-1")).toEqual({ ok: true, data: grant });
   });
 
-  it("invite: every 2xx is { status: 'invited' }, whatever the body says (no grant or invite object is read)", async () => {
+  it("invite: 201 is created; 200 is already held; the grant/invite body is never read", async () => {
     const api = (status: number, body: unknown) => createHulcApi({ fetch: mockFetch(json(status, body)).fetch });
-    const invited = { ok: true, data: { status: "invited" } };
-    expect(await api(200, { status: "invited" }).grantRole({} as never)).toEqual(invited);
+    expect(await api(200, { grant: { id: "r-1" }, invite: { status: "invited" } }).grantRole({} as never)).toEqual({
+      ok: true,
+      data: { created: false },
+    });
     const leaky = { grant: { id: "r-1", userId: "u-9" }, invite: { createdAccount: true, emailSent: false } };
     const result = await api(201, leaky).grantRole({} as never);
-    expect(result).toEqual(invited);
+    expect(result).toEqual({ ok: true, data: { created: true } });
     expect(JSON.stringify(result)).not.toMatch(/createdAccount|emailSent|u-9/);
   });
 
@@ -204,12 +208,13 @@ describe("success", () => {
     }
   });
 
-  it("guests (Data efef1b18): keyed by captureId; any personId / stage is dropped; malformed rows are dropped", async () => {
+  it("guests: keyed by captureId; firstName is kept as sent (including a real name on a connect_card row); personId / stage and bad rows are dropped", async () => {
     const api = (guests: unknown) => createHulcApi({ fetch: mockFetch(json(200, { guests })).fetch });
     const at = "2026-12-04T18:00:00Z";
     const result = await api([
       { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at, personId: PERSON_ID, stage: "new" },
       { captureId: "cap-2", firstName: "Card guest", source: "connect_card", capturedAt: at },
+      { captureId: "cap-4", firstName: "Lerato", source: "connect_card", capturedAt: at },
       { firstName: "No capture id", source: "connect_card", capturedAt: at },
       { captureId: "cap-3", firstName: "Nobody", source: "made_up", capturedAt: at },
       "junk",
@@ -219,6 +224,7 @@ describe("success", () => {
       data: [
         { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at },
         { captureId: "cap-2", firstName: "Card guest", source: "connect_card", capturedAt: at },
+        { captureId: "cap-4", firstName: "Lerato", source: "connect_card", capturedAt: at },
       ],
     });
     expect(JSON.stringify(result)).not.toMatch(/personId|stage/);
@@ -525,11 +531,12 @@ describe("host vs captain shapes (close and gap lines)", () => {
   const api = (body: unknown) => createHulcApi({ fetch: mockFetch(json(200, body)).fetch });
   const hostGaps = [{ kind: "gave_life", counted: 3, explained: 0, missing: 1 }];
 
-  it("host: close is { peopleAdded } only, with gap lines of counted / explained / missing", async () => {
+  it("host: close is { capturesAdded } only, with gap lines of counted / explained / missing", async () => {
     const hostNight = { ...night, gaps: hostGaps };
-    const result = await api({ night: hostNight, closed: { peopleAdded: 9 } }).closeNight(NIGHT_ID);
-    expect(result).toEqual({ ok: true, data: { night: hostNight, closed: { peopleAdded: 9 } } });
+    const result = await api({ night: hostNight, closed: { capturesAdded: 9 } }).closeNight(NIGHT_ID);
+    expect(result).toEqual({ ok: true, data: { night: hostNight, closed: { capturesAdded: 9 } } });
     if (!result.ok) throw new Error("expected ok");
+    expect(result.data.closed).not.toHaveProperty("peopleAdded");
     expect(result.data.closed).not.toHaveProperty("withOwner");
     expect(result.data.closed).not.toHaveProperty("waitingForOwner");
     expect(result.data.night.gaps[0]).not.toHaveProperty("added");
@@ -542,7 +549,14 @@ describe("host vs captain shapes (close and gap lines)", () => {
     expect(await api({ night, closed }).closeNight(NIGHT_ID)).toEqual({ ok: true, data: { night, closed } });
   });
 
-  it("a close with no peopleAdded is a bad body (server_error)", async () => {
+  it("a close with neither peopleAdded nor capturesAdded is a bad body (server_error)", async () => {
     expect(await api({ night, closed: { withOwner: 1 } }).closeNight(NIGHT_ID)).toMatchObject({ ok: false, code: "server_error" });
+  });
+
+  it("a host close that only sends peopleAdded is not used as a host result (still parsed as captain-shaped)", async () => {
+    const result = await api({ night, closed: { peopleAdded: 3 } }).closeNight(NIGHT_ID);
+    expect(result).toEqual({ ok: true, data: { night, closed: { peopleAdded: 3 } } });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.data.closed).not.toHaveProperty("capturesAdded");
   });
 });

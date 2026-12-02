@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as COPY from "./copy";
-import { HULC_AGREEMENT_VERSION, HULC_COUNT_KINDS, HULC_ERROR_CODES, HULC_GAP_REASONS, HULC_RESPONSES } from "@/lib/hulc/contract";
+import { HULC_COUNT_KINDS, HULC_ERROR_CODES, HULC_GAP_REASONS, HULC_RESPONSES } from "@/lib/hulc/contract";
 import { hulcErrorMessage, HULC_CLIENT_CODES } from "./errors";
 
 /** Every string in a copy object, calling functions with sample arguments. */
@@ -41,12 +41,11 @@ describe("copy", () => {
     expect(COPY.SENT.title("Lerato")).toBe("Thank you, Lerato.");
   });
 
-  it("the agreement wording is keyed by version and marked PLACEHOLDER (provisional)", () => {
-    for (const wording of Object.values(COPY.AGREEMENT_WORDING)) {
-      expect(wording.status).toBe(COPY.PLACEHOLDER);
-      expect(wording.lines.length).toBeGreaterThan(0);
-    }
+  it("the agreement wording is a single PLACEHOLDER (provisional), not keyed by a hardcoded version", () => {
+    expect(COPY.AGREEMENT_WORDING.status).toBe(COPY.PLACEHOLDER);
+    expect(COPY.AGREEMENT_WORDING.lines.length).toBeGreaterThan(0);
     expect(COPY.AGREEMENT.draftNote).toMatch(/PROVISIONAL/);
+    expect(JSON.stringify(COPY.AGREEMENT_WORDING)).not.toContain("2026-12-draft-1");
   });
 
   it("names the gap the way the mockup does", () => {
@@ -61,9 +60,10 @@ describe("copy", () => {
     expect(COPY.CONNECT.title(null)).toBe("Welcome.");
   });
 
-  it("the agreement wording is keyed by the server's current version only (no local 'v1')", () => {
-    expect(Object.keys(COPY.AGREEMENT_WORDING)).toEqual([HULC_AGREEMENT_VERSION]);
-    expect(COPY.AGREEMENT_WORDING[HULC_AGREEMENT_VERSION]!.status).toBe(COPY.PLACEHOLDER);
+  it("close-night host copy talks about numbers added, not people", () => {
+    expect(COPY.CLOSE.closedBodyHost(1)).toBe("Thanks for hosting. 1 number was added.");
+    expect(COPY.CLOSE.closedBodyHost(4)).toBe("Thanks for hosting. 4 numbers were added.");
+    expect(COPY.CLOSE.closedBody(4)).toBe("Thanks for hosting. 4 people are in follow-up.");
   });
 
   it("labels are keyed by the contract's enums", () => {

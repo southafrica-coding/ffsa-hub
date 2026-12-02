@@ -38,7 +38,6 @@ import {
   type HulcGrantBody,
   type HulcHeldCapture,
   type HulcInbox,
-  type HulcInviteResult,
   type HulcMyPerson,
   type HulcNextStepBody,
   type HulcNightDetail,
@@ -143,7 +142,7 @@ function isCounts(value: unknown): value is HulcCounts {
 }
 
 /** Pull `data` out of a success body; a body of the wrong shape is a server_error. */
-type Unwrap<T> = (body: unknown) => T | undefined;
+type Unwrap<T> = (body: unknown, status?: number) => T | undefined;
 
 const field =
   <T>(key: string, check: (value: unknown) => boolean): Unwrap<T> =>
@@ -173,10 +172,11 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 const textOrNull = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
 /**
- * Guest rows (Data efef1b18): one per capture, keyed by captureId, with the first name exactly
- * as the server sends it (the placeholder "Card guest" for every self-submitted card). It is
- * never renamed here or on screen. Only the four contract fields are kept; anything else in a
- * row (an old personId or stage) is dropped. Bad rows are dropped.
+ * Guest rows: one per capture, keyed by captureId, with the first name exactly as the server
+ * sends it, for every role. A campus captain may see a real name on a connect_card row; hosts
+ * may still receive the placeholder "Card guest". The UI never overrides firstName (including
+ * never forcing "Card guest" because source is connect_card). Only the four contract fields
+ * are kept; anything else in a row (an old personId or stage) is dropped. Bad rows are dropped.
  */
 const unwrapGuests: Unwrap<HulcNightGuest[]> = (body) => {
   const list = isRecord(body) ? body.guests : undefined;
@@ -317,7 +317,11 @@ const unwrapGrant = field<HulcGrant>("grant", (v) => isRecord(v) && typeof v.id 
  * in the body (no grant or invite object is read, so nothing can say whether the account
  * existed or an email went out).
  */
-const unwrapInvited: Unwrap<HulcInviteResult> = () => ({ status: "invited" });
+// 201 a new grant (created=true); 200 already held. The JSON body is not read (no grant/invite leak).
+const unwrapInvited: Unwrap<{ created: boolean }> = (_body, status) => {
+  if (status !== 200 && status !== 201) return undefined;
+  return { created: status === 201 };
+};
 
 /** Reconnect requests: well-formed rows only. Missing (an older server) is []. */
 function cleanReconnectRequests(value: unknown): HulcReconnectRequest[] {
@@ -340,13 +344,17 @@ const unwrapInbox: Unwrap<HulcInbox> = (body) => {
 const unwrapClose: Unwrap<{ night: HulcNightDetail; closed: HulcCloseResult }> = (body) => {
   const night = unwrapNight(body);
   if (!night || !isRecord(body) || !isRecord(body.closed)) return undefined;
-  // Hosts get { peopleAdded } only; captains / national / FFSA admins also withOwner and
-  // waitingForOwner. Each is kept only when the server sent it: an owner split is never made up.
-  const { peopleAdded, withOwner, waitingForOwner } = body.closed;
-  if (!count(peopleAdded)) return undefined;
-  const closed: HulcCloseResult = { peopleAdded };
+  // Hosts get { capturesAdded } only (peopleAdded is omitted). Captains / covering national
+  // admins / FFSA admins get { peopleAdded, withOwner, waitingForOwner }. Each is kept only
+  // when the server sent it: an owner split is never made up, and a missing peopleAdded is
+  // never read as 0 for a host.
+  const { peopleAdded, capturesAdded, withOwner, waitingForOwner } = body.closed;
+  const closed: HulcCloseResult = {};
+  if (count(peopleAdded)) closed.peopleAdded = peopleAdded;
+  if (count(capturesAdded)) closed.capturesAdded = capturesAdded;
   if (count(withOwner)) closed.withOwner = withOwner;
   if (count(waitingForOwner)) closed.waitingForOwner = waitingForOwner;
+  if (closed.peopleAdded === undefined && closed.capturesAdded === undefined) return undefined;
   return { night, closed };
 };
 const unwrapOk: Unwrap<{ ok: true }> = (body) => (isRecord(body) && body.ok === true ? { ok: true } : undefined);
@@ -448,7 +456,7 @@ export function createHulcApi(options: HulcApiOptions = {}) {
 
     const parsed = await readBody(response);
     if (response.ok) {
-      const data = unwrap(parsed);
+      const data = unwrap(parsed, response.status);
       if (data === undefined) return { ok: false, code: "server_error", retryable: true, status: response.status };
       return { ok: true, data };
     }
@@ -551,7 +559,7 @@ export function createHulcApi(options: HulcApiOptions = {}) {
       call("POST", `${person(personId)}/reverse-opt-out`, unwrapPersonState, body),
 
     listGrants: (campusId: string) => call("GET", `${base}/roles?campusId=${encodeURIComponent(campusId)}`, unwrapGrants),
-    /** Always { status: "invited" } on success; refresh the list with listGrants. */
+    /** 201 created=true (new grant); 200 created=false (already held). Refresh the list with listGrants. */
     grantRole: (body: HulcGrantBody) => call("POST", `${base}/roles`, unwrapInvited, body),
     revokeRole: (roleId: string) => call("POST", `${base}/roles/${encodeURIComponent(roleId)}/revoke`, unwrapGrant, {}),
   };

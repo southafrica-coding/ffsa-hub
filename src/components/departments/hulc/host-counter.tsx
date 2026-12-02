@@ -17,8 +17,9 @@ import { ErrorBanner, Masthead, Tile, cx } from "./parts";
 import styles from "./hulc.module.css";
 
 /**
- * One row of tonight's people (HulcNightGuest): firstName as the server sends it
- * ("Card guest" for a self-submitted card), how they came in and when. Keyed by captureId.
+ * One row of tonight's people (HulcNightGuest): firstName as the API returns it, for every
+ * role (never forced to "Card guest" because source is connect_card), how they came in and when.
+ * Keyed by captureId.
  * No link and no stage: the row never says who the person is or whether HULC already knew them.
  */
 export function GuestRow({ guest }: { guest: HulcNightGuest }) {

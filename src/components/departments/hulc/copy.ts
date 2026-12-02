@@ -7,7 +7,6 @@
  * open to core team, no cap on captains, no Google button, placeholder WhatsApp wording and
  * no Instagram. Labels are keyed by the contract's enums (@/lib/hulc/contract).
  */
-import { HULC_AGREEMENT_VERSION } from "@/lib/hulc/contract";
 import type {
   HulcCaptureSource,
   HulcContactLogBody,
@@ -219,7 +218,7 @@ export const HOST = {
   addedHost: "Added by a host",
   guestsTitle: "Added tonight",
   guestsEmpty: "Nobody added yet. Cards and guests show up here.",
-  guestsNote: "First names only, as they come back. A self-submitted card is named Card guest.",
+  guestsNote: "First names only, as they come back.",
   // The night's QR code (GET / POST nights/:id/connect-link)
   showQr: "Show QR code",
   hideQr: "Hide QR code",
@@ -314,11 +313,16 @@ export const CLOSE = {
   ready: "Everything matches.",
   back: "Back to the counter",
   closedTitle: "Night closed",
-  closedBody: (added?: number) =>
-    added === undefined
+  closedBody: (peopleAdded?: number) =>
+    peopleAdded === undefined
       ? "Thanks for hosting."
-      : `Thanks for hosting. ${added === 1 ? "1 person is" : `${added} people are`} in follow-up.`,
+      : `Thanks for hosting. ${peopleAdded === 1 ? "1 person is" : `${peopleAdded} people are`} in follow-up.`,
+  closedBodyHost: (capturesAdded?: number) =>
+    capturesAdded === undefined
+      ? "Thanks for hosting."
+      : `Thanks for hosting. ${capturesAdded === 1 ? "1 number was" : `${capturesAdded} numbers were`} added.`,
   summaryAdded: "Added",
+  summaryNumbers: "Numbers added",
   summaryWithOwner: "With an owner",
   summaryWaiting: "Waiting for an owner",
 };
@@ -553,10 +557,12 @@ export const INVITE = {
   nightsNone: "No open or upcoming nights on this campus. Set one up first.",
   send: "Send invite",
   sending: "Sending…",
-  /** POST roles answers { status: "invited" } every time, so this never says more than that. */
+  /** POST roles: 201 a new grant ("Invite sent"); 200 already held. */
   sentTitle: "Invite sent",
+  alreadyTitle: "Already has this role",
   sentRole: (name: string, role: string, campus: string) => (campus ? `${name}, ${role} at ${campus}.` : `${name}, ${role}.`),
   sentBody: "They sign in with the email address you gave. If nothing arrives, check the address with them.",
+  alreadyBody: "They already have this role here.",
   another: "Invite someone else",
   done: "Done",
 };
@@ -601,28 +607,23 @@ export const SETUP = {
 };
 
 /**
- * The HULC volunteer confidentiality step, keyed by the agreement VERSION the server names
- * (GET agreement -> { version }). PLACEHOLDER: PROVISIONAL wording, pending Jack and POPIA
- * sign-off. A version with no entry here shows AGREEMENT.unknownTitle / unknownBody (ask your
- * captain): the screen never makes up wording for a version it doesn't know.
- *
- * Keyed by the server's current version, HULC_AGREEMENT_VERSION (contract.ts, read only;
- * "2026-12-draft-1"). This is the ONE place the agreement wording lives.
+ * The HULC volunteer confidentiality step. PLACEHOLDER: PROVISIONAL wording, pending Jack
+ * and POPIA sign-off. Shown for whatever version GET agreement just returned; the version
+ * string is never hardcoded here. An empty version (required: false) means no gate, and a
+ * missing version after a 403 shows AGREEMENT.unknownTitle / unknownBody (ask your captain).
  *
  * TODO(sign-off): wording is a PLACEHOLDER pending Jack and POPIA sign-off
  */
-export const AGREEMENT_WORDING: Readonly<Record<string, { title: string; lines: readonly string[]; status: typeof PLACEHOLDER }>> = {
-  [HULC_AGREEMENT_VERSION]: {
-    status: PLACEHOLDER,
-    title: "Keeping people’s details private",
-    lines: [
-      "You’ll see the names, numbers and stories of people who came to a HULC night.",
-      "Use them only to follow people up for HULC. Don’t copy them, share them or keep them anywhere else.",
-      "Prayer needs and anything someone tells you stay between you, your captain and FFSA.",
-      "If you stop serving with HULC, delete any messages or notes you made about people.",
-      "If something goes wrong, tell your captain straight away.",
-    ],
-  },
+export const AGREEMENT_WORDING: Readonly<{ title: string; lines: readonly string[]; status: typeof PLACEHOLDER }> = {
+  status: PLACEHOLDER,
+  title: "Keeping people’s details private",
+  lines: [
+    "You’ll see the names, numbers and stories of people who came to a HULC night.",
+    "Use them only to follow people up for HULC. Don’t copy them, share them or keep them anywhere else.",
+    "Prayer needs and anything someone tells you stay between you, your captain and FFSA.",
+    "If you stop serving with HULC, delete any messages or notes you made about people.",
+    "If something goes wrong, tell your captain straight away.",
+  ],
 };
 
 export const AGREEMENT = {

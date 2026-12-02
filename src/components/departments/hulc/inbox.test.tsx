@@ -690,4 +690,28 @@ describe("FollowUpHome", () => {
     await settle();
     expect(core.querySelector('[data-testid="new-night-button"]')).toBeNull();
   });
+
+  it("set up a night: a host's 429 is the 3-nights-today copy, with no retry control", async () => {
+    const api = homeApi({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })),
+      createNight: vi.fn(async () => ({ ok: false, code: "rate_limited", retryable: true, status: 429 })),
+    });
+    const host = render(<FollowUpHome showInbox={false} showNights api={api} />);
+    await settle();
+    click(host.querySelector('[data-testid="new-night-button"]')!);
+    await settle();
+    const form = host.querySelector<HTMLFormElement>('[data-testid="create-night"]')!;
+    act(() => {
+      const type = form.querySelectorAll("select")[1] as HTMLSelectElement;
+      type.value = "t-1";
+      type.dispatchEvent(new Event("change", { bubbles: true }));
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(api.createNight).toHaveBeenCalledTimes(1);
+    expect(form.textContent).toContain(hulcErrorMessage("night_create_rate_limited"));
+    expect(form.textContent).not.toContain(hulcErrorMessage("rate_limited"));
+    expect(form.querySelector("button[data-testid='retry'], button.retry")).toBeNull();
+    expect([...form.querySelectorAll("button")].map((b) => b.textContent).join(" ")).not.toMatch(/try again|retry/i);
+  });
 });

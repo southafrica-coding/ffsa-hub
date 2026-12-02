@@ -66,6 +66,13 @@ export function mergeGapLines(current: readonly HulcGapLine[], fresh: readonly H
   });
 }
 
+/** Captains / admins: people added (+ optional owner split in tiles). Hosts: numbers added. */
+function closeLede(closed?: HulcCloseResult | null): string {
+  if (closed?.peopleAdded !== undefined) return CLOSE.closedBody(closed.peopleAdded);
+  if (closed?.capturesAdded !== undefined) return CLOSE.closedBodyHost(closed.capturesAdded);
+  return CLOSE.closedBody();
+}
+
 export function CloseNight({
   night,
   state,
@@ -86,10 +93,14 @@ export function CloseNight({
     return (
       <main className={styles.screen}>
         <div className={styles.stack}>
-          <Masthead eyebrow={label} title={CLOSE.closedTitle} lede={CLOSE.closedBody(closed?.peopleAdded)} />
+          <Masthead eyebrow={label} title={CLOSE.closedTitle} lede={closeLede(closed)} />
           {closed ? (
             <div className={styles.tiles}>
-              <Tile value={closed.peopleAdded} label={CLOSE.summaryAdded} />
+              {closed.peopleAdded !== undefined ? (
+                <Tile value={closed.peopleAdded} label={CLOSE.summaryAdded} />
+              ) : closed.capturesAdded !== undefined ? (
+                <Tile value={closed.capturesAdded} label={CLOSE.summaryNumbers} />
+              ) : null}
               {closed.withOwner === undefined ? null : <Tile value={closed.withOwner} label={CLOSE.summaryWithOwner} />}
               {closed.waitingForOwner === undefined ? null : <Tile value={closed.waitingForOwner} label={CLOSE.summaryWaiting} />}
             </div>

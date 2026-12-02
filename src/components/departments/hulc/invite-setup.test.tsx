@@ -249,7 +249,7 @@ describe("TeamFlow", () => {
       listCampuses: vi.fn(async () => ({ ok: true, data: [CAMPUS] })),
       listNights: vi.fn(async () => ({ ok: true, data: [NIGHT] })),
       listGrants: vi.fn(async () => ({ ok: true, data: [GRANT] })),
-      grantRole: vi.fn(async () => ({ ok: true, data: { status: "invited" } })),
+      grantRole: vi.fn(async () => ({ ok: true, data: { created: true } })),
       revokeRole: vi.fn(async () => ({ ok: true, data: GRANT })),
       ...overrides,
     } as never as Parameters<typeof TeamFlow>[0]["api"] & Record<string, ReturnType<typeof vi.fn>>;
@@ -298,21 +298,27 @@ describe("TeamFlow", () => {
     expect(host.textContent).not.toContain(TEAM.invite);
   });
 
-  it("an existing account (200) and a new grant (201) both show the one neutral 'Invite sent'", async () => {
-    for (const status of [200, 201]) {
-      document.body.innerHTML = "";
-      const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { status: "invited" }, status })) }));
-      expect(host.querySelector("h1")!.textContent, String(status)).toBe("Invite sent");
-    }
+  it("a new grant (201 / created) shows 'Invite sent'; re-inviting a live grant (200) shows 'Already has this role'", async () => {
+    const created = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { created: true } })) }));
+    expect(created.querySelector("h1")!.textContent).toBe("Invite sent");
+    expect(created.textContent).toContain(INVITE.sentBody);
+    document.body.innerHTML = "";
+    const already = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { created: false } })) }));
+    expect(already.querySelector("h1")!.textContent).toBe("Already has this role");
+    expect(already.textContent).toContain(INVITE.alreadyBody);
+    expect(already.querySelector('[data-testid="invite-result"]')).not.toBeNull();
   });
 
-  it("409 existing_login_needs_admin_link: plain copy, no exclamation mark, the form stays", async () => {
+  it("409 existing_login_needs_admin_link: plain copy, no exclamation mark, no link-tool button, the form stays", async () => {
     const host = await inviteCoreTeam(
       teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "existing_login_needs_admin_link", retryable: false, status: 409 })) })
     );
     expect(host.querySelector("form")).not.toBeNull();
-    expect(host.textContent).toContain("That email already has a Hub login. Ask an FFSA admin to link it.");
+    expect(host.textContent).toContain("Ask an FFSA admin to link it before it can be given a HULC role.");
     expect(host.textContent).not.toContain("!");
+    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent ?? "").join("
+");
+    expect(buttons).not.toMatch(/link/i);
   });
 
   it("invites a host: POST roles with the night, a neutral 'Invite sent', and the list is read again", async () => {
@@ -432,7 +438,16 @@ describe("TeamFlow", () => {
 });
 
 describe("InviteSentView", () => {
-  it("one neutral 'Invite sent': who, as what and where; nothing about accounts or emails", () => {
+  it("alreadyHeld: success title 'Already has this role', not an error", () => {
+    const host = render(
+      <InviteSentView firstName="Thabo" campusName="Example Campus" role="host" alreadyHeld onAnother={vi.fn()} onDone={vi.fn()} />
+    );
+    expect(host.querySelector("h1")!.textContent).toBe("Already has this role");
+    expect(host.textContent).toContain(INVITE.alreadyBody);
+    expect(host.querySelector('[data-testid="invite-result"]')!.className).toContain("bannerGood");
+  });
+
+  it("one 'Invite sent' for a new grant: who, as what and where; nothing about accounts or emails", () => {
     const host = render(<InviteSentView firstName="Thabo" campusName="Example Campus" role="host" onAnother={vi.fn()} onDone={vi.fn()} />);
     expect(host.querySelector("h1")!.textContent).toBe("Invite sent");
     expect(host.textContent).toContain("Thabo, Host at Example Campus.");

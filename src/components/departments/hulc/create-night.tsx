@@ -7,7 +7,9 @@
  * Campus comes from GET campuses (can.createNight only); the kind of night from GET
  * night-types, whose countsResponses flag picks the description line. Start is optional (empty
  * opens it now; a future time schedules it); title and location are optional. Only contract
- * fields are sent.
+ * fields are sent. A campus host may create at most 3 nights per 24h UTC window; a 4th is
+ * 429 rate_limited, shown as night_create_rate_limited (no auto-retry). Captains and admins
+ * are not limited.
  */
 import { useId, useState, type FormEvent } from "react";
 import type { HulcCampusOption, HulcCreateNightBody, HulcNightTypeOption } from "@/lib/hulc/contract";
@@ -48,6 +50,11 @@ export function toCreateNightBody(draft: CreateNightDraft): HulcCreateNightBody 
   const location = draft.location.trim().replace(/\s+/g, " ");
   if (location) body.location = location.slice(0, NIGHT_TEXT_MAX);
   return body;
+}
+
+/** Map POST nights 429 rate_limited to the host cap copy. Other codes pass through. Never auto-retry. */
+export function nightCreateError(code: HulcUiCode): HulcUiCode {
+  return code === "rate_limited" ? "night_create_rate_limited" : code;
 }
 
 export interface CreateNightFormProps {

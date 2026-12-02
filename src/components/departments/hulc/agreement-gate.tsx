@@ -8,7 +8,9 @@
  * (HulcAgreementStatus); the server's answer decides:
  *   - required && !accepted  -> the agreement screen; "I agree" POSTs, then children
  *   - otherwise              -> children (the server says the gate is off, or it's accepted)
- *   - POST 409 outdated      -> GET again, and the screen shows the new version's wording
+ *   - POST 400 invalid_input -> refresh the version from the body (or re-GET) and show
+ *                               the agreement again. Not 409 agreement_outdated.
+ *   - GET version "" and required false -> no gate
  *   - GET failure            -> children: never blocked forever. The server still refuses
  *                               data with 403 agreement_required, which lands below.
  *
@@ -60,11 +62,13 @@ export function AgreementGate({ required, children, client: injected }: Agreemen
       const status = await client.get();
       if (!alive.current) return;
       if (status.kind === "ok") {
-        if (!demanded && !(status.required && !status.accepted)) {
+        const version = status.version || null;
+        const needs = status.required && !status.accepted && version !== null;
+        if (!demanded && !needs) {
           // Leave a screen that a data call put up meanwhile (a 403 wins over a stale GET).
           return setState((current) => (current.kind === "checking" ? { kind: "open" } : current));
         }
-        return setState({ kind: "needed", version: status.version, saving: false, errorCode: null });
+        return setState({ kind: "needed", version, saving: false, errorCode: null });
       }
       if (!demanded) return setState((current) => (current.kind === "checking" ? { kind: "open" } : current));
       setState({ kind: "needed", version: null, saving: false, errorCode: null });
@@ -88,7 +92,10 @@ export function AgreementGate({ required, children, client: injected }: Agreemen
     const result = await client.accept(version);
     if (!alive.current) return;
     if (result.kind === "ok") return setState({ kind: "open" });
-    if (result.kind === "outdated") return void check(true);
+    if (result.kind === "stale") {
+      if (result.version) return setState({ kind: "needed", version: result.version, saving: false, errorCode: null });
+      return void check(true);
+    }
     setState({ kind: "needed", version, saving: false, errorCode: result.code });
   }
 

@@ -319,7 +319,7 @@ function SelectField({
 }
 
 // ---------------------------------------------------------------------------
-// Invite sent (POST roles → { status: "invited" }, the same in every case)
+// Invite result (POST roles: 201 new grant, 200 already held)
 // ---------------------------------------------------------------------------
 
 export interface InviteSentViewProps {
@@ -330,16 +330,22 @@ export interface InviteSentViewProps {
   role: HulcRole;
   onAnother: () => void;
   onDone: () => void;
+  /** POST roles 200 (created=false): they already have this live grant. */
+  alreadyHeld?: boolean;
 }
 
-/** One neutral "Invite sent": nothing says whether an account existed or an email went out. */
-export function InviteSentView({ firstName, campusName, role, onAnother, onDone }: InviteSentViewProps) {
+/** 201 "Invite sent"; 200 "Already has this role". */
+export function InviteSentView({ firstName, campusName, role, alreadyHeld = false, onAnother, onDone }: InviteSentViewProps) {
   return (
     <main className={styles.screen}>
       <div className={styles.stack}>
-        <Masthead eyebrow={INVITE.eyebrow} title={INVITE.sentTitle} lede={INVITE.sentRole(firstName, ROLE_LABEL[role], campusName)} />
+        <Masthead
+          eyebrow={INVITE.eyebrow}
+          title={alreadyHeld ? INVITE.alreadyTitle : INVITE.sentTitle}
+          lede={INVITE.sentRole(firstName, ROLE_LABEL[role], campusName)}
+        />
         <p className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="invite-result">
-          {INVITE.sentBody}
+          {alreadyHeld ? INVITE.alreadyBody : INVITE.sentBody}
         </p>
         <button type="button" className={styles.primary} onClick={onAnother}>
           {INVITE.another}

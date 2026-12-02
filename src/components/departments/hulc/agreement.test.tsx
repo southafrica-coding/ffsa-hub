@@ -2,7 +2,7 @@
 import { act, useEffect, useState, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { HULC_AGREEMENT_VERSION, HULC_ERROR_CODES, hulcApiBase } from "@/lib/hulc/contract";
+import { HULC_ERROR_CODES, hulcApiBase } from "@/lib/hulc/contract";
 import { useHulcAccess } from "./access";
 import {
   HULC_AGREEMENT_API,
@@ -47,7 +47,8 @@ function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 }
 
-const KNOWN = HULC_AGREEMENT_VERSION;
+// A version string as GET would return it — never a product hardcode.
+const KNOWN = "v-from-get";
 
 const status = (accepted: boolean, version: string = KNOWN, required = true): AgreementStatus => ({ kind: "ok", accepted, version, required });
 
@@ -85,12 +86,14 @@ describe("agreement client", () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(json(200, { accepted: false, version: KNOWN, required: true, error: "ignored" }))
+      .mockResolvedValueOnce(json(200, { accepted: false, version: "", required: false }))
       .mockResolvedValueOnce(json(404, { code: "not_found" }))
       .mockResolvedValueOnce(json(200, { accepted: false, version: KNOWN }))
       .mockResolvedValueOnce(json(200, { accepted: "yes", version: KNOWN, required: true }))
       .mockRejectedValueOnce(new TypeError("offline"));
     const client = createAgreementClient({ fetch });
     expect(await client.get()).toEqual({ kind: "ok", accepted: false, version: KNOWN, required: true });
+    expect(await client.get()).toEqual({ kind: "ok", accepted: false, version: "", required: false });
     expect(await client.get()).toEqual({ kind: "error", code: "not_found" });
     expect(await client.get()).toEqual({ kind: "error", code: "server_error" });
     expect(await client.get()).toEqual({ kind: "error", code: "server_error" });
@@ -99,26 +102,31 @@ describe("agreement client", () => {
     expect(fetch.mock.calls[0]![1]).toMatchObject({ method: "GET", credentials: "include", cache: "no-store" });
   });
 
-  it("POST sends {version}; 201 is ok; 409 agreement_outdated is 'outdated'; server text is never kept", async () => {
+  it("POST sends {version} exactly; 201 is ok; 400 invalid_input is stale (current version from the body); server text is never kept", async () => {
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(json(201, { accepted: true }))
-      .mockResolvedValueOnce(json(409, { code: "agreement_outdated", error: "Some server sentence", version: "2027-draft-2" }))
+      .mockResolvedValueOnce(json(400, { code: "invalid_input", error: "Some server sentence", fieldErrors: { version: "Please check this." }, version: "v-current" }))
+      .mockResolvedValueOnce(json(400, { code: "invalid_input", fieldErrors: { version: "Please check this." } }))
+      .mockResolvedValueOnce(json(409, { code: "agreement_outdated", error: "Some server sentence", version: "v-old-path" }))
       .mockResolvedValueOnce(json(500, { error: "db exploded" }));
     const client = createAgreementClient({ fetch });
     expect(await client.accept(KNOWN)).toEqual({ kind: "ok" });
     expect(JSON.parse(String(fetch.mock.calls[0]![1].body))).toEqual({ version: KNOWN });
-    expect(await client.accept(KNOWN)).toEqual({ kind: "outdated" });
+    expect(await client.accept(KNOWN)).toEqual({ kind: "stale", version: "v-current" });
+    expect(await client.accept(KNOWN)).toEqual({ kind: "stale", version: null });
+    // Reserved 409 agreement_outdated is not the wrong-version path: treat as an ordinary error.
+    expect(await client.accept(KNOWN)).toEqual({ kind: "error", code: "agreement_outdated" });
     const failed = await client.accept(KNOWN);
     expect(failed).toEqual({ kind: "error", code: "server_error" });
     expect(JSON.stringify(failed)).not.toContain("exploded");
   });
 
-  it("wording is keyed by HULC_AGREEMENT_VERSION; an unknown version has none (never invented)", () => {
-    expect(agreementWording(HULC_AGREEMENT_VERSION)).toBe(AGREEMENT_WORDING[HULC_AGREEMENT_VERSION]);
-    expect(agreementWording("v1")).toBeNull();
-    expect(agreementWording("v999")).toBeNull();
-    expect(agreementWording("toString")).toBeNull();
+  it("wording is the single placeholder for any non-empty version; empty or missing has none", () => {
+    expect(agreementWording(KNOWN)).toBe(AGREEMENT_WORDING);
+    expect(agreementWording("v1")).toBe(AGREEMENT_WORDING);
+    expect(agreementWording("v-current")).toBe(AGREEMENT_WORDING);
+    expect(agreementWording("")).toBeNull();
     expect(agreementWording(null)).toBeNull();
   });
 
@@ -192,9 +200,9 @@ describe("AgreementGate", () => {
     await settle();
     const screen = host.querySelector('[data-testid="agreement"]')!;
     expect(screen).not.toBeNull();
-    expect(screen.getAttribute("data-version")).toBe(HULC_AGREEMENT_VERSION);
-    expect(screen.textContent).toContain(AGREEMENT_WORDING[KNOWN]!.title);
-    for (const line of AGREEMENT_WORDING[KNOWN]!.lines) expect(screen.textContent).toContain(line);
+    expect(screen.getAttribute("data-version")).toBe(KNOWN);
+    expect(screen.textContent).toContain(AGREEMENT_WORDING.title);
+    for (const line of AGREEMENT_WORDING.lines) expect(screen.textContent).toContain(line);
     expect(screen.textContent).toContain(AGREEMENT.draftNote);
     const agree = screen.querySelector("button")!;
     expect(agree.textContent).toBe(AGREEMENT.agree);
@@ -233,31 +241,56 @@ describe("AgreementGate", () => {
     expect(host.querySelector('[data-testid="child"]')).toBeNull();
   });
 
-  it("409 agreement_outdated: GET again and show the NEW version's wording", async () => {
-    const wording = AGREEMENT_WORDING as Record<string, (typeof AGREEMENT_WORDING)[string]>;
-    wording["v-test-2"] = { status: "PLACEHOLDER", title: "Newer test wording", lines: ["A newer line."] };
-    try {
-      const client = fakeClient([status(false), status(false, "v-test-2")], [{ kind: "outdated" }, { kind: "ok" }]);
-      const host = render(
-        <AgreementGate required client={client}>
-          <p data-testid="child">hulc</p>
-        </AgreementGate>
-      );
-      await settle();
-      act(() => host.querySelector<HTMLButtonElement>('[data-testid="agreement"] button')!.click());
-      await settle();
-      expect(client.get).toHaveBeenCalledTimes(2);
-      const screen = host.querySelector('[data-testid="agreement"]')!;
-      expect(screen.getAttribute("data-version")).toBe("v-test-2");
-      expect(screen.textContent).toContain("Newer test wording");
-      expect(host.querySelector('[data-testid="child"]')).toBeNull();
-      act(() => screen.querySelector("button")!.click());
-      await settle();
-      expect(client.accept).toHaveBeenLastCalledWith("v-test-2");
-      expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
-    } finally {
-      delete wording["v-test-2"];
-    }
+  it("400 invalid_input with a current version in the body: show the agreement again for that version (no extra GET)", async () => {
+    const client = fakeClient([status(false)], [{ kind: "stale", version: "v-current" }, { kind: "ok" }]);
+    const host = render(
+      <AgreementGate required client={client}>
+        <p data-testid="child">hulc</p>
+      </AgreementGate>
+    );
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="agreement"] button')!.click());
+    await settle();
+    expect(client.get).toHaveBeenCalledTimes(1);
+    const screen = host.querySelector('[data-testid="agreement"]')!;
+    expect(screen.getAttribute("data-version")).toBe("v-current");
+    expect(screen.textContent).toContain(AGREEMENT_WORDING.title);
+    expect(host.querySelector('[data-testid="child"]')).toBeNull();
+    act(() => screen.querySelector("button")!.click());
+    await settle();
+    expect(client.accept).toHaveBeenLastCalledWith("v-current");
+    expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
+  });
+
+  it("400 invalid_input with no version in the body: re-GET and show the new version", async () => {
+    const client = fakeClient([status(false), status(false, "v-from-reget")], [{ kind: "stale", version: null }, { kind: "ok" }]);
+    const host = render(
+      <AgreementGate required client={client}>
+        <p data-testid="child">hulc</p>
+      </AgreementGate>
+    );
+    await settle();
+    act(() => host.querySelector<HTMLButtonElement>('[data-testid="agreement"] button')!.click());
+    await settle();
+    expect(client.get).toHaveBeenCalledTimes(2);
+    const screen = host.querySelector('[data-testid="agreement"]')!;
+    expect(screen.getAttribute("data-version")).toBe("v-from-reget");
+    expect(host.querySelector('[data-testid="child"]')).toBeNull();
+    act(() => screen.querySelector("button")!.click());
+    await settle();
+    expect(client.accept).toHaveBeenLastCalledWith("v-from-reget");
+    expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
+  });
+
+  it("GET version '' and required false: no gate, children render", async () => {
+    const host = render(
+      <AgreementGate required client={fakeClient([status(false, "", false)])}>
+        <p data-testid="child">hulc</p>
+      </AgreementGate>
+    );
+    await settle();
+    expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="agreement"]')).toBeNull();
   });
 
   it("a GET failure: the children render, never blocked forever", async () => {
@@ -307,7 +340,7 @@ describe("AgreementGate", () => {
   });
 
   it("the server's required && !accepted shows the screen even when the page's hint said not required", async () => {
-    const client = fakeClient([status(false, HULC_AGREEMENT_VERSION, true), status(true, HULC_AGREEMENT_VERSION, true)]);
+    const client = fakeClient([status(false, KNOWN, true), status(true, KNOWN, true)]);
     const host = render(
       <AgreementGate required={false} client={client}>
         <p data-testid="child">hulc</p>
@@ -316,7 +349,7 @@ describe("AgreementGate", () => {
     await settle();
     expect(host.querySelector('[data-testid="child"]')).toBeNull();
     const screen = host.querySelector('[data-testid="agreement"]');
-    expect(screen?.getAttribute("data-version")).toBe("2026-12-draft-1");
+    expect(screen?.getAttribute("data-version")).toBe(KNOWN);
   });
 
   it("403 agreement_required from a data call shows the agreement screen", async () => {

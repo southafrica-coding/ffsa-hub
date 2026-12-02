@@ -2,9 +2,12 @@
  * The HULC volunteer confidentiality agreement: a small typed client on the contract's routes.
  *
  *   GET  <hulc base>/agreement            -> HulcAgreementStatus { accepted, version, required }
+ *                                          version may be "" when required is false (no gate)
  *   POST <hulc base>/agreement {version}  -> 201 HulcAgreementResult { accepted: true }
- *                                          | 409 agreement_outdated (a newer version is out)
+ *                                          | 400 invalid_input (wrong version; body may include
+ *                                            the current version to show again)
  *   Any HULC data route                   -> 403 agreement_required until accepted
+ *   Never hardcode a version string: POST exactly what GET just returned.
  *
  * /agreement, /campuses and /night-types are never gated. Like api.ts, every call resolves
  * (never throws), and server text is never kept: only `code` is read.
@@ -23,7 +26,10 @@ export const HULC_AGREEMENT_API = `${hulcApiBase(HULC_DEPARTMENT_SLUG)}/agreemen
 
 export type AgreementStatus = ({ kind: "ok" } & HulcAgreementStatus) | { kind: "error"; code: HulcUiCode };
 
-export type AgreementAccept = { kind: "ok" } | { kind: "outdated" } | { kind: "error"; code: HulcUiCode };
+export type AgreementAccept =
+  | { kind: "ok" }
+  | { kind: "stale"; version: string | null }
+  | { kind: "error"; code: HulcUiCode };
 
 export interface AgreementClient {
   get(): Promise<AgreementStatus>;
@@ -52,6 +58,12 @@ function failureCode(status: number, body: unknown): HulcUiCode {
   return code === "unknown" ? errorCodeFromStatus(status) : code;
 }
 
+/** The current version from a 400 invalid_input body, if it is a string we can POST. */
+function readVersion(body: unknown): string | null {
+  if (!isRecord(body) || typeof body.version !== "string") return null;
+  return body.version && VERSION.test(body.version) ? body.version : null;
+}
+
 export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike } = {}): AgreementClient {
   const doFetch: FetchLike = injected ?? ((input, init) => fetch(input, init));
   const init = (method: "GET" | "POST", body?: HulcAgreementBody): RequestInit => ({
@@ -77,7 +89,7 @@ export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike }
         typeof body.accepted !== "boolean" ||
         typeof body.required !== "boolean" ||
         typeof body.version !== "string" ||
-        !VERSION.test(body.version)
+        (body.version !== "" && !VERSION.test(body.version))
       ) {
         return { kind: "error", code: "server_error" };
       }
@@ -94,16 +106,18 @@ export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike }
       const body = await readBody(response);
       if (response.ok) return isRecord(body) && body.accepted === true ? { kind: "ok" } : { kind: "error", code: "server_error" };
       const code = failureCode(response.status, body);
-      if (response.status === 409 && code === "agreement_outdated") return { kind: "outdated" };
+      // Wrong version is 400 invalid_input (not 409 agreement_outdated). Refresh from the body,
+      // or leave version null so the gate re-GETs.
+      if (code === "invalid_input") return { kind: "stale", version: readVersion(body) };
       return { kind: "error", code };
     },
   };
 }
 
-/** The wording for a version, or null when the UI has none (the screen then says "ask your captain"). */
+/** The placeholder wording for any non-empty version GET returned; null means "ask your captain". */
 export function agreementWording(version: string | null | undefined) {
-  if (!version || !Object.prototype.hasOwnProperty.call(AGREEMENT_WORDING, version)) return null;
-  return AGREEMENT_WORDING[version]!;
+  if (!version) return null;
+  return AGREEMENT_WORDING;
 }
 
 /** A failed HULC call that means "accept the agreement first". */

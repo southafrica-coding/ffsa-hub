@@ -63,7 +63,7 @@ describe("hulcErrorMessage", () => {
     const expected: Record<string, string> = {
       agreement_required: "Please read and agree to the volunteer agreement first.",
       agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
-      existing_login_needs_admin_link: "That email already has a Hub login. Ask an FFSA admin to link it.",
+      existing_login_needs_admin_link: "Ask an FFSA admin to link it before it can be given a HULC role.",
       minor_not_allowed: "This person is under 18, so their answers can’t be added and they can’t be reconnected.",
       already_resolved: "Someone has already dealt with this request.",
       use_confirm_reconnect: "This person asked to be contacted again. Confirm that from the inbox instead.",
@@ -74,6 +74,14 @@ describe("hulcErrorMessage", () => {
       expect(hulcErrorMessage(code), code).toBe(sentence);
       expect(hulcErrorMessage(code), code).not.toContain("!");
     }
+  });
+
+  it("night_create_rate_limited is our copy for a host's 429 on POST nights (no auto-retry)", () => {
+    expect(HULC_CLIENT_CODES).toContain("night_create_rate_limited");
+    expect(hulcErrorMessage("night_create_rate_limited")).toBe(
+      "You’ve already started 3 nights today. Ask a captain if you need another.",
+    );
+    expect(hulcErrorMessage("night_create_rate_limited")).not.toContain("!");
   });
 
   it("the new client codes: a refused number, a neutral can't-open, the create-night fields and a closed night's QR", () => {

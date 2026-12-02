@@ -216,7 +216,7 @@ describe("HostCounter", () => {
     expect(list.textContent).toContain(HOST.guestsNote);
   });
 
-  it("a self-submitted card's name shows exactly as it comes (\"Card guest\", never renamed); two captures of the same name are two rows", () => {
+  it("renders firstName as the API returns it for every source, including a real name on a connect_card row; never forces 'Card guest'", () => {
     const host = counter({
       guests: [
         { captureId: "cap-1", firstName: "Card guest", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
@@ -227,7 +227,9 @@ describe("HostCounter", () => {
     const rows = Array.from(host.querySelectorAll('[data-testid="guests"] [data-guest]'));
     expect(rows).toHaveLength(3);
     const names = rows.map((row) => row.querySelector('[class*="rowName"]')?.textContent);
+    // cap-2 is a card row with a real name (what a campus captain may see); not rewritten to "Card guest".
     expect(names).toEqual(["Card guest", "Thandi", "Thandi"]);
+    expect(host.textContent).not.toMatch(/A self-submitted card is named Card guest/);
     for (const row of rows) expect(row.querySelector("a")).toBeNull();
   });
 
@@ -496,10 +498,12 @@ describe("CloseNight", () => {
     );
   }
 
-  it("closed, host ({ peopleAdded } only): no owner split anywhere", () => {
-    const host = closedScreen({ peopleAdded: 9 });
+  it("closed, host ({ capturesAdded } only): numbers added, no owner split, peopleAdded is not read", () => {
+    const host = closedScreen({ capturesAdded: 9 });
     expect(host.textContent).toContain(CLOSE.closedTitle);
-    expect(host.textContent).toContain(CLOSE.summaryAdded);
+    expect(host.textContent).toContain(CLOSE.closedBodyHost(9));
+    expect(host.textContent).toContain(CLOSE.summaryNumbers);
+    expect(host.textContent).not.toContain("people are in follow-up");
     expect(host.textContent).not.toContain(CLOSE.summaryWithOwner);
     expect(host.textContent).not.toContain(CLOSE.summaryWaiting);
   });

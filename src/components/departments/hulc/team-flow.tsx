@@ -7,8 +7,8 @@
  *   GET  nights                 the nights a host can be invited to
  *   GET  roles?campusId=        who has a role on the campus (HulcGrant.grantee: name and
  *                               email, or null when the server won't name them)
- *   POST roles                  invite by email (HulcGrantBody): 201 a new grant, 200 already
- *                               held; one neutral "Invite sent" for both, then the list is read
+ *   POST roles                  invite by email (HulcGrantBody): 201 a new grant ("Invite sent"),
+ *                               200 already held ("Already has this role"); then the list is read
  *                               again with GET roles
  *   POST roles/:id/revoke       remove a role
  *
@@ -96,7 +96,7 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
   const [sending, setSending] = useState(false);
   const [inviteError, setInviteError] = useState<HulcUiCode | null>(null);
   const [inviteFields, setInviteFields] = useState<string[] | undefined>(undefined);
-  const [sent, setSent] = useState<{ firstName: string; campusId: string; role: HulcRole } | null>(null);
+  const [sent, setSent] = useState<{ firstName: string; campusId: string; role: HulcRole; created: boolean } | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [revoking, setRevoking] = useState<HulcGrant | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
@@ -149,8 +149,7 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
       setInviteFields(result.fieldKeys);
       return;
     }
-    // Nothing in the answer is used: the list is read again instead.
-    setSent({ firstName: body.firstName, campusId: body.campusId ?? "", role: body.role });
+    setSent({ firstName: body.firstName, campusId: body.campusId ?? "", role: body.role, created: result.data.created });
     setScreen("sent");
     void loadGrants();
   }
@@ -182,6 +181,7 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
         firstName={sent.firstName}
         campusName={campuses.find((c) => c.id === sent.campusId)?.name ?? ""}
         role={sent.role}
+        alreadyHeld={!sent.created}
         onAnother={startInvite}
         onDone={() => setScreen("list")}
       />

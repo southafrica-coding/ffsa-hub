@@ -162,7 +162,7 @@ export function PersonFlow({ personId, isCaptain, userId = null, api: injected, 
         }
         setNotice(PERSON.unassigned);
         // Refresh from the response ({ id, ownerUserId, stage }): stage can go back to "new".
-        // No second GET (and no assumed owner-none).
+        // No second GET. next_step is kept; next_step_at is cleared (not in the response).
         setPerson((current) =>
           current
             ? {
@@ -170,6 +170,7 @@ export function PersonFlow({ personId, isCaptain, userId = null, api: injected, 
                 ownerUserId: result.data.ownerUserId,
                 ownerName: result.data.ownerUserId === current.ownerUserId ? current.ownerName : null,
                 stage: result.data.stage,
+                nextStepAt: null,
               }
             : current
         );

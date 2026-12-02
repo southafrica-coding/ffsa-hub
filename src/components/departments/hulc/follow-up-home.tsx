@@ -34,7 +34,7 @@ import { createHulcApi, type HulcApi } from "./api";
 import { CampusInbox, type AssignedBanner, type CampusInboxState } from "./campus-inbox";
 import { COMMON, HOME, INBOX } from "./copy";
 import { CoreHome } from "./core-home";
-import { CreateNightForm } from "./create-night";
+import { CreateNightForm, nightCreateError } from "./create-night";
 import type { ErrorContext, HulcUiCode } from "./errors";
 import { nightLabel, shortTime } from "./format";
 import { nightHref, teamHref } from "./hrefs";
@@ -390,7 +390,7 @@ function CreateNightSection({ api, campuses, onCreated }: { api: Api; campuses: 
     const result = await api.createNight(body);
     setSaving(false);
     if (!result.ok) {
-      setErrorCode(result.code);
+      setErrorCode(nightCreateError(result.code));
       setFieldKeys(result.fieldKeys);
       return;
     }

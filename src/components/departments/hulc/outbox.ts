@@ -28,9 +28,10 @@
  * Nothing keeps a copy of a guest's name or number after that: what is remembered of a refusal
  * is its kind, night, code (and a counter's kind and delta), in memory only (dropped()).
  * 401 / 403 forbidden / not_authenticated keep the item and stop: access is gone, and the page
- * clears everything (clearHulcData). 403 agreement_required and 409 agreement_outdated keep the
- * item PENDING (not dropped, not expired, not a terminal failure): it sends once the volunteer
- * agreement is accepted.
+ * clears everything (clearHulcData). 403 agreement_required keeps the item PENDING (not dropped,
+ * not expired, not a terminal failure): it sends once the volunteer agreement is accepted.
+ * Wrong agreement version is 400 invalid_input on POST /agreement, not 409 agreement_outdated,
+ * so that reserved code is not a hold key (a 403 agreement_required still holds the queue).
  */
 import type { HulcAddGuestBody, HulcCountKind } from "@/lib/hulc/contract";
 import { hulcCountBody, type ApiResult, type HulcApi } from "./api";
@@ -430,10 +431,9 @@ const HOLD_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>([
   "not_authenticated",
   "forbidden",
   "agreement_required",
-  "agreement_outdated",
 ]);
 /** Held for the volunteer agreement: must stay pending, including past the 24h expiry. */
-const AGREEMENT_HOLD_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["agreement_required", "agreement_outdated"]);
+const AGREEMENT_HOLD_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["agreement_required"]);
 /** Keep the item and stop, however many times: no signal, or 429. */
 const RETRY_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["offline", "network", "rate_limited"]);
 /** Keep the item and stop, up to LIMITED_RETRY_ATTEMPTS attempts in total; then drop it. */
@@ -576,7 +576,7 @@ export function createOutbox({ store, send, ownerUserId, now = () => Date.now(),
     const cutoff = now() - OUTBOX_MAX_AGE_MS;
     for (const item of await mine()) {
       if (item.createdAt >= cutoff) continue;
-      // A 403/409 agreement hold stays until the person accepts, even after 24 hours.
+      // A 403 agreement_required hold stays until the person accepts, even after 24 hours.
       if (item.lastErrorCode && AGREEMENT_HOLD_CODES.has(item.lastErrorCode)) continue;
       await store.delete(item.id);
       remember(item, "outbox_expired");
