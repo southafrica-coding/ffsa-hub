@@ -1,0 +1,391 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextResponse } from "next/server";
+
+// Mocks only: the department opener, the HULC viewer read and Data's store
+// functions. The real wall is Data's RLS; these tests cover the route's gate,
+// input checks and error codes.
+const open = vi.hoisted(() => ({ openDepartment: vi.fn() }));
+vi.mock("@/lib/departments/internal/open", () => ({
+  openDepartment: open.openDepartment,
+  isOpened: (r: object) => !("response" in r),
+}));
+
+const viewerMock = vi.hoisted(() => ({ readHulcViewer: vi.fn() }));
+vi.mock("@/lib/hulc/viewer", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hulc/viewer")>()),
+  readHulcViewer: viewerMock.readHulcViewer,
+}));
+
+const store = vi.hoisted(() => ({
+  assignOwner: vi.fn(),
+  canRunNight: vi.fn(),
+  captureByKey: vi.fn(),
+  capturePerson: vi.fn(),
+  closeNight: vi.fn(),
+  createNight: vi.fn(),
+  explainGap: vi.fn(),
+  getCampus: vi.fn(),
+  getPersonForAssign: vi.fn(),
+  listCampusTeam: vi.fn(),
+  listInboxPeople: vi.fn(),
+  listNights: vi.fn(),
+  ownerName: vi.fn(),
+  personByWhatsapp: vi.fn(),
+  readNightCounts: vi.fn(),
+  readNightState: vi.fn(),
+  setNightCount: vi.fn(),
+}));
+vi.mock("@/lib/hulc/store", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/hulc/store")>()),
+  ...store,
+}));
+
+import { POST as assignPOST } from "./people/[personId]/assign/route";
+import { GET as inboxGET } from "./inbox/route";
+import { GET as nightsGET, POST as nightsPOST } from "./nights/route";
+import { GET as nightGET } from "./nights/[nightId]/route";
+import { POST as countsPOST } from "./nights/[nightId]/counts/route";
+import { POST as guestsPOST } from "./nights/[nightId]/guests/route";
+import { POST as gapsPOST } from "./nights/[nightId]/gaps/route";
+import { POST as closePOST } from "./nights/[nightId]/close/route";
+import type { HulcRoleGrant, HulcViewer } from "@/lib/hulc/contract";
+
+const ME = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+const OTHER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+const CAMPUS = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+const REGION = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
+const NIGHT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+const PERSON = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+const NIGHT_TYPE = "12121212-1212-4212-8212-121212121212";
+const KEY = "34343434-3434-4434-8434-343434343434";
+
+const ok = <T>(data: T) => ({ data, error: null });
+const sqlstate = (code: string) => ({ data: null, error: { code, message: code } });
+
+const grant = (role: HulcRoleGrant["role"], scopeType: HulcRoleGrant["scopeType"] = "campus", scopeId: string | null = CAMPUS): HulcRoleGrant => ({
+  role,
+  scopeType,
+  scopeId,
+  expiresAt: null,
+});
+const asViewer = (grants: HulcRoleGrant[], isFfsaAdmin = false): HulcViewer => ({
+  canUseHulcFollowUp: isFfsaAdmin || grants.length > 0,
+  fieldOnly: false,
+  isFfsaAdmin,
+  grants,
+});
+
+const nightRow = (status = "open") => ({
+  id: NIGHT, campus_id: CAMPUS, title: null, location: null, starts_at: "2026-12-02T17:00:00Z", status,
+  campus: { name: "Wits" }, night_type: { name: "Jesus Night" },
+});
+const state = (over: Record<string, unknown> = {}) => ({
+  night: nightRow(),
+  counts: { in_room: 50, gave_life: 3 },
+  gaps: [{ kind: "gave_life", counted: 3, added: 2, explained: 0, missing: 1 }],
+  added: { connect_card: 2, host_added: 0, after_the_night: 0 },
+  ...over,
+});
+const clean = () => state({ gaps: [{ kind: "gave_life", counted: 3, added: 2, explained: 1, missing: 0 }] });
+
+const url = (path: string) => `https://hub.test/api/departments/hulk/hulc${path}`;
+const get = (path: string) => new Request(url(path));
+const post = (path: string, body: unknown) =>
+  new Request(url(path), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+const params = <T extends Record<string, string>>(p: T) => ({ params: Promise.resolve({ slug: "hulk", ...p }) });
+
+async function json(res: Response) {
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+const USER = { session: "user" };
+const ADMIN = { session: "service" };
+
+beforeEach(() => {
+  vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
+  viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
+  store.getCampus.mockResolvedValue(ok({ id: CAMPUS, name: "Wits", region_id: REGION, is_active: true }));
+  store.readNightState.mockResolvedValue(ok(state()));
+  store.listNights.mockResolvedValue(ok([]));
+  store.listInboxPeople.mockResolvedValue(ok([]));
+  store.listCampusTeam.mockResolvedValue(
+    ok([
+      { user_id: ME, display_name: "Me", roles: ["captain"], active_count: 9, cap: null, at_cap: false },
+      { user_id: OTHER, display_name: "Other", roles: ["core_team"], active_count: 2, cap: 5, at_cap: false },
+    ])
+  );
+  store.canRunNight.mockResolvedValue(ok(true));
+  store.captureByKey.mockResolvedValue(ok(null));
+  store.personByWhatsapp.mockResolvedValue(ok(null));
+  store.ownerName.mockResolvedValue(null);
+  store.readNightCounts.mockResolvedValue(ok({ in_room: 51, gave_life: 3 }));
+  store.getPersonForAssign.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
+  store.assignOwner.mockImplementation(async (_c: unknown, id: string, owner: string) => ok({ id, campus_id: CAMPUS, owner_user_id: owner, stage: "assigned" }));
+  vi.spyOn(console, "error").mockImplementation(() => {});
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.resetAllMocks();
+  vi.restoreAllMocks();
+});
+
+describe("HULC routes: the gate", () => {
+  it("is 404 for any slug but hulk, without opening the department", async () => {
+    const res = await inboxGET(get("/inbox"), { params: Promise.resolve({ slug: "media" }) });
+    expect(await json(res)).toEqual({ status: 404, body: expect.objectContaining({ code: "not_found" }) });
+    expect(open.openDepartment).not.toHaveBeenCalled();
+  });
+
+  it("is 404 while HULC_FOLLOW_UP_ENABLED is not exactly 'true'", async () => {
+    vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "TRUE");
+    expect((await nightsGET(get("/nights"), params({}))).status).toBe(404);
+    expect(open.openDepartment).not.toHaveBeenCalled();
+  });
+
+  it("opens the department with need 'hulc' and maps its refusals", async () => {
+    await nightsGET(get("/nights"), params({}));
+    expect(open.openDepartment).toHaveBeenCalledWith("hulk", "hulc");
+    for (const [status, code] of [[401, "not_authenticated"], [403, "forbidden"], [404, "not_found"]] as const) {
+      open.openDepartment.mockResolvedValueOnce({ response: NextResponse.json({}, { status }) });
+      expect(await json(await nightsGET(get("/nights"), params({})))).toMatchObject({ status, body: { code } });
+    }
+  });
+
+  it("is 404 when the viewer has no HULC access", async () => {
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([]));
+    expect((await nightsGET(get("/nights"), params({}))).status).toBe(404);
+    expect(store.listNights).not.toHaveBeenCalled();
+  });
+
+  it("responses are no-store", async () => {
+    expect((await nightsGET(get("/nights"), params({}))).headers.get("cache-control")).toBe("no-store");
+  });
+});
+
+describe("HULC routes: nights", () => {
+  it("lists nights with a validated filter, through the caller's session", async () => {
+    expect((await nightsGET(get("/nights?status=bogus"), params({}))).status).toBe(400);
+    store.listNights.mockResolvedValueOnce(ok([nightRow()]));
+    const { status, body } = await json(await nightsGET(get(`/nights?status=scheduled&campusId=${CAMPUS}`), params({})));
+    expect(status).toBe(200);
+    expect(store.listNights).toHaveBeenCalledWith(USER, { status: "scheduled", campusId: CAMPUS });
+    expect(body.nights).toEqual([expect.objectContaining({ id: NIGHT, campusName: "Wits", nightTypeName: "Jesus Night" })]);
+  });
+
+  it("a campus host may open a night (service-role insert, added as its host); a helper or core team may not", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+    store.createNight.mockResolvedValueOnce(ok(nightRow()));
+    const created = await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}));
+    expect(created.status).toBe(201);
+    const [client, row, host] = store.createNight.mock.calls[0]!;
+    expect(client).toBe(ADMIN);
+    expect(row).toMatchObject({ campus_id: CAMPUS, night_type_id: NIGHT_TYPE, created_by: ME, status: "open" });
+    expect(host).toBe(ME);
+
+    for (const role of ["follow_up_helper", "core_team"] as const) {
+      viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant(role)]));
+      expect(await json(await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({})))).toMatchObject({
+        status: 403,
+        body: { code: "forbidden" },
+      });
+    }
+  });
+
+  it("a captain's night is scheduled when in the future, and the captain is not added as host", async () => {
+    store.createNight.mockResolvedValueOnce(ok(nightRow("scheduled")));
+    await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE, startsAt: "2099-01-01T18:00:00+02:00" }), params({}));
+    const [, row, host] = store.createNight.mock.calls[0]!;
+    expect(row.status).toBe("scheduled");
+    expect(host).toBeNull();
+  });
+
+  it("a region captain covers the campus; another region does not", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain", "region", "other-region")]));
+    expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(403);
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain", "region", REGION)]));
+    store.createNight.mockResolvedValueOnce(ok(nightRow()));
+    expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(201);
+  });
+
+  it("a night the caller cannot see is 404", async () => {
+    store.readNightState.mockResolvedValueOnce(ok(null));
+    expect((await nightGET(get(`/nights/${NIGHT}`), params({ nightId: NIGHT }))).status).toBe(404);
+    expect((await nightGET(get("/nights/not-a-uuid"), params({ nightId: "not-a-uuid" }))).status).toBe(404);
+  });
+
+  it("shows the gap lines and whether the night can close", async () => {
+    const { body } = await json(await nightGET(get(`/nights/${NIGHT}`), params({ nightId: NIGHT })));
+    const night = body.night as { canClose: boolean; gaps: Array<{ kind: string; missing: number }> };
+    expect(night.canClose).toBe(false);
+    expect(night.gaps.find((g) => g.kind === "gave_life")!.missing).toBe(1);
+  });
+
+  it("sets an absolute count through hulc_set_count; HU004 is night_closed", async () => {
+    store.setNightCount.mockResolvedValueOnce(ok(51));
+    const res = await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 51 }), params({ nightId: NIGHT }));
+    expect(await json(res)).toMatchObject({ status: 200, body: { counts: { in_room: 51, gave_life: 3, healed: 0 } } });
+    expect(store.setNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 51);
+    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: -1 }), params({ nightId: NIGHT }))).status).toBe(400);
+    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "needs_prayer", value: 1 }), params({ nightId: NIGHT }))).status).toBe(400);
+
+    store.setNightCount.mockResolvedValueOnce(sqlstate("HU004"));
+    const closed = await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 52 }), params({ nightId: NIGHT }));
+    expect(await json(closed)).toMatchObject({ status: 409, body: { code: "night_closed" } });
+    store.setNightCount.mockResolvedValueOnce(sqlstate("42501"));
+    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 52 }), params({ nightId: NIGHT }))).status).toBe(403);
+  });
+
+  it("a host-added guest: run check with the session, capture with the service role, no CRM; no number = no_contact", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", responses: ["gave_life"] }), params({ nightId: NIGHT }));
+    expect(await json(res)).toMatchObject({ status: 201, body: { guest: { personId: PERSON, outcome: "created", noContact: true, ownerName: null } } });
+    expect(store.canRunNight).toHaveBeenCalledWith(USER, NIGHT);
+    const [client, input] = store.capturePerson.mock.calls[0]!;
+    expect(client).toBe(ADMIN);
+    expect(input).toMatchObject({ source: "host_added", campusId: CAMPUS, nightId: NIGHT, noContact: true, contactId: null, consent: null, actorUserId: ME, isMinor: false });
+  });
+
+  it("a guest whose number is known is a new capture on that person, with the owner's name", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched" }));
+    store.ownerName.mockResolvedValueOnce("Other");
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT }));
+    expect(await json(res)).toMatchObject({ body: { guest: { outcome: "matched", noContact: false, ownerName: "Other" } } });
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ whatsappE164: "+27825550101", existingPersonId: PERSON, noContact: false });
+  });
+
+  it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing", async () => {
+    store.canRunNight.mockResolvedValueOnce(ok(false));
+    expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(403);
+    store.readNightState.mockResolvedValueOnce(ok(state({ night: nightRow("closed") })));
+    expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(409);
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON }));
+    const retry = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
+    expect(await json(retry)).toMatchObject({ status: 201, body: { guest: { personId: PERSON } } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("explaining a gap: refused where there is no gap, or more than is missing", async () => {
+    const none = await gapsPOST(post(`/nights/${NIGHT}/gaps`, { kind: "healed", reason: "left_before_details" }), params({ nightId: NIGHT }));
+    expect(await json(none)).toMatchObject({ status: 400, body: { code: "invalid_input" } });
+    const tooMany = await gapsPOST(post(`/nights/${NIGHT}/gaps`, { kind: "gave_life", reason: "declined_number", quantity: 2 }), params({ nightId: NIGHT }));
+    expect(tooMany.status).toBe(400);
+    expect(store.explainGap).not.toHaveBeenCalled();
+
+    store.explainGap.mockResolvedValueOnce(ok("gap-1"));
+    store.readNightState.mockResolvedValueOnce(ok(state())).mockResolvedValueOnce(ok(clean()));
+    const res = await gapsPOST(post(`/nights/${NIGHT}/gaps`, { kind: "gave_life", reason: "declined_number" }), params({ nightId: NIGHT }));
+    expect(await json(res)).toMatchObject({ status: 200, body: { night: { canClose: true } } });
+    expect(store.explainGap).toHaveBeenCalledWith(USER, { nightId: NIGHT, kind: "gave_life", reason: "declined_number", quantity: 1, note: null });
+  });
+
+  it("close is refused with the open gaps; HU003 re-reads them", async () => {
+    const early = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+    expect(await json(early)).toMatchObject({ status: 409, body: { code: "gap_unresolved", gaps: [expect.objectContaining({ kind: "gave_life", missing: 1 })] } });
+    expect(store.closeNight).not.toHaveBeenCalled();
+
+    store.readNightState
+      .mockResolvedValueOnce(ok(clean()))
+      .mockResolvedValueOnce(ok(state({ gaps: [{ kind: "gave_life", counted: 5, added: 2, explained: 0, missing: 3 }] })));
+    store.closeNight.mockResolvedValueOnce(sqlstate("HU003"));
+    const raced = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+    expect(await json(raced)).toMatchObject({ status: 409, body: { code: "gap_unresolved", gaps: [expect.objectContaining({ kind: "gave_life", missing: 3 })] } });
+  });
+
+  it("closes a clean night and returns Data's summary", async () => {
+    store.readNightState.mockResolvedValue(ok(clean()));
+    store.closeNight.mockResolvedValueOnce(ok({ night_id: NIGHT, closed_at: "x", people_added: 4, with_owner: 1, waiting_for_owner: 3 }));
+    const res = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
+    expect(await json(res)).toMatchObject({ status: 200, body: { closed: { peopleAdded: 4, withOwner: 1, waitingForOwner: 3 } } });
+    expect(store.closeNight).toHaveBeenCalledWith(USER, NIGHT);
+  });
+
+  it("an unknown database error is a 500 with no database text", async () => {
+    store.listNights.mockResolvedValueOnce({ data: null, error: { code: "XX000", message: "relation secret_detail" } });
+    const { status, body } = await json(await nightsGET(get("/nights"), params({})));
+    expect(status).toBe(500);
+    expect(JSON.stringify(body)).not.toContain("secret_detail");
+  });
+});
+
+describe("HULC routes: inbox", () => {
+  it("captains and core team see it; hosts and helpers do not", async () => {
+    for (const role of ["captain", "core_team"] as const) {
+      viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant(role)]));
+      expect((await inboxGET(get("/inbox"), params({}))).status).toBe(200);
+    }
+    for (const role of ["host", "follow_up_helper", "member"] as const) {
+      viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant(role)]));
+      expect((await inboxGET(get(`/inbox?campusId=${CAMPUS}`), params({}))).status).toBe(403);
+    }
+  });
+
+  it("defaults to the one campus a viewer leads; asks when there are several", async () => {
+    await inboxGET(get("/inbox"), params({}));
+    expect(store.listInboxPeople).toHaveBeenCalledWith(USER, CAMPUS);
+    expect(store.listCampusTeam).toHaveBeenCalledWith(USER, ADMIN, CAMPUS);
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("captain"), grant("captain", "campus", "other-campus")]));
+    expect(await json(await inboxGET(get("/inbox"), params({})))).toMatchObject({ status: 400, body: { fieldErrors: { campusId: expect.any(String) } } });
+  });
+
+  it("an FFSA admin sees any campus inbox", async () => {
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([], true));
+    expect((await inboxGET(get(`/inbox?campusId=${CAMPUS}`), params({}))).status).toBe(200);
+  });
+
+  it("returns display names, suggestions and whether the viewer can assign others", async () => {
+    store.listInboxPeople.mockResolvedValueOnce(
+      ok([
+        {
+          id: PERSON, campus_id: CAMPUS, first_name: "Lerato", last_name: "Mokoena", stage: "new", side_state: null,
+          first_source: "connect_card", created_at: "2026-12-02T10:00:00Z", is_minor: false, owner_user_id: null,
+          responses: [{ response: "gave_life" }], captures: [],
+        },
+      ])
+    );
+    const { body } = await json(await inboxGET(get("/inbox"), params({})));
+    expect(body).toMatchObject({ campusId: CAMPUS, campusName: "Wits", viewer: { userId: ME, canAssignOthers: true } });
+    expect((body.people as Array<Record<string, unknown>>)[0]).toMatchObject({ displayName: "Lerato M.", suggested: { userId: OTHER } });
+    expect(JSON.stringify(body)).not.toContain("Mokoena");
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("core_team")]));
+    expect((await json(await inboxGET(get("/inbox"), params({})))).body).toMatchObject({ viewer: { canAssignOthers: false } });
+  });
+});
+
+describe("HULC routes: assign", () => {
+  const assign = (ownerUserId: string) => assignPOST(post(`/people/${PERSON}/assign`, { ownerUserId }), params({ personId: PERSON }));
+
+  it("core team may take an unowned person for themselves, through the RPC with their session", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
+    expect(await json(await assign("me"))).toEqual({ status: 200, body: { person: { id: PERSON, ownerUserId: ME, stage: "assigned" } } });
+    expect(store.assignOwner).toHaveBeenCalledWith(USER, PERSON, ME);
+  });
+
+  it("core team may not assign someone else, nor take an owned person", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
+    expect(await json(await assign(OTHER))).toMatchObject({ status: 403, body: { code: "forbidden" } });
+    store.getPersonForAssign.mockResolvedValueOnce(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: OTHER, stage: "assigned" }));
+    expect(await json(await assign("me"))).toMatchObject({ status: 409, body: { code: "already_owned" } });
+    expect(store.assignOwner).not.toHaveBeenCalled();
+  });
+
+  it("a captain may assign anyone; Data's refusals come back as clear codes", async () => {
+    expect((await assign(OTHER)).status).toBe(200);
+    expect(store.assignOwner).toHaveBeenCalledWith(USER, PERSON, OTHER);
+    for (const [code, api] of [["HU001", "owner_at_cap"], ["HU002", "owner_not_eligible"], ["HU009", "person_not_contactable"], ["P0002", "not_found"]] as const) {
+      store.assignOwner.mockResolvedValueOnce(sqlstate(code));
+      expect((await json(await assign(OTHER))).body).toMatchObject({ code: api });
+    }
+  });
+
+  it("hosts cannot assign; unknown people are 404; bad bodies are 400", async () => {
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("host")]));
+    expect((await assign("me")).status).toBe(403);
+    store.getPersonForAssign.mockResolvedValueOnce(ok(null));
+    expect((await assign("me")).status).toBe(404);
+    expect((await assign("someone")).status).toBe(400);
+    expect((await assignPOST(post("/people/x/assign", { ownerUserId: "me" }), params({ personId: "x" }))).status).toBe(404);
+  });
+});

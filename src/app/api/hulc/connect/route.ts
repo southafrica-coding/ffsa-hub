@@ -1,0 +1,27 @@
+import { NextResponse } from "next/server";
+import { connectClientIp, readCappedBody, submitHulcConnect } from "@/lib/hulc/connect";
+import { hulcConnectCardLive } from "@/lib/hulc/flags";
+import { hulcErrorBody } from "@/lib/hulc/http";
+import { createAdminClient } from "@/lib/supabase/admin";
+
+// POST /api/hulc/connect
+//
+// Public. No session. 404 card_closed while HULC_CONNECT_CARD_LIVE is not
+// "true" (checked first, before the body is read). Success is exactly
+// 201 { ok: true }. See src/lib/hulc/connect.ts.
+
+export const dynamic = "force-dynamic";
+
+const NO_STORE = { "Cache-Control": "no-store" };
+
+export async function POST(request: Request) {
+  if (!hulcConnectCardLive()) return NextResponse.json(hulcErrorBody("card_closed"), { status: 404, headers: NO_STORE });
+  const read = await readCappedBody(request);
+  if (!("value" in read)) {
+    const failed = read as Extract<typeof read, { ok: false }>;
+    return NextResponse.json(failed.body, { status: failed.status, headers: NO_STORE });
+  }
+  const result = await submitHulcConnect({ body: read.value, ip: connectClientIp(request), adminClient: createAdminClient });
+  if (!result.ok) return NextResponse.json(result.body, { status: result.status, headers: { ...NO_STORE, ...result.headers } });
+  return NextResponse.json({ ok: true }, { status: 201, headers: NO_STORE });
+}

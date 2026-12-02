@@ -1,0 +1,15 @@
+import { HULC_CONNECT_LIVE_FLAG, HULC_FOLLOW_UP_FLAG } from "./contract";
+
+// Both flags are read on every call (request time), never cached at module
+// load, and are on only for the exact string "true". Nothing in the repo sets
+// them; default is off everywhere.
+
+/** Signed-in HULC Follow-up (service routes, department hook, HULC landing). */
+export function hulcFollowUpEnabled(): boolean {
+  return process.env[HULC_FOLLOW_UP_FLAG] === "true";
+}
+
+/** Live public connect card. Stays off until POPIA sign-off on the wording and the under-18 rule. */
+export function hulcConnectCardLive(): boolean {
+  return process.env[HULC_CONNECT_LIVE_FLAG] === "true";
+}

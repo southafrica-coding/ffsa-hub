@@ -1,0 +1,335 @@
+// Public HULC connect card submit. No session. Copies the Missio connect
+// card's patterns (capped body, honeypot, per-IP and global rate limits,
+// HMAC rate key, same-number dedupe) without importing src/lib/missio/*.
+//
+// Live use stays behind HULC_CONNECT_CARD_LIVE (default off) until POPIA
+// sign-off: while it is off every submit is 404 card_closed, before any read.
+//
+// Data contract: docs/contracts/hulc-phase1.md (service-role capture).
+//
+// CRM at capture (Jack, D2): a NEW adult's name, WhatsApp and email go to
+// contacts through upsertContactWithDedup with NO label (a HULC label would
+// be readable by every signed-in user and would hint at a faith response);
+// the id is stored on hulc_people.contact_id. Responses and the prayer need
+// go only to hulc_person_responses / hulc_person_private. An under-18 gets
+// no contacts row and no number or email of their own; a parent / guardian
+// contact, when given, goes to hulc_person_contacts only.
+//
+// The card stays closed (card_closed) while there is no active consent text:
+// the capture must snapshot the wording the person agreed to.
+//
+// The response is always 201 { ok: true } once the body is valid: also for
+// the honeypot, a repeated idempotency key, and the same number on the same
+// campus within 10 minutes. No ids, no contact fields.
+
+import { z } from "zod";
+import { normalizeEmail, normalizePhoneE164 } from "@/lib/phone";
+import { clientIp, getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
+import { upsertContactWithDedup } from "@/services/contact-upsert";
+import {
+  HULC_CONNECT_FIELDS,
+  HULC_GUARDIAN_RELATIONSHIPS,
+  HULC_RESPONSES,
+  type HulcConnectField,
+  type HulcErrorCode,
+} from "./contract";
+import { hulcConnectCardLive } from "./flags";
+import { hulcRateKeyHash } from "./rate-key";
+import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
+import {
+  activeConsentText,
+  captureKeySeen,
+  capturedSince,
+  capturePerson,
+  getCampus,
+  personByWhatsapp,
+  resolveConnectLink,
+  type Client,
+} from "./store";
+
+/** Per IP, about eight cards in ten minutes (a shared phone at a night can send a few). */
+export const HULC_CONNECT_IP_LIMIT = 8;
+export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
+/** Flood cap across every IP. A full Jesus Night can still submit. */
+export const HULC_CONNECT_GLOBAL_LIMIT = 300;
+export const HULC_CONNECT_DEDUPE_MS = 10 * 60 * 1000;
+export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
+
+export type ConnectResult =
+  | { ok: true }
+  | { ok: false; status: number; body: Record<string, unknown>; headers?: Record<string, string> };
+
+function refuse(code: HulcErrorCode, extra?: Record<string, unknown>, headers?: Record<string, string>): ConnectResult {
+  return { ok: false, status: hulcStatus(code), body: hulcErrorBody(code, extra), headers };
+}
+
+function invalid(fieldErrors: Partial<Record<HulcConnectField, string>>): ConnectResult {
+  return refuse("invalid_input", { fieldErrors });
+}
+
+export async function readCappedBody(request: Request): Promise<{ ok: true; value: unknown } | ConnectResult> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > HULC_CONNECT_MAX_BODY_BYTES) return invalid({});
+  let text: string;
+  try {
+    text = await request.text();
+  } catch {
+    return invalid({});
+  }
+  if (text.length > HULC_CONNECT_MAX_BODY_BYTES || !text.trim()) return invalid({});
+  try {
+    return { ok: true, value: JSON.parse(text) as unknown };
+  } catch {
+    return invalid({});
+  }
+}
+
+export function honeypotTripped(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const website = (body as { website?: unknown }).website;
+  if (website == null) return false;
+  return typeof website === "string" ? website.trim().length > 0 : true;
+}
+
+const blank = (value: unknown) => (value == null || (typeof value === "string" && value.trim() === "") ? undefined : value);
+const optionalText = (max: number) => z.preprocess(blank, z.string().trim().max(max).optional());
+const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizePhoneE164(value) != null);
+
+const common = {
+  token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
+  idempotencyKey: z.string().uuid(),
+  firstName: z.string().trim().min(1).max(60),
+  lastName: optionalText(80),
+};
+
+const adultSchema = z.object({
+  ...common,
+  isAdult: z.literal(true),
+  whatsapp: phoneField,
+  email: optionalText(320),
+  campusId: z.preprocess(blank, z.string().uuid().optional()),
+  responses: z.array(z.enum(HULC_RESPONSES)).max(HULC_RESPONSES.length).default([]),
+  prayerNeed: optionalText(2000),
+  consent: z.literal(true),
+});
+
+const minorSchema = z.object({
+  ...common,
+  isAdult: z.literal(false),
+  school: z.string().trim().min(1).max(120),
+  guardianName: optionalText(80),
+  guardianWhatsapp: z.preprocess(blank, phoneField.optional()),
+  guardianRelationship: z.preprocess(blank, z.enum(HULC_GUARDIAN_RELATIONSHIPS).optional()),
+});
+
+const FIELDS = new Set<string>(HULC_CONNECT_FIELDS);
+
+function fieldErrorsFrom(error: z.ZodError): Partial<Record<HulcConnectField, string>> {
+  const out: Partial<Record<HulcConnectField, string>> = {};
+  for (const issue of error.issues) {
+    const key = String(issue.path[0] ?? "");
+    if (!FIELDS.has(key) || out[key as HulcConnectField]) continue;
+    out[key as HulcConnectField] = MESSAGES[key as HulcConnectField] ?? "Please check this.";
+  }
+  return out;
+}
+
+const MESSAGES: Partial<Record<HulcConnectField, string>> = {
+  token: "This card link isn't valid.",
+  idempotencyKey: "Please try sending again.",
+  isAdult: "Please say if you're 18 or older.",
+  firstName: "Please add your first name.",
+  lastName: "That surname is too long.",
+  whatsapp: "Please check your WhatsApp number.",
+  email: "Please check your email address.",
+  campusId: "Please pick your campus.",
+  responses: "Please check what you ticked.",
+  prayerNeed: "Please keep it under 2000 characters.",
+  consent: "Please agree so we can follow up.",
+  school: "Please add your school or campus.",
+  guardianName: "Please add the parent or guardian's name.",
+  guardianWhatsapp: "Please check the parent or guardian's number.",
+  guardianRelationship: "Please check who this is.",
+};
+
+type Parsed =
+  | { kind: "adult"; data: z.infer<typeof adultSchema>; whatsapp: string; email: string | null }
+  | { kind: "minor"; data: z.infer<typeof minorSchema>; guardianWhatsapp: string | null };
+
+export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | ConnectResult {
+  const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
+  if (!raw) return invalid({});
+  if (raw.isAdult !== true && raw.isAdult !== false) return invalid({ isAdult: MESSAGES.isAdult! });
+
+  if (raw.isAdult === false) {
+    const parsed = minorSchema.safeParse(raw);
+    if (!parsed.success) return invalid(fieldErrorsFrom(parsed.error));
+    const guardianWhatsapp = parsed.data.guardianWhatsapp ? normalizePhoneE164(parsed.data.guardianWhatsapp) : null;
+    // Both or neither: a name with no number, or a number with no name, is a half contact.
+    if (Boolean(parsed.data.guardianName) !== Boolean(guardianWhatsapp)) {
+      return invalid(parsed.data.guardianName ? { guardianWhatsapp: MESSAGES.guardianWhatsapp! } : { guardianName: MESSAGES.guardianName! });
+    }
+    return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp } };
+  }
+
+  const parsed = adultSchema.safeParse(raw);
+  const fieldErrors = parsed.success ? {} : fieldErrorsFrom(parsed.error);
+  let email: string | null = null;
+  if (!fieldErrors.email && typeof raw.email === "string" && raw.email.trim()) {
+    email = normalizeEmail(raw.email);
+    if (!email || !(email.split("@")[1] ?? "").includes(".")) fieldErrors.email = MESSAGES.email!;
+  }
+  if (!parsed.success || Object.keys(fieldErrors).length > 0) return invalid(fieldErrors);
+  const whatsapp = normalizePhoneE164(parsed.data.whatsapp);
+  if (!whatsapp) return invalid({ whatsapp: MESSAGES.whatsapp! });
+  return { ok: true, value: { kind: "adult", data: parsed.data, whatsapp, email } };
+}
+
+/** Keyed on an HMAC of the IP (never the raw IP in the limiter store). */
+async function limit(rateKey: string): Promise<ConnectResult | null> {
+  const limiter = getRateLimiter();
+  for (const [key, max] of [
+    [`hulc:connect:ip:${rateKey}`, HULC_CONNECT_IP_LIMIT],
+    ["hulc:connect:global", HULC_CONNECT_GLOBAL_LIMIT],
+  ] as const) {
+    const hit = await limiter.hit(key, { limit: max, windowSeconds: HULC_CONNECT_WINDOW_SECONDS });
+    if (!hit.allowed) return refuse("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
+  }
+  return null;
+}
+
+function adminClient(make: () => Client): Client | null {
+  try {
+    return make();
+  } catch {
+    console.error("[hulc] admin client unavailable");
+    return null;
+  }
+}
+
+/** Name and contact details only. A CRM failure never loses the card: it is logged by code and captured without contact_id. */
+async function crmContactId(admin: Client, value: Extract<Parsed, { kind: "adult" }>): Promise<string | null> {
+  try {
+    const upsert = await upsertContactWithDedup(admin, {
+      contact: {
+        first_name: value.data.firstName,
+        last_name: value.data.lastName ?? null,
+        phone: value.whatsapp,
+        email: value.email,
+      } as never,
+      labelId: null,
+      addedVia: "hulc:connect",
+      userId: null,
+      source: "hulc:connect",
+      reviewSource: { type: "form", id: null },
+    });
+    if (upsert.error || !upsert.data) {
+      console.error("[hulc] connect crm upsert failed", (upsert.error as { code?: string } | null)?.code ?? "error");
+      return null;
+    }
+    return upsert.data.action === "queued_for_review" ? null : upsert.data.contactId;
+  } catch (error) {
+    console.error("[hulc] connect crm upsert threw", error instanceof Error ? error.name : "error");
+    return null;
+  }
+}
+
+/**
+ * `adminClient` is createAdminClient, passed in by the API route (the only
+ * place the service-role client may be imported). Built only after the flag,
+ * honeypot, validation and rate limit have passed.
+ */
+export async function submitHulcConnect(args: {
+  body: unknown;
+  ip: string;
+  adminClient: () => Client;
+  now?: number;
+}): Promise<ConnectResult> {
+  if (!hulcConnectCardLive()) return refuse("card_closed");
+  if (honeypotTripped(args.body)) return { ok: true };
+
+  const parsed = parseConnectBody(args.body);
+  if (!("value" in parsed)) return parsed;
+  const value = parsed.value;
+
+  const rateKey = hulcRateKeyHash(args.ip);
+  if (!rateKey) {
+    console.error("[hulc] connect rate key missing");
+    return refuse("server_error");
+  }
+  const limited = await limit(rateKey);
+  if (limited) return limited;
+
+  const admin = adminClient(args.adminClient);
+  if (!admin) return refuse("server_error");
+
+  const link = await resolveConnectLink(admin, value.data.token);
+  if (link.error) return refuse(mapHulcDbError(link.error, "connect link"));
+  if (!link.data || !link.data.accepting) return refuse("card_closed");
+
+  let campusId = link.data.campus_id;
+  if (value.kind === "adult" && value.data.campusId && value.data.campusId !== campusId) {
+    const campus = await getCampus(admin, value.data.campusId);
+    if (campus.error) return refuse(mapHulcDbError(campus.error, "connect campus"));
+    if (!campus.data || !campus.data.is_active || campus.data.region_id !== link.data.region_id) {
+      return invalid({ campusId: MESSAGES.campusId! });
+    }
+    campusId = campus.data.id;
+  }
+
+  const consent = await activeConsentText(admin, "en");
+  if (consent.error) return refuse(mapHulcDbError(consent.error, "connect consent"));
+  if (!consent.data) return refuse("card_closed");
+
+  const seen = await captureKeySeen(admin, value.data.idempotencyKey);
+  if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
+  if (seen.data) return { ok: true };
+
+  const now = args.now ?? Date.now();
+  let existingPersonId: string | null = null;
+  if (value.kind === "adult") {
+    const known = await personByWhatsapp(admin, value.whatsapp);
+    if (known.error) return refuse(mapHulcDbError(known.error, "connect dedupe"));
+    if (known.data) {
+      const since = new Date(now - HULC_CONNECT_DEDUPE_MS).toISOString();
+      const recent = await capturedSince(admin, known.data.id, campusId, since);
+      if (recent.error) return refuse(mapHulcDbError(recent.error, "connect dedupe"));
+      if (recent.data) return { ok: true };
+      existingPersonId = known.data.id;
+    }
+  }
+
+  // CRM only for a new adult. A known person keeps the contact they have.
+  const contactId = value.kind === "adult" && !existingPersonId ? await crmContactId(admin, value) : null;
+  const responses = value.kind === "adult" ? [...new Set(value.data.responses)] : [];
+  const captured = await capturePerson(admin, {
+    idempotencyKey: value.data.idempotencyKey,
+    source: "connect_card",
+    campusId,
+    nightId: link.data.night_id,
+    firstName: value.data.firstName,
+    lastName: value.data.lastName ?? null,
+    isMinor: value.kind === "minor",
+    schoolName: value.kind === "minor" ? value.data.school : null,
+    whatsappE164: value.kind === "adult" ? value.whatsapp : null,
+    email: value.kind === "adult" ? value.email : null,
+    guardianName: value.kind === "minor" ? (value.data.guardianName ?? null) : null,
+    guardianWhatsappE164: value.kind === "minor" ? value.guardianWhatsapp : null,
+    guardianRelationship: value.kind === "minor" && value.guardianWhatsapp ? (value.data.guardianRelationship ?? null) : null,
+    // Under-18s answer no questions. Prayer text is kept only when "Need prayer" was ticked.
+    responses,
+    prayerNeed: value.kind === "adult" && responses.includes("need_prayer") ? (value.data.prayerNeed ?? null) : null,
+    // Adults tick consent on the card. Open question (Lead / POPIA): what an under-18 card records.
+    consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
+    contactId,
+    noContact: false,
+    actorUserId: null,
+    existingPersonId,
+  });
+  if (captured.error) return refuse(mapHulcDbError(captured.error, "connect capture"));
+  return { ok: true };
+}
+
+export function connectClientIp(request: Request): string {
+  return clientIp(request);
+}

@@ -1,0 +1,354 @@
+// HULC Follow-up: the shared API contract between Backend, Data and UI.
+//
+// Backend owns this file. Pure types and constants only, so client
+// components, route handlers and tests can all import it. Database enums,
+// row shapes, RPC shapes and SQLSTATEs are Hub Data's, in ./db-types.ts
+// (contract doc: docs/contracts/hulc-phase1.md). They are re-exported here,
+// never restated.
+//
+// Phase 1 scope: connect card, host night (counters, add a guest, explain
+// gaps, close), campus inbox with assigning. Decisions (Jack, 2 Dec 2026):
+//   - Under-18s give no number or email of their own and answer no
+//     questions. A parent / guardian contact is allowed.
+//   - Captains AND core team see the campus inbox.
+//   - No cap on captains (or national / FFSA admins). Core team are capped
+//     at HULC_CORE_TEAM_CAP active people; the database refuses past it
+//     (owner_at_cap).
+//   - Google sign-in stays off. Email invite only.
+//
+// Every error body is { error: string; code: HulcErrorCode; fieldErrors? }.
+// `error` is plain English for people; UI should switch on `code`.
+
+import type {
+  HulcCaptureSource,
+  HulcCountKind,
+  HulcGapKind,
+  HulcGapReason,
+  HulcNightStatus,
+  HulcResponse,
+  HulcRole,
+  HulcScopeType,
+  HulcSideState,
+  HulcStage,
+} from "./db-types";
+
+export {
+  HULC_CAPTURE_SOURCES,
+  HULC_CORE_TEAM_CAP,
+  HULC_COUNT_KINDS,
+  HULC_DEPARTMENT_SLUG,
+  HULC_GAP_KINDS,
+  HULC_GAP_REASONS,
+  HULC_GUARDIAN_RELATIONSHIPS,
+  HULC_NIGHT_STATUSES,
+  HULC_RESPONSES,
+  HULC_ROLES,
+  HULC_SCOPE_TYPES,
+  HULC_SIDE_STATES,
+  HULC_STAGES,
+} from "./db-types";
+export type {
+  HulcCaptureSource,
+  HulcCountKind,
+  HulcGapKind,
+  HulcGapReason,
+  HulcGuardianRelationship,
+  HulcNightStatus,
+  HulcResponse,
+  HulcRole,
+  HulcScopeType,
+  HulcSideState,
+  HulcStage,
+} from "./db-types";
+
+/* ------------------------------------------------------------------ */
+/* Where it lives                                                      */
+/* ------------------------------------------------------------------ */
+
+/** Signed-in home of the service. HULC-role-only viewers land here. */
+export const HULC_FOLLOW_UP_HREF = "/departments/hulk/follow-up" as const;
+/** Public connect card page (UI) and its submit route (Backend). */
+export const HULC_CONNECT_PAGE_PREFIX = "/connect/hulc" as const;
+export const HULC_CONNECT_API = "/api/hulc/connect" as const;
+/** Signed-in API base. `slug` must be HULC_DEPARTMENT_SLUG ("hulk"), else 404. */
+export const hulcApiBase = (slug: string = "hulk") => `/api/departments/${slug}/hulc` as const;
+
+/* ------------------------------------------------------------------ */
+/* Access flags (env, read at request time, on only for exact "true")  */
+/* ------------------------------------------------------------------ */
+
+/** Signed-in service (follow-up, nights, inbox) and the HULC landing. Default off. */
+export const HULC_FOLLOW_UP_FLAG = "HULC_FOLLOW_UP_ENABLED" as const;
+/** Live public connect card. Default off until POPIA sign-off. */
+export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
+
+/* ------------------------------------------------------------------ */
+/* Role groups (Backend's pre-checks; Data's RLS and RPCs are the wall) */
+/* ------------------------------------------------------------------ */
+
+/** See the campus inbox (Jack: captains AND core team). */
+export const HULC_INBOX_ROLES = ["national_admin", "captain", "core_team"] as const satisfies readonly HulcRole[];
+/** Assign anyone eligible (core team may only take a person themselves, from the inbox). */
+export const HULC_ASSIGNER_ROLES = ["national_admin", "captain"] as const satisfies readonly HulcRole[];
+/** Schedule / open a night on a campus. Running a night is hulc_can_run_night (admin, national admin, captain, its hosts). */
+export const HULC_NIGHT_CREATE_ROLES = ["national_admin", "captain", "host"] as const satisfies readonly HulcRole[];
+
+/* ------------------------------------------------------------------ */
+/* Error codes                                                         */
+/* ------------------------------------------------------------------ */
+
+export const HULC_ERROR_CODES = [
+  "invalid_input", // 400, fieldErrors by field (also HU005, HU006, 22023, 23514)
+  "not_authenticated", // 401
+  "forbidden", // 403 (signed in, not allowed; 42501)
+  "not_found", // 404 (also: not visible (P0002), any slug other than hulk, or the service flag off)
+  "card_closed", // 404 public card: flag off, unknown / revoked token, closed night, or no active consent text
+  "rate_limited", // 429, Retry-After header
+  "night_closed", // 409 HU004
+  "gap_unresolved", // 409 HU003; body carries gaps
+  "owner_at_cap", // 409 HU001: a core team owner already has HULC_CORE_TEAM_CAP active people
+  "owner_not_eligible", // 409 HU002
+  "already_owned", // 409 core team tried to take a person who already has an owner
+  "person_not_contactable", // 409 HU009: opted out or merged
+  "server_error", // 500, never database text
+] as const;
+export type HulcErrorCode = (typeof HULC_ERROR_CODES)[number];
+
+export type HulcErrorBody = {
+  error: string;
+  code: HulcErrorCode;
+  fieldErrors?: Record<string, string>;
+};
+
+/* ------------------------------------------------------------------ */
+/* Public connect card: POST /api/hulc/connect                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Body cap 16 KB. Unknown fields are ignored. `website` is the honeypot
+ * (must be empty or absent). `idempotencyKey` is a client UUID per card, so
+ * offline retries never create a second capture.
+ *
+ * Success is always 201 { ok: true } (also for a tripped honeypot, a repeat
+ * idempotency key, and the same number on the same campus within 10
+ * minutes). No ids and no contact fields are ever returned.
+ *
+ * 404 { code: "card_closed" } while HULC_CONNECT_CARD_LIVE is not "true",
+ * and while there is no active consent text (wording pending POPIA).
+ */
+export type HulcConnectAdultBody = {
+  /** hulc_connect_links.token, 32–64 of [A-Za-z0-9_-]. */
+  token: string;
+  idempotencyKey: string;
+  isAdult: true;
+  firstName: string;
+  lastName?: string | null;
+  /** Required. Any format normalizePhoneE164 accepts (default region ZA). */
+  whatsapp: string;
+  email?: string | null;
+  /** Campus chosen on the card. Must belong to the token's region; defaults to the token's campus. */
+  campusId?: string | null;
+  responses: HulcResponse[];
+  /** Kept only when responses includes need_prayer. Max 2000. */
+  prayerNeed?: string | null;
+  /** Must be true. The server snapshots the active consent wording. */
+  consent: true;
+  website?: string;
+};
+
+export type HulcConnectMinorBody = {
+  token: string;
+  idempotencyKey: string;
+  isAdult: false;
+  firstName: string;
+  lastName?: string | null;
+  /** School or campus as typed / picked. Max 120. */
+  school: string;
+  /** Optional parent / guardian contact (Jack, 2 Dec). Name and number: both or neither. */
+  guardianName?: string | null;
+  guardianWhatsapp?: string | null;
+  guardianRelationship?: "parent" | "guardian" | "other" | null;
+  website?: string;
+};
+
+export type HulcConnectBody = HulcConnectAdultBody | HulcConnectMinorBody;
+export type HulcConnectOk = { ok: true };
+
+/** Field keys that may appear in fieldErrors for the connect card. */
+export const HULC_CONNECT_FIELDS = [
+  "token",
+  "idempotencyKey",
+  "isAdult",
+  "firstName",
+  "lastName",
+  "whatsapp",
+  "email",
+  "campusId",
+  "responses",
+  "prayerNeed",
+  "consent",
+  "school",
+  "guardianName",
+  "guardianWhatsapp",
+  "guardianRelationship",
+] as const;
+export type HulcConnectField = (typeof HULC_CONNECT_FIELDS)[number];
+
+/* ------------------------------------------------------------------ */
+/* Nights: /api/departments/hulk/hulc/nights…                          */
+/* ------------------------------------------------------------------ */
+
+export type HulcNightSummary = {
+  id: string;
+  campusId: string;
+  campusName: string;
+  nightTypeName: string;
+  title: string | null;
+  location: string | null;
+  startsAt: string; // ISO
+  status: HulcNightStatus;
+};
+
+export type HulcCounts = Record<HulcCountKind, number>;
+
+/** One row of hulc_night_gap_status. missing = max(counted - added - explained, 0). */
+export type HulcGapLine = {
+  kind: HulcGapKind;
+  counted: number;
+  added: number;
+  explained: number;
+  missing: number;
+};
+
+export type HulcNightDetail = HulcNightSummary & {
+  counts: HulcCounts;
+  /** Captures at this night, by how they came in. */
+  added: { total: number; connectCard: number; hostAdded: number; afterTheNight: number };
+  gaps: HulcGapLine[];
+  /** True when every gap line has missing === 0 and the night is not closed. */
+  canClose: boolean;
+};
+
+export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingForOwner: number };
+
+// GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
+// POST /nights                     HulcCreateNightBody         -> 201 { night: HulcNightSummary }
+// GET  /nights/:nightId                                        -> { night: HulcNightDetail }
+// POST /nights/:nightId/counts     HulcCountBody               -> { counts: HulcCounts }
+// POST /nights/:nightId/guests     HulcAddGuestBody            -> 201 { guest: HulcAddGuestResult }
+// POST /nights/:nightId/gaps       HulcExplainGapBody          -> { night: HulcNightDetail }
+// POST /nights/:nightId/close      {}                          -> { night: HulcNightDetail, closed: HulcCloseResult }
+//                                                                 | 409 gap_unresolved { gaps }
+
+export type HulcCreateNightBody = {
+  campusId: string;
+  nightTypeId: string;
+  title?: string | null;
+  location?: string | null;
+  /** ISO with offset. Defaults to now (status open); a future time is scheduled. */
+  startsAt?: string | null;
+};
+
+/**
+ * Absolute value (hulc_set_count is idempotent, so an offline retry is
+ * safe). The screen sends the number it shows after a tap.
+ */
+export type HulcCountBody = { kind: HulcCountKind; value: number };
+
+/** Host adds a guest (adults only in phase 1). First name and number are enough. */
+export type HulcAddGuestBody = {
+  idempotencyKey: string;
+  firstName: string;
+  lastName?: string | null;
+  /** Optional: "no contact" guests count for the night but do not reach the inbox. */
+  whatsapp?: string | null;
+  responses?: HulcResponse[];
+};
+
+export type HulcAddGuestResult = {
+  personId: string;
+  /** matched: same WhatsApp already known (one person, a new capture). */
+  outcome: "created" | "matched";
+  noContact: boolean;
+  /** Display name of the existing owner when matched and owned, else null. */
+  ownerName: string | null;
+};
+
+export type HulcExplainGapBody = { kind: HulcGapKind; reason: HulcGapReason; quantity?: number; note?: string | null };
+
+export type HulcGapUnresolvedBody = HulcErrorBody & { code: "gap_unresolved"; gaps: HulcGapLine[] };
+
+/* ------------------------------------------------------------------ */
+/* Inbox and assign                                                    */
+/* ------------------------------------------------------------------ */
+
+// GET  /inbox                      ?campusId=            -> HulcInbox
+//      campusId may be left out when the viewer's inbox grants cover exactly one campus.
+// POST /people/:personId/assign    HulcAssignBody        -> { person: HulcAssignResult }
+
+export type HulcOwnerOption = {
+  userId: string;
+  name: string;
+  /** Highest of the person's live campus roles: captain > core_team > follow_up_helper. */
+  role: Extract<HulcRole, "captain" | "core_team" | "follow_up_helper">;
+  activeCount: number;
+  /** Core team at HULC_CORE_TEAM_CAP (from hulc_owner_load). Captains are never at cap. */
+  atCap: boolean;
+};
+
+export type HulcInboxPerson = {
+  id: string;
+  campusId: string;
+  /** "Lerato M." (first name + last initial). Full names are on the person screen. */
+  displayName: string;
+  stage: HulcStage;
+  sideState: HulcSideState | null;
+  source: HulcCaptureSource;
+  /** Short reason line from responses and the night, never prayer text: "Gave their life · Jesus Night · scanned". */
+  summary: string;
+  createdAt: string;
+  /** Hours since capture, rounded down. */
+  waitingHours: number;
+  isMinor: boolean;
+  ownerUserId: string | null;
+  suggested: HulcOwnerOption | null;
+};
+
+export type HulcInbox = {
+  campusId: string;
+  campusName: string;
+  /** People with no owner, oldest first. */
+  people: HulcInboxPerson[];
+  owners: HulcOwnerOption[];
+  viewer: { userId: string; canAssignOthers: boolean };
+};
+
+/** "me" takes the person yourself (core team: only from the inbox). */
+export type HulcAssignBody = { ownerUserId: string | "me" };
+
+export type HulcAssignResult = { id: string; ownerUserId: string | null; stage: HulcStage };
+
+/* ------------------------------------------------------------------ */
+/* Viewer                                                              */
+/* ------------------------------------------------------------------ */
+
+export type HulcRoleGrant = {
+  role: HulcRole;
+  scopeType: HulcScopeType;
+  /** region_id or campus_id; null for national scope. */
+  scopeId: string | null;
+  expiresAt: string | null;
+};
+
+/**
+ * What the shell and pages need to know about the signed-in viewer.
+ * fieldOnly: can use Follow-up but has no department detail and no budget
+ * (core team, host, helper). Field-only viewers land on HULC_FOLLOW_UP_HREF,
+ * see no department tabs, and skip the staff profile-completion block.
+ */
+export type HulcViewer = {
+  canUseHulcFollowUp: boolean;
+  fieldOnly: boolean;
+  isFfsaAdmin: boolean;
+  grants: HulcRoleGrant[];
+};
