@@ -18,6 +18,11 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
 
 const crm = vi.hoisted(() => ({ hulcCrmContactId: vi.fn() }));
 vi.mock("@/lib/hulc/crm", () => crm);
+const limiter = vi.hoisted(() => ({ hit: vi.fn() }));
+vi.mock("@/lib/rate-limit", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/rate-limit")>()),
+  getRateLimiter: () => ({ hit: limiter.hit }),
+}));
 
 const store = vi.hoisted(() => ({
   activeConsentText: vi.fn(),
@@ -34,9 +39,10 @@ const store = vi.hoisted(() => ({
   getPersonForAssign: vi.fn(),
   listCampusTeam: vi.fn(),
   listInboxPeople: vi.fn(),
+  linkPersonContact: vi.fn(),
+  listReconnectRequests: vi.fn(),
   listNights: vi.fn(),
   ownerName: vi.fn(),
-  personByWhatsapp: vi.fn(),
   readNightCounts: vi.fn(),
   readNightState: vi.fn(),
   setNightCount: vi.fn(),
@@ -109,12 +115,14 @@ const ADMIN = { session: "service" };
 
 beforeEach(() => {
   vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  limiter.hit.mockResolvedValue({ allowed: true, remaining: 59, resetAt: new Date(Date.now() + 60_000) });
   open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
   viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
   store.getCampus.mockResolvedValue(ok({ id: CAMPUS, name: "Wits", region_id: REGION, is_active: true }));
   store.readNightState.mockResolvedValue(ok(state()));
   store.listNights.mockResolvedValue(ok([]));
   store.listInboxPeople.mockResolvedValue(ok([]));
+  store.listReconnectRequests.mockResolvedValue(ok([]));
   store.listCampusTeam.mockResolvedValue(
     ok([
       { user_id: ME, display_name: "Me", roles: ["captain"], active_count: 9, cap: null, at_cap: false },
@@ -124,8 +132,8 @@ beforeEach(() => {
   store.canRunNight.mockResolvedValue(ok(true));
   store.activeConsentText.mockResolvedValue(ok({ id: "consent-1", body: "We may WhatsApp you about HULC." }));
   crm.hulcCrmContactId.mockResolvedValue("contact-9");
+  store.linkPersonContact.mockResolvedValue(ok(true));
   store.captureByKey.mockResolvedValue(ok(null));
-  store.personByWhatsapp.mockResolvedValue(ok(null));
   store.ownerName.mockResolvedValue(null);
   store.readNightCounts.mockResolvedValue(ok({ in_room: 51, gave_life: 3 }));
   store.getPersonForAssign.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
@@ -248,7 +256,7 @@ describe("HULC routes: nights", () => {
   it("a host-added guest: run check with the session, capture with the service role, no CRM; no number = no_contact", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", responses: ["gave_life"] }), params({ nightId: NIGHT }));
-    expect(await json(res)).toEqual({ status: 201, body: { guest: { personId: PERSON, outcome: "created", noContact: true } } });
+    expect(await json(res)).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: true } } });
     expect(store.canRunNight).toHaveBeenCalledWith(USER, NIGHT);
     const [client, input] = store.capturePerson.mock.calls[0]!;
     expect(client).toBe(ADMIN);
@@ -266,17 +274,39 @@ describe("HULC routes: nights", () => {
     expect(store.capturePerson).not.toHaveBeenCalled();
 
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    crm.hulcCrmContactId.mockResolvedValueOnce("contact-9");
     const res = await guest({ consentConfirmed: true, email: "Thabo@Example.com", lastName: "Nkosi" });
     expect(res.status).toBe(201);
+    // Item 5: the CRM row is made AFTER the capture succeeded, source hulc:host_added, then linked.
     expect(crm.hulcCrmContactId).toHaveBeenCalledWith(ADMIN, {
       firstName: "Thabo", lastName: "Nkosi", whatsappE164: "+27825550101", email: "thabo@example.com", source: "hulc:host_added", actorUserId: ME,
     });
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({
+    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(crm.hulcCrmContactId.mock.invocationCallOrder[0]!);
+    expect(store.linkPersonContact).toHaveBeenCalledWith(ADMIN, PERSON, "contact-9");
+    // Item 4: attested, NOT consent. consent_given stays false (no `consent`).
+    const input = store.capturePerson.mock.calls[0]![1];
+    expect(input).toMatchObject({
       source: "host_added",
-      consent: { textId: "consent-1", wording: "We may WhatsApp you about HULC." },
-      contactId: "contact-9",
+      consent: null,
+      hostAttested: { textId: "consent-1", wording: "We may WhatsApp you about HULC." },
+      contactId: null,
       email: "thabo@example.com",
     });
+  });
+
+  it("no CRM row when the capture fails, matches, is out of scope, or is a retry", async () => {
+    const guest = (extra: Record<string, unknown> = {}) =>
+      guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true, ...extra }), params({ nightId: NIGHT }));
+    store.capturePerson.mockResolvedValueOnce(sqlstate("HU004"));
+    expect((await guest()).status).toBe(409);
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
+    expect((await guest()).status).toBe(201);
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, out_of_scope_match: true }));
+    expect((await guest()).status).toBe(201);
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: NIGHT, captured_by: ME }));
+    expect((await guest()).status).toBe(201);
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+    expect(store.linkPersonContact).not.toHaveBeenCalled();
   });
 
   it("a guest with no number needs no consent and gets no CRM row", async () => {
@@ -285,26 +315,46 @@ describe("HULC routes: nights", () => {
     expect(res.status).toBe(201);
     expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
     expect(store.activeConsentText).not.toHaveBeenCalled();
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ consent: null, contactId: null, noContact: true });
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ consent: null, hostAttested: null, contactId: null, noContact: true });
   });
 
-  it("a known number (any campus) is a neutral already_connected: no personId, owner or campus (#844 review must-fix 1)", async () => {
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null, campus_id: "99999999-9999-4999-8999-999999999999", opted_out_at: null }));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, cross_campus: true }));
+  it("F1: a known number (any campus) answers IDENTICALLY to a new one: no personId, owner or campus", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, capture_id: "c1", out_of_scope_match: true, reconnect_requested: false }));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
-    expect(res).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_connected", noContact: false } } });
+    expect(res).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: false } } });
     expect(JSON.stringify(res.body)).not.toContain(PERSON);
     expect(JSON.stringify(res.body)).not.toContain(OTHER);
     expect(store.ownerName).not.toHaveBeenCalled();
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ existingPersonId: PERSON, existingCampusId: "99999999-9999-4999-8999-999999999999", contactId: null });
-    // A known person already has (or deliberately lacks) their CRM row.
-    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+    // No lookup at all: capturePerson is the only store call about the number.
+    expect(Object.keys(store)).not.toContain("personByWhatsapp");
+    expect(store.capturePerson.mock.calls[0]![1]).not.toHaveProperty("existingPersonId");
+  });
+
+  it("F1: created, matched and retried adds are byte-identical for the same input shape", async () => {
+    const body = { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true };
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const created = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, capture_id: "c1", out_of_scope_match: false, reconnect_requested: false }));
+    const matched = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: NIGHT, captured_by: ME }));
+    const retried = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    expect(JSON.stringify(matched)).toBe(JSON.stringify(created));
+    expect(JSON.stringify(retried)).toBe(JSON.stringify(created));
+  });
+
+  it("F1: a host is limited to 60 adds an hour (429, Retry-After); retries and other hosts don't count", async () => {
+    limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeTruthy();
+    expect(limiter.hit).toHaveBeenCalledWith(`hulc:hostadd:${ME}`, { limit: 60, windowSeconds: 3600 });
+    expect(store.capturePerson).not.toHaveBeenCalled();
   });
 
   it("a number first saved by someone else mid-add (Data matches it) is also neutral", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
-    expect(res.body).toEqual({ guest: { personId: null, outcome: "already_connected", noContact: false } });
+    expect(res.body).toEqual({ guest: { outcome: "saved", noContact: false } });
   });
 
   it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing and returns no id", async () => {
@@ -314,7 +364,7 @@ describe("HULC routes: nights", () => {
     expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(409);
     store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: "another-night", captured_by: OTHER }));
     const retry = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
-    expect(await json(retry)).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_saved", noContact: true } } });
+    expect(await json(retry)).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: true } } });
     expect(store.capturePerson).not.toHaveBeenCalled();
     // Data's HU004 (closed between the read and the write) is night_closed.
     store.capturePerson.mockResolvedValueOnce(sqlstate("HU004"));
@@ -328,6 +378,13 @@ describe("HULC routes: nights", () => {
     const res = await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })));
     expect(res).toEqual({ status: 200, body: { guests: [{ personId: PERSON, firstName: "Thabo", stage: "new", source: "host_added", capturedAt: "2026-12-02T18:00:00Z" }] } });
     expect(store.listHostNightPeople).toHaveBeenCalledWith(USER, NIGHT);
+    // Out-of-scope match: the typed name, no person id, no stage.
+    store.listHostNightPeople.mockResolvedValueOnce(
+      ok([{ person_id: null, capture_id: "c2", first_name: "Typed", campus_id: CAMPUS, night_id: NIGHT, stage: null, source: "connect_card", captured_at: "2026-12-02T18:05:00Z" }])
+    );
+    expect((await json(await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT })))).body).toEqual({
+      guests: [{ personId: null, firstName: "Typed", stage: null, source: "connect_card", capturedAt: "2026-12-02T18:05:00Z" }],
+    });
     store.listHostNightPeople.mockResolvedValueOnce(sqlstate("42501"));
     expect((await guestsGET(get(`/nights/${NIGHT}/guests`), params({ nightId: NIGHT }))).status).toBe(403);
   });
@@ -427,6 +484,20 @@ describe("HULC routes: inbox", () => {
     expect(JSON.stringify(body)).not.toContain("Mokoena");
     viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("core_team")]));
     expect((await json(await inboxGET(get("/inbox"), params({})))).body).toMatchObject({ viewer: { canAssignOthers: false } });
+  });
+
+  it("reconnect requests: shown to captains as 'Name L.' only; core team never even asks for them", async () => {
+    store.listReconnectRequests.mockResolvedValueOnce(
+      ok([{ id: "r1", person_id: PERSON, created_at: "2026-12-02T09:00:00Z", person: { first_name: "Lerato", last_name: "Mokoena", campus_id: CAMPUS } }])
+    );
+    const captain = await json(await inboxGET(get("/inbox"), params({})));
+    expect(captain.body.reconnectRequests).toEqual([{ id: "r1", personId: PERSON, displayName: "Lerato M.", requestedAt: "2026-12-02T09:00:00Z" }]);
+    expect(JSON.stringify(captain.body)).not.toContain("Mokoena");
+    expect(store.listReconnectRequests).toHaveBeenCalledWith(USER, CAMPUS);
+    store.listReconnectRequests.mockClear();
+    viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("core_team")]));
+    expect((await json(await inboxGET(get("/inbox"), params({})))).body.reconnectRequests).toEqual([]);
+    expect(store.listReconnectRequests).not.toHaveBeenCalled();
   });
 });
 

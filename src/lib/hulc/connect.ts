@@ -41,38 +41,43 @@ import {
   type HulcConnectField,
   type HulcErrorCode,
 } from "./contract";
-import { hulcConnectCardLive } from "./flags";
+import { hulcConnectCardOpen } from "./flags";
 import { hulcCrmContactId } from "./crm";
+import { ipBucketIdentity } from "./ip";
+import { verifyTurnstile } from "./turnstile";
 import { hulcRateKeyHash } from "./rate-key";
 import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
 import {
   activeConsentText,
   captureKeySeen,
-  capturedSince,
   capturePerson,
   getCampus,
-  personByWhatsapp,
-  reopenOptedOut,
+  linkPersonContact,
   resolveConnectLink,
   type Client,
-  type KnownPerson,
 } from "./store";
 
-// Rate limits (#844 review must-fix 3; Lead's defaults 2 Dec, provisional
-// until Jack sets the numbers). The token is resolved FIRST, so junk tokens
-// never count against a real link or the global cap:
-//   unknown / closed token   per IP (HMAC)        20 / 10 min  (slows enumeration;
+// Rate limits (#844 review must-fix 3 and C1/C2; Lead's defaults 2 Dec,
+// provisional until Jack sets the numbers). The token is resolved FIRST, so
+// junk tokens never count against a real link or the global cap. Checks run
+// in this order and stop at the first denial, so a denied request is never
+// counted against a later bucket (one IP can't burn a link's budget):
+//   unknown / closed token   per IP               20 / 10 min  (slows enumeration;
 //                                                               only bad-token requests count)
-//   valid link               per link token        200 / 10 min (a full room)
-//                            per IP + link         60 / 10 min  (loose backstop: campus
+//   valid link               1. per IP + link     60 / 10 min  (loose backstop: campus
 //                                                               Wi-Fi / carrier NAT share one IP)
-//                            global, valid only    1000 / 10 min (several nights at once)
+//                            2. Turnstile         verified before the shared buckets, so a
+//                                                 bot can't spend them
+//                            3. per link token    200 / 10 min (a full room)
+//                            4. global, valid     1000 / 10 min (several nights at once)
+// IPv6 clients are keyed on their /64 (ip.ts). A determined attacker with a
+// real Turnstile solve can still spend a link's 200: the fallback is the
+// host-add path (offline-capable) and a paper form (Jack, D3).
 export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
 export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
 export const HULC_CONNECT_LINK_LIMIT = 200;
 export const HULC_CONNECT_IP_LIMIT = 60;
 export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
-export const HULC_CONNECT_DEDUPE_MS = 10 * 60 * 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
 
 export type ConnectResult =
@@ -117,7 +122,8 @@ const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizeP
 
 const common = {
   token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
-  idempotencyKey: z.string().uuid(),
+  turnstileToken: z.string().trim().min(1).max(2048),
+  idempotencyKey: z.string().uuid().optional(),
   firstName: z.string().trim().min(1).max(60),
   lastName: optionalText(80),
 };
@@ -171,6 +177,7 @@ function fieldErrorsFrom(error: z.ZodError): Partial<Record<HulcConnectField, st
 
 const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   token: "This card link isn't valid.",
+  turnstileToken: "Please try the check again.",
   idempotencyKey: "Please try sending again.",
   isAdult: "Please say if you're 18 or older.",
   firstName: "Please add your first name.",
@@ -258,14 +265,16 @@ export async function submitHulcConnect(args: {
   adminClient: () => Client;
   now?: number;
 }): Promise<ConnectResult> {
-  if (!hulcConnectCardLive()) return refuse("card_closed");
+  // Flag on AND the Turnstile secret set, else closed (fails closed).
+  if (!hulcConnectCardOpen()) return refuse("card_closed");
   if (honeypotTripped(args.body)) return { ok: true };
 
   const parsed = parseConnectBody(args.body);
   if (!("value" in parsed)) return parsed;
   const value = parsed.value;
 
-  const rateKey = hulcRateKeyHash(args.ip);
+  // IPv6 by /64 so rotating low bits can't mint buckets (C2).
+  const rateKey = hulcRateKeyHash(ipBucketIdentity(args.ip));
   if (!rateKey) {
     console.error("[hulc] connect rate key missing");
     return refuse("server_error");
@@ -283,9 +292,18 @@ export async function submitHulcConnect(args: {
     const slowed = await limit([[`hulc:connect:badtoken:${rateKey}`, HULC_CONNECT_BAD_TOKEN_IP_LIMIT]]);
     return slowed ?? refuse("card_closed");
   }
+  // 1. This IP's own bucket first: a denied request is not counted below.
+  const ipLimited = await limit([[`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT]]);
+  if (ipLimited) return ipLimited;
+
+  // 2. Bot check before the shared buckets and before any write.
+  const human = await verifyTurnstile(value.data.turnstileToken, args.ip);
+  if (human === "rejected") return invalid({ turnstileToken: MESSAGES.turnstileToken! });
+  if (human !== "ok") return refuse("server_error");
+
+  // 3-4. Shared buckets, only for requests that passed the two checks above.
   const limited = await limit([
     [`hulc:connect:link:${tokenKey}`, HULC_CONNECT_LINK_LIMIT],
-    [`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT],
     ["hulc:connect:global", HULC_CONNECT_GLOBAL_LIMIT],
   ]);
   if (limited) return limited;
@@ -308,41 +326,24 @@ export async function submitHulcConnect(args: {
   if (consent.error) return refuse(mapHulcDbError(consent.error, "connect consent"));
   if (!consent.data) return refuse("card_closed");
 
-  const seen = await captureKeySeen(admin, value.data.idempotencyKey);
-  if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
-  if (seen.data) return { ok: true };
-
-  const now = args.now ?? Date.now();
-  let known: KnownPerson | null = null;
-  if (value.kind === "adult") {
-    const found = await personByWhatsapp(admin, value.whatsapp);
-    if (found.error) return refuse(mapHulcDbError(found.error, "connect dedupe"));
-    known = found.data;
-    if (known) {
-      // National dedupe; a known person stays on their own campus (capturePlacement).
-      const since = new Date(now - HULC_CONNECT_DEDUPE_MS).toISOString();
-      const recent = await capturedSince(admin, known.id, known.campus_id ?? campusId, since);
-      if (recent.error) return refuse(mapHulcDbError(recent.error, "connect dedupe"));
-      if (recent.data) return { ok: true };
-    }
+  // Always send a key, so Data can require one: the client's, else one made
+  // here (no offline-replay dedupe in that case, but no failure either).
+  const idempotencyKey = value.data.idempotencyKey ?? crypto.randomUUID();
+  if (value.data.idempotencyKey) {
+    const seen = await captureKeySeen(admin, idempotencyKey);
+    if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
+    if (seen.data) return { ok: true };
   }
-  const existingPersonId = known?.id ?? null;
 
-  // CRM only for a new adult. A known person keeps the contact they have.
-  const contactId =
-    value.kind === "adult" && !existingPersonId
-      ? await hulcCrmContactId(admin, {
-          firstName: value.data.firstName,
-          lastName: value.data.lastName ?? null,
-          whatsappE164: value.whatsapp,
-          email: value.email,
-          source: "hulc:connect",
-          actorUserId: null,
-        })
-      : null;
+  // No lookup before the capture (Data b7b4446b, Lead's F1/F2): hulc_capture
+  // matches the number nationally, decides scope, holds the answers of an
+  // out-of-scope or opted-out match and files a reconnect request. The card
+  // answers the same 201 { ok: true } whatever it found. (The old 10-minute
+  // same-number guard needed a raw lookup and is gone; a double tap with the
+  // same idempotencyKey is still a no-op.)
   const responses = value.kind === "adult" ? [...new Set(value.data.responses)] : [];
   const captured = await capturePerson(admin, {
-    idempotencyKey: value.data.idempotencyKey,
+    idempotencyKey,
     source: "connect_card",
     campusId,
     nightId,
@@ -362,19 +363,33 @@ export async function submitHulcConnect(args: {
     // (PROVISIONAL, placeholder wording), not consent.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
     awarenessWording: value.kind === "minor" && value.data.guardianAware === true ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
-    contactId,
+    contactId: null,
     noContact: false,
     actorUserId: null,
-    existingPersonId,
-    existingCampusId: known?.campus_id ?? null,
   });
   if (captured.error) return refuse(mapHulcDbError(captured.error, "connect capture"));
-  // Opted out before, consent ticked now: new self-consent (Lead's default,
-  // provisional). The answer stays the same 201 { ok: true } either way.
-  if (known?.opted_out_at && captured.data.outcome === "matched") {
-    const reopened = await reopenOptedOut(admin, known.id);
-    if (reopened.error) mapHulcDbError(reopened.error, "connect reopen opted out");
+  // CRM row only AFTER the capture succeeded, and only for a person this card
+  // just created (adult, in scope, not a match, not a retry): no orphan CRM
+  // rows from refused, matched or out-of-scope cards. A failure here keeps the
+  // card (the person is saved; the CRM link can be made later).
+  if (value.kind === "adult" && captured.data.outcome === "created" && captured.data.person_id) {
+    const contactId = await hulcCrmContactId(admin, {
+      firstName: value.data.firstName,
+      lastName: value.data.lastName ?? null,
+      whatsappE164: value.whatsapp,
+      email: value.email,
+      source: "hulc:connect",
+      actorUserId: null,
+    });
+    if (contactId) {
+      const linked = await linkPersonContact(admin, captured.data.person_id, contactId);
+      if (linked.error) console.error("[hulc] connect crm link failed", linked.error.code ?? "error");
+    }
   }
+  // An opted-out person stays opted out: hulc_capture holds the answers and
+  // files a reconnect request (captured.data.reconnect_requested); a public
+  // card never reopens anyone. Only a captain or national admin clears it,
+  // through hulc_reverse_opt_out with a reason. Same 201 { ok: true } always.
   return { ok: true };
 }
 

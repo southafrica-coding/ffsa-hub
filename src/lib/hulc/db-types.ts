@@ -95,6 +95,8 @@ export const HULC_TIMELINE_KINDS = [
   "next_step_changed",
   "contact_logged",
   "opt_out_reversed",
+  "out_of_scope_capture",
+  "reconnect_requested",
 ] as const;
 export type HulcTimelineKind = (typeof HULC_TIMELINE_KINDS)[number];
 
@@ -317,7 +319,8 @@ export type HulcPersonContactRow = {
 
 export type HulcCaptureRow = {
   id: string;
-  person_id: string;
+  /** Null on an out-of-scope match (D4). */
+  person_id: string | null;
   night_id: string | null;
   campus_id: string | null;
   source: HulcCaptureSource;
@@ -326,6 +329,31 @@ export type HulcCaptureRow = {
   consent_text_id: string | null;
   consent_wording: string | null;
   captured_by: string | null;
+  /** Name the host typed. Required when person_id is null. */
+  submitted_first_name: string | null;
+  /** Internal link to the matched person on an out-of-scope capture. Never returned to a host. */
+  matched_person_id: string | null;
+  created_at: string;
+};
+
+/** Held "wants to reconnect" row. Captains / national admins in scope, or FFSA admin, only. Provisional, pending Jack. */
+export type HulcReconnectRequestRow = {
+  id: string;
+  person_id: string;
+  capture_id: string;
+  created_at: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+};
+
+/** Answers held off the person's record (out-of-scope matches, or an opted-out consented card). Full access only (D4, provisional). */
+export type HulcHeldAnswersRow = {
+  id: string;
+  capture_id: string;
+  person_id: string;
+  responses: HulcResponse[];
+  prayer_need: string | null;
+  submitted_first_name: string;
   created_at: string;
 };
 
@@ -432,6 +460,10 @@ export type HulcRpcs = {
     returns: number;
   };
   hulc_capture: { args: { p: HulcCaptureInput }; returns: HulcCaptureResult[] };
+  hulc_lookup_whatsapp: {
+    args: { p_whatsapp_e164: string; p_night_id?: string | null; p_campus_id?: string | null };
+    returns: HulcLookupWhatsappResult[];
+  };
   hulc_night_capture_counts: {
     args: { p_night_id: string };
     returns: { people_added: number; connect_card: number; host_added: number; after_the_night: number }[];
@@ -461,6 +493,8 @@ export type HulcRpcs = {
  * whatsapp_e164 / email / responses / prayer_need (HU005); adults: no
  * guardian_* (HU006). Consent is optional for everyone (consent_given
  * true needs consent_wording or a known consent_text_id).
+ * Out-of-scope matches (D4, provisional): person_id and owner_user_id
+ * come back null, the capture stays on the night, answers are held.
  */
 export type HulcCaptureInput = {
   idempotency_key?: string;
@@ -492,17 +526,33 @@ export type HulcCaptureInput = {
   contact_id?: string;
   responses?: HulcResponse[];
   prayer_need?: string;
+  /**
+   * Accepted and ignored. Lead's D4 superseded the 'no_night' placement:
+   * an out-of-scope match always stays on the night with person_id null.
+   */
+  match_other_campus?: "no_night" | string;
+  /**
+   * Accepted and ignored (a no-op). Lead withdrew automatic reopen: a
+   * public resubmit does not prove ownership. Kept so Backend may still
+   * send it without error. A consented connect_card on an opted-out
+   * person files a reconnect request instead (reconnect_requested).
+   * PROVISIONAL, pending Jack.
+   */
+  self_consent_reopen?: boolean;
 };
 
 export type HulcCaptureOutcome = "created" | "matched" | "already_saved";
 
 export type HulcCaptureResult = {
-  person_id: string;
+  /** Null when out_of_scope_match is true (D4). */
+  person_id: string | null;
   outcome: HulcCaptureOutcome;
   owner_user_id: string | null;
   /** Additive to the agreed (person_id, outcome, owner_user_id). */
   capture_id: string;
   contact_id: string | null;
+  out_of_scope_match: boolean;
+  reconnect_requested: boolean;
 };
 
 /**
@@ -512,12 +562,21 @@ export type HulcCaptureResult = {
  * people are not listed.
  */
 export type HulcHostPerson = {
-  person_id: string;
+  /** Null on an out-of-scope match; first_name is then the typed name, stage is null, campus is the night's campus (D4). */
+  person_id: string | null;
   capture_id: string;
   first_name: string;
   campus_id: string | null;
   night_id: string;
-  stage: HulcStage;
+  stage: HulcStage | null;
   source: HulcCaptureSource;
   captured_at: string;
 };
+
+export type HulcLookupWhatsappResult = {
+  person_id: string | null;
+  owner_user_id: string | null;
+  campus_id: string | null;
+  out_of_scope_match: boolean;
+};
+

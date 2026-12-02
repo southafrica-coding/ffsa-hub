@@ -127,57 +127,18 @@ export async function captureKeySeen(admin: Client, idempotencyKey: string): Pro
 }
 
 /** The person an idempotency key was already saved for (offline retry), or null. */
-export type SavedCapture = { person_id: string; night_id: string | null; captured_by: string | null };
+export type SavedCapture = { person_id: string | null; night_id: string | null; captured_by: string | null };
 
 export async function captureByKey(admin: Client, idempotencyKey: string): Promise<Result<SavedCapture | null>> {
   const { data, error } = await admin.from("hulc_captures").select("person_id, night_id, captured_by").eq("idempotency_key", idempotencyKey).limit(1);
   if (error) return fail(error);
   const row = (data ?? [])[0] as Partial<SavedCapture> | undefined;
-  return ok(row?.person_id ? { person_id: row.person_id, night_id: row.night_id ?? null, captured_by: row.captured_by ?? null } : null);
+  // person_id is null on an out-of-scope match (D4): the capture still exists.
+  return ok(row ? { person_id: row.person_id ?? null, night_id: row.night_id ?? null, captured_by: row.captured_by ?? null } : null);
 }
 
-export type KnownPerson = {
-  id: string;
-  owner_user_id: string | null;
-  contact_id: string | null;
-  /** The person's own campus: a capture from another campus is filed here, with no night (#844 review must-fix 1). */
-  campus_id: string | null;
-  opted_out_at: string | null;
-};
-
-/** The live person holding this WhatsApp (not a shared phone, not merged). */
-export async function personByWhatsapp(admin: Client, whatsappE164: string): Promise<Result<KnownPerson | null>> {
-  const { data, error } = await admin
-    .from("hulc_person_contacts")
-    .select("person:hulc_people!inner(id, owner_user_id, contact_id, campus_id, opted_out_at, merged_into)")
-    .eq("whatsapp_e164", whatsappE164)
-    .eq("shared_phone", false)
-    .limit(1);
-  if (error) return fail(error);
-  const row = (data ?? [])[0] as { person: (KnownPerson & { merged_into: string | null }) | (KnownPerson & { merged_into: string | null })[] } | undefined;
-  const person = row ? (Array.isArray(row.person) ? row.person[0] : row.person) : null;
-  if (!person || person.merged_into) return ok(null);
-  return ok({
-    id: person.id,
-    owner_user_id: person.owner_user_id,
-    contact_id: person.contact_id,
-    campus_id: person.campus_id ?? null,
-    opted_out_at: person.opted_out_at ?? null,
-  });
-}
-
-/** Was this person captured on this campus since `sinceIso`? (card double-submit guard) */
-export async function capturedSince(admin: Client, personId: string, campusId: string, sinceIso: string): Promise<Result<boolean>> {
-  const { data, error } = await admin
-    .from("hulc_captures")
-    .select("id")
-    .eq("person_id", personId)
-    .eq("campus_id", campusId)
-    .gte("created_at", sinceIso)
-    .limit(1);
-  if (error) return fail(error);
-  return ok((data ?? []).length > 0);
-}
+/** Marks consent_wording written by a host, not by the person. Interim until Data has an attested column. */
+export const HULC_HOST_ATTESTED_PREFIX = "[HOST-ATTESTED, not the person's own consent] ";
 
 export type CaptureInput = {
   idempotencyKey: string;
@@ -200,6 +161,14 @@ export type CaptureInput = {
   prayerNeed: string | null;
   consent: { textId: string; wording: string } | null;
   /**
+   * Host-added guest (PROVISIONAL, Lead 2 Dec): the host attests the guest
+   * agreed to be contacted. consent_given stays false; the wording is stored
+   * with a HOST-ATTESTED prefix in consent_wording (+ consent_text_id) until
+   * Data adds a real attested flag (see to-hub-data-attested.md). Ignored when
+   * consent is set.
+   */
+  hostAttested?: { textId: string; wording: string } | null;
+  /**
    * Under-18s: the guardian-aware tick's wording (PROVISIONAL). Stored as
    * consent_wording with consent_given = false. Ignored when consent is set.
    */
@@ -209,48 +178,30 @@ export type CaptureInput = {
   noContact: boolean;
   /** Acting user (host); null for the public card. */
   actorUserId: string | null;
-  /** Set when the WhatsApp already belongs to a person: add a capture to them. */
-  existingPersonId: string | null;
-  /** That person's own campus (from personByWhatsapp). */
-  existingCampusId?: string | null;
 };
 
-/**
- * Where a capture is filed. A known person on another campus keeps their
- * campus, and the capture carries NO night: a capture on a night is what
- * gives that night's hosts 'host' read access (hulc_person_access), so a
- * cross-campus match must never be tied to the night (#844 review must-fix 1,
- * Lead's default 2 Dec, provisional). The owner still sees it: the capture
- * writes a 'captured' timeline row (source, actor) on their person.
- */
-export function capturePlacement(
-  input: Pick<CaptureInput, "campusId" | "nightId">,
-  personCampusId: string | null | undefined
-): { campusId: string; nightId: string | null; crossCampus: boolean } {
-  if (personCampusId && personCampusId !== input.campusId) return { campusId: personCampusId, nightId: null, crossCampus: true };
-  return { campusId: input.campusId, nightId: input.nightId, crossCampus: false };
-}
-
-
 export type CaptureOutcome = {
-  person_id: string;
+  /** Null on an out-of-scope match (D4): never treat that as a created person. */
+  person_id: string | null;
   outcome: HulcCaptureResult["outcome"];
   owner_user_id: string | null;
   capture_id: string;
-  /** True when the capture was filed on a known person's own campus with no night. */
-  cross_campus: boolean;
+  /** The number belongs to a person outside this campus. The capture stays on the night; Data holds the answers (F2). */
+  out_of_scope_match: boolean;
+  /** Opted-out person, consented card: they stay opted out; a captain sees a reconnect request. */
+  reconnect_requested: boolean;
 };
 
-function captureRpcInput(input: CaptureInput, placement: { campusId: string; nightId: string | null }): HulcCaptureInput {
+function captureRpcInput(input: CaptureInput): HulcCaptureInput {
   const p: HulcCaptureInput = {
     idempotency_key: input.idempotencyKey,
     source: input.source,
-    campus_id: placement.campusId,
+    campus_id: input.campusId,
     first_name: input.firstName,
     is_minor: input.isMinor,
     no_contact: input.noContact,
   };
-  if (placement.nightId) p.night_id = placement.nightId;
+  if (input.nightId) p.night_id = input.nightId;
   if (input.lastName) p.last_name = input.lastName;
   if (input.isMinor) {
     if (input.schoolName) p.school_name = input.schoolName;
@@ -261,6 +212,9 @@ function captureRpcInput(input: CaptureInput, placement: { campusId: string; nig
     if (input.whatsappE164) p.whatsapp_e164 = input.whatsappE164;
     if (input.email) p.email = input.email;
     if (input.contactId) p.contact_id = input.contactId;
+    // F2: always sent. For an out-of-scope match or an opted-out person
+    // hulc_capture HOLDS them (hulc_held_answers); the app never writes
+    // answers onto a person itself.
     if (input.responses.length > 0) p.responses = [...new Set(input.responses)];
     if (input.prayerNeed) p.prayer_need = input.prayerNeed;
   }
@@ -268,6 +222,9 @@ function captureRpcInput(input: CaptureInput, placement: { campusId: string; nig
     p.consent_given = true;
     p.consent_text_id = input.consent.textId;
     p.consent_wording = input.consent.wording;
+  } else if (input.hostAttested) {
+    p.consent_text_id = input.hostAttested.textId;
+    p.consent_wording = `${HULC_HOST_ATTESTED_PREFIX}${input.hostAttested.wording}`;
   } else if (input.awarenessWording) {
     // Under-18 guardian-aware tick (PROVISIONAL): wording snapshot, consent_given stays false.
     p.consent_wording = input.awarenessWording;
@@ -283,61 +240,78 @@ function captureRpcInput(input: CaptureInput, placement: { campusId: string; nig
  * must-fix 2, resolved). It never writes contacts: the CRM row is made
  * first (adults only) and its id passed in.
  *
- * Placement (#844 review must-fix 1): Backend looks the number up first and
- * files a capture for a person on another campus on THEIR campus with no
- * night. Remaining race: a number first saved by someone else between that
- * lookup and this call is matched by hulc_capture onto the night; asked
- * Data for an in-function option (see NOTES).
+ * No pre-lookup (Data b7b4446b): phone matching, scope and placement are
+ * all inside hulc_capture. An out-of-scope match (another campus, or a
+ * campus-less person) stays on the night with person_id and owner NULL and
+ * its answers held. An opted-out person stays opted out; a consented card
+ * files a reconnect request (reconnect_requested). Backend sends neither
+ * match_other_campus nor self_consent_reopen (both are no-ops now).
  *
  * Errors: 22023 / 23514 / HU005 / HU006 invalid_input, HU004 night_closed,
  * 23503 server_error, 42501 forbidden.
  */
 export async function capturePerson(admin: Client, input: CaptureInput): Promise<Result<CaptureOutcome>> {
-  const placement = capturePlacement(input, input.existingPersonId ? input.existingCampusId : null);
-  const args: HulcRpcs["hulc_capture"]["args"] = { p: captureRpcInput(input, placement) };
+  const args: HulcRpcs["hulc_capture"]["args"] = { p: captureRpcInput(input) };
   const { data, error } = await admin.rpc("hulc_capture", args);
   if (error) return fail(error);
   const row = (Array.isArray(data) ? data[0] : data) as HulcCaptureResult | undefined;
-  if (!row?.person_id || !row.outcome) return fail({ code: "P0001", message: "capture returned nothing" });
+  if (!row?.outcome || !row.capture_id) return fail({ code: "P0001", message: "capture returned nothing" });
+  const outOfScope = row.out_of_scope_match === true;
+  // person_id is null exactly when out_of_scope_match: anything else is a broken answer.
+  if (!outOfScope && !row.person_id) return fail({ code: "P0001", message: "capture returned no person" });
   return ok({
-    person_id: row.person_id,
+    person_id: outOfScope ? null : row.person_id,
     outcome: row.outcome,
-    owner_user_id: row.owner_user_id ?? null,
+    owner_user_id: outOfScope ? null : (row.owner_user_id ?? null),
     capture_id: row.capture_id,
-    cross_campus: placement.crossCampus,
+    out_of_scope_match: outOfScope,
+    reconnect_requested: row.reconnect_requested === true,
   });
 }
 
 /**
- * An opted-out person who sends the card again with consent ticked: that is
- * new self-consent (Lead's default, 2 Dec, provisional). hulc_reverse_opt_out
- * needs a signed-in captain (hulc_require_caller), so the public card cannot
- * use it; this is the INTERIM service-role path, after hulc_capture has
- * saved the capture (consent snapshot, source connect_card):
- *   1. clear side_state (Data's trigger clears opted_out_at and writes a
- *      side_state_changed row; HU001 if the owner is now at the cap);
- *   2. add an opt_out_reversed timeline row naming the source, like the
- *      captain RPC does (service role may insert into hulc_timeline).
- * Not atomic with the capture, and hulc_capture keeps no answers for an
- * opted-out match. Asked Data for a self-consent option inside hulc_capture.
- * Never used for host adds: a host cannot opt someone back in.
+ * Link a CRM contact to a person AFTER the capture succeeded (Lead 2 Dec):
+ * the CRM row is created only once hulc_capture returned a created person,
+ * so a refused / matched / out-of-scope capture can never leave an orphan
+ * CRM row. Same rule Data's RPC applies to an in-scope match: only when the
+ * person has no contact yet and is not a minor. Idempotent. Service role.
  */
-export const HULC_SELF_CONSENT_REASON = "self-consent: connect card resubmitted with consent ticked";
-
-export async function reopenOptedOut(admin: Client, personId: string): Promise<Result<boolean>> {
+export async function linkPersonContact(admin: Client, personId: string, contactId: string): Promise<Result<boolean>> {
   const { data, error } = await admin
     .from("hulc_people")
-    .update({ side_state: null, updated_by: null })
+    .update({ contact_id: contactId })
     .eq("id", personId)
-    .eq("side_state", "opted_out")
+    .eq("is_minor", false)
+    .is("contact_id", null)
     .select("id");
   if (error) return fail(error);
-  if ((data ?? []).length === 0) return ok(false);
-  const logged = await admin
-    .from("hulc_timeline")
-    .insert({ person_id: personId, kind: "opt_out_reversed", from_value: "opted_out", to_value: HULC_SELF_CONSENT_REASON, actor_user_id: null });
-  if (logged.error) return fail(logged.error);
-  return ok(true);
+  return ok((data ?? []).length > 0);
+}
+
+/* ----------------------- reconnect requests (D-reconnect) ----------------------- */
+
+export type ReconnectRequestRow = {
+  id: string;
+  person_id: string;
+  created_at: string;
+  person: { first_name: string; last_name: string | null; campus_id: string | null } | { first_name: string; last_name: string | null; campus_id: string | null }[] | null;
+};
+
+/**
+ * Open "wants to reconnect" requests for a campus, with the caller's own
+ * session: Data's RLS lets only captains / national admins in scope (or an
+ * FFSA admin) read hulc_reconnect_requests. No service role, no contact data.
+ */
+export async function listReconnectRequests(user: Client, campusId: string): Promise<Result<ReconnectRequestRow[]>> {
+  const { data, error } = await user
+    .from("hulc_reconnect_requests")
+    .select("id, person_id, created_at, person:hulc_people!inner(first_name, last_name, campus_id)")
+    .eq("person.campus_id", campusId)
+    .is("resolved_at", null)
+    .order("created_at", { ascending: true })
+    .limit(100);
+  if (error) return fail(error);
+  return ok((data ?? []) as unknown as ReconnectRequestRow[]);
 }
 
 /* -------------------------------- nights ------------------------------- */

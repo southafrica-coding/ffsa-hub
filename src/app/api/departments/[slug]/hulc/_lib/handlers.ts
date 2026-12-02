@@ -24,6 +24,7 @@ import "server-only";
 import { z } from "zod";
 import { normalizeEmail, normalizePhoneE164 } from "@/lib/phone";
 import { hulcCrmContactId } from "@/lib/hulc/crm";
+import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import { isOpened, openDepartment, type OpenedDepartment } from "@/lib/departments/internal/open";
 import { readJson } from "@/lib/departments/http";
 import {
@@ -47,7 +48,7 @@ import {
 } from "@/lib/hulc/contract";
 import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
-import { ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
+import { displayName, ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
 import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/nights";
 import {
   activeConsentText,
@@ -64,14 +65,14 @@ import {
   listCampusTeam,
   listHostNightPeople,
   listInboxPeople,
+  linkPersonContact,
+  listReconnectRequests,
   listNights,
-  personByWhatsapp,
   readNightCounts,
   readNightState,
   setNightCount,
   type CampusRow,
   type NightState,
-  type KnownPerson,
 } from "@/lib/hulc/store";
 import { grantsCoverCampus, readHulcViewer } from "@/lib/hulc/viewer";
 
@@ -227,7 +228,8 @@ export async function countRoute(request: Request, slug: string, nightId: string
 }
 
 const guestSchema = z.object({
-  idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/),
+  // Optional: generated here when the client sent none, so Data can require a key.
+  idempotencyKey: z.string().regex(/^[A-Za-z0-9_-]{16,100}$/).optional(),
   firstName: z.string().trim().min(1).max(80),
   lastName: optionalText(80),
   whatsapp: z.preprocess(
@@ -250,6 +252,20 @@ const guestSchema = z.object({
  * (consentConfirmed), the capture snapshots that wording, and a NEW guest
  * gets a CRM row (name and contact only, no label) like a card.
  */
+export const HULC_HOST_ADD_LIMIT = 60;
+export const HULC_HOST_ADD_WINDOW_SECONDS = 60 * 60;
+
+async function hostAddLimit(userId: string): Promise<Response | null> {
+  try {
+    const hit = await getRateLimiter().hit(`hulc:hostadd:${userId}`, { limit: HULC_HOST_ADD_LIMIT, windowSeconds: HULC_HOST_ADD_WINDOW_SECONDS });
+    if (hit.allowed) return null;
+    return hulcError("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
+  } catch {
+    console.error("[hulc] host add limiter unavailable");
+    return hulcError("server_error");
+  }
+}
+
 export async function addGuestRoute(request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
@@ -269,42 +285,36 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   if (whatsapp && parsed.value.consentConfirmed !== true) return bad({ consentConfirmed: "Please confirm they agreed to be contacted." });
   // Offline retry of a guest already saved: answer as saved, write nothing,
   // and no id (#844 review N10: the key alone never reveals a person).
-  const seen = await captureByKey(ctx.admin, parsed.value.idempotencyKey);
+  const idempotencyKey = parsed.value.idempotencyKey ?? crypto.randomUUID();
+  const seen = parsed.value.idempotencyKey ? await captureByKey(ctx.admin, idempotencyKey) : { data: null, error: null };
   if (seen.error) return hulcError(mapHulcDbError(seen.error, "guest idempotency"));
   if (seen.data) {
-    const retry: HulcAddGuestResult = { personId: null, outcome: "already_saved", noContact: !whatsapp };
+    const retry: HulcAddGuestResult = { outcome: "saved", noContact: !whatsapp };
     return hulcJson({ guest: retry }, 201);
   }
 
-  // National dedupe by WhatsApp, but nothing about the match comes back to
-  // the host: no id, owner or campus (#844 review must-fix 1; Lead's default,
-  // provisional). capturePerson files a match from another campus on the
-  // person's own campus with no night, so this night's hosts gain no access.
-  // The owner sees the add as a 'captured' timeline row (source host_added).
-  let existing: KnownPerson | null = null;
-  let consent: { textId: string; wording: string } | null = null;
+  // Per-host limit (F1): a host is a 7-day role and must not be able to test
+  // numbers in bulk. Counted after authorisation and the retry check.
+  const hostLimited = await hostAddLimit(ctx.userId);
+  if (hostLimited) return hostLimited;
+
+  // No lookup at all (F1): hulc_capture matches the number nationally and
+  // decides scope itself, so the host-add path can't tell the host anything
+  // about the number and has nothing to leak. An out-of-scope match keeps the
+  // capture on the night with the typed name; its answers are held by Data.
+
+  // Consent (PROVISIONAL, Lead 2 Dec): the host attests that the guest agreed
+  // to be contacted. That is NOT the guest's own consent: it is stored as an
+  // attestation (consent_given stays false) and never reported as consent.
+  let hostAttested: { textId: string; wording: string } | null = null;
   if (whatsapp) {
     const text = await activeConsentText(ctx.admin, "en");
     if (text.error) return hulcError(mapHulcDbError(text.error, "guest consent"));
     if (!text.data) return hulcError("consent_unavailable");
-    consent = { textId: text.data.id, wording: text.data.body };
-    const known = await personByWhatsapp(ctx.admin, whatsapp);
-    if (known.error) return hulcError(mapHulcDbError(known.error, "guest dedupe"));
-    existing = known.data;
+    hostAttested = { textId: text.data.id, wording: text.data.body };
   }
-  const contactId =
-    whatsapp && !existing
-      ? await hulcCrmContactId(ctx.admin, {
-          firstName: parsed.value.firstName,
-          lastName: parsed.value.lastName ?? null,
-          whatsappE164: whatsapp,
-          email,
-          source: "hulc:host_added",
-          actorUserId: ctx.userId,
-        })
-      : null;
   const captured = await capturePerson(ctx.admin, {
-    idempotencyKey: parsed.value.idempotencyKey,
+    idempotencyKey,
     source: "host_added",
     campusId: night.state.night.campus_id,
     nightId,
@@ -319,19 +329,33 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     guardianRelationship: null,
     responses: [...new Set(parsed.value.responses ?? [])],
     prayerNeed: null,
-    consent,
-    contactId,
+    // consent_given stays false: a host cannot give the guest's consent.
+    consent: null,
+    hostAttested,
+    contactId: null,
     noContact: !whatsapp,
     actorUserId: ctx.userId,
-    existingPersonId: existing?.id ?? null,
-    existingCampusId: existing?.campus_id ?? null,
   });
   if (captured.error) return hulcError(mapHulcDbError(captured.error, "guest capture"));
-  const outcome = captured.data.outcome;
-  const guest: HulcAddGuestResult =
-    outcome === "created"
-      ? { personId: captured.data.person_id, outcome: "created", noContact: !whatsapp }
-      : { personId: null, outcome: outcome === "already_saved" ? "already_saved" : "already_connected", noContact: !whatsapp };
+  // CRM row only AFTER the capture succeeded, and only for a person this add
+  // just created (not a match, not out of scope, not a retry): no orphan CRM
+  // rows. Source 'hulc:host_added'. A failure never fails the add.
+  if (whatsapp && captured.data.outcome === "created" && captured.data.person_id) {
+    const crmId = await hulcCrmContactId(ctx.admin, {
+      firstName: parsed.value.firstName,
+      lastName: parsed.value.lastName ?? null,
+      whatsappE164: whatsapp,
+      email,
+      source: "hulc:host_added",
+      actorUserId: ctx.userId,
+    });
+    if (crmId) {
+      const linked = await linkPersonContact(ctx.admin, captured.data.person_id, crmId);
+      if (linked.error) console.error("[hulc] guest crm link failed", linked.error.code ?? "error");
+    }
+  }
+  // Same body whether created, matched (any campus) or already saved.
+  const guest: HulcAddGuestResult = { outcome: "saved", noContact: !whatsapp };
   return hulcJson({ guest }, 201);
 }
 
@@ -348,9 +372,9 @@ export async function listGuestsRoute(_request: Request, slug: string, nightId: 
   const rows = await listHostNightPeople(opened.ctx.supabase, nightId);
   if (rows.error) return hulcError(mapHulcDbError(rows.error, "night guests"));
   const guests: HulcNightGuest[] = rows.data.map((r) => ({
-    personId: r.person_id,
+    personId: r.person_id ?? null,
     firstName: r.first_name,
-    stage: r.stage,
+    stage: r.stage ?? null,
     source: r.source,
     capturedAt: r.captured_at,
   }));
@@ -446,15 +470,26 @@ export async function inboxRoute(request: Request, slug: string) {
   if ("response" in found) return found.response;
   // Captains AND core team see the inbox (Jack, 2 Dec). Hosts and helpers do not.
   if (!covers(ctx, found.campus, HULC_INBOX_ROLES)) return hulcError("forbidden");
-  const [people, team] = await Promise.all([listInboxPeople(ctx.supabase, campusId), listCampusTeam(ctx.supabase, ctx.admin, campusId)]);
+  const mayReverse = covers(ctx, found.campus, HULC_ASSIGNER_ROLES);
+  const [people, team, reconnects] = await Promise.all([
+    listInboxPeople(ctx.supabase, campusId),
+    listCampusTeam(ctx.supabase, ctx.admin, campusId),
+    // Data's RLS gives this only to captains / national admins; core team gets [].
+    mayReverse ? listReconnectRequests(ctx.supabase, campusId) : Promise.resolve({ data: [], error: null }),
+  ]);
   if (people.error) return hulcError(mapHulcDbError(people.error, "inbox read"));
   if (team.error) return hulcError(mapHulcDbError(team.error, "inbox team"));
+  if (reconnects.error) return hulcError(mapHulcDbError(reconnects.error, "inbox reconnect requests"));
   const inbox: HulcInbox = {
     campusId,
     campusName: found.campus.name,
     people: people.data.map((row) => toInboxPerson(row, team.data)),
     owners: team.data.map(ownerOption),
-    viewer: { userId: ctx.userId, canAssignOthers: covers(ctx, found.campus, HULC_ASSIGNER_ROLES) },
+    viewer: { userId: ctx.userId, canAssignOthers: mayReverse },
+    reconnectRequests: reconnects.data.map((r) => {
+      const person = Array.isArray(r.person) ? r.person[0] : r.person;
+      return { id: r.id, personId: r.person_id, displayName: displayName(person?.first_name ?? "", person?.last_name ?? null), requestedAt: r.created_at };
+    }),
   };
   return hulcJson(inbox);
 }

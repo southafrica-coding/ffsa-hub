@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { hulcConnectCardLive, hulcFollowUpEnabled } from "./flags";
+import { hulcConnectCardLive, hulcConnectCardOpen, hulcFollowUpEnabled } from "./flags";
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -25,5 +25,15 @@ describe("HULC flags", () => {
     vi.stubEnv("HULC_CONNECT_CARD_LIVE", "");
     expect(hulcFollowUpEnabled()).toBe(true);
     expect(hulcConnectCardLive()).toBe(false);
+  });
+
+  it("the card is open only with the flag on AND a Turnstile secret (fail closed)", () => {
+    vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
+    vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "");
+    expect(hulcConnectCardOpen()).toBe(false);
+    vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "secret");
+    expect(hulcConnectCardOpen()).toBe(true);
+    vi.stubEnv("HULC_CONNECT_CARD_LIVE", "false");
+    expect(hulcConnectCardOpen()).toBe(false);
   });
 });

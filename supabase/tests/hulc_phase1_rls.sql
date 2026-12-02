@@ -808,7 +808,7 @@ SELECT pg_temp.expect('N5 service role can still read the access log',
   pg_temp.scalar('service', $$SELECT (count(*) >= 2)::text FROM public.hulc_access_log$$), 'true');
 
 -- ── hulc_capture ─────────────────────────────────────────────
-CREATE TEMP TABLE caps (label text PRIMARY KEY, person_id uuid, outcome text, owner_user_id uuid, capture_id uuid, contact_id uuid);
+CREATE TEMP TABLE caps (label text PRIMARY KEY, person_id uuid, outcome text, owner_user_id uuid, capture_id uuid, contact_id uuid, out_of_scope_match boolean, reconnect_requested boolean);
 GRANT ALL ON caps TO PUBLIC;
 CREATE FUNCTION pg_temp.cap(label text, payload text, who text DEFAULT 'service')
 RETURNS text LANGUAGE sql AS $$
@@ -1159,6 +1159,259 @@ DROP TABLE public.hulc_test_race_flag;
 \else
 SELECT pg_temp.expect('RACE1 skipped: dblink not available on this server', 'skipped', 'skipped');
 \endif
+
+-- ── D4 out-of-scope match + self_consent_reopen (provisional) ─
+INSERT INTO public.users (id, email, is_active) VALUES
+  ('a0000000-0000-4000-8000-000000000014', 'core4@test', true);
+INSERT INTO public.hulc_roles (user_id, role, scope_type, campus_id) VALUES
+  ('a0000000-0000-4000-8000-000000000014', 'core_team', 'campus', '20000000-0000-4000-8000-000000000001');
+\set core4 '''a0000000-0000-4000-8000-000000000014'''
+
+INSERT INTO public.hulc_people (id, campus_id, first_name, last_name, first_source, stage)
+VALUES ('40000000-0000-4000-8000-000000000301', '20000000-0000-4000-8000-000000000002', 'HomeName', 'Secret', 'connect_card', 'contacted');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164, email)
+VALUES ('40000000-0000-4000-8000-000000000301', '+27710000301', 'home@test.example');
+UPDATE public.hulc_people SET next_step = 'Do not leak this', residence = 'Other campus house'
+ WHERE id = '40000000-0000-4000-8000-000000000301';
+
+SELECT pg_temp.expect('D4 out-of-scope match succeeds', pg_temp.cap('d4a', format($j$
+  {"idempotency_key":"capture-key-0000040","source":"connect_card","night_id":%s,"first_name":"TypedName",
+   "whatsapp_e164":"+27710000301","responses":["gave_life","need_prayer"],"prayer_need":"Held prayer",
+   "consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001",
+   "match_other_campus":"no_night"}
+$j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('D4 outcome matched, no person_id, no owner, flag set',
+  pg_temp.capval('d4a', 'outcome') || '/' || coalesce(pg_temp.capval('d4a', 'person_id'), 'null')
+  || '/' || coalesce(pg_temp.capval('d4a', 'owner_user_id'), 'null')
+  || '/' || pg_temp.capval('d4a', 'out_of_scope_match')
+  || '/' || coalesce(pg_temp.capval('d4a', 'contact_id'), 'null'),
+  'matched/null/null/true/null');
+SELECT pg_temp.expect('D4 capture_id is returned and stays on the night',
+  (SELECT (c.night_id = :n5 AND c.person_id IS NULL AND c.matched_person_id = '40000000-0000-4000-8000-000000000301'
+           AND c.submitted_first_name = 'TypedName' AND c.campus_id = '20000000-0000-4000-8000-000000000001')::text
+     FROM public.hulc_captures c WHERE c.id = pg_temp.capval('d4a', 'capture_id')::uuid), 'true');
+SELECT pg_temp.expect('D4 match_other_campus no_night is a no-op (night_id is kept, not moved to the other campus)',
+  (SELECT (night_id IS NOT NULL AND campus_id = '20000000-0000-4000-8000-000000000001')::text
+     FROM public.hulc_captures WHERE id = pg_temp.capval('d4a', 'capture_id')::uuid), 'true');
+SELECT pg_temp.expect('D4 no answers or prayer written onto the person',
+  (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000301')
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_private WHERE person_id = '40000000-0000-4000-8000-000000000301'), '0/0');
+SELECT pg_temp.expect('D4 answers are held, full-access only',
+  (SELECT array_to_string(responses, ',') || '/' || prayer_need FROM public.hulc_held_answers
+    WHERE capture_id = pg_temp.capval('d4a', 'capture_id')::uuid), 'gave_life,need_prayer/Held prayer');
+SELECT pg_temp.expect('D4 timeline on the matched person references the held capture',
+  (SELECT kind || '/' || from_value || '/' || to_value FROM public.hulc_timeline
+    WHERE person_id = '40000000-0000-4000-8000-000000000301' AND kind = 'out_of_scope_capture'),
+  'out_of_scope_capture/' || pg_temp.capval('d4a', 'capture_id') || '/held_answers');
+SELECT pg_temp.expect('D4 host list shows the typed name, not the person, with null person_id and stage',
+  pg_temp.scalar(:host, format($q$SELECT coalesce(person_id::text, 'null') || '/' || first_name || '/' || coalesce(stage, 'null') || '/' || campus_id::text FROM public.hulc_host_night_people(%L) WHERE capture_id = %L$q$, :n5, pg_temp.capval('d4a', 'capture_id'))),
+  'null/TypedName/null/20000000-0000-4000-8000-000000000001');
+SELECT pg_temp.expect('D4 host list does not include the matched person real name or home campus',
+  pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_host_night_people(%L) WHERE first_name = 'HomeName' OR campus_id = '20000000-0000-4000-8000-000000000002'$q$, :n5)), '0');
+SELECT pg_temp.expect('D4 host cannot read held answers',
+  pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = %L$q$, pg_temp.capval('d4a', 'capture_id'))), '0');
+SELECT pg_temp.expect('D4 host cannot read the matched person timeline',
+  pg_temp.scalar(:host, $q$SELECT count(*)::text FROM public.hulc_timeline WHERE person_id = '40000000-0000-4000-8000-000000000301'$q$), '0');
+SELECT pg_temp.expect('D4 campus-one captain (not covering campus two) cannot read held answers',
+  pg_temp.scalar(:campuscap, format($q$SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = %L$q$, pg_temp.capval('d4a', 'capture_id'))), '0');
+SELECT pg_temp.expect('D4 region captain (covers campus two) can read held answers',
+  pg_temp.scalar(:regioncap, format($q$SELECT prayer_need FROM public.hulc_held_answers WHERE capture_id = %L$q$, pg_temp.capval('d4a', 'capture_id'))), 'Held prayer');
+SELECT pg_temp.expect('D4 region captain can read the out-of-scope timeline row',
+  pg_temp.scalar(:regioncap, $q$SELECT count(*)::text FROM public.hulc_timeline WHERE person_id = '40000000-0000-4000-8000-000000000301' AND kind = 'out_of_scope_capture'$q$), '1');
+SELECT pg_temp.expect('D4 core inbox at campus one cannot read held answers',
+  pg_temp.scalar(:core2, format($q$SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = %L$q$, pg_temp.capval('d4a', 'capture_id'))), '0');
+SELECT pg_temp.expect('D4 counts include the out-of-scope capture',
+  (SELECT (count(*) FILTER (WHERE source = 'connect_card') >= 1)::text FROM public.hulc_captures WHERE night_id = :n5 AND person_id IS NULL), 'true');
+
+SELECT pg_temp.expect('D4 repeat key is already_saved and still redacted', pg_temp.cap('d4b', format($j$
+  {"idempotency_key":"capture-key-0000040","source":"connect_card","night_id":%s,"first_name":"TypedName","whatsapp_e164":"+27710000301"}
+$j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('D4 already_saved keeps null person_id and the flag',
+  pg_temp.capval('d4b', 'outcome') || '/' || coalesce(pg_temp.capval('d4b', 'person_id'), 'null')
+  || '/' || pg_temp.capval('d4b', 'out_of_scope_match')
+  || '/' || (pg_temp.capval('d4b', 'capture_id') = pg_temp.capval('d4a', 'capture_id'))::text,
+  'already_saved/null/true/true');
+
+SELECT pg_temp.expect('D4 in-scope match at the person campus returns the person',
+  pg_temp.cap('d4c', $j$ {"idempotency_key":"capture-key-0000041","source":"after_the_night","campus_id":"20000000-0000-4000-8000-000000000002","first_name":"HomeName","whatsapp_e164":"+27710000301"} $j$), 'rows=1');
+SELECT pg_temp.expect('D4 in-scope flags are false and person_id is returned',
+  pg_temp.capval('d4c', 'outcome') || '/' || pg_temp.capval('d4c', 'person_id') || '/' || pg_temp.capval('d4c', 'out_of_scope_match'),
+  'matched/40000000-0000-4000-8000-000000000301/false');
+
+SELECT pg_temp.expect('LOOK1 in-scope lookup returns the person',
+  pg_temp.scalar('service', $q$SELECT person_id::text || '/' || out_of_scope_match::text FROM public.hulc_lookup_whatsapp('+27710000301', NULL, '20000000-0000-4000-8000-000000000002')$q$),
+  '40000000-0000-4000-8000-000000000301/false');
+SELECT pg_temp.expect('LOOK1 out-of-scope lookup returns no person_id and no owner',
+  pg_temp.scalar('service', format($q$SELECT coalesce(person_id::text, 'null') || '/' || coalesce(owner_user_id::text, 'null') || '/' || coalesce(campus_id::text, 'null') || '/' || out_of_scope_match::text FROM public.hulc_lookup_whatsapp('+27710000301', %L, NULL)$q$, :n5)),
+  'null/null/null/true');
+SELECT pg_temp.expect('LOOK1 unknown number returns no row',
+  pg_temp.exec('service', $q$SELECT * FROM public.hulc_lookup_whatsapp('+27719999999', NULL, '20000000-0000-4000-8000-000000000001')$q$), 'rows=0');
+SELECT pg_temp.expect('LOOK1 a host cannot call the lookup',
+  pg_temp.exec(:host, $q$SELECT * FROM public.hulc_lookup_whatsapp('+27710000301', NULL, '20000000-0000-4000-8000-000000000001')$q$), 'err 42501');
+SELECT pg_temp.expect('LOOK1 anon cannot call the lookup',
+  pg_temp.exec('anon', $q$SELECT * FROM public.hulc_lookup_whatsapp('+27710000301')$q$), 'err 42501');
+SELECT pg_temp.expect('LOOK1 authenticated has no EXECUTE',
+  has_function_privilege('authenticated', 'public.hulc_lookup_whatsapp(text, uuid, uuid)', 'EXECUTE')::text, 'false');
+
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source)
+VALUES ('40000000-0000-4000-8000-000000000302', '20000000-0000-4000-8000-000000000001', 'ReopenMe', 'connect_card');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+VALUES ('40000000-0000-4000-8000-000000000302', '+27710000302');
+UPDATE public.hulc_people SET owner_user_id = 'a0000000-0000-4000-8000-000000000006', side_state = 'opted_out'
+ WHERE id = '40000000-0000-4000-8000-000000000302';
+
+-- A consented connect card must NOT reopen (self_consent_reopen is a no-op).
+SELECT pg_temp.expect('REC1 consented connect card on an opted-out person is accepted',
+  pg_temp.cap('rec1', format($j$
+    {"idempotency_key":"capture-key-0000042","source":"connect_card","night_id":%s,"first_name":"ReopenMe",
+     "whatsapp_e164":"+27710000302","responses":["recommitted"],"prayer_need":"Back again",
+     "consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001","self_consent_reopen":true}
+  $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('REC1 flags: in scope, reconnect requested, person_id returned',
+  pg_temp.capval('rec1', 'outcome') || '/' || pg_temp.capval('rec1', 'person_id')
+  || '/' || pg_temp.capval('rec1', 'out_of_scope_match') || '/' || pg_temp.capval('rec1', 'reconnect_requested')
+  || '/' || pg_temp.capval('rec1', 'owner_user_id'),
+  'matched/40000000-0000-4000-8000-000000000302/false/true/a0000000-0000-4000-8000-000000000006');
+SELECT pg_temp.expect('REC1 person stays opted out with the same owner (self_consent_reopen is a no-op)',
+  (SELECT (side_state = 'opted_out' AND opted_out_at IS NOT NULL AND owner_user_id = 'a0000000-0000-4000-8000-000000000006')::text
+     FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302'), 'true');
+SELECT pg_temp.expect('REC1 answers are held, not written onto the person',
+  (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('rec1', 'capture_id')::uuid AND prayer_need = 'Back again')
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000302')
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_private WHERE person_id = '40000000-0000-4000-8000-000000000302'),
+  '1/0/0');
+SELECT pg_temp.expect('REC1 a reconnect request row was filed, still open',
+  (SELECT (resolved_at IS NULL AND person_id = '40000000-0000-4000-8000-000000000302')::text
+     FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec1', 'capture_id')::uuid), 'true');
+SELECT pg_temp.expect('REC1 timeline records wants to reconnect with the capture id',
+  (SELECT from_value || '/' || to_value FROM public.hulc_timeline
+    WHERE person_id = '40000000-0000-4000-8000-000000000302' AND kind = 'reconnect_requested'
+    ORDER BY created_at DESC LIMIT 1),
+  pg_temp.capval('rec1', 'capture_id') || '/wants to reconnect');
+SELECT pg_temp.expect('REC1 host cannot see the reconnect request',
+  pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec1', 'capture_id'))), '0');
+SELECT pg_temp.expect('REC1 the core-team owner cannot see the reconnect request',
+  pg_temp.scalar(:core1, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec1', 'capture_id'))), '0');
+SELECT pg_temp.expect('REC1 the campus captain can see the reconnect request',
+  pg_temp.scalar(:campuscap, format($q$SELECT (resolved_at IS NULL)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec1', 'capture_id'))), 'true');
+SELECT pg_temp.expect('REC1 a repeat key returns reconnect_requested and does not reopen',
+  pg_temp.cap('rec1b', format($j$
+    {"idempotency_key":"capture-key-0000042","source":"connect_card","night_id":%s,"first_name":"ReopenMe",
+     "whatsapp_e164":"+27710000302","consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001","self_consent_reopen":true}
+  $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('REC1 already_saved keeps the flag and the opt-out',
+  pg_temp.capval('rec1b', 'outcome') || '/' || pg_temp.capval('rec1b', 'reconnect_requested')
+  || '/' || (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302'),
+  'already_saved/true/opted_out');
+
+-- Without consent, no reconnect request and no held answers (in-scope).
+SELECT pg_temp.expect('REC1b no consent does not file a reconnect request',
+  pg_temp.cap('rec1c', format($j$
+    {"idempotency_key":"capture-key-0000043","source":"connect_card","night_id":%s,"first_name":"ReopenMe",
+     "whatsapp_e164":"+27710000302","responses":["healed"],"consent_given":false}
+  $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('REC1b no consent: still opted out, no held answers for this capture, flag false',
+  pg_temp.capval('rec1c', 'reconnect_requested')
+  || '/' || (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302')
+  || '/' || (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('rec1c', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec1c', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000302' AND response = 'healed'),
+  'false/opted_out/0/0/0');
+
+-- Out of scope: same reconnect rule, no details to the host.
+UPDATE public.hulc_people SET side_state = 'opted_out' WHERE id = '40000000-0000-4000-8000-000000000301';
+SELECT pg_temp.expect('REC2 out-of-scope consented card files a reconnect with no person details returned',
+  pg_temp.cap('rec2', format($j$
+    {"idempotency_key":"capture-key-0000044","source":"connect_card","night_id":%s,"first_name":"TypedAgain",
+     "whatsapp_e164":"+27710000301","responses":["healed"],"prayer_need":"Should be held",
+     "consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001","self_consent_reopen":true}
+  $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('REC2 flags: out of scope, reconnect requested, no person_id, still opted out',
+  pg_temp.capval('rec2', 'out_of_scope_match') || '/' || pg_temp.capval('rec2', 'reconnect_requested')
+  || '/' || coalesce(pg_temp.capval('rec2', 'person_id'), 'null')
+  || '/' || (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000301'),
+  'true/true/null/opted_out');
+SELECT pg_temp.expect('REC2 answers held, not on the person, reconnect row and timeline exist, no opt_out_reversed',
+  (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('rec2', 'capture_id')::uuid AND prayer_need = 'Should be held')
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000301' AND response = 'healed')
+  || '/' || (SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec2', 'capture_id')::uuid AND resolved_at IS NULL)
+  || '/' || (SELECT count(*)::text FROM public.hulc_timeline WHERE person_id = '40000000-0000-4000-8000-000000000301' AND kind = 'reconnect_requested')
+  || '/' || (SELECT count(*)::text FROM public.hulc_timeline WHERE person_id = '40000000-0000-4000-8000-000000000301' AND kind = 'opt_out_reversed'),
+  '1/0/1/1/0');
+SELECT pg_temp.expect('REC2 host cannot see the out-of-scope reconnect request',
+  pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec2', 'capture_id'))), '0');
+SELECT pg_temp.expect('REC2 campus-one captain cannot see a campus-two reconnect request',
+  pg_temp.scalar(:campuscap, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec2', 'capture_id'))), '0');
+SELECT pg_temp.expect('REC2 region captain can see the out-of-scope reconnect request (no extra details on the flag)',
+  pg_temp.scalar(:regioncap, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec2', 'capture_id'))), '1');
+SELECT pg_temp.expect('REC2 host list still shows only the typed name',
+  pg_temp.scalar(:host, format($q$SELECT coalesce(person_id::text, 'null') || '/' || first_name FROM public.hulc_host_night_people(%L) WHERE capture_id = %L$q$, :n5, pg_temp.capval('rec2', 'capture_id'))),
+  'null/TypedAgain');
+
+-- Only hulc_reverse_opt_out clears the opt-out, and it resolves the request.
+SELECT pg_temp.expect('REC3 service role still cannot call hulc_reverse_opt_out',
+  pg_temp.exec('service', $q$SELECT public.hulc_reverse_opt_out('40000000-0000-4000-8000-000000000302', 'should not work')$q$), 'err 42501');
+SELECT pg_temp.expect('REC3 the owner cannot reverse the opt-out',
+  pg_temp.exec(:core1, $q$SELECT public.hulc_reverse_opt_out('40000000-0000-4000-8000-000000000302', 'I am the owner')$q$), 'err 42501');
+SELECT pg_temp.expect('REC3 campus captain reverses with a reason and the request is resolved',
+  pg_temp.exec(:campuscap, $q$SELECT public.hulc_reverse_opt_out('40000000-0000-4000-8000-000000000302', 'Called and confirmed')$q$), 'rows=1');
+SELECT pg_temp.expect('REC3 person is no longer opted out, request resolved by the captain',
+  (SELECT (opted_out_at IS NULL AND side_state IS NULL)::text FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302')
+  || '/' || (SELECT (resolved_at IS NOT NULL AND resolved_by = 'a0000000-0000-4000-8000-000000000005')::text
+               FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec1', 'capture_id')::uuid),
+  'true/true');
+SELECT pg_temp.expect('REC3 a second open request on the same person would also resolve — none left open',
+  (SELECT count(*)::text FROM public.hulc_reconnect_requests
+    WHERE person_id = '40000000-0000-4000-8000-000000000302' AND resolved_at IS NULL), '0');
+
+-- Region captain resolves the out-of-scope person's request.
+SELECT pg_temp.expect('REC3 region captain resolves the out-of-scope reconnect',
+  pg_temp.exec(:regioncap, $q$SELECT public.hulc_reverse_opt_out('40000000-0000-4000-8000-000000000301', 'Confirmed at their campus')$q$), 'rows=1');
+SELECT pg_temp.expect('REC3 out-of-scope request is resolved, person no longer opted out',
+  (SELECT side_state IS NULL FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000301')::text
+  || '/' || (SELECT (resolved_at IS NOT NULL)::text FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec2', 'capture_id')::uuid),
+  'true/true');
+
+
+DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS dblink; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'dblink unavailable'; END $$;
+SELECT exists (SELECT 1 FROM pg_extension WHERE extname = 'dblink') AS have_dblink_d4 \gset
+\if :have_dblink_d4
+CREATE TABLE public.hulc_test_race_flag_d4 (n int);
+CREATE FUNCTION public.hulc_test_race_trigger_d4() RETURNS trigger LANGUAGE plpgsql AS $f$
+BEGIN
+  IF NEW.whatsapp_e164 = '+27710000399' AND NOT EXISTS (SELECT 1 FROM public.hulc_test_race_flag_d4) THEN
+    PERFORM public.dblink_exec('dbname=' || current_database(), 'INSERT INTO public.hulc_test_race_flag_d4 VALUES (1)');
+    PERFORM public.dblink_exec('dbname=' || current_database(), $d$
+      WITH p AS (INSERT INTO public.hulc_people (campus_id, first_name, first_source)
+                 VALUES ('20000000-0000-4000-8000-000000000002', 'OtherCampRacer', 'connect_card') RETURNING id)
+      INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164) SELECT id, '+27710000399' FROM p $d$);
+  END IF;
+  RETURN NEW;
+END $f$;
+CREATE TRIGGER hulc_test_race_d4 BEFORE INSERT ON public.hulc_person_contacts
+  FOR EACH ROW EXECUTE FUNCTION public.hulc_test_race_trigger_d4();
+SELECT pg_temp.expect('D4RACE mid-call other-campus number is redacted, not attached',
+  pg_temp.cap('d4r', format($j$ {"idempotency_key":"capture-key-0000046","source":"connect_card","night_id":%s,"first_name":"TypedRacer","whatsapp_e164":"+27710000399","responses":["gave_life"]} $j$, to_json(:n5::text))), 'rows=1');
+SELECT pg_temp.expect('D4RACE outcome matched, person_id null, out_of_scope',
+  pg_temp.capval('d4r', 'outcome') || '/' || coalesce(pg_temp.capval('d4r', 'person_id'), 'null') || '/' || pg_temp.capval('d4r', 'out_of_scope_match'),
+  'matched/null/true');
+SELECT pg_temp.expect('D4RACE capture stayed on the night with the typed name',
+  (SELECT (c.night_id = :n5 AND c.person_id IS NULL AND c.submitted_first_name = 'TypedRacer'
+           AND p.first_name = 'OtherCampRacer')::text
+     FROM public.hulc_captures c JOIN public.hulc_people p ON p.id = c.matched_person_id
+    WHERE c.id = pg_temp.capval('d4r', 'capture_id')::uuid), 'true');
+SELECT pg_temp.expect('D4RACE no answers on the racer, held instead, no orphan TypedRacer person',
+  (SELECT count(*)::text FROM public.hulc_person_responses r JOIN public.hulc_people p ON p.id = r.person_id WHERE p.first_name = 'OtherCampRacer')
+  || '/' || (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('d4r', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_people WHERE first_name = 'TypedRacer'),
+  '0/1/0');
+DROP TRIGGER hulc_test_race_d4 ON public.hulc_person_contacts;
+DROP FUNCTION public.hulc_test_race_trigger_d4();
+DROP TABLE public.hulc_test_race_flag_d4;
+\else
+SELECT pg_temp.expect('D4RACE skipped: dblink not available on this server', 'skipped', 'skipped');
+\endif
+
 
 -- ── Report ────────────────────────────────────────────────
 DO $$

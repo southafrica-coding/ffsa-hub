@@ -81,6 +81,13 @@ export const hulcApiBase = (slug: string = "hulk") => `/api/departments/${slug}/
 export const HULC_FOLLOW_UP_FLAG = "HULC_FOLLOW_UP_ENABLED" as const;
 /** Live public connect card. Default off until POPIA sign-off. */
 export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
+/**
+ * Turnstile secret (server) and site key (public, for UI). Env names only:
+ * Backend sets nothing. With the card flag on and no secret the card is
+ * closed (card_closed), so it cannot go live without Turnstile.
+ */
+export const HULC_TURNSTILE_SECRET_ENV = "HULC_TURNSTILE_SECRET_KEY" as const;
+export const HULC_TURNSTILE_SITE_KEY_ENV = "NEXT_PUBLIC_HULC_TURNSTILE_SITE_KEY" as const;
 
 /* ------------------------------------------------------------------ */
 /* Role groups (Backend's pre-checks; Data's RLS and RPCs are the wall) */
@@ -138,12 +145,22 @@ export type HulcErrorBody = {
  * minutes). No ids and no contact fields are ever returned.
  *
  * 404 { code: "card_closed" } while HULC_CONNECT_CARD_LIVE is not "true",
- * and while there is no active consent text (wording pending POPIA).
+ * while HULC_TURNSTILE_SECRET_KEY is not set (fail closed), and while there
+ * is no active consent text (wording pending POPIA).
+ *
+ * `turnstileToken` (required): the Cloudflare Turnstile widget's response
+ * token (the widget's `cf-turnstile-response`). One token per submit: a
+ * retry (offline replay, same idempotencyKey) needs a fresh widget token.
+ * Missing or empty: 400 invalid_input with fieldErrors.turnstileToken. A
+ * token Cloudflare rejects: 400 invalid_input with fieldErrors.turnstileToken
+ * ("Please try the check again"). Cloudflare unreachable: 500 server_error.
  */
 export type HulcConnectAdultBody = {
   /** hulc_connect_links.token, 32–64 of [A-Za-z0-9_-]. */
   token: string;
-  idempotencyKey: string;
+  turnstileToken: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   isAdult: true;
   firstName: string;
   lastName?: string | null;
@@ -171,7 +188,9 @@ export type HulcConnectAdultBody = {
  */
 export type HulcConnectMinorBody = {
   token: string;
-  idempotencyKey: string;
+  turnstileToken: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   isAdult: false;
   firstName: string;
   lastName?: string | null;
@@ -191,6 +210,7 @@ export type HulcConnectOk = { ok: true };
 /** Field keys that may appear in fieldErrors for the connect card. */
 export const HULC_CONNECT_FIELDS = [
   "token",
+  "turnstileToken",
   "idempotencyKey",
   "isAdult",
   "firstName",
@@ -244,6 +264,7 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
+/** peopleAdded counts only people attached to the night (Data b7b4446b): out-of-scope matches are in the night counts but not here. Host-facing counts come from hulc_night_capture_counts. */
 export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingForOwner: number };
 
 // GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
@@ -283,7 +304,8 @@ export type HulcCountBody = { kind: HulcCountKind; value: number; delta?: never 
  * read to them); the guest then gets a CRM row like a card does.
  */
 export type HulcAddGuestBody = {
-  idempotencyKey: string;
+  /** Optional: the server makes one when absent (Data may require a key). Send one to make offline retries safe. */
+  idempotencyKey?: string;
   firstName: string;
   lastName?: string | null;
   /** Optional: "no contact" guests count for the night but do not reach the inbox. */
@@ -294,29 +316,26 @@ export type HulcAddGuestBody = {
   consentConfirmed?: boolean;
 };
 
+/**
+ * IDENTICAL whether the guest is new, already known on this campus or
+ * another, or a retry (#844 review F1; Lead's decision, provisional): the
+ * host learns nothing about whether HULC already knew the number. No
+ * personId, owner or campus. The host UI gets ids and names from
+ * GET /nights/:id/guests (a same-campus match shows there by design).
+ * Host add is limited to 60 per host per hour (429 rate_limited).
+ */
 export type HulcAddGuestResult = {
-  /**
-   * Only for a person this add created. Null for already_connected and
-   * already_saved: a host never learns who else holds a number (#844 review
-   * must-fix 1; Lead's default 2 Dec, provisional).
-   */
-  personId: string | null;
-  /**
-   * created: a new person on this night.
-   * already_connected: the WhatsApp is already known (national dedupe). The
-   *   capture goes on that person; on their own campus with no night when
-   *   that is another campus. No owner, campus or id comes back.
-   * already_saved: an offline retry of an add that was already saved.
-   */
-  outcome: "created" | "already_connected" | "already_saved";
+  outcome: "saved";
   noContact: boolean;
 };
 
 /** Host-level fields only (Data's hulc_host_night_people). No last name, phone, responses or owner. */
 export type HulcNightGuest = {
-  personId: string;
+  /** Null on an out-of-scope match (D4): the host sees only the name that was typed. */
+  personId: string | null;
   firstName: string;
-  stage: HulcStage;
+  /** Null on an out-of-scope match. */
+  stage: HulcStage | null;
   source: HulcCaptureSource;
   capturedAt: string;
 };
@@ -368,6 +387,21 @@ export type HulcInbox = {
   people: HulcInboxPerson[];
   owners: HulcOwnerOption[];
   viewer: { userId: string; canAssignOthers: boolean };
+  /**
+   * Opted-out people who sent the card again and said yes (provisional, pending
+   * Jack): they STAY opted out; only a captain or national admin clears it with
+   * POST /people/:id/reverse-opt-out (reason required), which resolves the
+   * request. Captains and national admins only; [] for everyone else.
+   * "Name L." only, no contact details.
+   */
+  reconnectRequests: HulcReconnectRequest[];
+};
+
+export type HulcReconnectRequest = {
+  id: string;
+  personId: string;
+  displayName: string;
+  requestedAt: string;
 };
 
 /** "me" takes the person yourself (core team: only from the inbox). */
