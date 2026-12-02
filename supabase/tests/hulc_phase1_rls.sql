@@ -1144,13 +1144,14 @@ BEGIN
   IF v_socks IS NOT NULL AND btrim(v_socks) <> '' AND v_socks IS DISTINCT FROM 'none' THEN
     v_sock := btrim(split_part(v_socks, ',', 1));
     IF v_sock <> '' THEN
-      RETURN format('host=%s port=%s dbname=%s', v_sock, v_port, current_database());
+      RETURN format('host=%s port=%s dbname=%s user=%s', v_sock, v_port, current_database(), current_user);
     END IF;
   END IF;
-  RETURN format('host=%s port=%s dbname=%s',
+  RETURN format('host=%s port=%s dbname=%s user=%s',
                 COALESCE(host(v_addr), '127.0.0.1'),
                 v_port,
-                current_database());
+                current_database(),
+                current_user);
 END;
 $c$;
 
@@ -1879,6 +1880,91 @@ SELECT pg_temp.expect('MF1 list length equals the counts RPC across every case',
   'true/8');
 SELECT pg_temp.expect('MF1 n5 list length still equals the counts RPC after later captures',
   pg_temp.scalar(:host, format($q$SELECT ((SELECT count(*) FROM public.hulc_host_night_people(%1$L)) = (SELECT connect_card + host_added + after_the_night FROM public.hulc_night_capture_counts(%1$L)))::text$q$, :n5)), 'true');
+
+
+-- MF2 (provisional): gap "added" counts unapplied held answers once
+-- per capture, alongside person_responses, so a night with out-of-
+-- scope or opted-out ticked responses can close, and attaching or
+-- confirming later does not double-count.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-000000000019'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-000000000019', 'a0000000-0000-4000-8000-00000000000a');
+SELECT pg_temp.expect('MF2 in-scope adult with gave_life is added',
+  pg_temp.cap('mf2a', format($j$ {"idempotency_key":"capture-key-0000350","source":"host_added","night_id":%s,"first_name":"GaveAtt","whatsapp_e164":"+27710000570","responses":["gave_life"],"captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-000000000019'::text))), 'rows=1');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source)
+  VALUES ('40000000-0000-4000-8000-000000000570', '20000000-0000-4000-8000-000000000002', 'GaveOos', 'connect_card');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000570', '+27710000571');
+SELECT pg_temp.expect('MF2 out-of-scope consented gave_life is held',
+  pg_temp.cap('mf2b', format($j$ {"idempotency_key":"capture-key-0000351","source":"connect_card","night_id":%s,"first_name":"GaveOos","whatsapp_e164":"+27710000571","responses":["gave_life"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-000000000019'::text))), 'rows=1');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state)
+  VALUES ('40000000-0000-4000-8000-000000000571', '20000000-0000-4000-8000-000000000001', 'GaveOpt', 'connect_card', 'opted_out');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000571', '+27710000572');
+SELECT pg_temp.expect('MF2 opted-out consented gave_life is held',
+  pg_temp.cap('mf2c', format($j$ {"idempotency_key":"capture-key-0000352","source":"connect_card","night_id":%s,"first_name":"GaveOpt","whatsapp_e164":"+27710000572","responses":["gave_life"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-000000000019'::text))), 'rows=1');
+SELECT pg_temp.expect('MF2 host sets gave_life = 3',
+  pg_temp.exec(:host, format('SELECT public.hulc_set_count(%L, %L, 3)', '30000000-0000-4000-8000-000000000019', 'gave_life')), 'rows=1');
+SELECT pg_temp.expect('MF2 attached + held + opted-out held count once each (3/3/0)',
+  pg_temp.scalar(:host, format($q$SELECT counted || '/' || added || '/' || explained || '/' || missing FROM public.hulc_night_gap_status(%L) WHERE kind = 'gave_life'$q$, '30000000-0000-4000-8000-000000000019')), '3/3/0/0');
+SELECT pg_temp.expect('MF2 attach of the out-of-scope held does not double-count',
+  pg_temp.exec(:regioncap, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('mf2b', 'capture_id'), 'Seen the card')), 'rows=1');
+SELECT pg_temp.expect('MF2 after attach still 3/3/0',
+  pg_temp.scalar(:host, format($q$SELECT counted || '/' || added || '/' || explained || '/' || missing FROM public.hulc_night_gap_status(%L) WHERE kind = 'gave_life'$q$, '30000000-0000-4000-8000-000000000019')), '3/3/0/0');
+SELECT pg_temp.expect('MF2 night can close with held answers counted (no HU003)',
+  pg_temp.exec(:host, format('SELECT * FROM public.hulc_close_night(%L)', '30000000-0000-4000-8000-000000000019')), 'rows=1');
+SELECT id AS mf2_opt_req FROM public.hulc_reconnect_requests
+ WHERE person_id = '40000000-0000-4000-8000-000000000571' AND resolved_at IS NULL;
+\gset
+SELECT pg_temp.expect('MF2 confirm of the opted-out held does not double-count',
+  pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mf2_opt_req', 'They asked to come back')), 'rows=1');
+SELECT pg_temp.expect('MF2 after confirm still 3/3/0',
+  pg_temp.scalar(:host, format($q$SELECT counted || '/' || added || '/' || explained || '/' || missing FROM public.hulc_night_gap_status(%L) WHERE kind = 'gave_life'$q$, '30000000-0000-4000-8000-000000000019')), '3/3/0/0');
+
+-- Nit 2: one open reconnect request per person. Resubmits with
+-- fresh keys still hold answers and return reconnect_requested, but
+-- they link to the existing request and do not spam the timeline.
+-- Confirm attaches every linked held capture.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001a'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001a', 'a0000000-0000-4000-8000-00000000000a');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state)
+  VALUES ('40000000-0000-4000-8000-000000000572', '20000000-0000-4000-8000-000000000001', 'DedupeMe', 'connect_card', 'opted_out');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000572', '+27710000573');
+SELECT pg_temp.expect('DED1 first consented card files a request',
+  pg_temp.cap('ded1a', format($j$ {"idempotency_key":"capture-key-0000353","source":"connect_card","night_id":%s,"first_name":"DedupeMe","whatsapp_e164":"+27710000573","responses":["recommitted"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001a'::text))), 'rows=1');
+SELECT pg_temp.expect('DED1 second consented card still flags reconnect_requested',
+  pg_temp.cap('ded1b', format($j$ {"idempotency_key":"capture-key-0000354","source":"connect_card","night_id":%s,"first_name":"DedupeMe","whatsapp_e164":"+27710000573","responses":["healed"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001a'::text))), 'rows=1');
+SELECT pg_temp.expect('DED1 third consented card still flags reconnect_requested',
+  pg_temp.cap('ded1c', format($j$ {"idempotency_key":"capture-key-0000355","source":"connect_card","night_id":%s,"first_name":"DedupeMe","whatsapp_e164":"+27710000573","responses":["need_prayer"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001a'::text))), 'rows=1');
+SELECT pg_temp.expect('DED1 one open request, one timeline row, three held linked, all flags true',
+  (SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE person_id = '40000000-0000-4000-8000-000000000572' AND resolved_at IS NULL)
+  || '/' || (SELECT count(*)::text FROM public.hulc_timeline WHERE person_id = '40000000-0000-4000-8000-000000000572' AND kind = 'reconnect_requested')
+  || '/' || (SELECT count(*)::text FROM public.hulc_held_answers h
+              JOIN public.hulc_reconnect_requests r ON r.id = h.request_id
+             WHERE r.person_id = '40000000-0000-4000-8000-000000000572' AND r.resolved_at IS NULL AND h.applied_at IS NULL)
+  || '/' || pg_temp.capval('ded1a', 'reconnect_requested')
+  || '/' || pg_temp.capval('ded1b', 'reconnect_requested')
+  || '/' || pg_temp.capval('ded1c', 'reconnect_requested'),
+  '1/1/3/true/true/true');
+SELECT pg_temp.expect('DED1 unique open-request index exists',
+  (SELECT count(*)::text FROM pg_indexes WHERE indexname = 'hulc_reconnect_requests_one_open_person'), '1');
+SELECT id AS ded1_req FROM public.hulc_reconnect_requests
+ WHERE person_id = '40000000-0000-4000-8000-000000000572' AND resolved_at IS NULL;
+\gset
+SELECT pg_temp.expect('DED1 confirm attaches all three held captures',
+  pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'ded1_req', 'Three cards, one person')), 'rows=1');
+SELECT pg_temp.expect('DED1 all three answers landed, no held left, request resolved',
+  (SELECT string_agg(response, ',' ORDER BY response) FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000572')
+  || '/' || (SELECT count(*)::text FROM public.hulc_held_answers WHERE person_id = '40000000-0000-4000-8000-000000000572' AND applied_at IS NULL)
+  || '/' || (SELECT (resolved_at IS NOT NULL)::text FROM public.hulc_reconnect_requests WHERE id = :'ded1_req'::uuid)
+  || '/' || (SELECT (side_state IS NULL)::text FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000572'),
+  'healed,need_prayer,recommitted/0/true/true');
 
 -- ── Report ────────────────────────────────────────────────
 DO $$

@@ -367,6 +367,8 @@ export type HulcHeldAnswersRow = {
   created_at: string;
   applied_at: string | null;
   applied_by: string | null;
+  /** Open reconnect request this held row is linked to (nit 2). Null until a request is filed, or after the request is dropped. */
+  request_id: string | null;
 };
 
 export type HulcPersonResponseRow = {

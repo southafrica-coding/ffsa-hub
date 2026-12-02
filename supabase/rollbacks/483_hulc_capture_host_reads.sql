@@ -2,16 +2,20 @@
 --
 -- Drops the functions and the held-answers table 483 added, and
 -- restores hulc_captures / hulc_timeline / the capture-timeline
--- trigger and the captures policy to their 482 state. Idempotent;
--- safe where 483 was never applied. Run on prod only with Jack's
--- explicit OK. Any out-of-scope capture rows (person_id NULL) are
--- removed so person_id can be NOT NULL again.
+-- trigger, hulc_night_gap_status, and close_night to their 482
+-- state. Idempotent and safe on a second pass: when 481 has already
+-- been rolled back the restore is a no-op (tables gone). Safe where
+-- 483 was never applied. Run on prod only with Jack's explicit OK.
+-- This rollback DELETES out-of-scope captures (person_id NULL, so
+-- person_id can be NOT NULL again) and DROPS held answers
+-- (hulc_held_answers).
 
 BEGIN;
 
 DROP FUNCTION IF EXISTS public.hulc_confirm_reconnect(uuid, text);
 DROP FUNCTION IF EXISTS public.hulc_attach_held_capture(uuid, text);
 DROP FUNCTION IF EXISTS public.hulc_apply_held_answers(uuid, uuid, uuid);
+DROP FUNCTION IF EXISTS public.hulc_file_reconnect(uuid, uuid, uuid, uuid);
 DROP FUNCTION IF EXISTS public.hulc_reverse_opt_out(uuid, text);
 DROP FUNCTION IF EXISTS public.hulc_night_held_captures(uuid);
 DROP FUNCTION IF EXISTS public.hulc_host_night_people(uuid);
@@ -24,8 +28,10 @@ DROP FUNCTION IF EXISTS public.hulc_follow_merged(uuid);
 DROP FUNCTION IF EXISTS public.hulc_user_can_attest_night(uuid, uuid);
 DROP FUNCTION IF EXISTS public.hulc_user_is_ffsa_admin(uuid);
 
-DROP TABLE IF EXISTS public.hulc_reconnect_requests;
+-- held_answers.request_id references reconnect_requests, so drop
+-- held answers first. This also deletes every held-answer row.
 DROP TABLE IF EXISTS public.hulc_held_answers;
+DROP TABLE IF EXISTS public.hulc_reconnect_requests;
 DROP FUNCTION IF EXISTS public.hulc_can_see_reconnect(uuid);
 
 -- The rest restores 482-era captures / timeline / close_night. Skip
@@ -136,6 +142,44 @@ SELECT to_regprocedure('public.hulc_require_caller()') IS NOT NULL
 \gset
 
 \if :hulc_483_restore_close
+
+-- Restore the 482 gap formula (person_responses only).
+CREATE OR REPLACE FUNCTION public.hulc_night_gap_status(p_night_id uuid)
+RETURNS TABLE (kind text, counted integer, added integer, explained integer, missing integer)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+#variable_conflict use_column
+BEGIN
+  PERFORM public.hulc_require_caller();
+  IF NOT public.hulc_can_see_night(p_night_id) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  RETURN QUERY
+  SELECT k.kind,
+         COALESCE(c.value, 0),
+         COALESCE(a.n, 0),
+         COALESCE(g.n, 0),
+         GREATEST(COALESCE(c.value, 0) - COALESCE(a.n, 0) - COALESCE(g.n, 0), 0)
+  FROM unnest(ARRAY['gave_life', 'recommitted', 'healed', 'need_prayer']) WITH ORDINALITY AS k(kind, ord)
+  LEFT JOIN public.hulc_night_counts c
+         ON c.night_id = p_night_id AND c.kind = k.kind
+  LEFT JOIN LATERAL (
+         SELECT count(*)::integer AS n
+         FROM public.hulc_person_responses r
+         WHERE r.night_id = p_night_id AND r.response = k.kind
+       ) a ON true
+  LEFT JOIN LATERAL (
+         SELECT COALESCE(sum(gp.quantity), 0)::integer AS n
+         FROM public.hulc_night_gaps gp
+         WHERE gp.night_id = p_night_id AND gp.kind = k.kind AND gp.reason <> 'counted_by_mistake'
+       ) g ON true
+  ORDER BY k.ord;
+END;
+$$;
 
 CREATE OR REPLACE FUNCTION public.hulc_close_night(p_night_id uuid)
 RETURNS TABLE (night_id uuid, closed_at timestamptz, people_added integer, with_owner integer, waiting_for_owner integer)
