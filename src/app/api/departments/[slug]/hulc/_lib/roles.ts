@@ -22,6 +22,7 @@ import {
   insertGrant,
   listGrantsForCampus,
   revokeGrant,
+  userCards,
   type RoleGrantRow,
 } from "@/lib/hulc/store";
 import { bad, body, campusFor, covers, isUuid, openHulc, optionalText, uuid, type Ctx } from "./handlers";
@@ -35,7 +36,32 @@ const ROLE_LABEL: Record<HulcRole, string> = {
   member: "a member",
 };
 
-function toGrant(row: RoleGrantRow): HulcGrant {
+/** The target area of an existing grant, as the manage check wants it. */
+function targetOf(row: RoleGrantRow, campus: { id: string; region_id: string } | null): GrantTarget {
+  return {
+    role: row.role,
+    scopeType: row.scope_type,
+    regionId: row.scope_type === "region" ? row.region_id : row.scope_type === "campus" ? (campus?.region_id ?? null) : null,
+    campusId: row.scope_type === "campus" ? row.campus_id : null,
+  };
+}
+
+/**
+ * Name and email only for a grant the caller may manage (grant / revoke it);
+ * for any other grant the caller can see, grantee is null.
+ */
+async function withGrantees(ctx: Ctx, rows: readonly RoleGrantRow[], campus: { id: string; region_id: string } | null): Promise<HulcGrant[]> {
+  const manageable = rows.filter((row) => canManageGrant(ctx.viewer, targetOf(row, campus)));
+  const cards = manageable.length > 0 ? await userCards(ctx.admin, manageable.map((row) => row.user_id)) : null;
+  // A names failure is not fatal for the list: the screen shows the role without a name.
+  const known = new Set(manageable.map((row) => row.id));
+  return rows.map((row) => {
+    const card = known.has(row.id) && cards && !cards.error ? cards.data.get(row.user_id) : undefined;
+    return toGrant(row, card ? { displayName: card.name, email: card.email } : null);
+  });
+}
+
+function toGrant(row: RoleGrantRow, grantee: HulcGrant["grantee"] = null): HulcGrant {
   return {
     id: row.id,
     userId: row.user_id,
@@ -44,6 +70,7 @@ function toGrant(row: RoleGrantRow): HulcGrant {
     regionId: row.region_id,
     campusId: row.campus_id,
     expiresAt: row.expires_at,
+    grantee,
   };
 }
 
@@ -57,7 +84,7 @@ export async function listGrantsRoute(request: Request, slug: string) {
   if (!covers(opened.ctx, found.campus, ["national_admin", "captain"])) return hulcError("forbidden");
   const rows = await listGrantsForCampus(opened.ctx.admin, found.campus);
   if (rows.error) return hulcError(mapHulcDbError(rows.error, "grants list"));
-  return hulcJson({ grants: rows.data.map(toGrant) });
+  return hulcJson({ grants: await withGrantees(opened.ctx, rows.data, found.campus) });
 }
 
 const grantSchema = z.object({
@@ -205,7 +232,9 @@ export async function grantRoute(request: Request, slug: string) {
 
   // The same answer for a new address and an existing account.
   const invite: HulcInviteResult = { status: "invited" };
-  return hulcJson({ grant: toGrant(grant), invite }, 201);
+  // The caller just supplied this address and may manage the grant: show who it is.
+  const [shown] = await withGrantees(ctx, [grant], { id: target.campusId ?? "", region_id: target.regionId ?? "" });
+  return hulcJson({ grant: shown ?? toGrant(grant), invite }, 201);
 }
 
 export async function revokeRoute(_request: Request, slug: string, roleId: string) {
@@ -227,5 +256,6 @@ export async function revokeRoute(_request: Request, slug: string, roleId: strin
   if (!canManageGrant(ctx.viewer, target)) return hulcError("not_found");
   const revoked = await revokeGrant(ctx.admin, roleId, ctx.userId);
   if (revoked.error) return hulcError(mapHulcDbError(revoked.error, "grant revoke"));
-  return hulcJson({ grant: toGrant(revoked.data) });
+  const [grant] = await withGrantees(ctx, [revoked.data], found.data.campus_id ? { id: found.data.campus_id, region_id: regionId ?? "" } : null);
+  return hulcJson({ grant: grant ?? toGrant(revoked.data) });
 }

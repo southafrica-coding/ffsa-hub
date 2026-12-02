@@ -754,6 +754,21 @@ describe("middleware: HULC Follow-up", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  it("only the HULC service worker and manifest are public static files (exact paths)", async () => {
+    current = makeClient({});
+    for (const path of ["/hulc-sw.js", "/hulc.webmanifest"]) {
+      const res = await middleware(req(path));
+      expect(location(res)).toBeNull();
+      expect(res.status).not.toBe(401);
+    }
+    expect(current.queries).toHaveLength(0);
+    // Not prefixes, not neighbours, not other methods of getting around the exact match.
+    for (const path of ["/hulc-sw.js/x", "/hulc-sw.jsx", "/hulc.webmanifest/x", "/hulc", "/hulc/anything", "/hulc-sw", "/HULC-SW.JS", "/hulc-sw.js.map"]) {
+      expect(location(await middleware(req(path)))?.pathname, path).toBe("/login");
+    }
+    expect((await middleware(req("/api/hulc-sw.js"))).status).toBe(401);
+  });
+
   it("the public HULC card and submit skip Supabase; other /connect paths do not", async () => {
     current = makeClient({});
     for (const path of ["/connect/hulc/tok_abcdefghijklmnop", "/connect/hulc"]) {

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
+import { createFakeSupabase, filterValue, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
   addNightHost,
   assignOwner,
@@ -10,9 +10,13 @@ import {
   listReconnectRequests,
   listHostNightPeople,
   logAccess,
+  readAcceptance,
+  readConnectCard,
   readNightState,
+  recordAcceptance,
   resolveConnectLink,
   revokeGrant,
+  unassignAsOwner,
   type CaptureInput,
 } from "./store";
 
@@ -259,5 +263,50 @@ describe("grants and access log (service role / session)", () => {
   it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
     const fake = createFakeSupabase({ resolve: (q) => (q.table === "rpc:hulc_log_access" ? { error: { code: "42501", message: "no" } } : { data: null }) });
     expect(await logAccess(fake.client, "p1", "view_contact")).toMatchObject({ error: { code: "42501" } });
+  });
+});
+
+describe("delta 3 store reads and writes", () => {
+  it("unassignAsOwner: only the owner's own live person, only owner_user_id, attributed to them", async () => {
+    const fake = admin((q) => (q.table === "hulc_people" ? { data: { id: "p1", campus_id: "c1", owner_user_id: null, stage: "new" } } : undefined));
+    const res = await unassignAsOwner(fake.client, "p1", "me");
+    expect(res.error).toBeNull();
+    const q = fake.queries.find((x) => x.table === "hulc_people")!;
+    expect(q.action).toBe("update");
+    expect(q.payload).toEqual({ owner_user_id: null, updated_by: "me" });
+    // The UPDATE repeats the predicates: this person, still theirs, not merged, not opted out.
+    expect(filterValue(q, "eq", "id")).toBe("p1");
+    expect(filterValue(q, "eq", "owner_user_id")).toBe("me");
+    expect(q.filters.filter((f) => f.op === "is").map((f) => f.args[0]).sort()).toEqual(["merged_into", "opted_out_at"]);
+  });
+
+  it("unassignAsOwner: no matching row (not theirs any more, opted out, merged) is not_found", async () => {
+    const res = await unassignAsOwner(admin((q) => (q.table === "hulc_people" ? { data: null } : undefined)).client, "p1", "me");
+    expect(res.error?.code).toBe("P0002");
+  });
+
+  it("readConnectCard: names only, night name falls back to the type, a closed night is not accepting", async () => {
+    const row = (night: object | null, revoked: string | null = null) => ({
+      data: { revoked_at: revoked, campus: { name: "Wits", is_active: true }, night },
+    });
+    const card = async (r: { data: object }) => (await readConnectCard(admin((q) => (q.table === "hulc_connect_links" ? r : undefined)).client, "tok")).data;
+    expect(await card(row({ title: null, starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: { name: "Jesus Night" } }))).toEqual({
+      campus_name: "Wits", night_name: "Jesus Night", night_date: "2026-12-05T17:00:00Z", accepting: true,
+    });
+    expect((await card(row({ title: " Freshers ", starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: [{ name: "Jesus Night" }] })))?.night_name).toBe("Freshers");
+    expect(await card(row(null))).toMatchObject({ night_name: null, night_date: null, accepting: true });
+    expect((await card(row({ title: null, starts_at: "x", status: "closed", night_type: null })))?.accepting).toBe(false);
+    expect((await card(row(null, "2026-12-01T00:00:00Z")))?.accepting).toBe(false);
+  });
+
+  it("agreement: reads own acceptance of a version; records with a no-op on repeat", async () => {
+    const seen = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [{ version: "v1" }] } : undefined));
+    expect((await readAcceptance(seen.client, "me", "v1")).data).toBe(true);
+    const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
+    expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
+    const rec = admin();
+    expect((await recordAcceptance(rec.client, "me", "v1")).error).toBeNull();
+    const q = rec.queries.find((x) => x.table === "hulc_confidentiality_acceptances")!;
+    expect(JSON.stringify(q)).toContain('"user_id":"me"');
   });
 });
