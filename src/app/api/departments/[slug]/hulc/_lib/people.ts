@@ -116,7 +116,7 @@ export async function personRoute(_request: Request, slug: string, personId: str
           guardianWhatsapp: contact.data.guardian_whatsapp_e164,
           guardianRelationship: contact.data.guardian_relationship,
         };
-        if (!row.is_minor && !detail.optedOut && !row.merged_into) {
+        if (!row.is_minor && !detail.optedOut && !row.merged_into && !row.no_contact) {
           const me = await ownerName(ctx.admin, ctx.userId);
           detail.whatsappLink = hulcWhatsAppLink(contact.data.whatsapp_e164, row.first_name, me?.split(" ")[0] ?? null);
         }
@@ -210,7 +210,13 @@ export async function reverseOptOutRoute(request: Request, slug: string, personI
   if (!isUuid(personId)) return hulcError("not_found");
   const parsed = await body(request, reverseSchema);
   if ("response" in parsed) return parsed.response;
+  // A person the caller can't see is 404, not 403, so the answer never says
+  // whether the person exists (#845 review nit 10).
+  const access = await personAccess(opened.ctx.supabase, personId);
+  if (access.error) return hulcError(mapHulcDbError(access.error, "reverse opt out access"));
+  if (!access.data) return hulcError("not_found");
   const saved = await reverseOptOut(opened.ctx.supabase, personId, parsed.value.reason);
+  // Someone who can see the person but isn't a captain / national admin keeps Data's 403.
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "reverse opt out"));
   return hulcJson({ person: state(saved.data as Parameters<typeof state>[0]) });
 }

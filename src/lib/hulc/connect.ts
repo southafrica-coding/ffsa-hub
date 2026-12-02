@@ -116,7 +116,16 @@ export function honeypotTripped(body: unknown): boolean {
   return typeof website === "string" ? website.trim().length > 0 : true;
 }
 
-const blank = (value: unknown) => (value == null || (typeof value === "string" && value.trim() === "") ? undefined : value);
+// Zero-width characters (U+200B-U+200D, U+2060, U+FEFF) are not trimmed by JS
+// trim() but Data's btrim strips them, so a name of only those would pass here
+// and arrive empty: strip them first.
+const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+const blank = (value: unknown) => {
+  if (value == null) return undefined;
+  if (typeof value !== "string") return value;
+  const cleaned = value.replace(ZERO_WIDTH, "");
+  return cleaned.trim() === "" ? undefined : cleaned;
+};
 const optionalText = (max: number) => z.preprocess(blank, z.string().trim().max(max).optional());
 const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizePhoneE164(value) != null);
 
@@ -192,7 +201,7 @@ const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   guardianName: "Please add the parent or guardian's name.",
   guardianWhatsapp: "Please add the parent or guardian's WhatsApp number.",
   guardianRelationship: "Please check who this is.",
-  guardianAware: "Please confirm your parent or guardian knows.",
+  guardianAware: "Please tick this box, or leave it unticked.",
 };
 
 type Parsed =

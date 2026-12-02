@@ -117,6 +117,7 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "person_not_contactable", // 409 HU009: opted out or merged
+  "cannot_grant_self", // 403 a caller can never grant any role to their own account
   "already_granted", // 409 the person already holds that live role there (hosts: expiry is extended instead)
   "consent_unavailable", // 409 no active consent text yet, so a host cannot record a guest's consent
   "opt_out_locked", // 409 22023 opt_out_locked: a captain reverses the opt-out with a reason
@@ -533,4 +534,10 @@ export type HulcGrantBody = {
   note?: string | null;
 };
 
-export type HulcInviteResult = { createdAccount: boolean; emailSent: boolean; suppressed: boolean };
+/**
+ * The same for a new address and an existing account (no enumeration): the
+ * route never says whether an account existed or an email went out. A re-invite
+ * resends the setup email to anyone who has not finished setup. Invites are
+ * limited to 30 per caller per hour (429 rate_limited).
+ */
+export type HulcInviteResult = { status: "invited" };

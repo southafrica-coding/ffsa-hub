@@ -170,6 +170,22 @@ describe("submitHulcConnect: honeypot and validation", () => {
     expect(parseConnectBody(minorBody({ guardianAware: "true" }))).toMatchObject({ body: { fieldErrors: { guardianAware: expect.any(String) } } });
   });
 
+  it("zero-width characters don't count as a guardian name (they were passing the empty check)", () => {
+    for (const name of ["\u200B", "\u200B\u200D\uFEFF", " \u2060 "]) {
+      expect(parseConnectBody(minorBody({ guardianName: name, guardianWhatsapp: "+27825550199" }))).toMatchObject({ body: { fieldErrors: { guardianName: expect.any(String) } } });
+      expect(parseConnectBody(minorBody({ guardianName: name }))).toMatchObject({ ok: true, value: { guardianWhatsapp: null } });
+    }
+    expect(parseConnectBody(minorBody({ guardianName: "Mrs\u200B Dlamini", guardianWhatsapp: "+27825550199" }))).toMatchObject({
+      ok: true,
+      value: { data: { guardianName: "Mrs Dlamini" } },
+    });
+  });
+
+  it("the guardian-aware error copy fits an optional tick", () => {
+    const res = parseConnectBody(minorBody({ guardianAware: "yes" })) as { body: { fieldErrors: { guardianAware: string } } };
+    expect(res.body.fieldErrors.guardianAware).toBe("Please tick this box, or leave it unticked.");
+  });
+
   it("if any guardian detail is given, a name and a WhatsApp number are both required (no guardian email column)", () => {
     expect(parseConnectBody(minorBody({ guardianName: "Mrs Dlamini" }))).toMatchObject({
       body: { fieldErrors: { guardianWhatsapp: expect.any(String) } },

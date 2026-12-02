@@ -53,6 +53,23 @@ export function hostExpiresAt(nightStartsAt: string): string | null {
   return new Date(start + HULC_HOST_ACCESS_DAYS * 24 * 60 * 60 * 1000).toISOString();
 }
 
+/** A host can only be added for a night at most this many days ahead (Lead 2 Dec, provisional). */
+export const HULC_HOST_NIGHT_MAX_DAYS_AHEAD = 60;
+
+/**
+ * Why a night can't take a new host grant, or null if it can: too far ahead
+ * (bounds the expiry; a 2099 night would otherwise give access to 2099), or
+ * already over (access would end in the past, and the table refuses
+ * expires_at <= granted_at).
+ */
+export function hostNightProblem(nightStartsAt: string, now: number = Date.now()): "too_far" | "ended" | null {
+  const start = Date.parse(nightStartsAt);
+  if (!Number.isFinite(start)) return "ended";
+  if (start > now + HULC_HOST_NIGHT_MAX_DAYS_AHEAD * 24 * 60 * 60 * 1000) return "too_far";
+  if (start + HULC_HOST_ACCESS_DAYS * 24 * 60 * 60 * 1000 <= now) return "ended";
+  return null;
+}
+
 /** Keep the later of two expiries (null = no expiry, the longest). */
 export function laterExpiry(a: string | null, b: string | null): string | null {
   if (a == null || b == null) return null;

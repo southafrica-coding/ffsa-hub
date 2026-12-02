@@ -719,6 +719,8 @@ export async function listGrantsForCampus(admin: Client, campus: { id: string; r
     .select(ROLE_COLUMNS)
     .is("revoked_at", null)
     .or(`campus_id.eq.${campus.id},region_id.eq.${campus.region_id}`)
+    // Expired rows that were never revoked are not live grants.
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
     .order("granted_at", { ascending: true })
     .limit(500);
   if (error) return fail(error);
@@ -789,7 +791,11 @@ export async function getNightForHost(admin: Client, nightId: string): Promise<R
 export type HubUser = { id: string; email: string | null; first_name: string | null; is_active: boolean };
 
 export async function findUserByEmailPattern(admin: Client, ilikePattern: string): Promise<Result<HubUser | null>> {
-  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).maybeSingle();
+  // ilike is case-insensitive. Two accounts that differ only in case must not
+  // error the invite: prefer the all-lower-case row, else the oldest active one.
+  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).limit(5);
   if (error) return fail(error);
-  return ok((data ?? null) as HubUser | null);
+  const rows = (data ?? []) as HubUser[];
+  const pick = rows.find((r) => r.email != null && r.email === r.email.toLowerCase() && r.is_active) ?? rows.find((r) => r.is_active) ?? rows[0] ?? null;
+  return ok(pick);
 }
