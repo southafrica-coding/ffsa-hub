@@ -19,6 +19,12 @@ const nextConfig: NextConfig = {
       "./public/brand/ffx-graphic-blue.png",
       "./public/brands/missio/*.png",
     ],
+    // Dated Sunday-feedback card (?sunday=) is a route handler, not an
+    // opengraph-image file, so it needs its own trace entry.
+    "/missio/sunday-feedback/open/og": [
+      "./public/brand/fonts/*.ttf",
+      "./public/brands/missio/*.png",
+    ],
     "/api/store/page": ["./public/brand/fonts/RobotoCondensed-Bold.ttf"],
     "/api/store/library/[productId]/pdf": ["./public/brand/fonts/RobotoCondensed-Bold.ttf"],
   },

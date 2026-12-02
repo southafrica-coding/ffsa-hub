@@ -18,6 +18,7 @@ const STATIC_CARDS = [
   "src/app/(public)/store/opengraph-image.tsx",
   "src/app/(public)/store/library/opengraph-image.tsx",
   "src/app/(public)/store/library/[productId]/opengraph-image.tsx",
+  "src/app/missio/sunday-feedback/open/opengraph-image.tsx",
 ];
 
 /** Cards that read the database per slug: cached, not per-request. */
@@ -45,6 +46,7 @@ describe("link-preview cards: cold-start safety", () => {
   it("traces the font and mark files into every opengraph-image function", () => {
     const cfg = read("next.config.ts");
     expect(cfg).toContain('"/**/opengraph-image*"');
+    expect(cfg).toContain('"/missio/sunday-feedback/open/og"');
     for (const f of [
       "./public/brand/fonts/*.ttf",
       "./public/brand/*wordmark*.png",

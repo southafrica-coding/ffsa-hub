@@ -1,4 +1,3 @@
-import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { OpenLinkForm, OpenLinkState } from "@/components/missio/sunday-feedback/open-form";
 import { OPEN_STATE_COPY } from "@/lib/missio/sunday-feedback/open-link/copy";
@@ -8,10 +7,7 @@ import { serviceDateLabel } from "@/lib/missio/sunday-feedback/server/schedule";
 
 export const dynamic = "force-dynamic";
 
-export const metadata: Metadata = {
-  title: { absolute: "Sunday note · Missio" },
-  robots: { index: false, follow: false },
-};
+export { generateMetadata } from "./share-metadata";
 
 /** /missio/sunday-feedback/open?sunday=YYYY-MM-DD — 404 while MISSIO_SUNDAY_FEEDBACK_OPEN_LINK_ENABLED is off. */
 export default async function MissioSundayFeedbackOpenPage({
