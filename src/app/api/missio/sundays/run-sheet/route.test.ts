@@ -47,10 +47,23 @@ describe("GET /api/missio/sundays/run-sheet", () => {
     expect((await res.json()).status).toBe("not_configured");
   });
 
-  it("does not call the loader for a malformed serviceDate", async () => {
+  it("still calls the loader for a malformed serviceDate so a signed-out caller gets 401", async () => {
+    loader.loadMissioSundayRunSheet.mockResolvedValueOnce({
+      response: NextResponse.json({ error: "Not authenticated", code: "unauthenticated" }, { status: 401 }),
+    });
+    const res = await GET(new Request("http://x/api/missio/sundays/run-sheet?serviceDate=06-12-2026"));
+    expect(res.status).toBe(401);
+    expect(loader.loadMissioSundayRunSheet).toHaveBeenCalledWith({ serviceDate: "06-12-2026" });
+    expect(await res.json()).toMatchObject({ code: "unauthenticated" });
+  });
+
+  it("returns no_upcoming_plan from the loader after the gate when serviceDate is malformed", async () => {
+    loader.loadMissioSundayRunSheet.mockResolvedValueOnce({
+      result: { status: "no_upcoming_plan", serviceTypeId: "1846441", runSheet: null, fetchedAt: null },
+    });
     const res = await GET(new Request("http://x/api/missio/sundays/run-sheet?serviceDate=06-12-2026"));
     expect(res.status).toBe(200);
     expect((await res.json()).status).toBe("no_upcoming_plan");
-    expect(loader.loadMissioSundayRunSheet).not.toHaveBeenCalled();
+    expect(loader.loadMissioSundayRunSheet).toHaveBeenCalledWith({ serviceDate: "06-12-2026" });
   });
 });

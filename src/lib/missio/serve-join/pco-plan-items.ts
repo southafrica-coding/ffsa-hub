@@ -77,8 +77,8 @@ export type RunSheetPlan = {
   seriesTitle: string | null;
   /** The first service time (kind = service), ISO UTC; null if none. */
   startsAt: string | null;
-  /** PCO plan updated_at, or the time we read it when that is missing. */
-  updatedAt: string;
+  /** PCO plan updated_at, or null if PCO omitted it. Never the read time. */
+  updatedAt: string | null;
   notes: RunSheetNote[];
   times: PcoServiceTime[];
 };
@@ -87,6 +87,8 @@ export type RunSheet = {
   plan: RunSheetPlan;
   /** Plan order (PCO sequence, then list order). The UI computes running times. */
   items: RunSheetItem[];
+  /** When this payload was read from PCO (ISO UTC). Separate from plan.updatedAt. */
+  fetchedAt: string;
 };
 
 export type RunSheetStatus = "ok" | "disabled" | "not_configured" | "no_upcoming_plan" | "unavailable";
@@ -152,6 +154,89 @@ const PHONE_RE =
 
 export function stripPhonesAndEmails(value: string): string {
   return value.replace(EMAIL_RE, " ").replace(PHONE_RE, " ").replace(/[ \t]+\n/g, "\n").replace(/[^\S\n]{2,}/g, " ").trim();
+}
+
+/** Trailing punctuation often stuck to a URL at the end of a sentence. */
+const TRAILING_URL_PUNCT = /[),.;:!?]+$/;
+
+/**
+ * Contact, maps, and profile URLs we never want in a run sheet. Schemes tel /
+ * sms / mailto are always dropped (including a leftover "mailto:" after the
+ * address was already stripped). Hosts: WhatsApp, Google/Apple Maps, Facebook,
+ * Instagram, LinkedIn, X/Twitter, and Planning Center people/profile pages.
+ * Other https links (a lyric video, a doc) are left alone.
+ */
+export function isContactUrl(token: string): boolean {
+  const raw = token.trim().replace(TRAILING_URL_PUNCT, "");
+  if (!raw) return false;
+  if (/^(mailto|tel|sms):/i.test(raw)) return true;
+  const rest = raw.replace(/^(https?:\/\/|\/\/)/i, "").replace(/^www\./i, "");
+  const slash = rest.search(/[/?#]/);
+  const host = (slash === -1 ? rest : rest.slice(0, slash)).toLowerCase().replace(/\.$/, "");
+  const path = (slash === -1 ? "" : rest.slice(slash)).toLowerCase();
+  if (!host) return false;
+  if (host === "wa.me" || host.endsWith(".wa.me")) return true;
+  if (host === "api.whatsapp.com" || host === "whatsapp.com" || host.endsWith(".whatsapp.com")) return true;
+  if (host === "maps.apple.com" || host.endsWith(".maps.apple.com")) return true;
+  if (host === "maps.app.goo.gl") return true;
+  if (host === "goo.gl" && path.startsWith("/maps")) return true;
+  if (host === "maps.google.com" || host.startsWith("maps.google.") || (/^google\./.test(host) && path.startsWith("/maps"))) return true;
+  if (
+    host === "facebook.com" ||
+    host.endsWith(".facebook.com") ||
+    host === "fb.com" ||
+    host === "fb.me" ||
+    host.endsWith(".fb.com")
+  ) {
+    return true;
+  }
+  if (host === "instagram.com" || host.endsWith(".instagram.com") || host === "instagr.am") return true;
+  if (host === "linkedin.com" || host.endsWith(".linkedin.com") || host === "lnkd.in") return true;
+  if (host === "x.com" || host.endsWith(".x.com") || host === "twitter.com" || host.endsWith(".twitter.com")) return true;
+  if (host === "people.planningcenteronline.com") return true;
+  if (host.endsWith("planningcenteronline.com") && /\/(people|profiles|me)(\/|$|\?)/.test(path)) return true;
+  if (host === "api.planningcenteronline.com" && path.includes("/people")) return true;
+  return false;
+}
+
+const URLISH =
+  /(?:mailto|tel|sms):[^\s<>]*|\b(?:https?:\/\/|\/\/)[^\s<>]+|\bwww\.[^\s<>]+|\b(?:wa\.me|api\.whatsapp\.com|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.apple\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|people\.planningcenteronline\.com|api\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com\/(?:people|profiles|me))[^\s<>]*/gi;
+
+export function stripContactUrls(value: string): string {
+  return value
+    .replace(URLISH, (match) => (isContactUrl(match) || /^(mailto|tel|sms):/i.test(match) ? " " : match))
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/[^\S\n]{2,}/g, " ")
+    .trim();
+}
+
+/**
+ * After a phone, email or URL is removed, drop leftover labels and punctuation
+ * ("Phone .", "Email or ."), empty parentheses, doubled spaces, and dangling
+ * separators, without changing ordinary wording like "band or choir".
+ */
+export function tidyAfterStrip(value: string): string {
+  let text = value;
+  for (let i = 0; i < 3; i += 1) {
+    text = text.replace(/[\(\[{]\s*[\)\]}]/g, " ");
+    text = text.replace(/\(\s*$/g, "").replace(/^\s*\)/g, "");
+    text = text.replace(/\(\s*(?=[.,;:!?])/g, "");
+    text = text.replace(
+      /\b(?:Phone|Telephone|Tel|Mobile|Cell|Email|E-mail|Mail|WhatsApp)\b\s*[:.\-–—]?\s*(?=\b(?:or|and)\b|[.,;:!?)]|$)/gi,
+      " "
+    );
+    text = text.replace(/\b(?:or|and)\s*(?=[.,;:!?)]|$)/gi, " ");
+    text = text.replace(/\s+or\s+if\b/gi, " if");
+    text = text.replace(/\s*[,;|–—](?:\s*[,;|–—])+/g, " ");
+    text = text.replace(/^[\s,;|–—-]+|[\s,;|–—-]+$/g, "");
+    text = text.replace(/ +([.,;:!?])/g, "$1");
+    text = text.replace(/\.{2,}/g, ".");
+    text = text.replace(/[ \t]+\n/g, "\n");
+    text = text.replace(/[^\S\n]{2,}/g, " ");
+    text = text.trim();
+  }
+  if (/^[.,;:!?\-–—\s]*$/.test(text)) return "";
+  return text;
 }
 
 export function stripHtml(value: string): string {
@@ -277,8 +362,8 @@ export function scrubPersonNamesInText(value: string): string {
 /** Notes and descriptions: plain text only, no HTML, no emails or phones, names shortened. */
 export function scrubFreeText(value: string | null | undefined): string | null {
   if (value == null) return null;
-  const plain = stripPhonesAndEmails(stripHtml(String(value)));
-  const scrubbed = scrubPersonNamesInText(plain).trim();
+  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(String(value)))));
+  const scrubbed = tidyAfterStrip(scrubPersonNamesInText(plain)).trim();
   return scrubbed || null;
 }
 
@@ -350,7 +435,8 @@ export function buildRunSheet(
   const serviceDate = serviceDateOf(summary.serviceTimes, summary.sortDate);
   if (!serviceDate) return null;
   const startsAt = firstServiceStartsAt(summary.serviceTimes);
-  const updatedAt = str(raw.plan.attributes?.updated_at) ?? fetchedAt;
+  const updatedAt = str(raw.plan.attributes?.updated_at);
+  const times = summary.serviceTimes.map((time) => ({ ...time, name: scrubFreeText(time.name) }));
   const planNotes = (raw.notes.data ?? []).map(noteFromResource).filter((note): note is RunSheetNote => note !== null);
   const rows = (raw.items.data ?? []).filter((row) => row.id);
   const items = rows
@@ -366,14 +452,15 @@ export function buildRunSheet(
     plan: {
       pcoPlanId: summary.id,
       serviceDate,
-      title: summary.title,
-      seriesTitle: summary.seriesTitle,
+      title: scrubFreeText(summary.title),
+      seriesTitle: scrubFreeText(summary.seriesTitle),
       startsAt,
       updatedAt,
       notes: planNotes,
-      times: summary.serviceTimes,
+      times,
     },
     items,
+    fetchedAt,
   };
 }
 
@@ -518,7 +605,8 @@ async function readRunSheet(options: LoadRunSheetOptions = {}): Promise<RunSheet
  * Gated run-sheet read for /missio surfaces. Same role list as the Sundays
  * page: requireOrgRole(MISSIO_SLUG, MISSIO_SUNDAYS_ACCESS_ROLES). Signed-out
  * callers get 401; other roles get 403; no Planning Center request is made
- * until that passes. Off or missing credentials become not_configured.
+ * until that passes (including when serviceDate is malformed). Flag off is
+ * disabled; missing credentials are not_configured.
  */
 export async function loadMissioSundayRunSheet(
   options: LoadRunSheetOptions = {}

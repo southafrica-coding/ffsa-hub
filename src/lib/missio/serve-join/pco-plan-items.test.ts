@@ -44,8 +44,10 @@ import {
   resetPcoRunSheetCache,
   scrubFreeText,
   shortPersonName,
+  stripContactUrls,
   stripHtml,
   stripPhonesAndEmails,
+  tidyAfterStrip,
 } from "./pco-plan-items";
 import type { Resource } from "./pco-services";
 
@@ -164,11 +166,62 @@ describe("PII and HTML scrub", () => {
   it("scrubs notes: plain text, no HTML, no PII, names shortened; places and teams stay", () => {
     expect(scrubFreeText("Jack Kilman<br>jack.kilman@example.test")).toBe("Jack K.");
     expect(scrubFreeText("Transportation with Wikus Roestorf. Phone 082 555 0100.")).toBe(
-      "Transportation with Wikus R. Phone ."
+      "Transportation with Wikus R."
+    );
+    expect(scrubFreeText("Jack Kilman leads. Call +27 82 123 4567 or jack.kilman@example.test if late.")).toBe(
+      "Jack K. leads. Call if late."
     );
     expect(scrubFreeText("Big Hall · Chapel")).toBe("Big Hall · Chapel");
     expect(scrubFreeText("Kids Church")).toBe("Kids Church");
     expect(scrubFreeText("  ")).toBeNull();
+  });
+});
+
+
+describe("contact URL strip and leftover tidy", () => {
+  it("strips WhatsApp, tel, sms, mailto, maps and profile URLs, leaving other https links", () => {
+    expect(stripContactUrls("Chat wa.me/27821234567 or https://api.whatsapp.com/send?phone=27821234567")).toBe(
+      "Chat or"
+    );
+    expect(stripContactUrls("Call tel:+27821234567 or sms:+27820001111.")).toBe("Call or");
+    expect(stripContactUrls("Email mailto:jack@example.test please")).toBe("Email please");
+    expect(
+      stripContactUrls(
+        "Meet at https://maps.google.com/maps?q=Feather+Hill or https://maps.app.goo.gl/abc and https://maps.apple.com/?q=Hall or https://goo.gl/maps/xyz"
+      )
+    ).toBe("Meet at or and or");
+    expect(stripContactUrls("Also https://www.google.com/maps?q=x and https://google.co.za/maps?q=y")).toBe(
+      "Also and"
+    );
+    expect(
+      stripContactUrls(
+        "See facebook.com/missio instagram.com/missio linkedin.com/in/jack x.com/jack twitter.com/jack"
+      )
+    ).toBe("See");
+    expect(
+      stripContactUrls(
+        "PCO https://people.planningcenteronline.com/people/123 or https://planningcenteronline.com/people/123 and https://services.planningcenteronline.com/plans/93665456"
+      )
+    ).toBe("PCO or and https://services.planningcenteronline.com/plans/93665456");
+    expect(stripContactUrls("Lyrics at https://youtu.be/abc123 stay")).toBe("Lyrics at https://youtu.be/abc123 stay");
+  });
+
+  it("tidies leftover labels, empty parentheses, dangling separators and doubled spaces", () => {
+    expect(tidyAfterStrip("Phone .")).toBe("");
+    expect(tidyAfterStrip("Email or .")).toBe("");
+    expect(tidyAfterStrip("Call or if late.")).toBe("Call if late.");
+    expect(tidyAfterStrip("Meet  ( )  at the hall —")).toBe("Meet at the hall");
+    expect(tidyAfterStrip("band or choir")).toBe("band or choir");
+    expect(tidyAfterStrip("Notes:  next   door")).toBe("Notes: next door");
+  });
+
+  it("scrubs contact URLs and tidies leftovers in free text", () => {
+    expect(scrubFreeText("chat with Jack Kilman (https://wa.me/27821234567)")).toBe("chat with Jack K.");
+    expect(scrubFreeText("Meet at https://maps.app.goo.gl/abc or https://maps.apple.com/?q=Hall")).toBe("Meet at");
+    expect(scrubFreeText("See https://facebook.com/jack and https://youtu.be/keep")).toBe(
+      "See and https://youtu.be/keep"
+    );
+    expect(scrubFreeText("Email pastor@example.test or +27111222333.")).toBeNull();
   });
 });
 
@@ -197,7 +250,8 @@ describe("itemFromResource / buildRunSheet", () => {
     expect(sheet.plan.pcoPlanId).toBe("93665456");
     expect(sheet.plan.serviceDate).toBe("2026-12-06");
     expect(sheet.plan.startsAt).toBe("2026-12-06T07:30:00Z");
-    expect(sheet.plan.updatedAt).toBe(FETCHED);
+    expect(sheet.plan.updatedAt).toBeNull();
+    expect(sheet.fetchedAt).toBe(FETCHED);
     expect(sheet.plan.times).toEqual([
       { kind: "other", name: "Setup", startsAt: "2026-12-05T12:00:00Z", endsAt: "2026-12-05T13:30:00Z" },
       { kind: "rehearsal", name: null, startsAt: "2026-12-05T13:30:00Z", endsAt: "2026-12-05T15:00:00Z" },
@@ -206,13 +260,45 @@ describe("itemFromResource / buildRunSheet", () => {
     expect(sheet.plan.notes).toEqual([
       { category: "Rooms", content: "Big Hall · Chapel" },
       { category: "Rows", content: "20" },
-      { category: "Contact", content: "Email or ." },
     ]);
     const sound = sheet.items.find((item) => item.id === "item-soundcheck")!;
-    expect(sound.description).toBe("Jack K. leads. Call or if late.");
+    expect(sound.description).toBe("Jack K. leads. Call if late.");
+    const after = sheet.items.find((item) => item.id === "item-after")!;
+    expect(after.notes).toEqual([{ category: "Notes", content: "Transportation with Wikus R." }]);
     expect(sound.notes).toEqual([{ category: "Point person", content: "Jack K." }]);
     expect(JSON.stringify(sheet)).not.toMatch(/@example\.|pcoPerson|person_id|\+27|082 /);
     expect(JSON.stringify(sheet)).not.toMatch(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i);
+  });
+
+
+  it("scrubs plan.title, seriesTitle and times[].name the same way as notes", () => {
+    const plan = {
+      ...RAW.plan,
+      attributes: {
+        ...RAW.plan.attributes,
+        title: "Jack Kilman leads BIG CHURCH DECEMBER",
+        series_title: "Advent with Wikus Roestorf — wa.me/27821234567",
+        updated_at: "2026-12-01T08:00:00Z",
+      },
+    };
+    const planIncluded = RAW.planIncluded.map((row) =>
+      row.id === "pt-1"
+        ? { ...row, attributes: { ...row.attributes, name: "Setup with Jack Kilman (tel:+27821234567)" } }
+        : row
+    );
+    const sheet = buildRunSheet({ ...RAW, plan, planIncluded }, FETCHED)!;
+    expect(sheet.plan.title).toBe("Jack K. leads BIG CHURCH DECEMBER");
+    expect(sheet.plan.seriesTitle).toBe("Advent with Wikus R.");
+    expect(sheet.plan.times[0].name).toBe("Setup with Jack K.");
+    expect(sheet.plan.updatedAt).toBe("2026-12-01T08:00:00Z");
+    expect(sheet.fetchedAt).toBe(FETCHED);
+  });
+
+  it("keeps plan.updatedAt null when PCO omits it, and never falls back to the read time", () => {
+    const sheet = buildRunSheet(RAW, FETCHED)!;
+    expect(sheet.plan.updatedAt).toBeNull();
+    expect(sheet.fetchedAt).toBe(FETCHED);
+    expect(sheet.plan.updatedAt).not.toBe(sheet.fetchedAt);
   });
 
   it("carries no people on items even when an assignment is in the payload", () => {
@@ -246,6 +332,8 @@ describe("loadRunSheet", () => {
     const sheet = await loadRunSheet(opts({ fetchImpl: impl }));
     expect(sheet?.plan.pcoPlanId).toBe("93665456");
     expect(sheet?.plan.serviceDate).toBe("2026-12-06");
+    expect(sheet?.plan.updatedAt).toBeNull();
+    expect(sheet?.fetchedAt).toBe("2026-12-02T12:37:00.000Z");
     expect(sheet?.items).toHaveLength(6);
     expect(calls.every((c) => c.method === "GET")).toBe(true);
     expect(calls.some((c) => c.url.includes("filter=future") && c.url.includes("order=sort_date"))).toBe(true);
@@ -312,6 +400,23 @@ describe("loadMissioSundayRunSheet role gate and flags", () => {
     expect(access.calls[0]).toEqual({ slug: "missio", roles: MISSIO_SUNDAYS_ACCESS_ROLES });
   });
 
+  it("returns 401 for a signed-out caller even when serviceDate is malformed, and does not parse the date first", async () => {
+    access.result = { response: NextResponse.json({ code: "unauthenticated" }, { status: 401 }) };
+    const { impl, calls } = pcoFetch();
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: impl, serviceDate: "06-12-2026" }));
+    expect("response" in out && out.response.status).toBe(401);
+    expect(calls).toHaveLength(0);
+    expect(access.calls).toHaveLength(1);
+  });
+
+  it("returns no_upcoming_plan for a malformed serviceDate only after the role gate passes", async () => {
+    const { impl, calls } = pcoFetch();
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: impl, serviceDate: "06-12-2026" }));
+    expect("result" in out && out.result.status).toBe("no_upcoming_plan");
+    expect(access.calls).toHaveLength(1);
+    expect(calls).toHaveLength(0);
+  });
+
   it("returns 403 for other roles and makes no PCO request", async () => {
     access.result = { response: NextResponse.json({ code: "forbidden" }, { status: 403 }) };
     const { impl, calls } = pcoFetch();
@@ -332,7 +437,7 @@ describe("loadMissioSundayRunSheet role gate and flags", () => {
     }
   });
 
-  it("is not_configured when the flag is off or credentials are missing, with no PCO request", async () => {
+  it("is disabled when the flag is off, and not_configured when credentials are missing, with no PCO request", async () => {
     const off = pcoFetch();
     const disabled = await loadMissioSundayRunSheet(
       opts({ enabled: undefined, env: { ...ENV, PCO_SUNDAYS_ENABLED: "TRUE" }, fetchImpl: off.impl })
