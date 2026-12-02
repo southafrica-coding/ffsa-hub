@@ -70,6 +70,7 @@ const siteverify = (success: boolean, extra: Record<string, unknown> = {}) => ({
 beforeEach(() => {
   vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
   vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "ts-secret");
+  vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", "hub.test");
   fetchMock.mockResolvedValue(siteverify(true));
   vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
@@ -104,9 +105,11 @@ describe("submitHulcConnect: flag", () => {
     expect(store.capturePerson).not.toHaveBeenCalled();
   });
 
-  it("fails closed: flag on but no Turnstile secret is card_closed, with no limiter, fetch or write", async () => {
-    for (const value of ["", "   "]) {
-      vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", value);
+  it("fails closed: flag on but no Turnstile secret, or no HULC_TURNSTILE_HOSTNAMES (no Host fallback), is card_closed, with no limiter, fetch or write", async () => {
+    for (const [name, value] of [["HULC_TURNSTILE_SECRET_KEY", ""], ["HULC_TURNSTILE_SECRET_KEY", "   "], ["HULC_TURNSTILE_HOSTNAMES", ""], ["HULC_TURNSTILE_HOSTNAMES", " , "]]) {
+      vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "ts-secret");
+      vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", "hub.test");
+      vi.stubEnv(name, value);
       const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
       expect(result).toMatchObject({ ok: false, status: 404, body: { code: "card_closed" } });
       const request = new Request("https://hub.test/api/hulc/connect", { method: "POST", body: JSON.stringify(adultBody()) });
@@ -635,7 +638,7 @@ describe("S2: every public answer takes at least the floor", () => {
     await padToFloor(slow);
   });
 
-  it("the route holds success, refusal and honeypot answers to the floor (400 ms) and returns identical bodies for new vs known", async () => {
+  it("the route holds success, refusal and honeypot answers to the floor (a constant, 1000 ms) and returns identical bodies for new vs known", async () => {
     vi.useFakeTimers();
     const call = async (outcome: Record<string, unknown>, extra: Record<string, unknown> = {}) => {
       store.capturePerson.mockResolvedValue(ok(outcome));
@@ -662,5 +665,34 @@ describe("S2: every public answer takes at least the floor", () => {
     }
     expect(JSON.stringify(created)).toBe(JSON.stringify(optedOut));
     expect(JSON.stringify(created)).toBe(JSON.stringify(matched));
+  });
+
+  it("an uncaught exception is padded to the floor too (try/finally), then rejects", async () => {
+    vi.useFakeTimers();
+    expect(HULC_CONNECT_RESPONSE_FLOOR_MS).toBe(1000);
+    store.capturePerson.mockImplementation(() => {
+      throw new Error("rpc exploded");
+    });
+    const request = new Request("https://hub.test/api/hulc/connect", { method: "POST", body: JSON.stringify(adultBody()) });
+    let settled = false;
+    const pending = POST(request).then(
+      (res) => {
+        settled = true;
+        return res;
+      },
+      (error: unknown) => {
+        settled = true;
+        throw error;
+      }
+    );
+    const outcome = pending.then(
+      () => "resolved",
+      () => "rejected"
+    );
+    await vi.advanceTimersByTimeAsync(HULC_CONNECT_RESPONSE_FLOOR_MS - 1);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await outcome).toBeDefined();
+    expect(settled).toBe(true);
   });
 });
