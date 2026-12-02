@@ -22,7 +22,8 @@
 import "server-only";
 
 import { z } from "zod";
-import { normalizePhoneE164 } from "@/lib/phone";
+import { normalizeEmail, normalizePhoneE164 } from "@/lib/phone";
+import { hulcCrmContactId } from "@/lib/hulc/crm";
 import { isOpened, openDepartment, type OpenedDepartment } from "@/lib/departments/internal/open";
 import { readJson } from "@/lib/departments/http";
 import {
@@ -48,6 +49,7 @@ import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
 import { ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
 import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/nights";
 import {
+  activeConsentText,
   assignOwner,
   canRunNight,
   captureByKey,
@@ -70,12 +72,12 @@ import {
 } from "@/lib/hulc/store";
 import { grantsCoverCampus, readHulcViewer } from "@/lib/hulc/viewer";
 
-type Ctx = OpenedDepartment & { viewer: HulcViewer };
+export type Ctx = OpenedDepartment & { viewer: HulcViewer };
 
 const statusCode = (status: number): HulcErrorCode =>
   status === 401 ? "not_authenticated" : status === 403 ? "forbidden" : status === 404 ? "not_found" : "server_error";
 
-async function openHulc(slug: string): Promise<{ response: Response } | { ctx: Ctx }> {
+export async function openHulc(slug: string): Promise<{ response: Response } | { ctx: Ctx }> {
   if (slug !== HULC_DEPARTMENT_SLUG || !hulcFollowUpEnabled()) return { response: hulcError("not_found") };
   const opened = await openDepartment(slug, "hulc");
   if (!isOpened(opened)) return { response: hulcError(statusCode(opened.response.status)) };
@@ -84,10 +86,10 @@ async function openHulc(slug: string): Promise<{ response: Response } | { ctx: C
   return { ctx: { ...opened, viewer } as Ctx };
 }
 
-const uuid = z.string().uuid();
-const isUuid = (value: unknown): value is string => uuid.safeParse(value).success;
+export const uuid = z.string().uuid();
+export const isUuid = (value: unknown): value is string => uuid.safeParse(value).success;
 
-function bad(fieldErrors: Record<string, string>) {
+export function bad(fieldErrors: Record<string, string>) {
   return hulcError("invalid_input", { fieldErrors });
 }
 
@@ -100,7 +102,7 @@ function issuesToFields(error: z.ZodError): Record<string, string> {
   return out;
 }
 
-async function body<T>(request: Request, schema: z.ZodType<T>): Promise<{ value: T } | { response: Response }> {
+export async function body<T>(request: Request, schema: z.ZodType<T>): Promise<{ value: T } | { response: Response }> {
   const read = await readJson(request);
   if (!read.ok) return { response: bad({ body: "Please check this." }) };
   const parsed = schema.safeParse(read.value ?? {});
@@ -108,11 +110,11 @@ async function body<T>(request: Request, schema: z.ZodType<T>): Promise<{ value:
   return { value: parsed.data };
 }
 
-function covers(ctx: Ctx, campus: Pick<CampusRow, "id" | "region_id">, roles: readonly HulcRole[]) {
+export function covers(ctx: Ctx, campus: Pick<CampusRow, "id" | "region_id">, roles: readonly HulcRole[]) {
   return ctx.viewer.isFfsaAdmin || grantsCoverCampus(ctx.viewer.grants, campus, roles);
 }
 
-async function campusFor(ctx: Ctx, campusId: string): Promise<{ response: Response } | { campus: CampusRow }> {
+export async function campusFor(ctx: Ctx, campusId: string): Promise<{ response: Response } | { campus: CampusRow }> {
   const campus = await getCampus(ctx.supabase, campusId);
   if (campus.error) return { response: hulcError(mapHulcDbError(campus.error, "campus read")) };
   if (!campus.data) return { response: hulcError("not_found") };
@@ -139,7 +141,7 @@ export async function listNightsRoute(request: Request, slug: string) {
   return hulcJson({ nights: rows.data.map(toNightSummary) });
 }
 
-const optionalText = (max: number) => z.preprocess((v) => (v === "" ? null : v), z.string().trim().max(max).nullable().optional());
+export const optionalText = (max: number) => z.preprocess((v) => (v === "" ? null : v), z.string().trim().max(max).nullable().optional());
 
 const createNightSchema = z.object({
   campusId: uuid,
@@ -223,15 +225,21 @@ const guestSchema = z.object({
     (v) => (v === "" ? null : v),
     z.string().trim().max(40).refine((v) => normalizePhoneE164(v) != null).nullable().optional()
   ),
+  email: optionalText(320),
   responses: z.array(z.enum(HULC_RESPONSES)).max(HULC_RESPONSES.length).optional(),
+  consentConfirmed: z.boolean().optional(),
 });
 
 /**
  * Host adds a guest (adults only in phase 1). The caller's session must pass
  * hulc_can_run_night first; the capture itself is a service-role write with
  * captured_by = the host, as Data's contract asks. Same WhatsApp = same
- * person (a new capture on them). No CRM write: a host-added guest ticked no
- * consent (open question for Lead).
+ * person (a new capture on them).
+ *
+ * PROVISIONAL (Lead, 2 Dec; until POPIA sign-off; changes #844): with a
+ * number, the host must confirm the guest agreed to the active consent text
+ * (consentConfirmed), the capture snapshots that wording, and a NEW guest
+ * gets a CRM row (name and contact only, no label) like a card.
  */
 export async function addGuestRoute(request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
@@ -247,6 +255,9 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   if (!may.data) return hulcError("forbidden");
 
   const whatsapp = parsed.value.whatsapp ? normalizePhoneE164(parsed.value.whatsapp) : null;
+  const email = whatsapp && parsed.value.email ? normalizeEmail(parsed.value.email) : null;
+  if (parsed.value.email && whatsapp && !email) return bad({ email: "Please check this." });
+  if (whatsapp && parsed.value.consentConfirmed !== true) return bad({ consentConfirmed: "Please confirm they agreed to be contacted." });
   // Offline retry of a guest already saved: answer as saved, write nothing.
   const seen = await captureByKey(ctx.admin, parsed.value.idempotencyKey);
   if (seen.error) return hulcError(mapHulcDbError(seen.error, "guest idempotency"));
@@ -256,11 +267,27 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   }
 
   let existing: { id: string; owner_user_id: string | null } | null = null;
+  let consent: { textId: string; wording: string } | null = null;
   if (whatsapp) {
+    const text = await activeConsentText(ctx.admin, "en");
+    if (text.error) return hulcError(mapHulcDbError(text.error, "guest consent"));
+    if (!text.data) return hulcError("consent_unavailable");
+    consent = { textId: text.data.id, wording: text.data.body };
     const known = await personByWhatsapp(ctx.admin, whatsapp);
     if (known.error) return hulcError(mapHulcDbError(known.error, "guest dedupe"));
     existing = known.data;
   }
+  const contactId =
+    whatsapp && !existing
+      ? await hulcCrmContactId(ctx.admin, {
+          firstName: parsed.value.firstName,
+          lastName: parsed.value.lastName ?? null,
+          whatsappE164: whatsapp,
+          email,
+          source: "hulc:host_added",
+          actorUserId: ctx.userId,
+        })
+      : null;
   const captured = await capturePerson(ctx.admin, {
     idempotencyKey: parsed.value.idempotencyKey,
     source: "host_added",
@@ -271,14 +298,14 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     isMinor: false,
     schoolName: null,
     whatsappE164: whatsapp,
-    email: null,
+    email,
     guardianName: null,
     guardianWhatsappE164: null,
     guardianRelationship: null,
     responses: [...new Set(parsed.value.responses ?? [])],
     prayerNeed: null,
-    consent: null,
-    contactId: null,
+    consent,
+    contactId,
     noContact: !whatsapp,
     actorUserId: ctx.userId,
     existingPersonId: existing?.id ?? null,
@@ -409,6 +436,8 @@ const assignSchema = z.object({ ownerUserId: z.union([z.literal("me"), uuid]) })
  * (core team: only themselves, only from the inbox; HU001 cap; HU002
  * eligibility; HU009 opted out / merged); the checks here give clear codes.
  */
+// Owners come from the campus team only (hulc_owner_load). FFSA admins can
+// see and assign but are never owners: intended (Lead Q5, 2 Dec; Data to confirm).
 export async function assignRoute(request: Request, slug: string, personId: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;

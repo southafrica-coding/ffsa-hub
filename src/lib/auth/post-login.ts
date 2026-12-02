@@ -141,6 +141,7 @@ export function resolvePostLoginPath(input: {
 }): PostLoginPath {
   if (hasFfsaLandingRole(input.roleNames)) return "/dashboard";
   // HULC-role-only (core team, host, helper): straight to Follow-up, never /dashboard or /home.
+  // Before Missio for someone with both: confirmed by Lead, 2 Dec (as built).
   if (input.hulcRole === true) return HULC_FOLLOW_UP_HREF;
   if (holdsMissioOpenerRole(input.missioRoles)) return "/missio";
   return "/profile";

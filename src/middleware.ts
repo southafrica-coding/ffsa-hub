@@ -57,6 +57,26 @@ async function signedInLanding(
   }
 }
 
+/**
+ * Light check for `/` and /home (Lead, 2 Dec: keep these reads light). Only
+ * the HULC rpc first; user_roles is read only when that says true, and the
+ * Missio read is skipped (it cannot change a HULC-role-only answer). Any
+ * error or throw answers false, so /home never blocks.
+ */
+async function isHulcOnlyLanding(supabase: ReturnType<typeof createServerClient>, userId: string): Promise<boolean> {
+  try {
+    if ((await callerHasLiveHulcRole(supabase)) !== true) return false;
+    const roles = await supabase.from("user_roles").select("roles!inner(name)").eq("user_id", userId);
+    if (roles.error) return false;
+    const roleNames = ((roles.data ?? []) as unknown as RoleNameRow[]).flatMap((row) =>
+      Array.isArray(row.roles) ? row.roles.map((r) => r.name) : row.roles ? [row.roles.name] : []
+    );
+    return resolvePostLoginPath({ roleNames, missioRoles: null, hulcRole: true }) === HULC_FOLLOW_UP_HREF;
+  } catch {
+    return false;
+  }
+}
+
 export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   const { pathname } = request.nextUrl;
   const isApi = pathname === "/api" || pathname.startsWith("/api/");
@@ -366,7 +386,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   // phone chrome has no Home tab, and /home is the staff front door.
   if (user && !isDeactivated && pathname === "/") {
     if (isStoreBuyerOnly) return redirectToPath(request, "/store/library");
-    if (hulcFollowUpEnabled() && (await signedInLanding(supabase, user.id)) === HULC_FOLLOW_UP_HREF) {
+    if (hulcFollowUpEnabled() && (await isHulcOnlyLanding(supabase, user.id))) {
       return redirectToPath(request, HULC_FOLLOW_UP_HREF);
     }
     return redirectToPath(request, "/home");
@@ -377,7 +397,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     !isStoreBuyerOnly &&
     pathname === "/home" &&
     hulcFollowUpEnabled() &&
-    (await signedInLanding(supabase, user.id)) === HULC_FOLLOW_UP_HREF
+    (await isHulcOnlyLanding(supabase, user.id))
   ) {
     return redirectToPath(request, HULC_FOLLOW_UP_HREF);
   }

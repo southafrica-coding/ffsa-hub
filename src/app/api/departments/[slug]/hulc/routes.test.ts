@@ -16,7 +16,11 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
   readHulcViewer: viewerMock.readHulcViewer,
 }));
 
+const crm = vi.hoisted(() => ({ hulcCrmContactId: vi.fn() }));
+vi.mock("@/lib/hulc/crm", () => crm);
+
 const store = vi.hoisted(() => ({
+  activeConsentText: vi.fn(),
   assignOwner: vi.fn(),
   canRunNight: vi.fn(),
   captureByKey: vi.fn(),
@@ -116,6 +120,8 @@ beforeEach(() => {
     ])
   );
   store.canRunNight.mockResolvedValue(ok(true));
+  store.activeConsentText.mockResolvedValue(ok({ id: "consent-1", body: "We may WhatsApp you about HULC." }));
+  crm.hulcCrmContactId.mockResolvedValue("contact-9");
   store.captureByKey.mockResolvedValue(ok(null));
   store.personByWhatsapp.mockResolvedValue(ok(null));
   store.ownerName.mockResolvedValue(null);
@@ -251,9 +257,47 @@ describe("HULC routes: nights", () => {
     store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null }));
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched" }));
     store.ownerName.mockResolvedValueOnce("Other");
-    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT }));
+    const res = await guestsPOST(
+      post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }),
+      params({ nightId: NIGHT })
+    );
     expect(await json(res)).toMatchObject({ body: { guest: { outcome: "matched", noContact: false, ownerName: "Other" } } });
-    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ whatsappE164: "+27825550101", existingPersonId: PERSON, noContact: false });
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ whatsappE164: "+27825550101", existingPersonId: PERSON, noContact: false, contactId: null });
+    // A known person already has (or deliberately lacks) their CRM row.
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+  });
+
+  it("a guest with a number (PROVISIONAL, Lead 2 Dec): the host confirms consent; snapshot + CRM row like the card", async () => {
+    const guest = (extra: Record<string, unknown>) =>
+      guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", ...extra }), params({ nightId: NIGHT }));
+    expect(await json(await guest({}))).toMatchObject({ status: 400, body: { fieldErrors: { consentConfirmed: expect.any(String) } } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    store.activeConsentText.mockResolvedValueOnce(ok(null));
+    expect(await json(await guest({ consentConfirmed: true }))).toMatchObject({ status: 409, body: { code: "consent_unavailable" } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const res = await guest({ consentConfirmed: true, email: "Thabo@Example.com", lastName: "Nkosi" });
+    expect(res.status).toBe(201);
+    expect(crm.hulcCrmContactId).toHaveBeenCalledWith(ADMIN, {
+      firstName: "Thabo", lastName: "Nkosi", whatsappE164: "+27825550101", email: "thabo@example.com", source: "hulc:host_added", actorUserId: ME,
+    });
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({
+      source: "host_added",
+      consent: { textId: "consent-1", wording: "We may WhatsApp you about HULC." },
+      contactId: "contact-9",
+      email: "thabo@example.com",
+    });
+  });
+
+  it("a guest with no number needs no consent and gets no CRM row", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(201);
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+    expect(store.activeConsentText).not.toHaveBeenCalled();
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ consent: null, contactId: null, noContact: true });
   });
 
   it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing", async () => {

@@ -26,7 +26,7 @@ vi.mock("@/lib/rate-limit", async (importActual) => {
   return { ...actual, getRateLimiter: () => limiter };
 });
 
-import { honeypotTripped, parseConnectBody, submitHulcConnect } from "./connect";
+import { HULC_MINOR_GUARDIAN_AWARE_WORDING, honeypotTripped, parseConnectBody, submitHulcConnect } from "./connect";
 import { POST } from "@/app/api/hulc/connect/route";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz012345";
@@ -55,6 +55,9 @@ const minorBody = (extra: Record<string, unknown> = {}) => ({
   isAdult: false,
   firstName: "Sipho",
   school: "Parktown Boys",
+  guardianName: "Mrs Dlamini",
+  guardianWhatsapp: "+27825550199",
+  guardianAware: true,
   ...extra,
 });
 
@@ -134,18 +137,19 @@ describe("submitHulcConnect: honeypot and validation", () => {
     expect(parseConnectBody(adultBody({ email: "nope@nodot" }))).toMatchObject({ body: { fieldErrors: { email: expect.any(String) } } });
   });
 
-  it("an under-18 needs a school; a guardian is both name and number or neither", () => {
+  it("an under-18 needs a school, a guardian name and number, and the guardian-aware tick (PROVISIONAL, Lead 2 Dec)", () => {
     expect(parseConnectBody(minorBody({ school: "" }))).toMatchObject({ body: { fieldErrors: { school: expect.any(String) } } });
-    expect(parseConnectBody(minorBody())).toMatchObject({ ok: true, value: { kind: "minor", guardianWhatsapp: null } });
-    expect(parseConnectBody(minorBody({ guardianName: "Mrs Dlamini" }))).toMatchObject({
+    expect(parseConnectBody(minorBody({ guardianName: "" }))).toMatchObject({ body: { fieldErrors: { guardianName: expect.any(String) } } });
+    expect(parseConnectBody(minorBody({ guardianWhatsapp: undefined }))).toMatchObject({
       body: { fieldErrors: { guardianWhatsapp: expect.any(String) } },
     });
-    expect(parseConnectBody(minorBody({ guardianWhatsapp: "+27825550199" }))).toMatchObject({
-      body: { fieldErrors: { guardianName: expect.any(String) } },
-    });
-    expect(parseConnectBody(minorBody({ guardianName: "Mrs Dlamini", guardianWhatsapp: "+27825550199" }))).toMatchObject({
+    expect(parseConnectBody(minorBody({ guardianWhatsapp: "12" }))).toMatchObject({ body: { fieldErrors: { guardianWhatsapp: expect.any(String) } } });
+    for (const aware of [undefined, false, "true"]) {
+      expect(parseConnectBody(minorBody({ guardianAware: aware }))).toMatchObject({ body: { fieldErrors: { guardianAware: expect.any(String) } } });
+    }
+    expect(parseConnectBody(minorBody())).toMatchObject({
       ok: true,
-      value: { kind: "minor", guardianWhatsapp: "+27825550199" },
+      value: { kind: "minor", data: { guardianName: "Mrs Dlamini", guardianAware: true }, guardianWhatsapp: "+27825550199" },
     });
   });
 
@@ -290,7 +294,7 @@ describe("submitHulcConnect: what is stored", () => {
   it("an under-18 is not written to the CRM; the guardian stays on the HULC record", async () => {
     const result = await submitHulcConnect({
       adminClient: admin.createAdminClient,
-      body: minorBody({ guardianName: "Mrs Dlamini", guardianWhatsapp: "+27825550199", responses: ["gave_life"], prayerNeed: "x" }),
+      body: minorBody({ responses: ["gave_life"], prayerNeed: "x" }),
       ip: "1.2.3.4",
     });
     expect(result).toEqual({ ok: true });
@@ -307,7 +311,9 @@ describe("submitHulcConnect: what is stored", () => {
       prayerNeed: null,
       contactId: null,
       consent: null,
+      awarenessWording: HULC_MINOR_GUARDIAN_AWARE_WORDING,
     });
+    expect(HULC_MINOR_GUARDIAN_AWARE_WORDING).toMatch(/PLACEHOLDER/);
   });
 
   it("the route answers exactly 201 { ok: true }, no ids", async () => {

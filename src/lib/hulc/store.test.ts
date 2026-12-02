@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
-import { capturePerson, resolveConnectLink, type CaptureInput } from "./store";
+import { addNightHost, capturePerson, findLiveGrant, logAccess, resolveConnectLink, revokeGrant, type CaptureInput } from "./store";
 
 // The service-role capture writes, in Data's order, against a fake client.
 function admin(resolve: (q: FakeQuery) => FakeResult | undefined = () => undefined) {
@@ -83,6 +83,19 @@ describe("capturePerson (service role)", () => {
     expect(w[2]![2]).toMatchObject({ consent_given: false, consent_wording: null });
   });
 
+  it("an under-18 with the guardian-aware tick: the wording is snapshotted, consent_given stays false (PROVISIONAL)", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ isMinor: true, consent: null, awarenessWording: "Guardian is aware [PLACEHOLDER]" }));
+    const capture = writes(fake).find(([table]) => table === "hulc_captures");
+    expect(capture![2]).toMatchObject({ consent_given: false, consent_text_id: null, consent_wording: "Guardian is aware [PLACEHOLDER]" });
+  });
+
+  it("real consent wins over awareness wording", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ awarenessWording: "aware" }));
+    expect(writes(fake).find(([table]) => table === "hulc_captures")![2]).toMatchObject({ consent_given: true, consent_wording: "Wording" });
+  });
+
   it("a known person gets a new capture only", async () => {
     const fake = admin();
     expect(await capturePerson(fake.client, input({ existingPersonId: "known" }))).toMatchObject({ data: { person_id: "known", outcome: "matched" } });
@@ -134,5 +147,31 @@ describe("resolveConnectLink", () => {
     expect((await resolveConnectLink(link({ ...base, night: { status: "closed" } }), "t")).data?.accepting).toBe(false);
     expect((await resolveConnectLink(link({ ...base, night_id: null, night: null }), "t")).data?.accepting).toBe(true);
     expect((await resolveConnectLink(link(null), "t")).data).toBeNull();
+  });
+});
+
+describe("grants and access log (service role / session)", () => {
+  it("revoking an already-revoked or missing grant is P0002", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: null }) });
+    expect(await revokeGrant(fake.client, "r1", "me")).toMatchObject({ error: { code: "P0002" } });
+    const upd = fake.queries.find((q) => q.action === "update");
+    expect(upd?.payload).toMatchObject({ revoked_by: "me", revoked_at: expect.any(String) });
+  });
+
+  it("a host already on the night (23505) is fine; other errors are not", async () => {
+    const dup = createFakeSupabase({ resolve: () => ({ error: { code: "23505", message: "dup" } }) });
+    expect(await addNightHost(dup.client, "n1", "u1", "me")).toEqual({ data: true, error: null });
+    const bad = createFakeSupabase({ resolve: () => ({ error: { code: "42501", message: "no" } }) });
+    expect(await addNightHost(bad.client, "n1", "u1", "me")).toMatchObject({ error: { code: "42501" } });
+  });
+
+  it("findLiveGrant matches the live area exactly (nulls as IS NULL)", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ id: "r1" }] }) });
+    expect(await findLiveGrant(fake.client, { user_id: "u1", role: "host", scope_type: "campus", region_id: null, campus_id: "c1" })).toMatchObject({ data: { id: "r1" } });
+  });
+
+  it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
+    const fake = createFakeSupabase({ resolve: (q) => (q.table === "rpc:hulc_log_access" ? { error: { code: "42501", message: "no" } } : { data: null }) });
+    expect(await logAccess(fake.client, "p1", "view_contact")).toMatchObject({ error: { code: "42501" } });
   });
 });
