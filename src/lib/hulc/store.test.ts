@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createFakeSupabase, filterValue, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
+import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
   addNightHost,
   assignOwner,
   attachHeldCapture,
   confirmReconnect,
   listNightHeldCaptures,
-  bumpNightCount,
+  addNightCount,
   capturePerson,
   findLiveGrant,
   findUserByEmailPattern,
@@ -17,10 +17,11 @@ import {
   readAcceptance,
   readConnectCard,
   readNightState,
-  recordAcceptance,
+  acceptAgreement,
   resolveConnectLink,
   revokeGrant,
-  unassignAsOwner,
+  displayNames,
+  ensureNightLink,
   type CaptureInput,
 } from "./store";
 
@@ -208,10 +209,10 @@ describe("listReconnectRequests", () => {
 });
 
 describe("night counts and host reads (483)", () => {
-  it("bump is hulc_bump_count with the delta", async () => {
+  it("add is hulc_add_count with the delta and the key", async () => {
     const fake = createFakeSupabase({ resolve: () => ({ data: 7 }) });
-    expect(await bumpNightCount(fake.client, "n1", "in_room", 1)).toEqual({ data: 7, error: null });
-    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_bump_count", rpc: { args: { p_night_id: "n1", p_kind: "in_room", p_delta: 1 } } });
+    expect(await addNightCount(fake.client, "n1", "in_room", 1, "k".repeat(20))).toEqual({ data: 7, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_add_count", rpc: { args: { p_night_id: "n1", p_kind: "in_room", p_delta: 1, p_idempotency_key: "k".repeat(20) } } });
   });
 
   it("the guest list is hulc_host_night_people", async () => {
@@ -293,22 +294,24 @@ describe("grants and access log (service role / session)", () => {
 });
 
 describe("delta 3 store reads and writes", () => {
-  it("unassignAsOwner: only the owner's own live person, only owner_user_id, attributed to them", async () => {
-    const fake = admin((q) => (q.table === "hulc_people" ? { data: { id: "p1", campus_id: "c1", owner_user_id: null, stage: "new" } } : undefined));
-    const res = await unassignAsOwner(fake.client, "p1", "me");
-    expect(res.error).toBeNull();
-    const q = fake.queries.find((x) => x.table === "hulc_people")!;
-    expect(q.action).toBe("update");
-    expect(q.payload).toEqual({ owner_user_id: null, updated_by: "me" });
-    // The UPDATE repeats the predicates: this person, still theirs, not merged, not opted out.
-    expect(filterValue(q, "eq", "id")).toBe("p1");
-    expect(filterValue(q, "eq", "owner_user_id")).toBe("me");
-    expect(q.filters.filter((f) => f.op === "is").map((f) => f.args[0]).sort()).toEqual(["merged_into", "opted_out_at"]);
+  it("ensureNightLink is hulc_ensure_night_link with the night and the rotate flag; a row without a token is not_found", async () => {
+    const link = { id: "l1", token: "T".repeat(32), campus_id: "c1", night_id: "n1", created_at: "2026-12-02T20:00:00Z" };
+    const fake = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { data: link } : undefined));
+    expect((await ensureNightLink(fake.client, "n1", true)).data).toEqual(link);
+    expect(fake.queries[0]).toMatchObject({ rpc: { name: "hulc_ensure_night_link", args: { p_night_id: "n1", p_rotate: true } } });
+    expect((await ensureNightLink(admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { data: null } : undefined)).client, "n1", false)).error?.code).toBe("P0002");
+    expect((await ensureNightLink(admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "42501", message: "x" } } : undefined)).client, "n1", false)).error?.code).toBe("42501");
   });
 
-  it("unassignAsOwner: no matching row (not theirs any more, opted out, merged) is not_found", async () => {
-    const res = await unassignAsOwner(admin((q) => (q.table === "hulc_people" ? { data: null } : undefined)).client, "p1", "me");
-    expect(res.error?.code).toBe("P0002");
+  it("displayNames is hulc_display_names with the caller's session: names only, blank and unknown ids simply absent, no users table read", async () => {
+    const fake = admin((q) => (q.table === "rpc:hulc_display_names" ? { data: [{ user_id: "u1", display_name: " Thandi M " }, { user_id: "u2", display_name: null }] } : undefined));
+    const res = await displayNames(fake.client, ["u1", "u2", "u1", "u3"]);
+    expect([...(res.data ?? new Map()).entries()]).toEqual([["u1", "Thandi M"]]);
+    expect(fake.queries.map((q) => q.table)).toEqual(["rpc:hulc_display_names"]);
+    expect(fake.queries[0]).toMatchObject({ rpc: { args: { p_user_ids: ["u1", "u2", "u3"] } } });
+    const none = admin();
+    expect((await displayNames(none.client, [])).data?.size).toBe(0);
+    expect(none.queries).toHaveLength(0);
   });
 
   it("readConnectCard: names only, night name falls back to the type, a closed night is not accepting", async () => {
@@ -328,15 +331,16 @@ describe("delta 3 store reads and writes", () => {
     expect((await card({ data: { revoked_at: null, night_id: "n1", campus: { name: "Wits", is_active: true }, night: { title: null, starts_at: "x", status: "open", night_type: null } } }))?.accepting).toBe(true);
   });
 
-  it("agreement: reads own acceptance of a version; records with a no-op on repeat", async () => {
+  it("agreement: reads own acceptance of a version; records through hulc_accept_agreement", async () => {
     const seen = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [{ version: "v1" }] } : undefined));
     expect((await readAcceptance(seen.client, "me", "v1")).data).toBe(true);
     const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
     expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
     const rec = admin();
-    expect((await recordAcceptance(rec.client, "me", "v1")).error).toBeNull();
-    const q = rec.queries.find((x) => x.table === "hulc_confidentiality_acceptances")!;
-    expect(JSON.stringify(q)).toContain('"user_id":"me"');
+    expect((await acceptAgreement(rec.client, "v1")).error).toBeNull();
+    // Data's hulc_accept_agreement(p_version): the user comes from the session, never from the app
+    expect(rec.queries.find((x) => x.table === "rpc:hulc_accept_agreement")).toMatchObject({ rpc: { args: { p_version: "v1" } } });
+    expect(rec.queries.some((x) => x.table === "hulc_confidentiality_acceptances" && x.action !== "select")).toBe(false);
   });
 });
 

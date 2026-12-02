@@ -34,7 +34,7 @@ const store = vi.hoisted(() => ({
   listGrantsForCampus: vi.fn(),
   logAccess: vi.fn(),
   logContact: vi.fn(),
-  ownerName: vi.fn(),
+  displayNames: vi.fn(),
   personAccess: vi.fn(),
   readPerson: vi.fn(),
   readPersonContact: vi.fn(),
@@ -102,6 +102,7 @@ const roleRow = (over: Record<string, unknown> = {}) => ({
 
 beforeEach(() => {
   vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
   open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
   viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
   store.getCampus.mockImplementation(async (_c: unknown, id: string) => ok({ id, name: "Wits", region_id: REGION, is_active: true }));
@@ -123,7 +124,11 @@ beforeEach(() => {
     return ok(new Map([...all].filter(([id]) => ids.includes(id))));
   });
   store.logAccess.mockResolvedValue(ok(true));
-  store.ownerName.mockResolvedValue("Jack Kilman");
+  // Data's hulc_display_names (484) with the caller's session: names only
+  store.displayNames.mockImplementation(async (_c: unknown, ids: string[]) => {
+    const all = new Map([[ME, "Jack Kilman"], [NEWBIE, "Naledi Dube"]]);
+    return ok(new Map([...all].filter(([id]) => ids.includes(id))));
+  });
   limiter.hit.mockResolvedValue({ allowed: true, remaining: 29, resetAt: new Date(Date.now() + 60_000) });
   invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: null });
   invite.prepareInvitee.mockResolvedValue({ ok: true, invitee: { userId: NEWBIE, createdAuth: true, createdRow: true, needsSetup: true } });
@@ -157,8 +162,10 @@ describe("GET /people/:id", () => {
       { kind: "stage_changed", actorName: "Jack Kilman", fromName: null, toName: null },
       { kind: "owner_changed", actorName: null, fromName: null, toName: "Jack Kilman" },
     ]);
-    // Only the ids on this timeline and the owner are looked up.
-    expect([...new Set(store.userCards.mock.calls[0]![1] as string[])]).toEqual([ME]);
+    // Only the ids on this timeline and the owner are looked up, by hulc_display_names with the caller's session; no users table read.
+    expect(store.displayNames.mock.calls[0]![0]).toBe(USER);
+    expect([...new Set(store.displayNames.mock.calls[0]![1] as string[])]).toEqual([ME]);
+    expect(store.userCards).not.toHaveBeenCalled();
     expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person", "view_contact", "view_private"]);
     expect(store.logAccess.mock.calls[0]![0]).toBe(USER);
   });
@@ -180,6 +187,7 @@ describe("GET /people/:id", () => {
     const person = (await json(await personGET(get(`/people/${PERSON}`), params({ personId: PERSON })))).body.person as Record<string, unknown>;
     expect(person).toMatchObject({ access: "inbox", lastName: "M.", contact: null, prayerNeeds: null, timeline: null, whatsappLink: null, campusName: "Wits", ownerName: null });
     expect(store.userCards).not.toHaveBeenCalled();
+    expect(store.displayNames).not.toHaveBeenCalled();
     expect(store.readPersonContact).not.toHaveBeenCalled();
     expect(store.logAccess.mock.calls.map((c) => c[2])).toEqual(["view_person"]);
   });

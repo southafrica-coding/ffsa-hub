@@ -22,6 +22,7 @@ describe("HULC flags", () => {
 
   it("the two flags are independent", () => {
     vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
     vi.stubEnv("HULC_CONNECT_CARD_LIVE", "");
     expect(hulcFollowUpEnabled()).toBe(true);
     expect(hulcConnectCardLive()).toBe(false);

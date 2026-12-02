@@ -4,7 +4,6 @@
 
 import "server-only";
 
-import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import {
   HULC_AGREEMENT_VERSION,
@@ -33,16 +32,13 @@ import {
   confirmReconnect,
   getLiveNightLink,
   getPersonForAssign,
-  insertNightLink,
+  ensureNightLink,
   listActiveCampuses,
   listNightHeldCaptures,
   listMyPeople,
   listNightTypes,
-  readAcceptance,
   readNightState,
-  recordAcceptance,
-  setLinkRevoked,
-  unassignAsOwner,
+  acceptAgreement,
   type NightLinkRow,
 } from "@/lib/hulc/store";
 import { requiredText } from "@/lib/hulc/text";
@@ -126,8 +122,7 @@ export async function myPeopleRoute(_request: Request, slug: string) {
 /**
  * Owner -> nobody (back to the campus inbox).
  *  - Captain / national admin / FFSA admin covering the campus: Data's hulc_assign_owner(person, NULL) with the session.
- *  - The person's current owner letting go: Data's RPC refuses a non-manager's NULL, so a NARROW service-role
- *    UPDATE (unassignAsOwner) runs after the session read proved owner = caller. Ask to Data: to-hub-data-delta3.md.
+ *  - The person's current owner letting go: the same RPC (484 allows NULL for the current owner). No service-role write.
  *  - Anyone else: 403.
  */
 export async function unassignRoute(_request: Request, slug: string, personId: string) {
@@ -149,16 +144,14 @@ export async function unassignRoute(_request: Request, slug: string, personId: s
     const result: HulcAssignResult = { id: person.data.id, ownerUserId: null, stage: person.data.stage };
     return hulcJson({ person: result });
   }
-  const saved = manager ? await assignOwner(ctx.supabase, personId, null) : await unassignAsOwner(ctx.admin, personId, ctx.userId);
+  // Data's hulc_assign_owner (484): a manager, or the person's current owner, may pass NULL; the 481 trigger writes the timeline.
+  const saved = await assignOwner(ctx.supabase, personId, null);
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "unassign"));
   const result: HulcAssignResult = { id: saved.data.id, ownerUserId: saved.data.owner_user_id, stage: saved.data.stage };
   return hulcJson({ person: result });
 }
 
 /* ------------------------------ host QR -------------------------------- */
-
-/** 24 random bytes, base64url: 32 characters (Data's token format). */
-export const newConnectToken = () => randomBytes(24).toString("base64url");
 
 const rotateSchema = z.object({ rotate: z.boolean().optional() }).strict();
 
@@ -192,7 +185,9 @@ export async function getNightLinkRoute(request: Request, slug: string, nightId:
 /**
  * Create the night's link if it has none (idempotent: a second call returns the
  * same one). { rotate: true } revokes it and mints a new token (a printed QR
- * stops working): captains / national admins / FFSA admins only, not hosts.
+ * stops working): captains / national admins / FFSA admins only, not hosts
+ * (Backend's rule; Data's RPC would let a host rotate). Data's hulc_ensure_night_link does the
+ * create or rotate in one transaction with the caller's session.
  */
 export async function postNightLinkRoute(request: Request, slug: string, nightId: string) {
   const checked = await nightForLink(slug, nightId);
@@ -206,33 +201,17 @@ export async function postNightLinkRoute(request: Request, slug: string, nightId
   if ("response" in campus) return campus.response;
   if (rotate && !covers(ctx, campus.campus, HULC_ASSIGNER_ROLES)) return hulcError("forbidden");
 
-  const existing = await getLiveNightLink(ctx.admin, nightId);
-  if (existing.error) return hulcError(mapHulcDbError(existing.error, "link read"));
-  if (existing.data && !rotate) return hulcJson({ link: toLink(existing.data, request) }, 201);
-
-  if (existing.data) {
-    const revoked = await setLinkRevoked(ctx.admin, existing.data.id, true);
-    if (revoked.error) return hulcError(mapHulcDbError(revoked.error, "link revoke"));
-  }
-  const made = await insertNightLink(ctx.admin, { token: newConnectToken(), campus_id: night.campus_id, night_id: nightId, created_by: ctx.userId });
-  if (made.error) {
-    // Put the old QR back so a failed rotate never leaves the night with none.
-    if (existing.data) await setLinkRevoked(ctx.admin, existing.data.id, false);
-    if (made.error.code === "23505") {
-      // Two taps at once: the other one won. Answer with the live link.
-      const live = await getLiveNightLink(ctx.admin, nightId);
-      if (!live.error && live.data) return hulcJson({ link: toLink(live.data, request) }, 201);
-    }
-    return hulcError(mapHulcDbError(made.error, "link insert"));
-  }
+  const made = await ensureNightLink(ctx.supabase, nightId, rotate);
+  if (made.error) return hulcError(mapHulcDbError(made.error, "link ensure"));
   return hulcJson({ link: toLink(made.data, request) }, 201);
 }
 
 /* ------------------------------ agreement ------------------------------ */
 
 /**
- * Never gated. Flag off and storage not applied yet: { accepted: false, required: false } (nothing is blocked).
- * Flag on and storage failing: 500, never a fake "accepted".
+ * Never gated. Gate explicitly off (HULC_AGREEMENT_REQUIRED="false") and storage not applied yet:
+ * { accepted: false, required: false } (nothing is blocked). Gate on (the default) and storage failing: 500,
+ * never a fake "accepted".
  */
 export async function getAgreementRoute(_request: Request, slug: string) {
   const opened = await openHulc(slug, { open: true });
@@ -259,13 +238,11 @@ export async function postAgreementRoute(request: Request, slug: string) {
   const parsed = await body(request, agreementSchema);
   if ("response" in parsed) return parsed.response;
   if (parsed.value.version !== HULC_AGREEMENT_VERSION) return hulcError("agreement_outdated", { version: HULC_AGREEMENT_VERSION });
-  const saved = await recordAcceptance(ctx.admin, ctx.userId, HULC_AGREEMENT_VERSION);
+  const saved = await acceptAgreement(ctx.supabase, HULC_AGREEMENT_VERSION);
   if (saved.error) {
-    if (agreementStorageMissing(saved.error)) console.error("[hulc] agreement storage missing (Data's table not applied)");
+    if (agreementStorageMissing(saved.error)) console.error("[hulc] agreement storage missing (Data's 484 not applied)");
     return hulcError(mapHulcDbError(saved.error, "agreement record"));
   }
-  const confirmed = await readAcceptance(ctx.supabase, ctx.userId, HULC_AGREEMENT_VERSION);
-  if (confirmed.error || !confirmed.data) return hulcError("server_error");
   const result: HulcAgreementResult = { accepted: true };
   return hulcJson(result, 201);
 }

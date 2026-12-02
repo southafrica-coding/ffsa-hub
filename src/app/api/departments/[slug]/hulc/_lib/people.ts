@@ -19,7 +19,7 @@ import {
   getCampus,
   logAccess,
   logContact,
-  ownerName,
+  displayNames,
   personAccess,
   readPerson,
   readPersonContact,
@@ -28,7 +28,6 @@ import {
   reverseOptOut,
   setNextStep,
   setStage,
-  userCards,
   type PersonDetailRow,
 } from "@/lib/hulc/store";
 import { hulcWhatsAppLink } from "@/lib/hulc/whatsapp";
@@ -114,16 +113,16 @@ export async function personRoute(_request: Request, slug: string, personId: str
       readTimeline(ctx.supabase, personId),
     ]);
     if (timeline.error) return hulcError(mapHulcDbError(timeline.error, "timeline read"));
-    // Names for exactly the actors and (owner_changed) users on this timeline, and the owner. Full access only.
+    // Names (hulc_display_names, the caller's session) for exactly the actors and (owner_changed) users on this timeline, and the owner. Full access only.
     const ownerChanges = timeline.data.filter((t) => t.kind === "owner_changed");
     const nameIds = [
       ...timeline.data.map((t) => t.actor_user_id),
       ...ownerChanges.flatMap((t) => [t.from_value, t.to_value]),
       row.owner_user_id,
     ].filter((id): id is string => typeof id === "string" && isUuid(id));
-    const cards = await userCards(ctx.admin, nameIds);
+    const names = await displayNames(ctx.supabase, nameIds);
     // A names failure is not fatal: the screen falls back to "someone".
-    const nameOf = (id: string | null | undefined) => (id && !cards.error ? (cards.data.get(id)?.name ?? null) : null);
+    const nameOf = (id: string | null | undefined) => (id && !names.error ? (names.data.get(id) ?? null) : null);
     detail.ownerName = nameOf(row.owner_user_id);
     detail.timeline = timeline.data.map(
       (t): HulcTimelineEntry => ({
@@ -149,8 +148,8 @@ export async function personRoute(_request: Request, slug: string, personId: str
           guardianRelationship: contact.data.guardian_relationship,
         };
         if (!row.is_minor && !detail.optedOut && !row.merged_into && !row.no_contact) {
-          const me = await ownerName(ctx.admin, ctx.userId);
-          detail.whatsappLink = hulcWhatsAppLink(contact.data.whatsapp_e164, row.first_name, me?.split(" ")[0] ?? null);
+          const me = await displayNames(ctx.supabase, [ctx.userId]);
+          detail.whatsappLink = hulcWhatsAppLink(contact.data.whatsapp_e164, row.first_name, (me.error ? null : me.data.get(ctx.userId))?.split(" ")[0] ?? null);
         }
       } else {
         mapHulcDbError(logged.error, "access log view_contact");
