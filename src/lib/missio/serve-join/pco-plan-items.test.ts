@@ -206,6 +206,34 @@ describe("contact URL strip and leftover tidy", () => {
     expect(stripContactUrls("Lyrics at https://youtu.be/abc123 stay")).toBe("Lyrics at https://youtu.be/abc123 stay");
   });
 
+  it("removes a whole markdown link to a contact URL, leaving no \"[text](\" behind, and keeps other markdown links", () => {
+    expect(stripContactUrls("Message [Jack](https://wa.me/27821234567) if late")).toBe("Message if late");
+    expect(stripContactUrls("See [profile](https://facebook.com/jack) and [here](http://instagram.com/missio).")).toBe("See and .");
+    expect(stripContactUrls("Map: ![pin](https://maps.apple.com/?q=Hall \"Hall\") ok")).toBe("Map: ok");
+    expect(stripContactUrls("Call [me](tel:+27821234567)")).toBe("Call");
+    expect(stripContactUrls("Watch [the lyric video](https://youtu.be/abc123) first")).toBe("Watch [the lyric video](https://youtu.be/abc123) first");
+    for (const text of ["[Jack](https://wa.me/27821234567)", "ask [Jack](https://wa.me/27821234567).", "[profile](https://facebook.com/jack) [here](http://instagram.com/missio)"]) {
+      expect(scrubFreeText(text) ?? "").not.toMatch(/\[|\]\(|\]/);
+    }
+  });
+
+  it("removes protocol-relative contact URLs whole, with no bare \"//\" left", () => {
+    expect(stripContactUrls("Chat //wa.me/27821234567 now")).toBe("Chat now");
+    expect(stripContactUrls("See //www.facebook.com/jack.")).toBe("See");
+    expect(scrubFreeText("Chat //wa.me/27821234567 now")).toBe("Chat now");
+    expect(scrubFreeText("Chat //wa.me/27821234567")).toBe("Chat");
+    // Other protocol-relative links, and slashes inside ordinary text, stay.
+    expect(stripContactUrls("Slides //example.com/deck ok")).toBe("Slides //example.com/deck ok");
+    expect(stripContactUrls("Hall A/B and 10//12 stay")).toBe("Hall A/B and 10//12 stay");
+  });
+
+  it("tidy drops a stray \"//\" and a dangling \"[text](\"", () => {
+    expect(tidyAfterStrip("Chat // now")).toBe("Chat now");
+    expect(tidyAfterStrip("Chat //")).toBe("Chat");
+    expect(tidyAfterStrip("Message [Jack]( if late")).toBe("Message if late");
+    expect(tidyAfterStrip("Link: http://x.test/a//b ok")).toBe("Link: http://x.test/a//b ok");
+  });
+
   it("tidies leftover labels, empty parentheses, dangling separators and doubled spaces", () => {
     expect(tidyAfterStrip("Phone .")).toBe("");
     expect(tidyAfterStrip("Email or .")).toBe("");
@@ -415,6 +443,16 @@ describe("loadMissioSundayRunSheet role gate and flags", () => {
     expect("result" in out && out.result.status).toBe("no_upcoming_plan");
     expect(access.calls).toHaveLength(1);
     expect(calls).toHaveLength(0);
+  });
+
+  it("returns 403 for a caller without the role even when serviceDate is malformed, with no PCO request and no date parsing", async () => {
+    access.result = { response: NextResponse.json({ code: "forbidden" }, { status: 403 }) };
+    const { impl, calls } = pcoFetch();
+    const out = await loadMissioSundayRunSheet(opts({ fetchImpl: impl, serviceDate: "06-12-2026" }));
+    expect("response" in out && out.response.status).toBe(403);
+    expect("result" in out).toBe(false);
+    expect(calls).toHaveLength(0);
+    expect(access.calls).toHaveLength(1);
   });
 
   it("returns 403 for other roles and makes no PCO request", async () => {

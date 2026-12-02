@@ -200,10 +200,16 @@ export function isContactUrl(token: string): boolean {
 }
 
 const URLISH =
-  /(?:mailto|tel|sms):[^\s<>]*|\b(?:https?:\/\/|\/\/)[^\s<>]+|\bwww\.[^\s<>]+|\b(?:wa\.me|api\.whatsapp\.com|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.apple\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|people\.planningcenteronline\.com|api\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com\/(?:people|profiles|me))[^\s<>]*/gi;
+  /(?:mailto|tel|sms):[^\s<>]*|(?:\bhttps?:\/\/|(?<![\w:/])\/\/)[^\s<>]+|\bwww\.[^\s<>]+|\b(?:wa\.me|api\.whatsapp\.com|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.apple\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|people\.planningcenteronline\.com|api\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com\/(?:people|profiles|me))[^\s<>]*/gi;
+
+/** A markdown link or image: [text](target "title"). The target is group 1. */
+const MARKDOWN_LINK = /!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
 
 export function stripContactUrls(value: string): string {
   return value
+    // A markdown link to a contact URL goes whole (text and target), so no "[Jack](" is left behind.
+    // Links to anything else (a lyric video) are left as they are.
+    .replace(MARKDOWN_LINK, (match, target: string) => (isContactUrl(target) ? " " : match))
     .replace(URLISH, (match) => (isContactUrl(match) || /^(mailto|tel|sms):/i.test(match) ? " " : match))
     .replace(/[ \t]+\n/g, "\n")
     .replace(/[^\S\n]{2,}/g, " ")
@@ -219,6 +225,9 @@ export function tidyAfterStrip(value: string): string {
   let text = value;
   for (let i = 0; i < 3; i += 1) {
     text = text.replace(/[\(\[{]\s*[\)\]}]/g, " ");
+    // Safety net: a markdown link whose target was removed ("[Jack](") and a bare "//" left by a protocol-relative URL.
+    text = text.replace(/!?\[[^\]\n]*\]\(\s*(?=\s|$|[.,;:!?])/g, " ");
+    text = text.replace(/(^|\s)\/{2,}(?=\s|$|[.,;:!?])/g, "$1");
     text = text.replace(/\(\s*$/g, "").replace(/^\s*\)/g, "");
     text = text.replace(/\(\s*(?=[.,;:!?])/g, "");
     text = text.replace(
