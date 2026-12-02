@@ -36,6 +36,7 @@ import {
   HULC_NIGHT_STATUSES,
   HULC_RESPONSES,
   type HulcAddGuestResult,
+  type HulcNightGuest,
   type HulcAssignResult,
   type HulcCloseResult,
   type HulcErrorCode,
@@ -49,6 +50,7 @@ import { ownerOption, toInboxPerson } from "@/lib/hulc/inbox";
 import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/nights";
 import {
   assignOwner,
+  bumpNightCount,
   canRunNight,
   captureByKey,
   capturePerson,
@@ -58,15 +60,16 @@ import {
   getCampus,
   getPersonForAssign,
   listCampusTeam,
+  listHostNightPeople,
   listInboxPeople,
   listNights,
-  ownerName,
   personByWhatsapp,
   readNightCounts,
   readNightState,
   setNightCount,
   type CampusRow,
   type NightState,
+  type KnownPerson,
 } from "@/lib/hulc/store";
 import { grantsCoverCampus, readHulcViewer } from "@/lib/hulc/viewer";
 
@@ -196,19 +199,25 @@ export async function getNightRoute(_request: Request, slug: string, nightId: st
   return hulcJson({ night: toNightDetail(night.state) });
 }
 
-const countSchema = z.object({
-  kind: z.enum(HULC_COUNT_KINDS),
-  value: z.number().int().min(0).max(100_000),
-});
+const countSchema = z.union([
+  z.object({ kind: z.enum(HULC_COUNT_KINDS), value: z.number().int().min(0).max(100_000) }).strict(),
+  z
+    .object({ kind: z.enum(HULC_COUNT_KINDS), delta: z.number().int().min(-1000).max(1000).refine((d) => d !== 0) })
+    .strict(),
+]);
 
-/** Absolute value through hulc_set_count (idempotent; checks the caller can run the night and it is not closed). */
+/** { value } through hulc_set_count (idempotent, for replays) or { delta } through hulc_bump_count (atomic tap-to-add, not idempotent). Data checks the caller can run the night and it is not closed. */
 export async function countRoute(request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
   if (!isUuid(nightId)) return hulcError("not_found");
   const parsed = await body(request, countSchema);
   if ("response" in parsed) return parsed.response;
-  const saved = await setNightCount(opened.ctx.supabase, nightId, parsed.value.kind, parsed.value.value);
+  // value: absolute (replays); delta: tap-to-add, atomic (hulc_bump_count).
+  const saved =
+    "delta" in parsed.value
+      ? await bumpNightCount(opened.ctx.supabase, nightId, parsed.value.kind, parsed.value.delta)
+      : await setNightCount(opened.ctx.supabase, nightId, parsed.value.kind, parsed.value.value);
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "night count"));
   const counts = await readNightCounts(opened.ctx.supabase, nightId);
   if (counts.error) return hulcJson({ counts: toCounts({ [parsed.value.kind]: saved.data }) });
@@ -247,15 +256,21 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   if (!may.data) return hulcError("forbidden");
 
   const whatsapp = parsed.value.whatsapp ? normalizePhoneE164(parsed.value.whatsapp) : null;
-  // Offline retry of a guest already saved: answer as saved, write nothing.
+  // Offline retry of a guest already saved: answer as saved, write nothing,
+  // and no id (#844 review N10: the key alone never reveals a person).
   const seen = await captureByKey(ctx.admin, parsed.value.idempotencyKey);
   if (seen.error) return hulcError(mapHulcDbError(seen.error, "guest idempotency"));
   if (seen.data) {
-    const retry: HulcAddGuestResult = { personId: seen.data.person_id, outcome: "created", noContact: !whatsapp, ownerName: null };
+    const retry: HulcAddGuestResult = { personId: null, outcome: "already_saved", noContact: !whatsapp };
     return hulcJson({ guest: retry }, 201);
   }
 
-  let existing: { id: string; owner_user_id: string | null } | null = null;
+  // National dedupe by WhatsApp, but nothing about the match comes back to
+  // the host: no id, owner or campus (#844 review must-fix 1; Lead's default,
+  // provisional). capturePerson files a match from another campus on the
+  // person's own campus with no night, so this night's hosts gain no access.
+  // The owner sees the add as a 'captured' timeline row (source host_added).
+  let existing: KnownPerson | null = null;
   if (whatsapp) {
     const known = await personByWhatsapp(ctx.admin, whatsapp);
     if (known.error) return hulcError(mapHulcDbError(known.error, "guest dedupe"));
@@ -282,22 +297,37 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     noContact: !whatsapp,
     actorUserId: ctx.userId,
     existingPersonId: existing?.id ?? null,
+    existingCampusId: existing?.campus_id ?? null,
   });
   if (captured.error) return hulcError(mapHulcDbError(captured.error, "guest capture"));
-  const matched = captured.data.outcome !== "created";
-  const ownerId = matched ? (existing?.owner_user_id ?? (await personOwner(ctx, captured.data.person_id))) : null;
-  const guest: HulcAddGuestResult = {
-    personId: captured.data.person_id,
-    outcome: matched ? "matched" : "created",
-    noContact: !whatsapp,
-    ownerName: ownerId ? await ownerName(ctx.admin, ownerId) : null,
-  };
+  const outcome = captured.data.outcome;
+  const guest: HulcAddGuestResult =
+    outcome === "created"
+      ? { personId: captured.data.person_id, outcome: "created", noContact: !whatsapp }
+      : { personId: null, outcome: outcome === "already_saved" ? "already_saved" : "already_connected", noContact: !whatsapp };
   return hulcJson({ guest }, 201);
 }
 
-async function personOwner(ctx: Ctx, personId: string): Promise<string | null> {
-  const row = await getPersonForAssign(ctx.admin, personId);
-  return row.error ? null : (row.data?.owner_user_id ?? null);
+/**
+ * The night's guest list for hosts and captains, through Data's
+ * hulc_host_night_people (483): host-level fields only (first name, stage,
+ * how and when they came in). Minors, opted-out and merged people are left
+ * out by Data. 42501 when the caller cannot run the night.
+ */
+export async function listGuestsRoute(_request: Request, slug: string, nightId: string) {
+  const opened = await openHulc(slug);
+  if ("response" in opened) return opened.response;
+  if (!isUuid(nightId)) return hulcError("not_found");
+  const rows = await listHostNightPeople(opened.ctx.supabase, nightId);
+  if (rows.error) return hulcError(mapHulcDbError(rows.error, "night guests"));
+  const guests: HulcNightGuest[] = rows.data.map((r) => ({
+    personId: r.person_id,
+    firstName: r.first_name,
+    stage: r.stage,
+    source: r.source,
+    capturedAt: r.captured_at,
+  }));
+  return hulcJson({ guests });
 }
 
 const gapSchema = z.object({

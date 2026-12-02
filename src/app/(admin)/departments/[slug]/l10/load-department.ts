@@ -1,6 +1,7 @@
 import "server-only";
 import { notFound, redirect } from "next/navigation";
 import { loadDepartmentHomeForViewer } from "@/lib/departments";
+import { isHulcFieldOnly } from "@/lib/departments/hulc-access";
 import { sessionClient, settleViewerResult } from "@/lib/departments/load";
 import { requireSignedIn } from "@/lib/departments/session";
 import { isUuid } from "@/lib/departments/validate";
@@ -19,6 +20,9 @@ export async function loadL10Department(slug: string, path: string) {
     redirect(`/departments/${encodeURIComponent(result.slug)}${path.slice(`/departments/${slug}`.length)}`);
   }
   const home = settleViewerResult(result, path);
+  // A HULC field-only viewer (core team, host, helper) has no L10: 404, not
+  // an empty shell whose every API refuses (#844 review N4).
+  if (home.access && isHulcFieldOnly(home.access)) notFound();
   return { viewerId: user.id, department: home.department, supabase };
 }
 

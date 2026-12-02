@@ -1,15 +1,26 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
-import { capturePerson, resolveConnectLink, type CaptureInput } from "./store";
+import {
+  HULC_SELF_CONSENT_REASON,
+  assignOwner,
+  bumpNightCount,
+  capturePerson,
+  capturePlacement,
+  listHostNightPeople,
+  readNightState,
+  reopenOptedOut,
+  resolveConnectLink,
+  type CaptureInput,
+} from "./store";
 
-// The service-role capture writes, in Data's order, against a fake client.
+// The service-role capture is one rpc("hulc_capture", { p }) (Data, 483).
+const RESULT = { person_id: "new-person", outcome: "created", owner_user_id: null, capture_id: "capture-1", contact_id: "contact-1" };
 function admin(resolve: (q: FakeQuery) => FakeResult | undefined = () => undefined) {
   return createFakeSupabase({
     resolve: (q) => {
       const custom = resolve(q);
       if (custom) return custom;
-      if (q.table === "hulc_people" && q.action === "insert") return { data: { id: "new-person" } };
-      if (q.table === "hulc_captures" && q.action === "insert") return { data: { id: "capture-1" } };
+      if (q.table === "rpc:hulc_capture") return { data: [RESULT] };
       return { data: null };
     },
   });
@@ -29,7 +40,7 @@ const input = (over: Partial<CaptureInput> = {}): CaptureInput => ({
   guardianName: null,
   guardianWhatsappE164: null,
   guardianRelationship: null,
-  responses: ["gave_life", "need_prayer"],
+  responses: ["gave_life", "need_prayer", "gave_life"],
   prayerNeed: "For my family",
   consent: { textId: "t1", wording: "Wording" },
   contactId: "contact-1",
@@ -39,84 +50,131 @@ const input = (over: Partial<CaptureInput> = {}): CaptureInput => ({
   ...over,
 });
 
-const writes = (fake: ReturnType<typeof admin>) =>
-  fake.queries.filter((q) => q.action !== "select").map((q) => [q.table, q.action, q.payload] as const);
+const rpcArgs = (fake: ReturnType<typeof admin>) => fake.queries.find((q) => q.table === "rpc:hulc_capture")?.rpc?.args as { p: Record<string, unknown> };
 
 afterEach(() => vi.restoreAllMocks());
 
-describe("capturePerson (service role)", () => {
-  it("an adult: person (no phone on it), contacts, capture with the consent snapshot, responses, prayer need", async () => {
+describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
+  it("an adult: one rpc, nothing else written, the consent snapshot and contact id passed in", async () => {
     const fake = admin();
-    expect(await capturePerson(fake.client, input())).toEqual({ data: { person_id: "new-person", outcome: "created" }, error: null });
-    const w = writes(fake);
-    expect(w.map(([table]) => table)).toEqual(["hulc_people", "hulc_person_contacts", "hulc_captures", "hulc_person_responses", "hulc_person_private"]);
-    expect(w[0]![2]).toMatchObject({ campus_id: "c1", inbox_scope: "campus", is_minor: false, contact_id: "contact-1", first_source: "connect_card" });
-    expect(JSON.stringify(w[0]![2])).not.toMatch(/\+27|example\.com|gave_life|family/);
-    expect(w[1]![2]).toMatchObject({ person_id: "new-person", whatsapp_e164: "+27825550101", email: "lerato@example.com", guardian_name: null });
-    expect(w[2]![2]).toMatchObject({ person_id: "new-person", consent_given: true, consent_text_id: "t1", consent_wording: "Wording", idempotency_key: "key-1234567890abcdef" });
-    expect(w[3]![2]).toEqual([
-      { capture_id: "capture-1", response: "gave_life" },
-      { capture_id: "capture-1", response: "need_prayer" },
-    ]);
-    expect(w[4]![2]).toMatchObject({ person_id: "new-person", capture_id: "capture-1", kind: "prayer_need", body: "For my family" });
+    expect(await capturePerson(fake.client, input())).toEqual({
+      data: { person_id: "new-person", outcome: "created", owner_user_id: null, capture_id: "capture-1", cross_campus: false },
+      error: null,
+    });
+    expect(fake.queries.map((q) => q.table)).toEqual(["rpc:hulc_capture"]);
+    expect(rpcArgs(fake).p).toEqual({
+      idempotency_key: "key-1234567890abcdef",
+      source: "connect_card",
+      campus_id: "c1",
+      night_id: "n1",
+      first_name: "Lerato",
+      last_name: "Mokoena",
+      is_minor: false,
+      no_contact: false,
+      whatsapp_e164: "+27825550101",
+      email: "lerato@example.com",
+      contact_id: "contact-1",
+      responses: ["gave_life", "need_prayer"],
+      prayer_need: "For my family",
+      consent_given: true,
+      consent_text_id: "t1",
+      consent_wording: "Wording",
+    });
   });
 
-  it("an under-18: no CRM id, guardian only, no responses or prayer, no consent", async () => {
+  it("an under-18: guardian only; no phone, email, CRM id, responses or prayer are ever sent", async () => {
     const fake = admin();
     await capturePerson(
       fake.client,
-      input({
-        isMinor: true,
-        schoolName: "Parktown Boys",
-        whatsappE164: "+27825550101",
-        email: "kid@example.com",
-        guardianName: "Mrs Dlamini",
-        guardianWhatsappE164: "+27825550199",
-        guardianRelationship: "parent",
-        consent: null,
-      })
+      input({ isMinor: true, schoolName: "Parktown Boys", guardianName: "Mrs Dlamini", guardianWhatsappE164: "+27825550199", guardianRelationship: "parent", consent: null })
     );
-    const w = writes(fake);
-    expect(w.map(([table]) => table)).toEqual(["hulc_people", "hulc_person_contacts", "hulc_captures"]);
-    expect(w[0]![2]).toMatchObject({ is_minor: true, contact_id: null, school_name: "Parktown Boys" });
-    expect(w[1]![2]).toMatchObject({ whatsapp_e164: null, email: null, guardian_name: "Mrs Dlamini", guardian_whatsapp_e164: "+27825550199", guardian_relationship: "parent" });
-    expect(w[2]![2]).toMatchObject({ consent_given: false, consent_wording: null });
+    const p = rpcArgs(fake).p;
+    expect(p).toMatchObject({ is_minor: true, school_name: "Parktown Boys", guardian_name: "Mrs Dlamini", guardian_whatsapp_e164: "+27825550199", guardian_relationship: "parent" });
+    for (const key of ["whatsapp_e164", "email", "contact_id", "responses", "prayer_need", "consent_given"]) expect(p).not.toHaveProperty(key);
   });
 
-  it("a known person gets a new capture only", async () => {
+  it("a known person on another campus: filed on their campus with NO night (must-fix 1)", async () => {
+    const fake = admin(() => ({ data: [{ ...RESULT, outcome: "matched", person_id: "known" }] }));
+    const result = await capturePerson(fake.client, input({ existingPersonId: "known", existingCampusId: "c2", actorUserId: "host-1", source: "host_added" }));
+    expect(result.data).toMatchObject({ outcome: "matched", cross_campus: true });
+    const p = rpcArgs(fake).p;
+    expect(p).toMatchObject({ campus_id: "c2", captured_by: "host-1" });
+    expect(p).not.toHaveProperty("night_id");
+  });
+
+  it("a known person on the same campus keeps the night", async () => {
     const fake = admin();
-    expect(await capturePerson(fake.client, input({ existingPersonId: "known" }))).toMatchObject({ data: { person_id: "known", outcome: "matched" } });
-    expect(writes(fake).map(([table]) => table)).toEqual(["hulc_captures", "hulc_person_responses", "hulc_person_private"]);
+    await capturePerson(fake.client, input({ existingPersonId: "known", existingCampusId: "c1" }));
+    expect(rpcArgs(fake).p).toMatchObject({ campus_id: "c1", night_id: "n1" });
   });
 
-  it("a WhatsApp race (23505): the new person is removed and the capture goes to the holder", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const fake = admin((q) => {
-      if (q.table === "hulc_person_contacts" && q.action === "insert") return { error: { code: "23505", message: "dup" } };
-      if (q.table === "hulc_person_contacts" && q.action === "select") return { data: [{ person: { id: "holder", owner_user_id: null, contact_id: null, merged_into: null } }] };
-      return undefined;
+  it("already_saved comes straight from Data; errors come back as errors", async () => {
+    const saved = admin(() => ({ data: [{ ...RESULT, outcome: "already_saved" }] }));
+    expect((await capturePerson(saved.client, input())).data?.outcome).toBe("already_saved");
+    const closed = admin(() => ({ error: { code: "HU004", message: "night_closed" } }));
+    expect(await capturePerson(closed.client, input())).toMatchObject({ data: null, error: { code: "HU004" } });
+    const empty = admin(() => ({ data: [] }));
+    expect((await capturePerson(empty.client, input())).error).toBeTruthy();
+  });
+});
+
+describe("capturePlacement", () => {
+  it("only a different known campus moves the capture off the night", () => {
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, null)).toEqual({ campusId: "c1", nightId: "n1", crossCampus: false });
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, "c1")).toEqual({ campusId: "c1", nightId: "n1", crossCampus: false });
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, "c2")).toEqual({ campusId: "c2", nightId: null, crossCampus: true });
+  });
+});
+
+describe("reopenOptedOut (interim self-consent, service role)", () => {
+  it("clears side_state only when opted out, then logs opt_out_reversed with the source", async () => {
+    const fake = createFakeSupabase({ resolve: (q) => (q.table === "hulc_people" && q.action === "update" ? { data: [{ id: "p1" }] } : { data: null }) });
+    expect(await reopenOptedOut(fake.client, "p1")).toEqual({ data: true, error: null });
+    const upd = fake.queries.find((q) => q.action === "update");
+    expect(upd?.payload).toEqual({ side_state: null, updated_by: null });
+    const log = fake.queries.find((q) => q.table === "hulc_timeline");
+    expect(log?.payload).toMatchObject({ person_id: "p1", kind: "opt_out_reversed", from_value: "opted_out", to_value: HULC_SELF_CONSENT_REASON });
+  });
+
+  it("not opted out (no row updated): nothing logged", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
+    expect(await reopenOptedOut(fake.client, "p1")).toEqual({ data: false, error: null });
+    expect(fake.queries.some((q) => q.table === "hulc_timeline")).toBe(false);
+  });
+});
+
+describe("night counts and host reads (483)", () => {
+  it("bump is hulc_bump_count with the delta", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: 7 }) });
+    expect(await bumpNightCount(fake.client, "n1", "in_room", 1)).toEqual({ data: 7, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_bump_count", rpc: { args: { p_night_id: "n1", p_kind: "in_room", p_delta: 1 } } });
+  });
+
+  it("the guest list is hulc_host_night_people", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ person_id: "p1", first_name: "T" }] }) });
+    expect((await listHostNightPeople(fake.client, "n1")).data).toHaveLength(1);
+    expect(fake.queries[0]!.table).toBe("rpc:hulc_host_night_people");
+  });
+
+  it("night state counts captures through hulc_night_capture_counts, not a captures SELECT", async () => {
+    const fake = createFakeSupabase({
+      resolve: (q) => {
+        if (q.table === "hulc_nights") return { data: { id: "n1" } };
+        if (q.table === "rpc:hulc_night_capture_counts") return { data: [{ people_added: 3, connect_card: 2, host_added: 1, after_the_night: 0 }] };
+        return { data: [] };
+      },
     });
-    expect(await capturePerson(fake.client, input())).toMatchObject({ data: { person_id: "holder", outcome: "matched" } });
-    const w = writes(fake);
-    expect(w.map(([t, a]) => `${t}:${a}`)).toEqual([
-      "hulc_people:insert",
-      "hulc_person_contacts:insert",
-      "hulc_people:delete",
-      "hulc_captures:insert",
-      "hulc_person_responses:insert",
-      "hulc_person_private:insert",
-    ]);
-    expect(w[3]![2]).toMatchObject({ person_id: "holder" });
+    expect((await readNightState(fake.client, "n1")).data?.added).toEqual({ connect_card: 2, host_added: 1, after_the_night: 0 });
+    expect(fake.queries.some((q) => q.table === "hulc_captures")).toBe(false);
   });
 
-  it("a repeated idempotency key (23505 on the capture) is already saved", async () => {
-    const fake = admin((q) => (q.table === "hulc_captures" && q.action === "insert" ? { error: { code: "23505" } } : undefined));
-    expect(await capturePerson(fake.client, input({ existingPersonId: "known" }))).toMatchObject({ data: { outcome: "already_saved" } });
-  });
-
-  it("other errors come back as errors", async () => {
-    const fake = admin((q) => (q.table === "hulc_people" && q.action === "insert" ? { error: { code: "23514" } } : undefined));
-    expect(await capturePerson(fake.client, input())).toMatchObject({ data: null, error: { code: "23514" } });
+  it("assign retries once on 40001", async () => {
+    let n = 0;
+    const fake = createFakeSupabase({
+      resolve: (q) => (q.table === "rpc:hulc_assign_owner" ? (++n === 1 ? { error: { code: "40001", message: "serialize" } } : { data: { id: "p1", owner_user_id: "u1" } }) : { data: null }),
+    });
+    expect((await assignOwner(fake.client, "p1", "u1")).data).toMatchObject({ id: "p1" });
+    expect(n).toBe(2);
   });
 });
 

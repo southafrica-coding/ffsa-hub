@@ -10,6 +10,7 @@ const store = vi.hoisted(() => ({
   personByWhatsapp: vi.fn(),
   capturedSince: vi.fn(),
   capturePerson: vi.fn(),
+  reopenOptedOut: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", () => store);
 vi.mock("./store", () => store);
@@ -158,19 +159,50 @@ describe("submitHulcConnect: honeypot and validation", () => {
 });
 
 describe("submitHulcConnect: rate limits", () => {
-  it("limits per IP and globally, with Retry-After", async () => {
+  it("token first: a valid link counts per link (200), per IP + link (60), then globally (1000); never the raw IP or token", async () => {
     const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(result).toEqual({ ok: true });
+    expect(store.resolveConnectLink.mock.invocationCallOrder[0]!).toBeLessThan(limiter.hit.mock.invocationCallOrder[0]!);
     const calls = limiter.hit.mock.calls.map((c) => [c[0], c[1].limit]);
-    expect(calls[0]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}$/);
-    expect(calls[0]![1]).toBe(8);
-    expect(calls[1]).toEqual(["hulc:connect:global", 300]);
+    expect(calls[0]![0]).toMatch(/^hulc:connect:link:[A-Za-z0-9_-]{43}$/);
+    expect(calls[0]![1]).toBe(200);
+    expect(calls[1]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);
+    expect(calls[1]![1]).toBe(60);
+    expect(calls[2]).toEqual(["hulc:connect:global", 1000]);
     expect(JSON.stringify(calls)).not.toContain("1.2.3.4");
+    expect(JSON.stringify(calls)).not.toContain(TOKEN);
 
     limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
     const limited = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(limited).toMatchObject({ ok: false, status: 429, body: { code: "rate_limited" } });
     expect(Number((limited as { headers: Record<string, string> }).headers["Retry-After"])).toBeGreaterThan(0);
+  });
+
+  it("a full room on one IP: 60 cards through the backstop, not 8", async () => {
+    const counts = new Map<string, number>();
+    limiter.hit.mockImplementation(async (key: string, opts: { limit: number }) => {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { allowed: n <= opts.limit, remaining: Math.max(0, opts.limit - n), resetAt: new Date(Date.now() + 60_000) };
+    });
+    for (let i = 0; i < 60; i++) {
+      expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toEqual({ ok: true });
+    }
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toMatchObject({ status: 429 });
+  });
+
+  it("junk tokens never touch the link or global buckets, so they can't close a real card", async () => {
+    store.resolveConnectLink.mockResolvedValue(ok(null));
+    for (let i = 0; i < 5; i++) {
+      expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "6.6.6.6" })).toMatchObject({ body: { code: "card_closed" } });
+    }
+    const keys = limiter.hit.mock.calls.map((c) => c[0] as string);
+    expect(keys.every((k) => k.startsWith("hulc:connect:badtoken:"))).toBe(true);
+    expect(limiter.hit.mock.calls[0]![1].limit).toBe(20);
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 60_000) });
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "6.6.6.6" })).toMatchObject({ status: 429 });
   });
 
   it("never stores the IP", async () => {
@@ -204,6 +236,8 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     store.getCampus.mockResolvedValueOnce(ok({ id: OTHER_CAMPUS, name: "Nearby", region_id: REGION, is_active: true }));
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ campusId: OTHER_CAMPUS }), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(payload().campusId).toBe(OTHER_CAMPUS);
+    // The link's night is on the link's campus: a picked campus gets no night (#844 review N5).
+    expect(payload().nightId).toBeNull();
   });
 
   it("a repeated idempotency key is ok and stores nothing new", async () => {
@@ -237,6 +271,36 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(payload()).toMatchObject({ existingPersonId: "known", contactId: null });
     expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
+  });
+
+  it("a known person on another campus: their campus is passed for placement (no night there)", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: OTHER_CAMPUS, opted_out_at: null }));
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload()).toMatchObject({ existingPersonId: "known", existingCampusId: OTHER_CAMPUS, nightId: "night-1" });
+    expect(store.capturedSince.mock.calls[0]![2]).toBe(OTHER_CAMPUS);
+  });
+
+  it("an opted-out person resubmitting with consent: new self-consent, the opt-out is reversed after the capture (PROVISIONAL)", async () => {
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
+    store.reopenOptedOut.mockResolvedValueOnce(ok(true));
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+    expect(payload()).toMatchObject({ consent: { textId: "consent-1" } });
+    expect(store.reopenOptedOut).toHaveBeenCalledWith(expect.anything(), "known");
+    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(store.reopenOptedOut.mock.invocationCallOrder[0]!);
+  });
+
+  it("a failed reopen (e.g. owner at cap, HU001) still answers ok; the card is saved", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: null, campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
+    store.reopenOptedOut.mockResolvedValueOnce({ data: null, error: { code: "HU001" } });
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
+  });
+
+  it("not opted out: no reopen", async () => {
+    await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
+    expect(store.reopenOptedOut).not.toHaveBeenCalled();
   });
 
   it("a field the database refuses for a minor (HU005) is invalid input", async () => {

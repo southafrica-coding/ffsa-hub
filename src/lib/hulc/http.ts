@@ -16,6 +16,8 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   person_not_contactable: "This person asked not to be contacted, or was merged.",
   gap_unresolved: "Add or explain every gap before closing.",
   owner_not_eligible: "That person can't take follow-ups on this campus.",
+  opt_out_locked: "This person opted out. A captain can reverse that, with a reason.",
+  busy: "Someone else changed this just now. Please try again.",
   already_owned: "Someone already has this person.",
   server_error: "Something went wrong.",
 };
@@ -32,6 +34,8 @@ const STATUS: Record<HulcErrorCode, number> = {
   person_not_contactable: 409,
   gap_unresolved: 409,
   owner_not_eligible: 409,
+  opt_out_locked: 409,
+  busy: 409,
   already_owned: 409,
   server_error: 500,
 };
@@ -69,14 +73,21 @@ export function mapHulcDbError(error: DbError, scope: string): HulcErrorCode {
     case "HU001":
       return "owner_at_cap";
     case "HU002":
+      // Also an under-18 flip with a core-team owner, or a deactivated owner (483).
       return "owner_not_eligible";
     case "HU003":
       return "gap_unresolved";
     case "HU004":
       return "night_closed";
+    case "40001":
+      // Serialisation failure; callers retry once before mapping (Data, 483).
+      return "busy";
+    case "22023":
+      // opt_out_locked: a captain reverses an opt-out with a reason (hulc_reverse_opt_out).
+      if ((error.message ?? "").startsWith("opt_out_locked")) return "opt_out_locked";
+      return "invalid_input";
     case "HU005":
     case "HU006":
-    case "22023":
     case "23514":
       return "invalid_input";
     case "HU009":

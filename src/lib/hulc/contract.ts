@@ -110,6 +110,8 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "person_not_contactable", // 409 HU009: opted out or merged
+  "opt_out_locked", // 409 22023 opt_out_locked: a captain reverses the opt-out with a reason
+  "busy", // 409 40001 after one retry: try again
   "server_error", // 500, never database text
 ] as const;
 export type HulcErrorCode = (typeof HULC_ERROR_CODES)[number];
@@ -235,6 +237,7 @@ export type HulcCloseResult = { peopleAdded: number; withOwner: number; waitingF
 // POST /nights                     HulcCreateNightBody         -> 201 { night: HulcNightSummary }
 // GET  /nights/:nightId                                        -> { night: HulcNightDetail }
 // POST /nights/:nightId/counts     HulcCountBody               -> { counts: HulcCounts }
+// GET  /nights/:nightId/guests                                 -> { guests: HulcNightGuest[] }
 // POST /nights/:nightId/guests     HulcAddGuestBody            -> 201 { guest: HulcAddGuestResult }
 // POST /nights/:nightId/gaps       HulcExplainGapBody          -> { night: HulcNightDetail }
 // POST /nights/:nightId/close      {}                          -> { night: HulcNightDetail, closed: HulcCloseResult }
@@ -253,7 +256,12 @@ export type HulcCreateNightBody = {
  * Absolute value (hulc_set_count is idempotent, so an offline retry is
  * safe). The screen sends the number it shows after a tap.
  */
-export type HulcCountBody = { kind: HulcCountKind; value: number };
+/**
+ * Exactly one of:
+ *   value  absolute count (hulc_set_count): use it for offline replays;
+ *   delta  tap-to-add (hulc_bump_count): atomic, floored at 0, 1 <= |delta| <= 1000, NOT idempotent.
+ */
+export type HulcCountBody = { kind: HulcCountKind; value: number; delta?: never } | { kind: HulcCountKind; delta: number; value?: never };
 
 /** Host adds a guest (adults only in phase 1). First name and number are enough. */
 export type HulcAddGuestBody = {
@@ -266,12 +274,30 @@ export type HulcAddGuestBody = {
 };
 
 export type HulcAddGuestResult = {
-  personId: string;
-  /** matched: same WhatsApp already known (one person, a new capture). */
-  outcome: "created" | "matched";
+  /**
+   * Only for a person this add created. Null for already_connected and
+   * already_saved: a host never learns who else holds a number (#844 review
+   * must-fix 1; Lead's default 2 Dec, provisional).
+   */
+  personId: string | null;
+  /**
+   * created: a new person on this night.
+   * already_connected: the WhatsApp is already known (national dedupe). The
+   *   capture goes on that person; on their own campus with no night when
+   *   that is another campus. No owner, campus or id comes back.
+   * already_saved: an offline retry of an add that was already saved.
+   */
+  outcome: "created" | "already_connected" | "already_saved";
   noContact: boolean;
-  /** Display name of the existing owner when matched and owned, else null. */
-  ownerName: string | null;
+};
+
+/** Host-level fields only (Data's hulc_host_night_people). No last name, phone, responses or owner. */
+export type HulcNightGuest = {
+  personId: string;
+  firstName: string;
+  stage: HulcStage;
+  source: HulcCaptureSource;
+  capturedAt: string;
 };
 
 export type HulcExplainGapBody = { kind: HulcGapKind; reason: HulcGapReason; quantity?: number; note?: string | null };
