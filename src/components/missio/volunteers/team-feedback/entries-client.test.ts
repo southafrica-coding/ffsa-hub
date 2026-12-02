@@ -14,7 +14,6 @@ function reply(status: number, body: unknown) {
 
 const body = {
   range: { from: "2026-11-29", to: "2026-11-29" },
-  namesPartial: false,
   sundays: [
     {
       serviceDate: "2026-11-29",

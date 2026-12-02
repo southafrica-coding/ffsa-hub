@@ -8,7 +8,7 @@ import styles from "./sundays-module.module.css";
 type CopyState = "idle" | "copied" | "manual";
 
 /**
- * Pastor-only card on the Team feedback tab: this week's shareable feedback
+ * Pastor-only card on the Team feedback tab: this Sunday's shareable feedback
  * link, with Copy (clipboard, then select-the-text fallback) and a WhatsApp share.
  */
 export function OpenLinkCard({ view, clipboard }: { view: OpenLinkView; clipboard?: Pick<Clipboard, "writeText"> | null }) {
@@ -51,7 +51,7 @@ export function OpenLinkCard({ view, clipboard }: { view: OpenLinkView; clipboar
   return (
     <section className={styles.linkCard} aria-labelledby="sundays-open-link-title" data-testid="open-link-card">
       <p className={styles.eyebrow}>Open link · {view.sundayLabel}</p>
-      <h2 id="sundays-open-link-title">Share this week’s feedback link</h2>
+      <h2 id="sundays-open-link-title">Share this Sunday’s feedback link</h2>
       <p>Anyone on a team can open it and leave a note about {view.sundayLabel}. No sign-in needed.</p>
       <textarea
         ref={fieldRef}

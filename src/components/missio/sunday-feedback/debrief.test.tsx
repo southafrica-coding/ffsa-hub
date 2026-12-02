@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { SundayDebrief, TEAM_FEEDBACK_HREF, teamAnswerFacts } from "./debrief";
+import { SundayDebrief, TEAM_FEEDBACK_HREF } from "./debrief";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -33,7 +33,7 @@ describe("SundayDebrief link card", () => {
     expect(text).toContain("Last Sunday");
     expect(text).toContain("Team feedback");
     expect(text).toContain("Sunday 29 November");
-    expect(text).toContain("This week’s team notes now live in the Team feedback tab, with earlier Sundays kept there too.");
+    expect(text).toContain("This Sunday’s team notes now live in the Team feedback tab, with earlier Sundays kept there too.");
     const link = host.querySelector<HTMLAnchorElement>("[data-testid=sunday-feedback-open-volunteers]");
     expect(link?.textContent).toBe("Open Team feedback");
     expect(link?.getAttribute("href")).toBe(TEAM_FEEDBACK_HREF);
@@ -48,27 +48,5 @@ describe("SundayDebrief link card", () => {
     expect(css).toMatch(/\.open:focus-visible\s*\{[\s\S]*?outline:/);
     expect(css).toMatch(/\.title\s*\{[\s\S]*?overflow-wrap:\s*anywhere/);
     expect(css).not.toMatch(/white-space:\s*nowrap/);
-  });
-});
-
-describe("teamAnswerFacts", () => {
-  it("drops blank ratings and details, and leaves unknown keys as stored", () => {
-    expect(teamAnswerFacts({}, "worship")).toEqual([]);
-    expect(teamAnswerFacts(null, "worship")).toEqual([]);
-    expect(teamAnswerFacts({ overall: 0, details: "" }, "worship")).toEqual([]);
-    expect(teamAnswerFacts({ overall: 3 }, "worship")).toEqual([{ label: "Rating", value: "3/5" }]);
-    expect(teamAnswerFacts({ av_quality: 5, equipment: "Mic 3" }, "tech-team")).toEqual([
-      { label: "av_quality", value: "5" },
-      { label: "equipment", value: "Mic 3" },
-    ]);
-    expect(teamAnswerFacts({ overall: 4, details: "Clear mix.", av_quality: 5 }, "tech-team")).toEqual([
-      { label: "Rating", value: "4/5" },
-      { label: "Details", value: "Clear mix." },
-      { label: "av_quality", value: "5" },
-    ]);
-  });
-
-  it("shows unknown keys as-is when the team kind is unknown", () => {
-    expect(teamAnswerFacts({ overall: 4 }, null)).toEqual([{ label: "overall", value: "4" }]);
   });
 });

@@ -9,9 +9,9 @@ import { remindDisabled, type RemindState } from "./remind-state";
 export const TAB_LEDE = "Notes from this Sunday’s team leads, and earlier weeks.";
 export const SIGNUPS_LEDE = "People who want to serve, and the teams you’re asking this season.";
 
-export const WEEK_LOADING = "Loading this week’s feedback…";
+export const WEEK_LOADING = "Loading this Sunday’s feedback…";
 export const WEEK_EMPTY_TITLE = "No teams for this Sunday yet";
-export const WEEK_EMPTY_BODY = "When team leads are asked for this week’s note, their teams show up here.";
+export const WEEK_EMPTY_BODY = "When team leads are asked for this Sunday’s note, their teams show up here.";
 export const HISTORY_EMPTY_TITLE = "No past feedback yet";
 export const HISTORY_EMPTY_BODY = "Earlier Sundays will be listed here, grouped by date and team.";
 export const HISTORY_ERROR = "Past feedback didn’t load. Try again in a few minutes.";
@@ -46,7 +46,7 @@ export function weekErrorMessage(code: EntriesErrorCode): string {
     case "forbidden":
       return "You don’t have access to team feedback.";
     case "not_deployed":
-      return "This week’s team feedback isn’t available yet.";
+      return "This Sunday’s team feedback isn’t available yet.";
     default:
       return "Team feedback didn’t load. Try again in a few minutes.";
   }

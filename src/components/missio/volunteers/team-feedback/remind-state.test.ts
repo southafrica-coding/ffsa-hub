@@ -66,7 +66,7 @@ describe("copy", () => {
     expect(remindErrorMessage("no_lead")).toBe("No team lead with email or a Hub account.");
     expect(remindErrorMessage("cooldown", LATER)).toBe("You can remind again at 18:00.");
     expect(remindErrorMessage("channel_unavailable")).toBe("Couldn’t reach this team’s lead.");
-    expect(weekErrorMessage("not_deployed")).toBe("This week’s team feedback isn’t available yet.");
+    expect(weekErrorMessage("not_deployed")).toBe("This Sunday’s team feedback isn’t available yet.");
   });
 
   it("names channels plainly", () => {

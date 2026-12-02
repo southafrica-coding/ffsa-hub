@@ -64,12 +64,11 @@ const thisWeek: FeedbackSunday = {
   ],
 };
 
-const week: EntriesResult = { ok: true, range: { from: "2026-11-29", to: "2026-11-29" }, sundays: [thisWeek], namesPartial: false };
+const week: EntriesResult = { ok: true, range: { from: "2026-11-29", to: "2026-11-29" }, sundays: [thisWeek] };
 
 const earlier: EntriesResult = {
   ok: true,
   range: { from: "2026-08-24", to: "2026-11-22" },
-  namesPartial: false,
   sundays: [
     {
       serviceDate: "2026-11-22",
@@ -201,9 +200,11 @@ describe("TeamFeedbackView", () => {
     await flush();
     await flush();
     const urls = fetchImpl.mock.calls.map((call) => call[0]);
+    // One empty 91-day window reads the next one too; two empty windows in a row end the paging.
     expect(urls).toEqual([
       "/api/missio/sundays/feedback-entries",
       "/api/missio/sundays/feedback-entries?from=2026-08-30&to=2026-11-28",
+      "/api/missio/sundays/feedback-entries?from=2026-05-31&to=2026-08-29",
     ]);
     expect(host.querySelector("[data-testid=week-team-host]")).toBeTruthy();
     expect(host.querySelector("[data-testid=team-feedback-history-empty]")).toBeTruthy();
@@ -214,7 +215,7 @@ describe("TeamFeedbackView", () => {
     const fetchImpl = vi.fn(async () => new Response(null, { status: 404 }));
     const { host, unmount } = await render(<TeamFeedbackView fetchImpl={fetchImpl} now={NOW} />);
     await flush();
-    expect(host.querySelector("[data-testid=team-feedback-error]")?.textContent).toContain("This week’s team feedback isn’t available yet.");
+    expect(host.querySelector("[data-testid=team-feedback-error]")?.textContent).toContain("This Sunday’s team feedback isn’t available yet.");
     expect(host.querySelector("[data-testid=team-feedback-history]")).toBeNull();
     await unmount();
   });
@@ -230,7 +231,7 @@ describe("TeamFeedbackView", () => {
   });
 
   it("shows the empty week state", async () => {
-    const empty: EntriesResult = { ok: true, range: null, sundays: [], namesPartial: false };
+    const empty: EntriesResult = { ok: true, range: null, sundays: [] };
     const { host, unmount } = await render(<TeamFeedbackView initialWeek={empty} initialHistory={empty} live={false} now={NOW} />);
     expect(host.querySelector("[data-testid=team-feedback-week-empty]")?.textContent).toContain("No teams for this Sunday yet");
     expect(host.querySelector("[data-testid=team-feedback-history-empty]")?.textContent).toContain("No past feedback yet");
@@ -268,6 +269,70 @@ describe("TeamFeedbackView", () => {
     expect(host.querySelector("[data-testid=team-feedback-history-error]")?.textContent).toContain(
       "Past feedback didn’t load. Try again in a few minutes.",
     );
+    await unmount();
+  });
+
+  it("pages past a single empty 91-day window, and stops after two empty windows in a row", async () => {
+    const older = {
+      range: { from: "2026-02-23", to: "2026-05-24" },
+      sundays: [
+        { serviceDate: "2026-04-05", serviceDateLabel: "Sunday 5 April", teams: [team("host", "Host", { answered: true, entries: [entry({ details: "Easter ran long." })] })] },
+      ],
+    };
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.includes("to=2026-08-23")) return json(200, { range: { from: "2026-05-25", to: "2026-08-23" }, sundays: [] });
+      if (url.includes("to=2026-05-24")) return json(200, older);
+      return json(200, { range: null, sundays: [] });
+    });
+    const { host, unmount } = await render(<TeamFeedbackView {...fixed} fetchImpl={fetchImpl} />);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=team-feedback-history-more]")!.click());
+    await flush();
+    await flush();
+    expect(fetchImpl.mock.calls.map((call) => call[0])).toEqual([
+      "/api/missio/sundays/feedback-entries?from=2026-05-25&to=2026-08-23",
+      "/api/missio/sundays/feedback-entries?from=2026-02-23&to=2026-05-24",
+    ]);
+    expect(host.querySelector("[data-testid=history-2026-04-05-host]")).toBeTruthy();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=team-feedback-history-more]")!.click());
+    await flush();
+    await flush();
+    expect(fetchImpl).toHaveBeenCalledTimes(4);
+    expect(host.querySelector("[data-testid=team-feedback-history-more]")).toBeNull();
+    expect(host.textContent).toContain("That’s everything from earlier Sundays.");
+    await unmount();
+  });
+
+  it("aborts in-flight reads on unmount", async () => {
+    const signals: AbortSignal[] = [];
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise<Response>(() => {});
+    });
+    const { unmount } = await render(<TeamFeedbackView fetchImpl={fetchImpl} now={NOW} />);
+    await flush();
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((signal) => !signal.aborted)).toBe(true);
+    await unmount();
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("aborts a history page when the team filter changes, and offers the same page again", async () => {
+    const signals: AbortSignal[] = [];
+    const fetchImpl = vi.fn((_url: string, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      return new Promise<Response>(() => {});
+    });
+    const { host, unmount } = await render(<TeamFeedbackView {...fixed} fetchImpl={fetchImpl} />);
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=team-feedback-history-more]")!.click());
+    expect(host.querySelector("[data-testid=team-feedback-history-more]")).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=history-filter-host]")!.click());
+    expect(signals[0]?.aborted).toBe(true);
+    expect(host.querySelector("[data-testid=team-feedback-history-more]")).toBeTruthy();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-testid=team-feedback-history-more]")!.click());
+    expect(fetchImpl.mock.calls.map((call) => call[0])).toEqual([
+      "/api/missio/sundays/feedback-entries?from=2026-05-25&to=2026-08-23",
+      "/api/missio/sundays/feedback-entries?from=2026-05-25&to=2026-08-23",
+    ]);
     await unmount();
   });
 });
