@@ -191,7 +191,9 @@ describe("sanitizeNoteCategory", () => {
 
 describe("runSheetPageDecision", () => {
   it("redirects a 401 to /login and maps other statuses in-page", () => {
-    expect(runSheetPageDecision({ response: { status: 401 } })).toEqual({ redirectTo: "/login" });
+    expect(runSheetPageDecision({ response: { status: 401 } })).toEqual({
+      redirectTo: "/login?redirect=" + encodeURIComponent("/missio/sundays/run-sheet"),
+    });
     expect(runSheetPageDecision({ response: { status: 403 } })).toEqual({ state: { kind: "forbidden" } });
     expect(runSheetPageDecision({ response: { status: 500 } })).toEqual({ state: { kind: "unavailable" } });
     const ok = runSheetPageDecision({

@@ -4,6 +4,8 @@ import { MISSIO_SUNDAYS_ACCESS_ROLES } from "@/components/missio/access";
 import { MissioSundays, MissioSundaysForbidden } from "@/components/missio/sundays";
 import { loadSundaysBoard } from "@/components/missio/sundays-data";
 import { canOpenSundayRoster } from "@/components/missio/sundays-types";
+import { loginRedirectHref } from "@/components/missio/sundays-module/login-redirect";
+import { SUNDAYS_BASE } from "@/components/missio/sundays-module/tabs-model";
 import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +21,7 @@ export const metadata: Metadata = {
 export default async function MissioSundaysPage() {
   const access = await requireOrgRole(MISSIO_SLUG, MISSIO_SUNDAYS_ACCESS_ROLES);
   if ("response" in access) {
-    if (access.response.status === 401) redirect("/login");
+    if (access.response.status === 401) redirect(loginRedirectHref(SUNDAYS_BASE));
     return <MissioSundaysForbidden />;
   }
 

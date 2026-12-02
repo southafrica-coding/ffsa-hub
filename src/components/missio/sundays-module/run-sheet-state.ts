@@ -1,4 +1,5 @@
 import type { RunSheet, RunSheetResult } from "@/lib/missio/serve-join/pco-plan-items";
+import { loginRedirectHref, type LoginSearchParams } from "./login-redirect";
 
 export type RunSheetProblem =
   | "loading"
@@ -69,12 +70,14 @@ export const RUN_SHEET_COPY: Record<RunSheetProblem, { title: string; body: stri
   },
 };
 
-/** 401 on the Run sheet page follows the other module pages to /login. */
+/** 401 on the Run sheet page follows the other module pages to /login?redirect=. */
 export function runSheetPageDecision(
   out: { response: { status: number } } | { result: Parameters<typeof runSheetStateFromResult>[0] },
-): { redirectTo: "/login" } | { state: RunSheetState } {
+  path = "/missio/sundays/run-sheet",
+  searchParams?: LoginSearchParams,
+): { redirectTo: string } | { state: RunSheetState } {
   if ("response" in out) {
-    if (out.response.status === 401) return { redirectTo: "/login" };
+    if (out.response.status === 401) return { redirectTo: loginRedirectHref(path, searchParams) };
     return { state: runSheetStateFromStatus(out.response.status) };
   }
   return { state: runSheetStateFromResult(out.result) };
