@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planInvoiceNow } from "./invoice-now";
+import { canInvoiceNow, planInvoiceNow } from "./invoice-now";
 
 const c = (id: string, status = "scheduled", plan_id = "p1") => ({ id, status, plan_id });
 const opts = { today: "2027-02-01", key: "k" };
@@ -30,5 +30,22 @@ describe("planInvoiceNow", () => {
     expect(planInvoiceNow([c("a", "scheduled", "p1"), c("b", "scheduled", "p2")], { ...opts, together: true }).error).toMatch(
       /different billing plans/
     );
+  });
+
+  it("never invoices a charge on hold, whatever its status (migration 476)", () => {
+    const held = { ...c("h"), on_hold: true };
+    const r = planInvoiceNow([c("a"), held], { ...opts, together: false });
+    expect(r.updates.map((u) => u.id)).toEqual(["a"]);
+    expect(r.skipped).toEqual(["h"]);
+    const only = planInvoiceNow([{ ...c("h", "needs_decision"), on_hold: true }], { ...opts, together: false });
+    expect(only.updates).toEqual([]);
+    expect(only.error).toMatch(/on hold/);
+  });
+
+  it("canInvoiceNow: not invoiced and not held", () => {
+    expect(canInvoiceNow({ status: "scheduled" })).toBe(true);
+    expect(canInvoiceNow({ status: "needs_decision", on_hold: false })).toBe(true);
+    expect(canInvoiceNow({ status: "scheduled", on_hold: true })).toBe(false);
+    expect(canInvoiceNow({ status: "generated" })).toBe(false);
   });
 });

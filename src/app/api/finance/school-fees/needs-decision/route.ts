@@ -54,7 +54,8 @@ export async function GET(request: Request) {
   const db = supabase as any;
 
   try {
-    const q = db.from("student_billing_schedule").select(HELD_SELECT).eq("status", "needs_decision");
+    // Charges on hold are left out: they can't be resolved until the hold is lifted.
+    const q = db.from("student_billing_schedule").select(HELD_SELECT).eq("status", "needs_decision").eq("on_hold", false);
 
     const enrollmentId = url.searchParams.get("enrollmentId");
     const programId = url.searchParams.get("programId");
@@ -119,7 +120,9 @@ export async function POST(request: Request) {
     .from("student_billing_schedule")
     .select("id, status")
     .in("id", ids)
-    .eq("status", "needs_decision");
+    .eq("status", "needs_decision")
+    // A charge on hold (migration 476) is not resolved by anyone until the hold is lifted.
+    .eq("on_hold", false);
 
   if (readErr) {
     return NextResponse.json({ error: readErr.message }, { status: 500 });
@@ -148,7 +151,9 @@ export async function POST(request: Request) {
   const { error: updErr } = await db
     .from("student_billing_schedule")
     .update(patch)
-    .in("id", heldIds);
+    .in("id", heldIds)
+    .eq("status", "needs_decision")
+    .eq("on_hold", false);
 
   if (updErr) {
     return NextResponse.json({ error: updErr.message }, { status: 500 });

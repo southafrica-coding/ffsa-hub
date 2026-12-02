@@ -539,6 +539,51 @@ export async function markXeroInvoiceSent(
   }
 }
 
+/**
+ * Approve an invoice that is already in Xero as a draft (or awaiting
+ * approval), dated `date`. Never emails: the Hub sends school invoices
+ * itself. An invoice that is already approved is left as it is and reported
+ * back; anything else (paid, voided, deleted) is refused.
+ */
+/**
+ * Approve an existing DRAFT/SUBMITTED invoice. The invoice Date becomes
+ * `opts.date` (today). The DueDate is sent explicitly as `opts.dueDate` so
+ * Xero cannot shift it when the Date changes — deposits stay due 4 Jan 2027.
+ * Never emails.
+ */
+export async function approveXeroInvoice(
+  supabase: Client,
+  region: XeroRegion,
+  invoiceId: string,
+  opts: { date: string; dueDate: string }
+): Promise<
+  | { ok: true; status: "AUTHORISED"; invoiceNumber: string | null; alreadyApproved: boolean }
+  | { ok: false; error: string }
+> {
+  const auth = await getValidAccessToken(supabase, region);
+  if (!auth) return { ok: false, error: `Xero ${region.toUpperCase()} not connected or token expired` };
+  try {
+    const current = (await xeroGet(auth.accessToken, auth.tenantId, `Invoices/${invoiceId}`)).Invoices?.[0];
+    if (!current) return { ok: false, error: "Invoice not found in Xero" };
+    if (current.Status === "AUTHORISED") {
+      return { ok: true, status: "AUTHORISED", invoiceNumber: current.InvoiceNumber ?? null, alreadyApproved: true };
+    }
+    if (current.Status !== "DRAFT" && current.Status !== "SUBMITTED") {
+      return { ok: false, error: `Invoice is ${current.Status} in Xero, so it can't be approved` };
+    }
+    const res = await xeroPost(auth.accessToken, auth.tenantId, "Invoices", {
+      Invoices: [{ InvoiceID: invoiceId, Status: "AUTHORISED", Date: opts.date, DueDate: opts.dueDate }],
+    });
+    const after = res.Invoices?.[0];
+    if (after?.Status !== "AUTHORISED") {
+      return { ok: false, error: `Xero did not approve the invoice (status ${after?.Status ?? "unknown"})` };
+    }
+    return { ok: true, status: "AUTHORISED", invoiceNumber: after.InvoiceNumber ?? current.InvoiceNumber ?? null, alreadyApproved: false };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Xero approve failed" };
+  }
+}
+
 // ────────────────────────────────────────────────────────────
 // INVOICE CREATION
 // ────────────────────────────────────────────────────────────
@@ -768,6 +813,13 @@ export async function createScheduledInvoice(
     /** Approve (AUTHORISED) rather than leave as a draft. */
     autoSend: boolean;
     /**
+     * Explicit per-call override: create the invoice AUTHORISED whatever
+     * autoSend says, and refuse (create nothing) rather than fall back to a
+     * draft when a line can't resolve an account. Only "Approve and email"
+     * passes it; every other caller leaves it unset and keeps the old rule.
+     */
+    approve?: boolean;
+    /**
      * Have XERO email it once approved. Defaults to autoSend (the original
      * behaviour). School fees pass false: the Hub sends the email itself from
      * the school's own template, which Xero's API can't select.
@@ -871,7 +923,10 @@ export async function createScheduledInvoice(
     const allResolvable = params.lineItems.every(
       (li) => li.itemCode || fallbackAccount
     );
-    const initialStatus = params.autoSend && allResolvable ? "AUTHORISED" : "DRAFT";
+    if (params.approve && !allResolvable) {
+      return { success: false, error: "A line has no item code or revenue account, so Xero can't approve it. Nothing was created." };
+    }
+    const initialStatus = (params.approve || params.autoSend) && allResolvable ? "AUTHORISED" : "DRAFT";
 
     const invoiceRes = await xeroPost(accessToken, tenantId, "Invoices", {
       Invoices: [
@@ -1297,6 +1352,8 @@ export interface XeroStudentInvoice {
   amountDue: number;
   reference: string | null;
   lines: Array<{ itemCode: string | null; description: string; amount: number }>;
+  /** Xero's "sent" flag (emailed from Xero, or marked sent by the Hub). */
+  sentToContact?: boolean;
 }
 
 /**
@@ -1310,13 +1367,20 @@ export async function getXeroInvoicesForEmails(
   supabase: Client,
   region: XeroRegion,
   emails: string[]
-): Promise<{ data: Map<string, XeroStudentInvoice[]>; contacts: Map<string, string>; error: string | null }> {
+): Promise<{
+  data: Map<string, XeroStudentInvoice[]>;
+  contacts: Map<string, string>;
+  /** How many active Xero contacts carry each email (more than one is ambiguous). */
+  contactCounts: Map<string, number>;
+  error: string | null;
+}> {
   const out = new Map<string, XeroStudentInvoice[]>();
   const contacts = new Map<string, string>(); // email → contact id
+  const contactCounts = new Map<string, number>();
   const wanted = [...new Set(emails.map((e) => e.trim()).filter(Boolean))];
-  if (wanted.length === 0) return { data: out, contacts, error: null };
+  if (wanted.length === 0) return { data: out, contacts, contactCounts, error: null };
   const auth = await getValidAccessToken(supabase, region);
-  if (!auth) return { data: out, contacts, error: `Xero ${region.toUpperCase()} not connected or token expired` };
+  if (!auth) return { data: out, contacts, contactCounts, error: `Xero ${region.toUpperCase()} not connected or token expired` };
 
   const q = (s: string) => s.replace(/"/g, '\\"');
   try {
@@ -1333,6 +1397,7 @@ export async function getXeroInvoicesForEmails(
       for (const c of json.Contacts ?? []) {
         const email = (c.EmailAddress ?? "").trim().toLowerCase();
         if (!email || c.ContactStatus === "ARCHIVED") continue;
+        if (!contactEmail.has(c.ContactID)) contactCounts.set(email, (contactCounts.get(email) ?? 0) + 1);
         contactEmail.set(c.ContactID, email);
         if (!contacts.has(email)) contacts.set(email, c.ContactID);
       }
@@ -1369,15 +1434,16 @@ export async function getXeroInvoicesForEmails(
               description: (l.Description as string) ?? "",
               amount: Number(l.LineAmount ?? 0),
             })),
+            sentToContact: inv.SentToContact === true,
           };
           (out.get(email) ?? out.set(email, []).get(email)!).push(row);
         }
         if (list.length < 100) break;
       }
     }
-    return { data: out, contacts, error: null };
+    return { data: out, contacts, contactCounts, error: null };
   } catch (err) {
-    return { data: out, contacts, error: err instanceof Error ? err.message : "Xero read failed" };
+    return { data: out, contacts, contactCounts, error: err instanceof Error ? err.message : "Xero read failed" };
   }
 }
 

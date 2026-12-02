@@ -1,5 +1,6 @@
 import "server-only";
 import { NextResponse } from "next/server";
+import { cronAuthorized } from "@/lib/cron-auth";
 import { sundayFeedbackActive, sundayFeedbackSummaryActive } from "../flags";
 import { liveRunDeps, liveSummaryDeps } from "./live";
 import { runSundayFeedbackRemind, runSundayFeedbackSend, runSundayFeedbackSummary } from "./run";
@@ -15,8 +16,7 @@ import type { SundayFeedbackStep } from "./schedule";
  * flags; the read-only summary step: those OR the open-link flag). Responses carry counts only.
  */
 export async function handleSundayFeedbackCron(request: Request, step: SundayFeedbackStep): Promise<NextResponse> {
-  const secret = process.env.CRON_SECRET;
-  if (!secret || request.headers.get("authorization") !== `Bearer ${secret}`) {
+  if (!cronAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
   // The summary step is read-only (counts, no sends), so it also runs when only
