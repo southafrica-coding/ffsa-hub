@@ -36,6 +36,8 @@ const store = vi.hoisted(() => ({
   listMyPeople: vi.fn(),
   listNightTypes: vi.fn(),
   readAcceptance: vi.fn(),
+  currentAgreementVersion: vi.fn(),
+  listOwnAcceptedVersions: vi.fn(),
   readNightCounts: vi.fn(),
   readNightState: vi.fn(),
   acceptAgreement: vi.fn(),
@@ -99,6 +101,8 @@ beforeEach(() => {
   store.readNightCounts.mockResolvedValue(ok({ in_room: 12 }));
   store.getCampus.mockImplementation(async (_c: unknown, id: string) => ok(campusRow(id)));
   store.readNightState.mockResolvedValue(ok({ night: nightRow() }));
+  store.currentAgreementVersion.mockResolvedValue(ok(HULC_AGREEMENT_VERSION));
+  store.listOwnAcceptedVersions.mockResolvedValue(ok([]));
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
 
@@ -125,15 +129,23 @@ describe("counts: Data's hulc_add_count (484)", () => {
     expect((res.body.counts as Record<string, number>).in_room).toBe(12);
   });
 
-  it("an offline batch: one summed delta with the client's key, sent to hulc_add_count as is; a repeat answers the stored result", async () => {
+  it("an offline batch: one summed delta with the client's key; a replay answers the current sums, not the stale first result (S1)", async () => {
     expect((await send({ kind: "in_room", delta: 7, idempotencyKey: KEY })).status).toBe(200);
     expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 7, KEY);
-    store.addNightCount.mockResolvedValue(ok(19)); // Data: the repeat returns the stored result and adds nothing
+    // Data still returns the stored first result (40); another host has since added, so the table is 50.
+    store.addNightCount.mockResolvedValue(ok(40));
+    store.readNightCounts.mockResolvedValue(ok({ in_room: 50, gave_life: 3 }));
     const again = await json(await send({ kind: "in_room", delta: 7, idempotencyKey: KEY }));
     expect(again.status).toBe(200);
-    expect((again.body.counts as Record<string, number>).in_room).toBe(19);
+    expect(again.body.counts).toMatchObject({ in_room: 50, gave_life: 3 });
     expect(store.addNightCount).toHaveBeenCalledTimes(2);
     expect(store.addNightCount.mock.calls[1]![4]).toBe(KEY);
+    // Fresh read failed: fall back to the RPC result for that kind only.
+    store.addNightCount.mockResolvedValueOnce(ok(40));
+    store.readNightCounts.mockResolvedValueOnce(fail("XX000"));
+    const fallback = await json(await send({ kind: "in_room", delta: 7, idempotencyKey: KEY }));
+    expect(fallback.status).toBe(200);
+    expect((fallback.body.counts as Record<string, number>).in_room).toBe(40);
   });
 
   it("Data's errors map: closed night 409, not allowed 403, unknown night 404, a bad key from the database 400; the app keeps no key state", async () => {
@@ -158,7 +170,8 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
   const GATED = () => {
     vi.stubEnv("HULC_AGREEMENT_REQUIRED", ""); // unset-like: the default is ON
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
-    store.readAcceptance.mockResolvedValue(ok(false));
+    store.currentAgreementVersion.mockResolvedValue(ok(HULC_AGREEMENT_VERSION));
+    store.listOwnAcceptedVersions.mockResolvedValue(ok([]));
   };
   beforeEach(() => {
     store.listInboxPeople.mockResolvedValue(ok([]));
@@ -170,7 +183,8 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
     vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false");
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     expect((await inbox()).status).toBe(200);
-    expect(store.readAcceptance).not.toHaveBeenCalled();
+    expect(store.currentAgreementVersion).not.toHaveBeenCalled();
+    expect(store.listOwnAcceptedVersions).not.toHaveBeenCalled();
     expect(gate.hulcSkipsStaffProfileGate).not.toHaveBeenCalled();
   });
 
@@ -182,18 +196,19 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
     expect(store.addNightCount).not.toHaveBeenCalled();
   });
 
-  it("flag on: accepted the current version passes; the version asked is the server's constant", async () => {
+  it("flag on: accepted the current version (from Data's RPC) passes", async () => {
     GATED();
-    store.readAcceptance.mockResolvedValue(ok(true));
+    store.listOwnAcceptedVersions.mockResolvedValue(ok([HULC_AGREEMENT_VERSION]));
     expect((await inbox()).status).toBe(200);
-    expect(store.readAcceptance).toHaveBeenCalledWith(USER, ME, HULC_AGREEMENT_VERSION);
+    expect(store.currentAgreementVersion).toHaveBeenCalledWith(USER);
+    expect(store.listOwnAcceptedVersions).toHaveBeenCalledWith(USER, ME);
   });
 
   it("follow-up flag off: the whole feature (and so the gate) is 404, nothing is read", async () => {
     vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "false");
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("core_team")]));
     expect((await inbox()).status).toBe(404);
-    expect(store.readAcceptance).not.toHaveBeenCalled();
+    expect(store.currentAgreementVersion).not.toHaveBeenCalled();
   });
 
   it("flag on: FFSA admins and staff (who do not skip the staff profile gate) are not asked", async () => {
@@ -207,7 +222,7 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
 
   it("flag on and storage failing: 500, never a fake pass", async () => {
     GATED();
-    store.readAcceptance.mockResolvedValue(fail("42P01"));
+    store.currentAgreementVersion.mockResolvedValue(fail("42883"));
     expect((await inbox()).status).toBe(500);
   });
 
@@ -217,16 +232,17 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
       status: 200,
       body: { accepted: false, version: HULC_AGREEMENT_VERSION, required: true },
     });
-    store.readAcceptance.mockResolvedValue(ok(true));
+    store.listOwnAcceptedVersions.mockResolvedValue(ok([HULC_AGREEMENT_VERSION]));
     expect((await json(await agreementGET(get("/agreement"), params({})))).body).toMatchObject({ accepted: true, required: false });
   });
 
   it("GET /agreement explicitly off and no table yet: not accepted, not required, no error", async () => {
     vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false");
-    store.readAcceptance.mockResolvedValue(fail("42P01"));
+    store.currentAgreementVersion.mockResolvedValue(fail("42P01"));
+    store.listOwnAcceptedVersions.mockResolvedValue(fail("42P01"));
     expect(await json(await agreementGET(get("/agreement"), params({})))).toMatchObject({
       status: 200,
-      body: { accepted: false, version: HULC_AGREEMENT_VERSION, required: false },
+      body: { accepted: false, version: "", required: false },
     });
   });
 
@@ -241,11 +257,15 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
     expect((await agreementPOST(post("/agreement", { version: HULC_AGREEMENT_VERSION }), params({}))).status).toBe(403);
   });
 
-  it("POST /agreement with another version: 409 agreement_outdated, nothing stored", async () => {
+  it("POST /agreement with any version other than the current one: 400 invalid_input, nothing stored", async () => {
     GATED();
     const res = await json(await agreementPOST(post("/agreement", { version: "2020-old" }), params({})));
-    expect(res).toMatchObject({ status: 409, body: { code: "agreement_outdated", version: HULC_AGREEMENT_VERSION } });
+    expect(res).toMatchObject({
+      status: 400,
+      body: { code: "invalid_input", fieldErrors: { version: expect.any(String) }, version: HULC_AGREEMENT_VERSION },
+    });
     expect(store.acceptAgreement).not.toHaveBeenCalled();
+    expect((await json(await agreementPOST(post("/agreement", { version: "2026-12-draft-2" }), params({})))).status).toBe(400);
     expect((await agreementPOST(post("/agreement", {}), params({}))).status).toBe(400);
   });
 
@@ -326,6 +346,7 @@ describe("unassign (item 9)", () => {
   const send = () => unassignPOST(post(`/people/${PERSON}/unassign`, {}), params({ personId: PERSON }));
   const person = (owner: string | null) => ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: owner, stage: owner ? "assigned" : "new" });
 
+  // Data keeps next_step, clears next_step_at, and the trigger writes the timeline; the route does not rewrite those columns.
   it("a captain: Data's hulc_assign_owner(person, null) with the session", async () => {
     store.getPersonForAssign.mockResolvedValue(person(OTHER));
     store.assignOwner.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
@@ -429,6 +450,11 @@ describe("host QR (item 4)", () => {
     store.readNightState.mockResolvedValue(ok({ night: nightRow({ status: "closed" }) }));
     expect((await send("POST")).status).toBe(409);
     expect(store.ensureNightLink).not.toHaveBeenCalled();
+  });
+
+  it("if the night closes between the route check and the RPC, HU004 is 409 night_closed", async () => {
+    store.ensureNightLink.mockResolvedValueOnce(fail("HU004"));
+    expect(await json(await send("POST"))).toMatchObject({ status: 409, body: { code: "night_closed" } });
   });
 });
 

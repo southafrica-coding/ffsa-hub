@@ -182,6 +182,11 @@ export async function createNightRoute(request: Request, slug: string) {
   const startsAt = parsed.value.startsAt ?? new Date(now).toISOString();
   // A campus host who opens a night becomes its host (hulc_can_run_night). Captains and admins run nights by scope.
   const leads = ctx.viewer.isFfsaAdmin || grantsCoverCampus(ctx.viewer.grants, found.campus, ["national_admin", "captain"]);
+  // Hosts: at most 3 night creates per caller per 24h epoch window (Lead, #844 r5). Captains and admins are not limited.
+  if (!leads) {
+    const limited = await hostNightCreateLimit(ctx.userId);
+    if (limited) return limited;
+  }
   const created = await createNight(
     ctx.admin,
     {
@@ -255,9 +260,12 @@ export async function countRoute(request: Request, slug: string, nightId: string
 
   const saved = await addNightCount(ctx.supabase, nightId, value.kind, value.delta, value.idempotencyKey ?? crypto.randomUUID());
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "night count"));
+  // A key replay returns Data's stored first result, which is stale if another
+  // host added since. Prefer a fresh read of the current sums (S1); fall back
+  // to the RPC result only if that read fails.
   const counts = await readNightCounts(ctx.supabase, nightId);
   if (counts.error) return hulcJson({ counts: toCounts({ [value.kind]: saved.data }) });
-  return hulcJson({ counts: toCounts({ ...counts.data, [value.kind]: saved.data }) });
+  return hulcJson({ counts: toCounts(counts.data) });
 }
 
 const guestSchema = z.object({
@@ -287,6 +295,22 @@ const guestSchema = z.object({
  */
 export const HULC_HOST_ADD_LIMIT = 60;
 export const HULC_HOST_ADD_WINDOW_SECONDS = 60 * 60;
+export const HULC_NIGHT_CREATE_HOST_LIMIT = 3;
+export const HULC_NIGHT_CREATE_HOST_WINDOW_SECONDS = 60 * 60 * 24;
+
+async function hostNightCreateLimit(userId: string): Promise<Response | null> {
+  try {
+    const hit = await getRateLimiter().hit(`hulc:nightcreate:${userId}`, {
+      limit: HULC_NIGHT_CREATE_HOST_LIMIT,
+      windowSeconds: HULC_NIGHT_CREATE_HOST_WINDOW_SECONDS,
+    });
+    if (hit.allowed) return null;
+    return hulcError("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
+  } catch {
+    console.error("[hulc] night create limiter unavailable");
+    return hulcError("server_error");
+  }
+}
 
 async function hostAddLimit(userId: string): Promise<Response | null> {
   try {
@@ -373,7 +397,7 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     // Data lets a live host of the night, a captain, a covering national admin or an FFSA admin
     // attest a guest's consent (efef1b18); anyone else gets 42501: say so, not a bare "forbidden".
     if (captured.error.code === "42501" && hostAttested) {
-      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a host or captain to add them." } });
+      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a captain to add them." } });
     }
     return hulcError(mapHulcDbError(captured.error, "guest capture"));
   }
@@ -482,11 +506,11 @@ export async function closeNightRoute(_request: Request, slug: string, nightId: 
   }
   const after = await readNight(opened.ctx, nightId);
   if ("response" in after) return after.response;
-  // F1c: the SQL summary differs by match type (a known number that is owned, or at another campus), so
-  // a host gets only the capture total, which is uniform. Owner split: captains and admins.
+  // F1c / Data r8: captains and admins get distinct people as peopleAdded, plus the owner split.
+  // Hosts get capturesAdded = SQL people_added (distinct typed numbers). Owner split omitted.
   const result: HulcCloseResult = full
     ? { peopleAdded: closed.data.people_added, withOwner: closed.data.with_owner, waitingForOwner: closed.data.waiting_for_owner }
-    : { peopleAdded: toNightDetail(after.state, false).added.total };
+    : { capturesAdded: closed.data.people_added };
   return hulcJson({ night: toNightDetail(after.state, full), closed: result });
 }
 

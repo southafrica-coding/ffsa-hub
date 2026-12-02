@@ -199,6 +199,7 @@ describe("HULC routes: nights", () => {
     expect(client).toBe(ADMIN);
     expect(row).toMatchObject({ campus_id: CAMPUS, night_type_id: NIGHT_TYPE, created_by: ME, status: "open" });
     expect(host).toBe(ME);
+    expect(limiter.hit).toHaveBeenCalledWith(`hulc:nightcreate:${ME}`, { limit: 3, windowSeconds: 86400 });
 
     for (const role of ["follow_up_helper", "core_team"] as const) {
       viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant(role)]));
@@ -223,6 +224,24 @@ describe("HULC routes: nights", () => {
     viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain", "region", REGION)]));
     store.createNight.mockResolvedValueOnce(ok(nightRow()));
     expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(201);
+    expect(limiter.hit).not.toHaveBeenCalled();
+  });
+
+  it("a host is limited to 3 night creates a day (429, Retry-After); captains are not limited", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+    limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
+    const res = await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeTruthy();
+    expect(limiter.hit).toHaveBeenCalledWith(`hulc:nightcreate:${ME}`, { limit: 3, windowSeconds: 86400 });
+    expect(store.createNight).not.toHaveBeenCalled();
+
+    limiter.hit.mockClear();
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
+    store.createNight.mockResolvedValueOnce(ok(nightRow()));
+    expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(201);
+    expect(limiter.hit).not.toHaveBeenCalled();
+    expect(store.createNight).toHaveBeenCalledTimes(1);
   });
 
   it("a night the caller cannot see is 404", async () => {
@@ -297,7 +316,10 @@ describe("HULC routes: nights", () => {
   it("nit 4: Data refusing the attestation (42501: not a host of the night / covering captain) is a forbidden with a clear message on the number field", async () => {
     store.capturePerson.mockResolvedValueOnce(sqlstate("42501"));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
-    expect(res).toMatchObject({ status: 403, body: { code: "forbidden", fieldErrors: { whatsapp: expect.stringContaining("host of this night, a captain or an admin") } } });
+    expect(res).toMatchObject({
+      status: 403,
+      body: { code: "forbidden", fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a captain to add them." } },
+    });
     expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
   });
 
@@ -414,7 +436,8 @@ describe("HULC routes: nights", () => {
 
   it("counts: { delta } adds atomically through hulc_add_count; never zero; HU004 is night_closed", async () => {
     store.addNightCount.mockResolvedValueOnce(ok(52));
-    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52 } } });
+    store.readNightCounts.mockResolvedValueOnce(ok({ in_room: 52, gave_life: 3 }));
+    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52, gave_life: 3 } } });
     expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 1, expect.stringMatching(/^[A-Za-z0-9_-]{16,100}$/));
     for (const bad of [{ kind: "in_room", delta: 0 }, { kind: "in_room", delta: 1001 }, { kind: "in_room", delta: 1, value: 3 }, { kind: "in_room", value: 3 }]) {
       expect((await countsPOST(post(`/nights/${NIGHT}/counts`, bad), params({ nightId: NIGHT }))).status).toBe(400);
@@ -480,8 +503,8 @@ describe("HULC routes: nights", () => {
         expect(res.status).toBe(200);
         const text = await res.text();
         bodies.push(text);
-        expect(JSON.parse(text).closed).toEqual({ peopleAdded: 1 });
-        expect(text).not.toMatch(/withOwner|waitingForOwner|with_owner|waiting_for_owner/);
+        expect(JSON.parse(text).closed).toEqual({ capturesAdded: 1 });
+        expect(text).not.toMatch(/peopleAdded|withOwner|waitingForOwner|with_owner|waiting_for_owner|people_added/);
       }
       expect(new Set(bodies).size).toBe(1);
     });
@@ -502,7 +525,7 @@ describe("HULC routes: nights", () => {
       store.readNightState.mockResolvedValue(ok(oneCapture()));
       store.closeNight.mockResolvedValueOnce(ok({ night_id: NIGHT, closed_at: "x", people_added: 1, with_owner: 1, waiting_for_owner: 0 }));
       const res = await closePOST(post(`/nights/${NIGHT}/close`, {}), params({ nightId: NIGHT }));
-      expect((await json(res)).body.closed).toEqual({ peopleAdded: 1 });
+      expect((await json(res)).body.closed).toEqual({ capturesAdded: 1 });
     });
 
     it("gap lines (GET, the 409 gap list and the explain answer): a host sees counted / explained / missing, never the per-line added count", async () => {

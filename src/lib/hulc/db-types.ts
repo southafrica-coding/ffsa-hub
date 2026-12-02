@@ -188,6 +188,9 @@ export type HulcRoleRow = {
   updated_at: string;
 };
 
+/** hulc_invite_grant result: the grant row plus whether this call created it. */
+export type HulcInviteGrantRow = HulcRoleRow & { created: boolean };
+
 // ── Rows (480) ──────────────────────────────────────────────
 
 export type HulcNightTypeRow = {
@@ -363,6 +366,8 @@ export type HulcCaptureRow = {
   attested_by: string | null;
   /** Internal link to the matched person on an out-of-scope capture. Never returned to a host. */
   matched_person_id: string | null;
+  /** Internal (483, R8). md5 of the typed number; groups host-level counts. NULL for minors, shared phones, no number. No RPC returns it. */
+  number_key: string | null;
   created_at: string;
 };
 
@@ -548,23 +553,65 @@ export type HulcRpcs = {
     args: { p_night_id: string; p_kind: HulcCountKind; p_delta: number; p_idempotency_key: string };
     returns: number;
   };
-  /** PROVISIONAL, pending Jack (484). Idempotent; keeps the original accepted_at. */
+  /**
+   * PROVISIONAL, pending Jack (484). Idempotent; keeps the original
+   * accepted_at. Only hulc_current_agreement_version() is accepted
+   * (22023 for anything else).
+   */
   hulc_accept_agreement: { args: { p_version: string }; returns: HulcConfidentialityAcceptanceRow };
   /**
    * PROVISIONAL, pending Jack (484). display_name only, and only for
    * requested ids the caller has a HULC reason to see. Null input → 0 rows.
    */
   hulc_display_names: { args: { p_user_ids: string[] | null }; returns: HulcDisplayName[] };
-  /** PROVISIONAL, pending Jack (484). Create or rotate the live night link. */
+  /**
+   * PROVISIONAL, pending Jack (484). Create the live night link, or rotate
+   * it. rotate = true needs a captain / national admin covering the night's
+   * campus or an FFSA admin (42501). A closed night is HU004. The night row
+   * is locked, so concurrent first calls return one link (no 23505).
+   */
   hulc_ensure_night_link: {
     args: { p_night_id: string; p_rotate?: boolean };
     returns: HulcConnectLinkRow;
   };
   /**
-   * PROVISIONAL, pending Jack (484). Service role only. Must be called
-   * in the same transaction as the invite / grant insert.
+   * PROVISIONAL, pending Jack (484). Service role only. One transaction,
+   * serialised per lower-cased email. Inserts the public.users row (id,
+   * email) if missing, returns an existing LIVE grant with created=false,
+   * else inserts the hulc_roles row (and hulc_night_hosts for host + night).
+   * 22023 on bad input. Replaces hulc_lock_invite (dropped).
    */
-  hulc_lock_invite: { args: { p_email: string }; returns: undefined };
+  hulc_invite_grant: {
+    args: {
+      p_email: string;
+      p_user_id: string;
+      p_role: HulcRole;
+      p_campus_id: string | null;
+      p_region_id: string | null;
+      p_night_id: string | null;
+      p_expires_at: string | null;
+      p_granted_by: string | null;
+      p_note: string | null;
+    };
+    returns: HulcInviteGrantRow[];
+  };
+  /**
+   * PROVISIONAL, pending Jack (484). Service role only. Deletes the
+   * public.users row only if an invite created it and the user has NO
+   * hulc_roles row at all. Never touches auth.users: delete the auth user
+   * yourself only when has_roles is false and users_row_deleted is true
+   * (or no users row existed).
+   */
+  hulc_invite_rollback: {
+    args: { p_user_id: string; p_email: string };
+    returns: { users_row_deleted: boolean; has_roles: boolean }[];
+  };
+  /**
+   * PROVISIONAL, pending Jack (484). The one place the current agreement
+   * version lives. hulc_accept_agreement accepts only this value (22023
+   * otherwise). Bump by a new migration that CREATE OR REPLACEs it.
+   */
+  hulc_current_agreement_version: { args: Record<string, never>; returns: string };
   /**
    * PROVISIONAL, pending Jack (484). Service role only. Exact
    * case-insensitive match on auth.users. Returns id and the

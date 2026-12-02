@@ -15,6 +15,7 @@ import {
   listHostNightPeople,
   logAccess,
   readAcceptance,
+  currentAgreementVersion,
   readConnectCard,
   readNightState,
   acceptAgreement,
@@ -303,6 +304,38 @@ describe("delta 3 store reads and writes", () => {
     expect((await ensureNightLink(admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "42501", message: "x" } } : undefined)).client, "n1", false)).error?.code).toBe("42501");
   });
 
+  it("S2: a 23505 on first-open re-reads the winner's link once (never re-rotates); a second 23505 is surfaced; other errors do not retry", async () => {
+    const link = { id: "l1", token: "T".repeat(32), campus_id: "c1", night_id: "n1", created_at: "2026-12-02T20:00:00Z" };
+    let calls = 0;
+    const raced = admin((q) => {
+      if (q.table !== "rpc:hulc_ensure_night_link") return undefined;
+      calls += 1;
+      return calls === 1 ? { error: { code: "23505", message: "dup" } } : { data: link };
+    });
+    expect((await ensureNightLink(raced.client, "n1", false)).data).toEqual(link);
+    expect(raced.queries.map((q) => q.rpc?.args)).toEqual([
+      { p_night_id: "n1", p_rotate: false },
+      { p_night_id: "n1", p_rotate: false },
+    ]);
+
+    let n = 0;
+    const rot = admin((q) => {
+      if (q.table !== "rpc:hulc_ensure_night_link") return undefined;
+      n += 1;
+      return n === 1 ? { error: { code: "23505", message: "dup" } } : { data: link };
+    });
+    expect((await ensureNightLink(rot.client, "n1", true)).data).toEqual(link);
+    expect(rot.queries.map((q) => q.rpc?.args?.p_rotate)).toEqual([true, false]);
+
+    const twice = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "23505", message: "dup" } } : undefined));
+    expect((await ensureNightLink(twice.client, "n1", false)).error?.code).toBe("23505");
+    expect(twice.queries).toHaveLength(2);
+
+    const forbidden = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "42501", message: "x" } } : undefined));
+    expect((await ensureNightLink(forbidden.client, "n1", false)).error?.code).toBe("42501");
+    expect(forbidden.queries).toHaveLength(1);
+  });
+
   it("displayNames is hulc_display_names with the caller's session: names only, blank and unknown ids simply absent, no users table read", async () => {
     const fake = admin((q) => (q.table === "rpc:hulc_display_names" ? { data: [{ user_id: "u1", display_name: " Thandi M " }, { user_id: "u2", display_name: null }] } : undefined));
     const res = await displayNames(fake.client, ["u1", "u2", "u1", "u3"]);
@@ -337,6 +370,7 @@ describe("delta 3 store reads and writes", () => {
     const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
     expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
     const rec = admin();
+    expect((await currentAgreementVersion(admin((q) => (q.table === "rpc:hulc_current_agreement_version" ? { data: "2026-12-draft-1" } : undefined)).client)).data).toBe("2026-12-draft-1");
     expect((await acceptAgreement(rec.client, "v1")).error).toBeNull();
     // Data's hulc_accept_agreement(p_version): the user comes from the session, never from the app
     expect(rec.queries.find((x) => x.table === "rpc:hulc_accept_agreement")).toMatchObject({ rpc: { args: { p_version: "v1" } } });

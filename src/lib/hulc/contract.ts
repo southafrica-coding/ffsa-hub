@@ -85,13 +85,14 @@ export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
  * PROVISIONAL (Lead, pending Jack). ON BY DEFAULT while HULC follow-up is on;
  * only the exact value "false" turns it off. HULC data routes answer 403
  * agreement_required until a volunteer who skips the staff profile gate has
- * accepted HULC_AGREEMENT_VERSION.
+ * accepted the version from hulc_current_agreement_version().
  */
 export const HULC_AGREEMENT_FLAG = "HULC_AGREEMENT_REQUIRED" as const;
 /**
- * The CURRENT volunteer confidentiality agreement version. Bump it when the
- * wording changes: everyone is asked again. PLACEHOLDER label until POPIA
- * wording is signed off.
+ * Data's hulc_current_agreement_version() is the source of truth for the
+ * current volunteer agreement version (PLACEHOLDER until POPIA sign-off).
+ * Backend does not pin a copy: bumping is a Data migration that replaces that
+ * function. This constant is only the known placeholder for tests and comments.
  */
 export const HULC_AGREEMENT_VERSION = "2026-12-draft-1" as const;
 /**
@@ -114,7 +115,7 @@ export const HULC_TURNSTILE_HOSTNAMES_ENV = "HULC_TURNSTILE_HOSTNAMES" as const;
 export const HULC_INBOX_ROLES = ["national_admin", "captain", "core_team"] as const satisfies readonly HulcRole[];
 /** Assign anyone eligible (core team may only take a person themselves, from the inbox). */
 export const HULC_ASSIGNER_ROLES = ["national_admin", "captain"] as const satisfies readonly HulcRole[];
-/** Schedule / open a night on a campus. Running a night is hulc_can_run_night (admin, national admin, captain, its hosts). */
+/** Schedule / open a night on a campus. Running a night is hulc_can_run_night (admin, national admin, captain, its hosts). Hosts are limited to 3 creates per caller per 24h epoch window (429); captains and admins are not. */
 export const HULC_NIGHT_CREATE_ROLES = ["national_admin", "captain", "host"] as const satisfies readonly HulcRole[];
 
 /* ------------------------------------------------------------------ */
@@ -134,7 +135,7 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; on by default; HULC_AGREEMENT_REQUIRED="false" turns it off)
-  "agreement_outdated", // 409 POST /agreement with a version that is not the current one
+  "agreement_outdated", // 409 reserved; POST /agreement with a version that is not the current one is 400 invalid_input
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
   "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
   "already_resolved", // 409 reconnect request already confirmed / resolved
@@ -282,7 +283,7 @@ export type HulcCounts = Record<HulcCountKind, number>;
 export type HulcGapLine = {
   kind: HulcGapKind;
   counted: number;
-  /** Captains, national admins and FFSA admins only. Left out for hosts (#844 review F1c): it differs by match type. */
+  /** Captains, national admins and FFSA admins only. Left out for hosts (#844 F1c, kept as defence in depth: Data r8 makes gap `added` uniform). */
   added?: number;
   explained: number;
   missing: number;
@@ -297,10 +298,14 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
-/** peopleAdded matches hulc_night_capture_counts (Data 4b04b319): distinct people, including the matched person on an out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
+/**
+ * Close summary. Captains, covering national admins and FFSA admins get
+ * `peopleAdded` (distinct people, Data r8) plus the owner split. Hosts get only
+ * `capturesAdded` (distinct typed numbers; SQL `people_added` at host level).
+ */
 export type HulcCloseResult = {
-  peopleAdded: number;
-  /** withOwner / waitingForOwner: captains, national admins and FFSA admins only. For a host `peopleAdded` is the capture total and these are left out (#844 review F1c; contract §8 item 1 is not followed for hosts on purpose). */
+  peopleAdded?: number;
+  capturesAdded?: number;
   withOwner?: number;
   waitingForOwner?: number;
 };
@@ -333,8 +338,9 @@ export type HulcCreateNightBody = {
  *   idempotencyKey  optional, [A-Za-z0-9_-]{16,100}. Live taps send none (the server uses a fresh key:
  *                   a plain atomic add, no dedupe). An offline batch sends ONE summed delta with ONE
  *                   key per sealed batch and reuses that key on every retry. A repeated key changes
- *                   nothing and answers with the result stored for that key (Data), also after the
- *                   night closed.
+ *                   nothing (Data returns the first result). The route re-reads the current sums and
+ *                   answers with those, also after the night closed, so a late retry is not stale if
+ *                   another host added in between (S1).
  * The legacy absolute { value } body (hulc_set_count) is removed: the UI sends deltas.
  */
 export type HulcCountBody = { kind: HulcCountKind; delta: number; idempotencyKey?: string };
@@ -635,7 +641,7 @@ export type HulcInviteResult = { status: "invited" };
 // GET  /night-types                               -> { nightTypes: HulcNightTypeOption[] }
 // GET  /my-people                                 -> { people: HulcMyPerson[] }
 // GET  /agreement                                 -> HulcAgreementStatus                  (never gated)
-// POST /agreement  { version }                    -> 201 { accepted: true } | 409 agreement_outdated   (never gated)
+// POST /agreement  { version }                    -> 201 { accepted: true } | 400 invalid_input (any other version string)  (never gated)
 
 /**
  * Public card header: names only. No ids, no counts, no people. Same
@@ -695,7 +701,7 @@ export type HulcMyPerson = {
 
 /**
  * HULC volunteer confidentiality agreement (PROVISIONAL, pending Jack).
- * `version` is the server's CURRENT version (HULC_AGREEMENT_VERSION).
+ * `version` is the server's CURRENT version (hulc_current_agreement_version()).
  * `required` says whether the gate is on (default on; "false" turns it off)
  * AND applies to this caller (a volunteer who skips the staff profile gate).
  * While required and not accepted, HULC data routes answer 403
