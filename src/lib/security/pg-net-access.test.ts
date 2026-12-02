@@ -38,7 +38,7 @@ const MIGRATIONS = readdirSync(path.join(ROOT, "supabase/migrations"))
   .filter((f) => f.endsWith(".sql"))
   .map((f) => ({ file: f, code: sqlCode(read(`supabase/migrations/${f}`)) }));
 
-const NET_CALLERS_ALLOWED = new Set(["152_campaign_drip_pg_cron.sql"]);
+const NET_CALLERS_ALLOWED = new Set(["152_campaign_drip_pg_cron.sql", "462_drip_cron_hmac_job.sql"]);
 
 describe("pg_net (net schema) exposure guard (461)", () => {
   it("only the allow-listed migration calls net.* functions or touches net tables", () => {
@@ -50,6 +50,13 @@ describe("pg_net (net schema) exposure guard (461)", () => {
     const m152 = read("supabase/migrations/152_campaign_drip_pg_cron.sql");
     expect(m152).toMatch(/cron\.schedule\(\s*'campaign-drip-send'/);
     expect(sqlCode(m152)).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i);
+  });
+
+  it("462 changes the job by name with cron.alter_job and creates no function", () => {
+    const m462 = read("supabase/migrations/462_drip_cron_hmac_job.sql");
+    expect(sqlCode(m462)).toMatch(/cron\.alter_job\(/);
+    expect(m462).toMatch(/jobname\s*=\s*'campaign-drip-send'/);
+    expect(sqlCode(m462)).not.toMatch(/CREATE\s+(OR\s+REPLACE\s+)?FUNCTION/i);
   });
 
   it("no migration GRANTs or REVOKEs on the net schema or its objects (postgres is not the grantor: it would no-op)", () => {
