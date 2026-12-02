@@ -173,8 +173,8 @@ describe("invite validation", () => {
 
 describe("InviteForm", () => {
   const campuses = [
-    { id: "c1", name: "Example Campus", colour: "" },
-    { id: "c2", name: "Other Campus", colour: "" },
+    { id: "c1", name: "Example Campus" },
+    { id: "c2", name: "Other Campus" },
   ];
   const nights = [
     { id: "n1", campusId: "c1", label: "Thu 4 Dec", startsAt: "2026-12-04T17:00:00.000Z" },
@@ -208,7 +208,24 @@ const INVITE_EMAIL_ERROR = "That email doesn’t look right.";
 describe("TeamFlow", () => {
   const C1 = "11111111-1111-4111-8111-111111111111";
   const NIGHT = { id: "n1", campusId: C1, campusName: "Example Campus", nightTypeName: "Jesus Night", title: null, location: null, startsAt: "2026-12-04T17:00:00.000Z", status: "open" as const };
-  const GRANT = { id: "r1", userId: "u1", role: "core_team" as const, scopeType: "campus" as const, regionId: null, campusId: C1, expiresAt: null };
+  const GRANT = {
+    id: "r1",
+    userId: "u1",
+    role: "core_team" as const,
+    scopeType: "campus" as const,
+    regionId: null,
+    campusId: C1,
+    expiresAt: null,
+    grantee: { displayName: "Anri K.", email: "anri@example.com" },
+  };
+  const CAMPUS = {
+    id: C1,
+    name: "Example Campus",
+    regionId: "r-1",
+    city: null,
+    roles: ["captain"],
+    can: { inbox: true, createNight: true, assign: true, manageTeam: true },
+  };
   const NOW = Date.parse("2026-12-02T10:00:00.000Z");
   const now = () => NOW;
 
@@ -229,6 +246,7 @@ describe("TeamFlow", () => {
 
   function teamApi(overrides: Record<string, ReturnType<typeof vi.fn>> = {}) {
     return {
+      listCampuses: vi.fn(async () => ({ ok: true, data: [CAMPUS] })),
       listNights: vi.fn(async () => ({ ok: true, data: [NIGHT] })),
       listGrants: vi.fn(async () => ({ ok: true, data: [GRANT] })),
       grantRole: vi.fn(async () => ({ ok: true, data: { status: "invited" } })),
@@ -242,7 +260,59 @@ describe("TeamFlow", () => {
     const host = render(<TeamFlow api={api} />);
     await settle();
     expect(api!.listGrants).toHaveBeenCalledWith(C1);
-    expect(host.querySelector('[data-grant="r1"]')!.textContent).toContain("Core team");
+    const row = host.querySelector('[data-grant="r1"]')!;
+    expect(row.textContent).toContain("Core team");
+    expect(row.querySelector(".rowName, [class*='rowName']")!.textContent).toBe("Anri K.");
+    expect(row.querySelector('[data-testid="grantee-sub"]')!.textContent).toBe("anri@example.com");
+  });
+
+  it("grantee null: the neutral 'Someone' / 'Name not shown'; no email: just the name", async () => {
+    const api = teamApi({
+      listGrants: vi.fn(async () => ({
+        ok: true,
+        data: [
+          { ...GRANT, id: "r2", grantee: null },
+          { ...GRANT, id: "r3", grantee: { displayName: "Sipho D.", email: null } },
+        ],
+      })),
+    });
+    const host = render(<TeamFlow api={api} />);
+    await settle();
+    const hidden = host.querySelector('[data-grant="r2"]')!;
+    expect(hidden.textContent).toContain(TEAM.someone);
+    expect(hidden.querySelector('[data-testid="grantee-sub"]')!.textContent).toBe(TEAM.nameNotShown);
+    const noEmail = host.querySelector('[data-grant="r3"]')!;
+    expect(noEmail.textContent).toContain("Sipho D.");
+    expect(noEmail.querySelector('[data-testid="grantee-sub"]')).toBeNull();
+  });
+
+  it("campuses come from GET campuses with can.manageTeam only; none: a plain line, no invite", async () => {
+    const api = teamApi({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [{ ...CAMPUS, can: { ...CAMPUS.can, manageTeam: false } }] })),
+      listNights: vi.fn(async () => ({ ok: true, data: [] })),
+    });
+    const host = render(<TeamFlow api={api} />);
+    await settle();
+    expect(host.textContent).toContain(TEAM.noCampus);
+    expect(api!.listGrants).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain(TEAM.invite);
+  });
+
+  it("an existing account (200) and a new grant (201) both show the one neutral 'Invite sent'", async () => {
+    for (const status of [200, 201]) {
+      document.body.innerHTML = "";
+      const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { status: "invited" }, status })) }));
+      expect(host.querySelector("h1")!.textContent, String(status)).toBe("Invite sent");
+    }
+  });
+
+  it("409 existing_login_needs_admin_link: plain copy, no exclamation mark, the form stays", async () => {
+    const host = await inviteCoreTeam(
+      teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "existing_login_needs_admin_link", retryable: false, status: 409 })) })
+    );
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(host.textContent).toContain("That email already has a Hub login. Ask an FFSA admin to link it.");
+    expect(host.textContent).not.toContain("!");
   });
 
   it("invites a host: POST roles with the night, a neutral 'Invite sent', and the list is read again", async () => {

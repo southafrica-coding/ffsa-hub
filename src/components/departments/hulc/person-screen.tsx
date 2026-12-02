@@ -62,9 +62,19 @@ export interface PersonScreenProps {
   onNextStep: (body: HulcNextStepBody) => Promise<boolean>;
   onLogContact: (body: HulcContactLogBody) => Promise<boolean>;
   onReverseOptOut: (reason: string) => Promise<boolean>;
+  /** The signed-in user: the current owner may unassign too. */
+  viewerUserId?: string | null;
+  /** Back to the inbox. Shown to captains and above, and to the current owner. */
+  onUnassign?: () => Promise<boolean>;
 }
 
-type OpenSheet = "whatsapp" | "did_you" | "log" | "stage" | "next" | "reverse" | null;
+type OpenSheet = "whatsapp" | "did_you" | "log" | "stage" | "next" | "reverse" | "unassign" | null;
+
+/** Unassign shows for an owned person to captains / national / FFSA admins, or to the owner. The server decides. */
+export function canUnassign(person: Pick<HulcPersonDetail, "ownerUserId">, isCaptain: boolean, viewerUserId?: string | null): boolean {
+  if (!person.ownerUserId) return false;
+  return isCaptain || (!!viewerUserId && person.ownerUserId === viewerUserId);
+}
 
 export function StageBar({ stage }: { stage: HulcStage }) {
   const index = HULC_STAGES.indexOf(stage);
@@ -93,8 +103,19 @@ export function StageBar({ stage }: { stage: HulcStage }) {
   );
 }
 
-/** "Stage changed · Contacted → Met up". Only enum values are turned into words; ids never show. */
-export function timelineText(entry: { kind: string; from: string | null; to: string | null }): string {
+/**
+ * "Stage changed · Contacted → Met up · by Thandi N.". Only enum values are turned into words;
+ * ids never show. owner_changed uses the server's fromName / toName; the actor's name is added
+ * when the server gives one (full access only). Absent names: the plain wording as before.
+ */
+export function timelineText(entry: {
+  kind: string;
+  from: string | null;
+  to: string | null;
+  actorName?: string | null;
+  fromName?: string | null;
+  toName?: string | null;
+}): string {
   const label = TIMELINE_LABEL[entry.kind] ?? PERSON.storyUpdated;
   const word = (value: string | null): string | null => {
     if (!value) return null;
@@ -102,11 +123,17 @@ export function timelineText(entry: { kind: string; from: string | null; to: str
     if (entry.kind === "side_state_changed") return SIDE_STATE_LABEL[value as HulcSideState] ?? null;
     return null;
   };
-  const from = word(entry.from);
-  const to = word(entry.to);
-  if (from && to) return `${label} · ${from} → ${to}`;
-  if (to) return `${label} · ${to}`;
-  return label;
+  let text = label;
+  if (entry.kind === "owner_changed") {
+    const change = PERSON.ownerChange(entry.fromName ?? null, entry.toName ?? null);
+    if (change) text = `${label} · ${change}`;
+  } else {
+    const from = word(entry.from);
+    const to = word(entry.to);
+    if (from && to) text = `${label} · ${from} → ${to}`;
+    else if (to) text = `${label} · ${to}`;
+  }
+  return entry.actorName ? `${text} · ${PERSON.by(entry.actorName)}` : text;
 }
 
 export function PersonScreen({
@@ -118,6 +145,8 @@ export function PersonScreen({
   onNextStep,
   onLogContact,
   onReverseOptOut,
+  viewerUserId = null,
+  onUnassign,
 }: PersonScreenProps) {
   const [sheet, setSheet] = useState<OpenSheet>(null);
   const [prayerShown, setPrayerShown] = useState(false);
@@ -208,7 +237,31 @@ export function PersonScreen({
               {PERSON.reverse}
             </button>
           ) : null}
+          {onUnassign && canUnassign(person, isCaptain, viewerUserId) ? (
+            <button type="button" className={cx(styles.secondary, styles.small)} onClick={() => setSheet("unassign")} data-testid="unassign">
+              {PERSON.unassign}
+            </button>
+          ) : null}
         </div>
+
+        {person.campusName || full ? (
+          <section className={styles.panel} data-testid="person-campus-owner">
+            {person.campusName ? (
+              <>
+                <span className={styles.label}>{PERSON.campus}</span>
+                <span>{person.campusName}</span>
+              </>
+            ) : null}
+            {full ? (
+              <>
+                <span className={styles.label}>{PERSON.owner}</span>
+                <span data-testid="owner-name">
+                  {person.ownerName ?? (person.ownerUserId ? PERSON.ownerSomeone : PERSON.ownerNone)}
+                </span>
+              </>
+            ) : null}
+          </section>
+        ) : null}
 
         {!optedOut ? (
           <section className={cx(styles.panel, styles.nextStep)} data-testid="next-step">
@@ -395,6 +448,10 @@ export function PersonScreen({
           onClose={() => setSheet(null)}
           onSave={(body) => run(onNextStep(body))}
         />
+      ) : null}
+
+      {sheet === "unassign" && onUnassign ? (
+        <UnassignSheet name={person.firstName} errorCode={errorCode} onClose={() => setSheet(null)} onConfirm={() => run(onUnassign())} />
       ) : null}
 
       {sheet === "reverse" ? (
@@ -601,6 +658,34 @@ function NextStepSheet({
           </button>
         ) : null}
       </form>
+    </Sheet>
+  );
+}
+
+function UnassignSheet({
+  name,
+  errorCode,
+  onClose,
+  onConfirm,
+}: {
+  name: string;
+  errorCode?: unknown;
+  onClose: () => void;
+  onConfirm: () => Promise<void>;
+}) {
+  const { saving, save } = useSaving<void>(onConfirm);
+  return (
+    <Sheet title={PERSON.unassignTitle(name)} onClose={onClose}>
+      <div className={styles.stackTight}>
+        <p className={styles.muted}>{PERSON.unassignBody}</p>
+        {errorCode ? <ErrorBanner code={errorCode} /> : null}
+        <button type="button" className={styles.primary} disabled={saving} onClick={() => void save()} data-testid="unassign-confirm">
+          {saving ? PERSON.unassigning : PERSON.unassignConfirm}
+        </button>
+        <button type="button" className={styles.secondary} onClick={onClose}>
+          {COMMON.cancel}
+        </button>
+      </div>
     </Sheet>
   );
 }

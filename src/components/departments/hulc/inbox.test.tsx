@@ -4,9 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
+  HulcCampusOption,
   HulcInbox,
   HulcInboxPerson,
+  HulcMyPerson,
   HulcNightSummary,
+  HulcNightTypeOption,
   HulcOwnerOption,
   HulcReconnectRequest,
   HulcViewer,
@@ -208,10 +211,10 @@ describe("CampusInbox", () => {
   });
 
   it("shows who took the person", () => {
-    expect(render(inbox(true, { assigned: { personName: "Thabo N.", ownerName: "Anri K." } })).textContent).toContain(
+    expect(render(inbox(true, { assigned: { personId: "p-1", personName: "Thabo N.", ownerName: "Anri K." } })).textContent).toContain(
       "Thabo N. is now Anri K.’s."
     );
-    expect(render(inbox(false, { assigned: { personName: "Thabo N.", ownerName: null } })).textContent).toContain(
+    expect(render(inbox(false, { assigned: { personId: "p-1", personName: "Thabo N.", ownerName: null } })).textContent).toContain(
       "Thabo N. is yours now."
     );
   });
@@ -247,10 +250,39 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     expect(section.querySelector("h3")!.textContent).toBe("Asked to be contacted again");
     expect(section.textContent).toContain(INBOX.reconnectBody);
     expect(section.textContent).toContain("stay opted out until a captain");
-    const row = section.querySelector<HTMLAnchorElement>('a[data-reconnect="rr-1"]')!;
-    expect(row.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-9");
+    const row = section.querySelector('[data-reconnect="rr-1"]')!;
+    expect(row.querySelector("a")!.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-9");
     expect(row.textContent).toContain("Thandi K.");
     expect(row.textContent).toContain("Asked Tue 1 Dec, 10:30");
+  });
+
+  it("Confirm needs a reason (checked here, plain copy), then POSTs reconnect-requests/:id/confirm with it", async () => {
+    const onConfirm = vi.fn(async () => null);
+    const host = render(<CampusInbox state="ready" inbox={withRequests()} onAssign={vi.fn()} showReconnect onConfirmReconnect={onConfirm} />);
+    click(buttons(host.querySelector('[data-reconnect="rr-1"]')!, INBOX.reconnectConfirm)[0]!);
+    const form = document.querySelector<HTMLFormElement>('[data-testid="confirm-reconnect"]')!;
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(onConfirm).not.toHaveBeenCalled();
+    expect(form.textContent).toContain(hulcErrorMessage("missing_reason_text"));
+    const reason = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reason, "  She asked on WhatsApp  ");
+      reason.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(onConfirm).toHaveBeenCalledWith(reconnect, "She asked on WhatsApp");
+    expect(document.querySelector('[data-testid="confirm-reconnect"]')).toBeNull();
+  });
+
+  it("without onConfirm (not a captain on this campus) there is no Confirm button", () => {
+    const host = render(<CampusInbox state="ready" inbox={withRequests()} onAssign={vi.fn()} showReconnect />);
+    expect(buttons(host, INBOX.reconnectConfirm)).toHaveLength(0);
   });
 
   it("no section (and no empty heading) when the list is empty", () => {
@@ -279,14 +311,69 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     expect(canSeeReconnectRequests(viewer("host"))).toBe(false);
   });
 
-  it("FollowUpHome passes showReconnect through; without it nothing shows", async () => {
+  it("FollowUpHome shows it with showReconnect on a can.assign campus; never for core team", async () => {
     const api = homeApi({ getInbox: vi.fn(async () => ({ ok: true, data: withRequests() })) });
     const captain = render(<FollowUpHome showInbox showNights={false} showReconnect api={api} />);
     await settle();
     expect(captain.querySelector('[data-testid="reconnect-requests"]')).not.toBeNull();
-    const core = render(<FollowUpHome showInbox showNights={false} api={homeApi({ getInbox: vi.fn(async () => ({ ok: true, data: withRequests(false) })) })} />);
+    const core = render(
+      <FollowUpHome
+        showInbox
+        showNights={false}
+        showReconnect
+        api={homeApi({
+          listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })),
+          getInbox: vi.fn(async () => ({ ok: true, data: withRequests(false) })),
+        })}
+      />
+    );
     await settle();
     expect(core.querySelector('[data-testid="reconnect-requests"]')).toBeNull();
+  });
+
+  async function confirmWith(reply: unknown) {
+    const confirmReconnect = vi.fn(async () => reply);
+    const getInbox = vi.fn(async () => ({ ok: true, data: withRequests() }));
+    const api = homeApi({ getInbox, confirmReconnect });
+    const host = render(<FollowUpHome showInbox showNights={false} showReconnect api={api} />);
+    await settle();
+    click(buttons(host.querySelector('[data-reconnect="rr-1"]')!, INBOX.reconnectConfirm)[0]!);
+    const form = document.querySelector<HTMLFormElement>('[data-testid="confirm-reconnect"]')!;
+    const reason = form.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reason, "She asked again");
+      reason.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    return { host, confirmReconnect, getInbox };
+  }
+
+  it("confirm: the request id and reason are sent, a plain notice shows, and the inbox is read again", async () => {
+    const { host, confirmReconnect, getInbox } = await confirmWith({ ok: true, data: true });
+    expect(confirmReconnect).toHaveBeenCalledWith("rr-1", { reason: "She asked again" });
+    expect(host.textContent).toContain(INBOX.reconnectConfirmed("Thandi K."));
+    expect(getInbox).toHaveBeenCalledTimes(2);
+  });
+
+  it("confirm errors by code: 409 already_resolved (and a refresh), 400 minor_not_allowed, 404 neutral, 403; never server text", async () => {
+    const resolved = await confirmWith({ ok: false, code: "already_resolved", retryable: false, status: 409, scoped: true });
+    expect(document.body.textContent).toContain(hulcErrorMessage("already_resolved"));
+    expect(resolved.getInbox).toHaveBeenCalledTimes(2);
+    for (const [code, status, shown] of [
+      ["minor_not_allowed", 400, "minor_not_allowed"],
+      ["not_found", 404, "cannot_open"],
+      ["forbidden", 403, "forbidden"],
+      ["invalid_input", 400, "invalid_input"],
+    ] as const) {
+      document.body.innerHTML = "";
+      await confirmWith({ ok: false, code, retryable: false, status, scoped: true });
+      expect(document.body.textContent, code).toContain(hulcErrorMessage(shown));
+      // A scoped 403 is not access lost: the screen stays.
+      expect(document.querySelector('[data-testid="access-lost"]'), code).toBeNull();
+    }
   });
 });
 
@@ -310,11 +397,55 @@ const nightEnded: HulcNightSummary = { ...nightOpen, id: "n-ended", status: "end
 
 type HomeApi = NonNullable<Parameters<typeof FollowUpHome>[0]["api"]>;
 
+const ALL_CAN = { inbox: true, createNight: true, assign: true, manageTeam: true };
+const captainCampus: HulcCampusOption = { id: "c-1", name: "Campus One", regionId: "r-1", city: null, roles: ["captain"], can: ALL_CAN };
+const captainCampus2: HulcCampusOption = { ...captainCampus, id: "c-2", name: "Campus Two" };
+const coreCampus: HulcCampusOption = {
+  ...captainCampus,
+  roles: ["core_team"],
+  can: { inbox: true, createNight: false, assign: false, manageTeam: false },
+};
+const hostCampus: HulcCampusOption = {
+  ...captainCampus,
+  roles: ["host"],
+  can: { inbox: false, createNight: true, assign: false, manageTeam: false },
+};
+
+const myPerson: HulcMyPerson = {
+  id: "p-7",
+  campusId: "c-1",
+  displayName: "Ayanda Z.",
+  stage: "assigned",
+  sideState: null,
+  source: "connect_card",
+  summary: "Gave their life · Jesus Night",
+  isMinor: false,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  ownerAssignedAt: "2026-12-02T10:00:00.000Z",
+  nextStep: "Send a first message",
+  nextStepAt: null,
+};
+
 function homeApi(overrides: Partial<{ [K in keyof HomeApi]: ReturnType<typeof vi.fn> }> = {}): HomeApi {
   return {
+    listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampus] }) as ApiResult<HulcCampusOption[]>),
     listNights: vi.fn(async () => ({ ok: true, data: [nightOpen, nightClosed, nightSoon, nightEnded] }) as ApiResult<HulcNightSummary[]>),
     getInbox: vi.fn(async () => ({ ok: true, data: inboxData(true) }) as ApiResult<HulcInbox>),
     assign: vi.fn(async () => ({ ok: true, data: { id: "p-1", ownerUserId: "u-anri", stage: "assigned" } }) as never),
+    unassign: vi.fn(async () => ({ ok: true, data: { id: "p-1", ownerUserId: null, stage: "new" } }) as never),
+    confirmReconnect: vi.fn(async () => ({ ok: true, data: true }) as never),
+    listMyPeople: vi.fn(async () => ({ ok: true, data: [] }) as ApiResult<HulcMyPerson[]>),
+    listNightTypes: vi.fn(
+      async () =>
+        ({
+          ok: true,
+          data: [
+            { id: "t-1", slug: "jesus_night", name: "Jesus Night", countsResponses: true },
+            { id: "t-2", slug: "living_room_night", name: "Living Room Night", countsResponses: false },
+          ],
+        }) as ApiResult<HulcNightTypeOption[]>
+    ),
+    createNight: vi.fn(async () => ({ ok: true, data: nightSoon }) as never),
     ...overrides,
   } as HomeApi;
 }
@@ -325,7 +456,7 @@ describe("FollowUpHome", () => {
   });
 
   it("hosts see their nights, linking to the night page, and no inbox", async () => {
-    const api = homeApi();
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })) });
     const host = render(<FollowUpHome showInbox={false} showNights api={api} />);
     await settle();
     expect(api.getInbox).not.toHaveBeenCalled();
@@ -340,12 +471,48 @@ describe("FollowUpHome", () => {
     const api = homeApi();
     const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
     await settle();
-    expect(api.getInbox).toHaveBeenCalledWith(null);
+    expect(api.getInbox).toHaveBeenCalledWith("c-1");
     click(buttons(host.querySelector('[data-person="p-1"]')!, INBOX.assign("Anri K."))[0]!);
     await settle();
     expect(api.assign).toHaveBeenCalledWith("p-1", { ownerUserId: "u-anri" });
     expect(host.querySelector('[data-person="p-1"]')).toBeNull();
     expect(host.textContent).toContain("Thabo N. is now Anri K.’s.");
+  });
+
+  it("Undo on the assigned banner: POST people/:id/unassign, a plain line, and the inbox is read again", async () => {
+    const api = homeApi();
+    const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
+    await settle();
+    click(buttons(host.querySelector('[data-person="p-1"]')!, INBOX.assign("Anri K."))[0]!);
+    await settle();
+    click(host.querySelector('[data-testid="undo-assign"]')!);
+    await settle();
+    expect(api.unassign).toHaveBeenCalledWith("p-1");
+    expect(host.querySelector('[data-testid="assigned"]')!.textContent).toBe(INBOX.undone("Thabo N."));
+    expect(host.querySelector('[data-testid="undo-assign"]')).toBeNull();
+    expect(api.getInbox).toHaveBeenCalledTimes(2);
+  });
+
+  it("a failed Undo shows plain copy by code (never server text) and keeps the banner's Undo", async () => {
+    const api = homeApi({ unassign: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403, scoped: true })) });
+    const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
+    await settle();
+    click(buttons(host.querySelector('[data-person="p-1"]')!, INBOX.assign("Anri K."))[0]!);
+    await settle();
+    click(host.querySelector('[data-testid="undo-assign"]')!);
+    await settle();
+    expect(host.textContent).toContain(hulcErrorMessage("forbidden"));
+    expect(host.querySelector('[data-testid="access-lost"]')).toBeNull();
+    expect(host.querySelector('[data-testid="undo-assign"]')).not.toBeNull();
+  });
+
+  it("assign buttons need can.assign: a campus without it gets Take, whatever the inbox says", async () => {
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })) });
+    const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
+    await settle();
+    const row = host.querySelector('[data-person="p-1"]')!;
+    expect(buttons(row, INBOX.assign("Anri K."))).toHaveLength(0);
+    expect(buttons(row, INBOX.take("Thabo"))).toHaveLength(1);
   });
 
   it("owner_at_cap from the server names the picked owner", async () => {
@@ -360,6 +527,7 @@ describe("FollowUpHome", () => {
 
   it("owner_not_eligible on a self-take (Take <name>) uses self wording", async () => {
     const api = homeApi({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })),
       getInbox: vi.fn(async () => ({ ok: true, data: inboxData(false) })),
       assign: vi.fn(async () => ({ ok: false, code: "owner_not_eligible", retryable: false, status: 409 })),
     });
@@ -372,17 +540,35 @@ describe("FollowUpHome", () => {
     expect(host.textContent).not.toContain("That person can’t follow up");
   });
 
-  it("a viewer covering several campuses picks one, from campuses the nights name", async () => {
+  it("a viewer with several inbox campuses picks one from GET campuses (no nights needed), starting on ?campusId=", async () => {
     const api = homeApi({
-      getInbox: vi.fn(async () => ({ ok: false, code: "invalid_input", retryable: false, status: 400, fieldKeys: ["campusId"] })),
+      listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampus, captainCampus2, hostCampus] })),
+      listNights: vi.fn(async () => ({ ok: true, data: [] })),
     });
+    const host = render(<FollowUpHome showInbox showNights campusId="c-2" api={api} />);
+    await settle();
+    const select = host.querySelector<HTMLSelectElement>('[data-testid="inbox-campus"] select')!;
+    // Only can.inbox campuses (hostCampus shares c-1's id but is the same campus; names come from GET campuses).
+    expect(Array.from(select.options).map((o) => [o.value, o.textContent])).toEqual([
+      ["c-1", "Campus One"],
+      ["c-2", "Campus Two"],
+    ]);
+    expect(select.value).toBe("c-2");
+    expect(api.getInbox).toHaveBeenLastCalledWith("c-2");
+    act(() => {
+      select.value = "c-1";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await settle();
+    expect(api.getInbox).toHaveBeenLastCalledWith("c-1");
+  });
+
+  it("no can.inbox campus: no inbox, even with showInbox", async () => {
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })) });
     const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
     await settle();
-    const pick = host.querySelector('[data-testid="pick-campus"]')!;
-    expect(Array.from(pick.querySelectorAll("a")).map((a) => [a.textContent, a.getAttribute("href")])).toEqual([
-      ["Campus One", "/departments/hulk/follow-up?campusId=c-1"],
-      ["Campus Two", "/departments/hulk/follow-up?campusId=c-2"],
-    ]);
+    expect(api.getInbox).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="campus-inbox"]')).toBeNull();
   });
 
   it("each inbox row links to the person screen", async () => {
@@ -392,20 +578,116 @@ describe("FollowUpHome", () => {
     expect(link.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-1");
   });
 
-  it("the Team and invites link shows only when asked (captains and above)", async () => {
+  it("the Team and invites link needs showTeam AND a campus with can.manageTeam", async () => {
     const without = render(<FollowUpHome showInbox={false} showNights api={homeApi()} />);
     await settle();
     expect(without.querySelector('[data-testid="team-link"]')).toBeNull();
     const withTeam = render(<FollowUpHome showInbox={false} showNights showTeam api={homeApi()} />);
     await settle();
     expect(withTeam.querySelector('[data-testid="team-link"]')!.getAttribute("href")).toBe("/departments/hulk/follow-up/team");
+    const noManage = render(
+      <FollowUpHome showInbox={false} showNights showTeam api={homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })) })} />
+    );
+    await settle();
+    expect(noManage.querySelector('[data-testid="team-link"]')).toBeNull();
   });
 
-  it("someone with neither gets a plain line, and nothing is fetched", async () => {
-    const api = homeApi();
+  it("someone with no campus and no nights gets a plain line; nights and the inbox are not fetched", async () => {
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [] })) });
     const host = render(<FollowUpHome showInbox={false} showNights={false} api={api} />);
     await settle();
     expect(host.textContent).toContain(HOME.nothingTitle);
     expect(api.listNights).not.toHaveBeenCalled();
+    expect(api.getInbox).not.toHaveBeenCalled();
+    expect(api.listMyPeople).not.toHaveBeenCalled();
+  });
+
+  it("your people (GET my-people): rows link to the person; core team see n/5, captains have no cap", async () => {
+    const core = homeApi({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })),
+      listMyPeople: vi.fn(async () => ({ ok: true, data: [myPerson] })),
+    });
+    const host = render(<FollowUpHome showInbox showNights={false} api={core} />);
+    await settle();
+    const section = host.querySelector('[data-testid="my-people"]')!;
+    expect(section.querySelector<HTMLAnchorElement>('a[data-person="p-7"]')!.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-7");
+    expect(section.textContent).toContain("Ayanda Z.");
+    expect(section.textContent).toContain("Send a first message");
+    expect(section.textContent).toContain("1/5");
+    expect(section.querySelector('[data-testid="capacity"]')).not.toBeNull();
+    const captain = homeApi({ listMyPeople: vi.fn(async () => ({ ok: true, data: [myPerson] })) });
+    const capHost = render(<FollowUpHome showInbox showNights={false} api={captain} />);
+    await settle();
+    const capSection = capHost.querySelector('[data-testid="my-people"]')!;
+    expect(capSection.textContent).not.toContain("/5");
+    expect(capSection.querySelector('[data-testid="capacity"]')).toBeNull();
+  });
+
+  it("your people: empty and error states, never server text; hosts don't get the section", async () => {
+    const empty = render(<FollowUpHome showInbox showNights={false} api={homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })) })} />);
+    await settle();
+    expect(empty.querySelector('[data-testid="my-people"]')!.textContent).toContain("Nothing waiting for you.");
+    const failed = render(
+      <FollowUpHome
+        showInbox
+        showNights={false}
+        api={homeApi({ listMyPeople: vi.fn(async () => ({ ok: false, code: "server_error", retryable: true, status: 500 })) })}
+      />
+    );
+    await settle();
+    expect(failed.querySelector('[data-testid="my-people"]')!.textContent).toContain(hulcErrorMessage("server_error"));
+    const host = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })) });
+    const hostView = render(<FollowUpHome showInbox={false} showNights api={host} />);
+    await settle();
+    expect(hostView.querySelector('[data-testid="my-people"]')).toBeNull();
+    expect(host.listMyPeople).not.toHaveBeenCalled();
+  });
+
+  it("set up a night: only for can.createNight; the type's countsResponses picks the hint; POST nights sends contract fields only", async () => {
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })) });
+    const host = render(<FollowUpHome showInbox={false} showNights api={api} />);
+    await settle();
+    click(host.querySelector('[data-testid="new-night-button"]')!);
+    await settle();
+    const form = host.querySelector<HTMLFormElement>('[data-testid="create-night"]')!;
+    const selects = form.querySelectorAll("select");
+    // One campus: chosen already. Pick a type.
+    expect((selects[0] as HTMLSelectElement).value).toBe("c-1");
+    act(() => {
+      (selects[1] as HTMLSelectElement).value = "t-2";
+      selects[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(form.querySelector('[data-testid="night-type-hint"]')!.textContent).toBe(HOME.newNightNoCounts);
+    act(() => {
+      (selects[1] as HTMLSelectElement).value = "t-1";
+      selects[1]!.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(form.querySelector('[data-testid="night-type-hint"]')!.textContent).toBe(HOME.newNightCounts);
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(api.createNight).toHaveBeenCalledWith({ campusId: "c-1", nightTypeId: "t-1" });
+    expect(host.textContent).toContain(HOME.newNightCreated);
+    // The nights list is read again.
+    expect(api.listNights).toHaveBeenCalledTimes(2);
+  });
+
+  it("set up a night: no type chosen is a plain field error, nothing sent; a core-team-only viewer has no button", async () => {
+    const api = homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampus] })) });
+    const host = render(<FollowUpHome showInbox={false} showNights api={api} />);
+    await settle();
+    click(host.querySelector('[data-testid="new-night-button"]')!);
+    await settle();
+    const form = host.querySelector<HTMLFormElement>('[data-testid="create-night"]')!;
+    act(() => {
+      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(api.createNight).not.toHaveBeenCalled();
+    expect(form.textContent).toContain(hulcErrorMessage("missing_night_type"));
+    const core = render(<FollowUpHome showInbox showNights={false} api={homeApi({ listCampuses: vi.fn(async () => ({ ok: true, data: [coreCampus] })) })} />);
+    await settle();
+    expect(core.querySelector('[data-testid="new-night-button"]')).toBeNull();
   });
 });

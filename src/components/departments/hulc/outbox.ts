@@ -1,7 +1,6 @@
 /**
  * Offline outbox for the HOST's night: added guests and counter changes. (The public connect
- * card has no outbox: each send needs a fresh Turnstile token, so a card can't be replayed, and
- * nothing a person types on the card is ever stored.)
+ * card has its own, smaller queue in card-outbox.ts, which reuses this file's stores.)
  *
  * Items wait here until `send` (injected by the caller; see sendWithApi) succeeds. The outbox
  * never calls fetch itself.
@@ -84,9 +83,10 @@ export type SendResult = { ok: true } | { ok: false; code: HulcUiCode; retryable
 
 export type OutboxSend = (item: OutboxItem) => Promise<SendResult>;
 
-export interface OutboxStore {
-  getAll(): Promise<OutboxItem[]>;
-  put(item: OutboxItem): Promise<void>;
+/** Generic over the item so the connect card's outbox (card-outbox.ts) reuses the same store. */
+export interface OutboxStore<T extends { id: string } = OutboxItem> {
+  getAll(): Promise<T[]>;
+  put(item: T): Promise<void>;
   delete(id: string): Promise<void>;
   /** Removes every item (IndexedDB and the in-memory fallback). */
   clear(): Promise<void>;
@@ -192,14 +192,19 @@ export function splitDelta(delta: number): number[] {
 
 /** The host outbox's IndexedDB database (one per purpose; items carry their owner). */
 export const HULC_HOST_OUTBOX_DB = "hulc-host-outbox";
-/** The connect card's old queue. The card has no queue any more; any leftover is deleted. */
+/**
+ * The connect card's first queue (it kept the card token in each item). Never written any
+ * more; any leftover is deleted. The card's current queue is HULC_CARD_OUTBOX_DB.
+ */
 export const HULC_LEGACY_CONNECT_OUTBOX_DB = "hulc-connect-outbox";
+/** The connect card's queue (card-outbox.ts): no token, no user, 24 h at most. */
+export const HULC_CARD_OUTBOX_DB = "hulc-card-outbox";
 /** Every outbox database name HULC has used, so clearing finds old ones too. */
-export const HULC_OUTBOX_DB_NAMES = [HULC_HOST_OUTBOX_DB, HULC_LEGACY_CONNECT_OUTBOX_DB, "hulc-outbox"] as const;
+export const HULC_OUTBOX_DB_NAMES = [HULC_HOST_OUTBOX_DB, HULC_CARD_OUTBOX_DB, HULC_LEGACY_CONNECT_OUTBOX_DB, "hulc-outbox"] as const;
 
 /**
- * Best effort: deletes the connect card's old queue database, which may still hold a card
- * someone typed before the queue was removed. Never throws.
+ * Best effort: deletes the connect card's first queue database, which may still hold a card
+ * (with its token) typed on an older version. Never throws.
  */
 export function deleteLegacyConnectOutbox(
   idb: Pick<IDBFactory, "deleteDatabase"> | null | undefined = (globalThis as { indexedDB?: IDBFactory }).indexedDB
@@ -215,8 +220,8 @@ function clone<T>(value: T): T {
   return typeof structuredClone === "function" ? structuredClone(value) : (JSON.parse(JSON.stringify(value)) as T);
 }
 
-export function createMemoryOutboxStore(): OutboxStore {
-  const items = new Map<string, OutboxItem>();
+export function createMemoryOutboxStore<T extends { id: string } = OutboxItem>(): OutboxStore<T> {
+  const items = new Map<string, T>();
   return {
     async getAll() {
       return Array.from(items.values(), clone);
@@ -248,9 +253,9 @@ function request<T>(req: IDBRequest<T>): Promise<T> {
  * The connection closes itself when another tab (or clearHulcData) deletes the database,
  * and reopens on the next use.
  */
-export function createIdbOutboxStore(dbName: string = HULC_HOST_OUTBOX_DB): OutboxStore {
+export function createIdbOutboxStore<T extends { id: string } = OutboxItem>(dbName: string = HULC_HOST_OUTBOX_DB): OutboxStore<T> {
   const idb = (globalThis as { indexedDB?: IDBFactory }).indexedDB;
-  const memory = createMemoryOutboxStore();
+  const memory = createMemoryOutboxStore<T>();
   if (typeof window === "undefined" || !idb) return memory;
 
   let dbPromise: Promise<IDBDatabase | null> | null = null;
@@ -304,7 +309,7 @@ export function createIdbOutboxStore(dbName: string = HULC_HOST_OUTBOX_DB): Outb
   }
 
   return {
-    getAll: () => withStore("readonly", (s) => request(s.getAll() as IDBRequest<OutboxItem[]>), memory.getAll),
+    getAll: () => withStore("readonly", (s) => request(s.getAll() as IDBRequest<T[]>), memory.getAll),
     put: (item) =>
       withStore(
         "readwrite",
@@ -455,6 +460,23 @@ const LIVE_OUTBOXES = new Set<Outbox>();
 /** Empties every outbox made on this page. Never throws. */
 export async function clearAllOutboxes(): Promise<void> {
   await Promise.all(Array.from(LIVE_OUTBOXES, (outbox) => outbox.clear().catch(() => undefined)));
+}
+
+/**
+ * One last send of every outbox made on this page (sign-out), for at most `timeoutMs`.
+ * Resolves either way; never throws.
+ */
+export async function flushAllOutboxes(timeoutMs = 3000): Promise<void> {
+  const all = Promise.all(Array.from(LIVE_OUTBOXES, (outbox) => outbox.flush().catch(() => undefined)));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<void>((resolve) => {
+    timer = setTimeout(resolve, timeoutMs);
+  });
+  try {
+    await Promise.race([all.then(() => undefined), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 export function createOutbox({ store, send, ownerUserId, now = () => Date.now(), newKey = newIdempotencyKey }: CreateOutboxOptions): Outbox {

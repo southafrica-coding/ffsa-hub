@@ -10,9 +10,8 @@ import { HULC_FOLLOW_UP_SW_SCOPE } from "@/components/departments/hulc/sw";
 
 // A host's night: counters, add a guest, gaps and close. Field-only chrome: no department
 // tab strip. Whether this viewer may run the night is Backend's (hulc_can_run_night); a night
-// they can't see comes back 404 from the API and the screen says so.
-//
-// TODO(contract gap): no "Show QR" here: the contract gives the host no card token for a night.
+// they can't see comes back 404 from the API and the screen says so. The night's QR code
+// (GET / POST connect-link) is drawn on the phone; its token stays in component state.
 
 export const metadata: Metadata = { title: "HULC · Tonight", manifest: "/hulc.webmanifest" };
 export const dynamic = "force-dynamic";

@@ -72,7 +72,7 @@ describe("clearHulcData", () => {
     expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["sb-auth-token", "theme"]);
     expect(Array.from(deps.sessionStorage.map.keys())).toEqual(["other"]);
     expect(deps.indexedDB.deleted.sort()).toEqual(
-      ["hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox", "hulc-something", "hulcx"].sort()
+      ["hulc-card-outbox", "hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox", "hulc-something", "hulcx"].sort()
     );
     expect(deps.indexedDB.deleted).not.toContain("supabase-auth");
     for (const w of [controller, active, waiting]) expect(w.postMessage).toHaveBeenCalledWith(HULC_CLEAR_MESSAGE);
@@ -84,7 +84,7 @@ describe("clearHulcData", () => {
     const { deps } = allDeps();
     const idb = fakeIdb(null);
     await clearHulcData({ reason: "role_lost" }, { ...deps, indexedDB: idb } as ClearDeps);
-    expect(idb.deleted.sort()).toEqual(["hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox"]);
+    expect(idb.deleted.sort()).toEqual(["hulc-card-outbox", "hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox"]);
   });
 
   it("one failing step never stops the others, and it always resolves", async () => {

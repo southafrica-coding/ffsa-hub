@@ -60,10 +60,15 @@ export const HULC_CLIENT_CODES = [
   "access_lost",
   // An outbox item more than 24 hours old: dropped, never sent
   "outbox_expired",
-  // Server codes Backend has confirmed but contract.ts doesn't list yet (the volunteer
-  // agreement). Kept here by code string so they map to our copy; do not edit contract.ts.
-  "agreement_required",
-  "agreement_outdated",
+  // Host add: a 403 that carries fieldErrors.whatsapp (only hosts / captains / admins may add a number)
+  "check_number",
+  // A neutral "can't open" for a 404 on something other than a person (a reconnect request, a held capture)
+  "cannot_open",
+  // Create a night
+  "missing_night_type",
+  "check_starts_at",
+  // The night's QR link: none can be made for a closed night
+  "link_night_closed",
 ] as const;
 
 export type HulcClientCode = (typeof HULC_CLIENT_CODES)[number];
@@ -110,6 +115,12 @@ const MESSAGES: Record<HulcUiCode, Message> = {
   cannot_grant_self: "You can’t give a role to your own account.",
   busy: "Please try again.",
   server_error: "That didn’t go through. Please try again.",
+  agreement_required: "Please read and agree to the volunteer agreement first.",
+  agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
+  existing_login_needs_admin_link: "That email already has a Hub login. Ask an FFSA admin to link it.",
+  minor_not_allowed: "This person is under 18, so their answers can’t be added and they can’t be reconnected.",
+  already_resolved: "Someone has already dealt with this request.",
+  use_confirm_reconnect: "This person asked to be contacted again. Confirm that from the inbox instead.",
   // Ours
   offline: "You’re offline. It’s saved on this phone and will send when you’re back online.",
   network: "That didn’t go through. Check your connection and try again.",
@@ -153,8 +164,11 @@ const MESSAGES: Record<HulcUiCode, Message> = {
   host_night_over: "That night is already over. Choose another night.",
   access_lost: "You don’t have access to HULC any more.",
   outbox_expired: "This waited on the phone for more than a day, so it wasn’t sent.",
-  agreement_required: "Please read and agree to the volunteer agreement first.",
-  agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
+  check_number: "Check this number.",
+  cannot_open: "We can’t open this.",
+  missing_night_type: "Choose the kind of night.",
+  check_starts_at: "Check the date and time.",
+  link_night_closed: "This night is closed, so its QR code can’t be shown.",
 };
 
 /**
@@ -246,6 +260,8 @@ const FIELD_CODE: Record<string, HulcClientCode> = {
   channel: "missing_channel",
   stage: "missing_stage",
   turnstileToken: "turnstile_retry",
+  nightTypeId: "missing_night_type",
+  startsAt: "check_starts_at",
 };
 
 export function fieldErrorCode(fieldKey: string): HulcUiCode {

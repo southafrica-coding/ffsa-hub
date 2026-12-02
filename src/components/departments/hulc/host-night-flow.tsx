@@ -11,6 +11,13 @@
  *   POST nights/:id/guests       straight away; on no signal, through the outbox
  *   POST nights/:id/gaps         explain a gap
  *   POST nights/:id/close        close; 409 gap_unresolved re-renders the gaps
+ *   GET / POST nights/:id/connect-link   the night's QR (host-qr.tsx); rotate for captains
+ *   GET  nights/:id/held-captures        captains: held answers (held-captures.tsx)
+ *   GET  campuses                        can.assign on the night's campus decides rotate and
+ *                                        held answers (captain / national / FFSA admin)
+ *
+ * Host add 403 with fieldErrors.whatsapp (only a host of the night, a captain or an admin may
+ * add a number): "Check this number." under the WhatsApp field. It is NOT access lost.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
@@ -29,7 +36,9 @@ import { AddGuest, type AddGuestState } from "./add-guest";
 import { CloseNight, mergeGapLines, type CloseNightState } from "./close-night";
 import { COMMON, HOST } from "./copy";
 import type { HulcUiCode } from "./errors";
+import { HeldCaptures } from "./held-captures";
 import { HostCounter } from "./host-counter";
+import { HostQr } from "./host-qr";
 import {
   HULC_HOST_OUTBOX_DB,
   createIdbOutboxStore,
@@ -49,7 +58,25 @@ import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 import { useOutboxCount } from "./use-outbox";
 
-type Api = Pick<HulcApi, "getNight" | "listGuests" | "bumpCount" | "addGuest" | "explainGap" | "closeNight">;
+type Api = Pick<
+  HulcApi,
+  | "getNight"
+  | "listGuests"
+  | "bumpCount"
+  | "addGuest"
+  | "explainGap"
+  | "closeNight"
+  | "listCampuses"
+  | "getConnectLink"
+  | "createConnectLink"
+  | "listHeldCaptures"
+  | "attachHeldCapture"
+>;
+
+/** A host-add 403 that names the WhatsApp field: our own sentence under that field. */
+export function isNumberRefusal(result: { status?: number; fieldKeys?: readonly string[] }): boolean {
+  return result.status === 403 && !!result.fieldKeys?.includes("whatsapp");
+}
 
 export interface HostNightFlowProps {
   nightId: string;
@@ -87,10 +114,13 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
   );
   const { pending, online } = useOutboxCount(outbox, { retryEveryMs: 15_000 });
 
-  // The connect card's old queue may still hold a card typed on this phone: delete it.
+  // The connect card's first queue (it kept tokens) may still be on this phone: delete it.
   useEffect(() => {
     deleteLegacyConnectOutbox();
   }, []);
+
+  /** Captain / national / FFSA admin on this night's campus: rotate the QR, see held answers. */
+  const [canManage, setCanManage] = useState(false);
 
   const [night, setNight] = useState<HulcNightDetail | null>(null);
   const [counts, setCountsState] = useState<HulcCounts | null>(null);
@@ -119,6 +149,7 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
   const [guestName, setGuestName] = useState("");
   const [guestError, setGuestError] = useState<HulcUiCode | null>(null);
   const [guestFields, setGuestFields] = useState<string[] | undefined>(undefined);
+  const [guestFieldCodes, setGuestFieldCodes] = useState<Record<string, HulcUiCode> | undefined>(undefined);
 
   // Close
   const [closeState, setCloseState] = useState<CloseNightState>("open");
@@ -148,6 +179,18 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
   useEffect(() => {
     void load();
   }, [load]);
+
+  const campusId = night?.campusId ?? null;
+  useEffect(() => {
+    if (!campusId) return;
+    let active = true;
+    void api.listCampuses().then((result) => {
+      if (active) setCanManage(result.ok && result.data.some((c) => c.id === campusId && c.can.assign));
+    });
+    return () => {
+      active = false;
+    };
+  }, [api, campusId]);
 
   // Spot anything the outbox refused (any night) after each change. When everything has sent,
   // take the server's numbers again.
@@ -204,6 +247,7 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
     setGuestState("saving");
     setGuestError(null);
     setGuestFields(undefined);
+    setGuestFieldCodes(undefined);
     setGuestName(body.firstName);
     const result = await api.addGuest(nightId, body);
     if (result.ok) {
@@ -213,6 +257,12 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
     if (QUEUE_CODES.has(result.code)) {
       await outbox.enqueueGuest(nightId, body);
       return setGuestState("queued");
+    }
+    if (isNumberRefusal(result)) {
+      // Not access lost (api.ts isAccessLost): only this number was refused.
+      setGuestFields(["whatsapp"]);
+      setGuestFieldCodes({ whatsapp: "check_number" });
+      return setGuestState("editing");
     }
     setGuestError(result.code === "rate_limited" ? "guest_rate_limited" : result.code);
     setGuestFields(result.fieldKeys);
@@ -224,6 +274,7 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
     setGuestResult(null);
     setGuestError(null);
     setGuestFields(undefined);
+    setGuestFieldCodes(undefined);
     setGuestState("editing");
   }
 
@@ -299,6 +350,7 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
         savedName={guestName}
         errorCode={guestError ?? undefined}
         serverFieldKeys={guestFields}
+        serverFieldCodes={guestFieldCodes}
         onSave={(body) => void saveGuest(body)}
         onAddAnother={resetGuest}
         onBack={() => {
@@ -352,6 +404,8 @@ export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injec
         setScreen("guest");
       }}
       onFinish={() => void openClose()}
+      qr={<HostQr nightId={nightId} canRotate={canManage} api={api} />}
+      held={canManage ? <HeldCaptures nightId={nightId} campusId={night.campusId} api={api} /> : null}
     />
   );
 }

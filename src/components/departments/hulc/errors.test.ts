@@ -47,12 +47,41 @@ describe("hulcErrorMessage", () => {
     expect(hulcErrorMessage("owner_not_eligible")).toBe("That person can’t follow up people on this campus. Choose someone else.");
   });
 
-  it("the agreement codes (local, by code string) and outbox expiry have their own copy", () => {
+  it("the agreement codes are the contract's server codes now (no local copies), with their own copy", () => {
     expect(errorCodeFromResponse({ code: "agreement_required" })).toBe("agreement_required");
     expect(errorCodeFromResponse({ code: "agreement_outdated" })).toBe("agreement_outdated");
+    expect(isHulcServerCode("agreement_required")).toBe(true);
+    expect(isHulcServerCode("agreement_outdated")).toBe(true);
+    expect(HULC_CLIENT_CODES as readonly string[]).not.toContain("agreement_required");
+    expect(HULC_CLIENT_CODES as readonly string[]).not.toContain("agreement_outdated");
     for (const code of ["agreement_required", "agreement_outdated", "outbox_expired"]) {
       expect(hulcErrorMessage(code)).not.toBe(GENERIC);
     }
+  });
+
+  it("every delta 3 / efef1b18 code has plain copy of its own: no exclamation marks, read from the body's code", () => {
+    const expected: Record<string, string> = {
+      agreement_required: "Please read and agree to the volunteer agreement first.",
+      agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
+      existing_login_needs_admin_link: "That email already has a Hub login. Ask an FFSA admin to link it.",
+      minor_not_allowed: "This person is under 18, so their answers can’t be added and they can’t be reconnected.",
+      already_resolved: "Someone has already dealt with this request.",
+      use_confirm_reconnect: "This person asked to be contacted again. Confirm that from the inbox instead.",
+    };
+    for (const [code, sentence] of Object.entries(expected)) {
+      expect(isHulcServerCode(code), code).toBe(true);
+      expect(errorCodeFromResponse({ code, error: "server sentence" }), code).toBe(code);
+      expect(hulcErrorMessage(code), code).toBe(sentence);
+      expect(hulcErrorMessage(code), code).not.toContain("!");
+    }
+  });
+
+  it("the new client codes: a refused number, a neutral can't-open, the create-night fields and a closed night's QR", () => {
+    expect(hulcErrorMessage("check_number")).toBe("Check this number.");
+    expect(hulcErrorMessage("cannot_open")).toBe("We can’t open this.");
+    expect(fieldErrorCode("nightTypeId")).toBe("missing_night_type");
+    expect(fieldErrorCode("startsAt")).toBe("check_starts_at");
+    expect(hulcErrorMessage("link_night_closed")).not.toBe(GENERIC);
   });
 
   it("phone wording isn't South Africa only any more", () => {

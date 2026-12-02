@@ -4,45 +4,31 @@
  * The host's night: five counters (HulcCounts), sync status from the outbox, tonight's added
  * people (first names only), and the night's actions. A tap calls onTap with +1 or -1; the
  * parent shows the new number at once and sends the delta live (or, with no signal, queues
- * the shown number in the outbox).
- *
- * There is no "Show QR" button: the contract gives the host no card token for the night.
+ * the delta in the outbox). The parent passes the QR panel and, for captains, the held
+ * answers section in as slots.
  */
-import Link from "next/link";
+import type { ReactNode } from "react";
 import { HULC_COUNT_KINDS, type HulcCountKind, type HulcCounts, type HulcNightDetail, type HulcNightGuest } from "@/lib/hulc/contract";
-import { COUNTER_LABEL, HOST, SOURCE_LABEL, STAGE_LABEL } from "./copy";
+import { COUNTER_LABEL, HOST, SOURCE_LABEL } from "./copy";
 import { hulcErrorMessage } from "./errors";
 import { nightLabel, shortTime } from "./format";
-import { personHref } from "./hrefs";
 import type { DroppedItem } from "./outbox";
-import { ErrorBanner, Masthead, Pill, Tile, cx } from "./parts";
+import { ErrorBanner, Masthead, Tile, cx } from "./parts";
 import styles from "./hulc.module.css";
 
 /**
- * One row of tonight's people. First name only (contract HulcNightGuest). A row with no
- * personId / stage is a match the host can't see: the typed first name only, with no link and
- * no stage chip.
+ * One row of tonight's people (HulcNightGuest): the typed first name ("Guest" for an
+ * under-18's own card), how they came in and when. Keyed by captureId. No link and no stage:
+ * the row never says who the person is or whether HULC already knew them.
  */
 export function GuestRow({ guest }: { guest: HulcNightGuest }) {
   const meta = `${SOURCE_LABEL[guest.source] ?? ""} · ${shortTime(guest.capturedAt)}`;
-  const name = guest.personId ? (
-    <Link className={styles.rowName} href={personHref(guest.personId)}>
-      {guest.firstName}
-    </Link>
-  ) : (
-    <span className={styles.rowName}>{guest.firstName}</span>
-  );
   return (
-    <li className={styles.row} data-guest={guest.personId ?? "typed"}>
+    <li className={styles.row} data-guest={guest.captureId}>
       <span className={styles.rowMain}>
-        {name}
+        <span className={styles.rowName}>{guest.firstName}</span>
         <span className={styles.rowMeta}>{meta}</span>
       </span>
-      {guest.personId && guest.stage ? (
-        <span className={styles.rowSide} data-testid="guest-stage">
-          <Pill tone="muted">{STAGE_LABEL[guest.stage]}</Pill>
-        </span>
-      ) : null}
     </li>
   );
 }
@@ -103,6 +89,10 @@ export interface HostCounterProps {
   onTap: (kind: HulcCountKind, delta: 1 | -1) => void;
   onAddGuest: () => void;
   onFinish: () => void;
+  /** The night's QR panel (HostQr). Not shown on a closed night. */
+  qr?: ReactNode;
+  /** Captains: the night's held answers (HeldCaptures). */
+  held?: ReactNode;
 }
 
 export function HostCounter({
@@ -120,6 +110,8 @@ export function HostCounter({
   onTap,
   onAddGuest,
   onFinish,
+  qr,
+  held,
 }: HostCounterProps) {
   const pending = pendingCount > 0;
   const closed = night.status === "closed";
@@ -128,6 +120,7 @@ export function HostCounter({
       <div className={styles.stack}>
         <Masthead eyebrow={HOST.eyebrow(nightLabel(night))} title={HOST.title} />
         <div className={styles.campusTile}>{night.campusName}</div>
+        {!closed && qr ? qr : null}
 
         {closed ? (
           <p className={styles.banner} role="status" data-testid="closed-banner">
@@ -229,14 +222,16 @@ export function HostCounter({
           {guests && guests.length > 0 ? (
             <>
               <ul className={styles.list}>
-                {guests.map((guest, i) => (
-                  <GuestRow key={guest.personId ?? `typed-${guest.capturedAt}-${i}`} guest={guest} />
+                {guests.map((guest) => (
+                  <GuestRow key={guest.captureId} guest={guest} />
                 ))}
               </ul>
               <p className={styles.hint}>{HOST.guestsNote}</p>
             </>
           ) : null}
         </section>
+
+        {held ?? null}
       </div>
     </main>
   );

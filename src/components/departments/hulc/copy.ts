@@ -7,6 +7,7 @@
  * open to core team, no cap on captains, no Google button, placeholder WhatsApp wording and
  * no Instagram. Labels are keyed by the contract's enums (@/lib/hulc/contract).
  */
+import { HULC_AGREEMENT_VERSION } from "@/lib/hulc/contract";
 import type {
   HulcCaptureSource,
   HulcContactLogBody,
@@ -127,9 +128,11 @@ export const COMMON = {
 };
 
 export const CONNECT = {
-  /** No endpoint names the campus or night for a token yet, so the header is neutral. */
-  eyebrow: "HULC · Groot Universities",
-  title: "Welcome.",
+  /** Header from GET /api/hulc/connect?token=: "HULC · <campus>". */
+  eyebrow: (campusName?: string | null) => (campusName ? `HULC · ${campusName}` : "HULC"),
+  /** The night's name ("Jesus Night") when the card is for a night; else the plain welcome. */
+  title: (nightName?: string | null) => nightName || "Welcome.",
+  /** Under the title on a night card: "Thu 4 Dec · 19:00". */
   lede: "Takes about a minute. Someone from HULC will WhatsApp you within 2 days.",
   firstName: "First name",
   surname: "Surname",
@@ -177,6 +180,14 @@ export const SENT = {
    */
   closedTitle: "This card isn’t open right now",
   closedBody: "The night may have ended, or the code was replaced. Ask someone on the team for tonight’s QR code.",
+  /** The card went into the phone's outbox (no signal). No exclamation marks. */
+  queuedEyebrow: "Saved",
+  queuedTitle: (firstName?: string | null) => (firstName ? `Thanks, ${firstName}.` : "Thanks."),
+  queuedBody: "Saved on this phone. It sends when you have signal. Keep this page open if you can.",
+  /** A queued card the server then refused for good (or that waited too long). */
+  queuedFailedTitle: "That didn’t send",
+  queuedFailedBody: "Please fill in the card again.",
+  queuedFailedAgain: "Fill in the card again",
 };
 
 export const HOST = {
@@ -206,7 +217,34 @@ export const HOST = {
   addedHost: "Added by a host",
   guestsTitle: "Added tonight",
   guestsEmpty: "Nobody added yet. Cards and guests show up here.",
-  guestsNote: "First names only. Under-18s aren’t listed.",
+  guestsNote: "First names only, as they were typed. An under-18’s own card shows as Guest.",
+  // The night's QR code (GET / POST nights/:id/connect-link)
+  showQr: "Show QR code",
+  hideQr: "Hide QR code",
+  qrTitle: "Scan to connect",
+  qrAlt: "QR code for tonight’s connect card",
+  qrNone: "There’s no QR code for this night yet.",
+  getLink: "Get a QR code",
+  gettingLink: "Getting it…",
+  rotate: "Make a new link",
+  rotateTitle: "Make a new link?",
+  rotateBody: "The old QR code stops working straight away, including any printed copies.",
+  rotateConfirm: "Yes, make a new one",
+  rotated: "New QR code ready.",
+  // Held answers (captains): out-of-scope guests whose answers are waiting
+  heldTitle: "Answers waiting to be added",
+  heldBody: "These guests are already known to HULC somewhere else. Their answers wait here until you add them, with a reason.",
+  heldEmpty: "Nothing waiting.",
+  heldApplied: "Added",
+  heldShowPrayer: "Show prayer need",
+  heldHidePrayer: "Hide prayer need",
+  heldAttach: "Add their answers",
+  heldAttachTitle: (name: string) => `Add ${name}’s answers`,
+  heldAttachBody: "Their answers go onto their record. Your reason goes in their story.",
+  heldReason: "Why?",
+  heldAttaching: "Adding…",
+  heldAttached: "Answers added.",
+  heldGoToInbox: "Open the inbox",
 };
 
 /** How a person came in (HulcCaptureSource). */
@@ -285,7 +323,10 @@ export const CLOSE = {
 
 export const CORE = {
   eyebrow: "Follow-up",
+  title: "Your people",
   hello: (name: string) => `Hi ${name}`,
+  noNextStep: "No next step yet",
+  due: (when: string) => `Due ${when}`,
   overdue: "Overdue",
   today: "Today",
   active: "Active",
@@ -329,6 +370,10 @@ export const TIMELINE_LABEL: Record<string, string> = {
   next_step_changed: "Next step changed",
   contact_logged: "Contact logged",
   opt_out_reversed: "Opt-out reversed",
+  reconnect_requested: "Asked to be contacted again",
+  reconnect_confirmed: "Reconnect confirmed",
+  out_of_scope_capture: "Came to a night on another campus",
+  held_answers_attached: "Answers from another night added",
 };
 
 export const PERSON = {
@@ -390,6 +435,21 @@ export const PERSON = {
   reverseTitle: (name: string) => `Undo ${name}’s opt-out`,
   reverseBody: "Only do this if they asked to hear from us again. Your reason goes in their story.",
   reverseReason: "Why?",
+  campus: "Campus",
+  owner: "Following up",
+  ownerNone: "Nobody yet",
+  /** Shown when there is an owner the viewer may not name (no 'full' access). */
+  ownerSomeone: "Someone on the team",
+  /** Timeline: who did it, when the server names them. */
+  by: (name: string) => `by ${name}`,
+  ownerChange: (from: string | null, to: string | null) =>
+    from && to ? `${from} → ${to}` : to ? `to ${to}` : from ? `from ${from}` : "",
+  unassign: "Unassign",
+  unassignTitle: (name: string) => `Send ${name} back to the inbox?`,
+  unassignBody: "They go back to the campus inbox so someone else can follow them up.",
+  unassignConfirm: "Yes, unassign",
+  unassigning: "Unassigning…",
+  unassigned: "Back in the inbox.",
 };
 
 /**
@@ -419,11 +479,20 @@ export const INBOX = {
   emptyBody: "New people land here the moment they send a card.",
   pickCampusTitle: "Choose a campus",
   pickCampusBody: "Your role covers more than one campus. Choose one to see its inbox.",
-  pickCampusNone: "Your role covers more than one campus. Open the inbox from a campus link.",
+  pickCampusLabel: "Campus",
+  undo: "Undo",
+  undoing: "Undoing…",
+  undone: (person: string) => `${person} is back in the inbox.`,
   reconnectTitle: "Asked to be contacted again",
   reconnectBody:
-    "They opted out before, then sent a card again. They stay opted out until a captain undoes it on their page, with a reason.",
+    "They opted out before, then sent a card again. They stay opted out until a captain confirms it here, with a reason.",
   reconnectAsked: (when: string) => `Asked ${when}`,
+  reconnectConfirm: "Confirm",
+  reconnectConfirmTitle: (name: string) => `Confirm ${name} wants to hear from us`,
+  reconnectConfirmBody: "This clears their opt-out and adds the answers from their new card. Your reason goes in their story.",
+  reconnectReason: "Why?",
+  reconnectConfirming: "Confirming…",
+  reconnectConfirmed: (name: string) => `${name} can be followed up again.`,
 };
 
 export const CHOOSER = {
@@ -446,6 +515,23 @@ export const HOME = {
   nothingTitle: "Nothing here for your role yet",
   nothingBody: "The inbox is for captains and core team. Hosts see their nights here.",
   team: "Team and invites",
+  // Set up a night (POST nights)
+  newNight: "+ Set up a night",
+  newNightTitle: "Set up a night",
+  newNightCampus: "Campus",
+  newNightType: "Kind of night",
+  newNightTypePick: "Choose one",
+  /** From the night type's countsResponses flag. */
+  newNightCounts: "Hosts count who gave their life, recommitted, was healed or needs prayer.",
+  newNightNoCounts: "Hosts count who’s in the room. There are no response counters for this kind of night.",
+  newNightWhen: "Starts",
+  newNightWhenHint: "Leave empty to open it now.",
+  newNightTitleLabel: "Name",
+  newNightLocation: "Where",
+  newNightSave: "Set up the night",
+  newNightSaving: "Setting up…",
+  newNightCreated: "Night set up.",
+  newNightCancel: "Cancel",
   /** Under the "no access any more" line: a full reload, so the server decides again. */
   reload: "Reload",
 };
@@ -480,9 +566,10 @@ export const TEAM = {
   invite: "+ Invite someone",
   empty: "Nobody has a role here yet.",
   pickCampus: "Choose a campus",
-  noCampus: "Your role doesn’t cover a campus with nights yet, so there’s nobody to invite here.",
-  /** HulcGrant has no name yet: rows say the role and when access ends. */
-  person: (n: number) => `Person ${n}`,
+  noCampus: "Your role doesn’t let you manage a team on any campus yet.",
+  /** HulcGrant.grantee is null: a neutral name. */
+  someone: "Someone",
+  nameNotShown: "Name not shown",
   ends: (when: string) => `Ends ${when}`,
   noEnd: "No end date",
   revoke: "Remove",
@@ -517,10 +604,10 @@ export const SETUP = {
  * sign-off. A version with no entry here shows AGREEMENT.unknownTitle / unknownBody (ask your
  * captain): the screen never makes up wording for a version it doesn't know.
  *
- * TODO(contract gap): Backend hasn't named its version strings yet; "v1" is our guess.
+ * Keyed by the server's current version, HULC_AGREEMENT_VERSION (contract.ts, read only).
  */
 export const AGREEMENT_WORDING: Readonly<Record<string, { title: string; lines: readonly string[]; status: typeof PLACEHOLDER }>> = {
-  v1: {
+  [HULC_AGREEMENT_VERSION]: {
     status: PLACEHOLDER,
     title: "Keeping people’s details private",
     lines: [

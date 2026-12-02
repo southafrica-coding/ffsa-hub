@@ -7,11 +7,9 @@ import { HULC_CONNECT_SW_SCOPE } from "@/components/departments/hulc/sw";
 
 // Public HULC connect card (middleware lets /connect/hulc through with no session).
 // The token is the credential; it is only checked for shape here. Whether it is live is
-// Backend's call on submit (404 card_closed), so a stale QR shows the closed state then.
-//
-// TODO(contract gap): there is no endpoint that names the campus or night for a token, so the
-// header is neutral ("HULC · Groot Universities", "Welcome.") and there is no campus picker
-// (campusId is left out; the server uses the token's campus).
+// Backend's call: the card's client side asks GET /api/hulc/connect?token= for the header
+// (campus and night names; 404 card_closed shows the closed state) and POSTs the card.
+// The token is never logged or stored (the card's offline queue keeps only a hash of it).
 
 export const dynamic = "force-dynamic";
 

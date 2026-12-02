@@ -3,11 +3,13 @@ import type { HulcCounts } from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
 import {
   COUNT_DELTA_LIMIT,
+  HULC_CARD_OUTBOX_DB,
   HULC_HOST_OUTBOX_DB,
   HULC_LEGACY_CONNECT_OUTBOX_DB,
   HULC_OUTBOX_DB_NAMES,
   OUTBOX_MAX_AGE_MS,
   clearAllOutboxes,
+  flushAllOutboxes,
   counterItemId,
   createIdbOutboxStore,
   createMemoryOutboxStore,
@@ -597,7 +599,37 @@ describe("discard and clear", () => {
   it("names the host outbox database, and every name HULC has used for one (clear-data deletes them all)", () => {
     expect(HULC_HOST_OUTBOX_DB).toBe("hulc-host-outbox");
     expect(HULC_LEGACY_CONNECT_OUTBOX_DB).toBe("hulc-connect-outbox");
-    expect([...HULC_OUTBOX_DB_NAMES]).toEqual(["hulc-host-outbox", "hulc-connect-outbox", "hulc-outbox"]);
+    expect(HULC_CARD_OUTBOX_DB).toBe("hulc-card-outbox");
+    expect([...HULC_OUTBOX_DB_NAMES]).toEqual(["hulc-host-outbox", "hulc-card-outbox", "hulc-connect-outbox", "hulc-outbox"]);
+  });
+
+  it("flushAllOutboxes flushes every live outbox, and gives up after the timeout", async () => {
+    vi.useFakeTimers();
+    try {
+      const sent: string[] = [];
+      const fast = createOutbox({
+        store: createMemoryOutboxStore(),
+        ownerUserId: "user-a",
+        send: async (item) => {
+          sent.push(item.id);
+          return { ok: true };
+        },
+      });
+      await fast.enqueueGuest("night-1", { idempotencyKey: KEY_A, firstName: "Lerato" });
+      const slow = createOutbox({ store: createMemoryOutboxStore(), ownerUserId: "user-a", send: () => new Promise(() => undefined) });
+      await slow.enqueueGuest("night-1", { idempotencyKey: KEY_B, firstName: "Sipho" });
+      const done = vi.fn();
+      void flushAllOutboxes(3000).then(done);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(sent).toContain(KEY_A);
+      expect(done).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(done).toHaveBeenCalled();
+      await fast.clear();
+      await slow.clear();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("deleteLegacyConnectOutbox deletes the old card queue, and never throws", () => {

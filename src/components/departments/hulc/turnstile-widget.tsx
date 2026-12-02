@@ -14,6 +14,7 @@
  * clears it too.
  */
 import { useEffect, useRef, useState } from "react";
+import { HULC_TURNSTILE_ACTION } from "@/lib/hulc/contract";
 import { CONNECT } from "./copy";
 import type { HulcUiCode } from "./errors";
 import { FieldError } from "./parts";
@@ -23,6 +24,8 @@ export const TURNSTILE_SCRIPT_URL = "https://challenges.cloudflare.com/turnstile
 
 export interface TurnstileRenderOptions {
   sitekey: string;
+  /** Always HULC_TURNSTILE_ACTION ("hulc-connect"). */
+  action: string;
   callback: (token: string) => void;
   "expired-callback": () => void;
   "error-callback": () => void;
@@ -100,6 +103,8 @@ export function TurnstileWidget({ id, siteKey, onToken, resetSignal = 0, errorCo
         api.current = turnstile;
         const rendered = turnstile.render(container.current, {
           sitekey: siteKey,
+          // The server refuses a token made for any other action.
+          action: HULC_TURNSTILE_ACTION,
           theme: "light",
           size: "flexible",
           callback: (token) => latestOnToken.current(token || null),

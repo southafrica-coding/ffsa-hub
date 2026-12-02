@@ -9,6 +9,9 @@
  *   POST people/:id/next-step        {nextStep, nextStepAt?}
  *   POST people/:id/contact-log      {channel, note?, markContacted?} → 201
  *   POST people/:id/reverse-opt-out  {reason}: captains / national admins only
+ *   POST people/:id/unassign         {}: captains / national / FFSA admins, or the current owner
+ *                                    (shown only to them; the server decides). Reloads after,
+ *                                    because the viewer's access may drop to 'inbox'.
  *
  * Writes answer with HulcPersonState; it is merged into the detail on screen rather than
  * reloading (each GET writes another access-log row). Undoing an opt-out reloads, because
@@ -26,12 +29,14 @@ import { PersonScreen } from "./person-screen";
 import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 
-type Api = Pick<HulcApi, "getPerson" | "setStage" | "setNextStep" | "logContact" | "reverseOptOut">;
+type Api = Pick<HulcApi, "getPerson" | "setStage" | "setNextStep" | "logContact" | "reverseOptOut" | "unassign">;
 
 export interface PersonFlowProps {
   personId: string;
   /** Captain, national admin or FFSA admin. Decided on the server; only the boolean comes here. */
   isCaptain: boolean;
+  /** The signed-in user, so the current owner sees Unassign. */
+  userId?: string | null;
   /** Injected in tests and the harness. */
   api?: Api;
   /** Injected in tests: what runs when access is lost (defaults to clearHulcData). */
@@ -56,12 +61,14 @@ export function mergePersonState(detail: HulcPersonDetail, state: HulcPersonStat
     ownerUserId: state.ownerUserId,
     nextStep: state.nextStep,
     nextStepAt: state.nextStepAt,
+    // A new owner's name comes only from a fresh GET.
+    ownerName: state.ownerUserId === detail.ownerUserId ? detail.ownerName : null,
     optedOut,
     whatsappLink: optedOut ? null : detail.whatsappLink,
   };
 }
 
-export function PersonFlow({ personId, isCaptain, api: injected, clear }: PersonFlowProps) {
+export function PersonFlow({ personId, isCaptain, userId = null, api: injected, clear }: PersonFlowProps) {
   const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
   const [person, setPerson] = useState<HulcPersonDetail | null>(null);
   const [loadError, setLoadError] = useState<HulcUiCode | null>(null);
@@ -128,6 +135,7 @@ export function PersonFlow({ personId, isCaptain, api: injected, clear }: Person
     <PersonScreen
       person={person}
       isCaptain={isCaptain}
+      viewerUserId={userId}
       errorCode={errorCode ?? undefined}
       notice={notice}
       onStage={(body) => act(() => api.setStage(personId, body))}
@@ -143,6 +151,21 @@ export function PersonFlow({ personId, isCaptain, api: injected, clear }: Person
         const done = await act(() => api.reverseOptOut(personId, { reason }), personErrorCode);
         if (done) await load();
         return done;
+      }}
+      onUnassign={async () => {
+        setErrorCode(null);
+        setNotice(null);
+        const result = await api.unassign(personId);
+        if (!result.ok) {
+          setErrorCode(personErrorCode(result.code));
+          return false;
+        }
+        setNotice(PERSON.unassigned);
+        // The viewer may have been the owner: what they may see now is the server's call.
+        const fresh = await api.getPerson(personId);
+        if (fresh.ok) setPerson(fresh.data);
+        else setPerson((current) => (current ? { ...current, ownerUserId: null, ownerName: null } : current));
+        return true;
       }}
     />
   );

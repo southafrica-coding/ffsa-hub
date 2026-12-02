@@ -107,3 +107,87 @@ export function watchHulcAuth({
   });
   return () => data.subscription.unsubscribe();
 }
+
+// ---------------------------------------------------------------------------
+// Sign-out
+// ---------------------------------------------------------------------------
+
+/** The Hub's sign-out route (a form POST, outside HULC). */
+export const SIGN_OUT_PATH = "/auth/sign-out";
+/** The last flush before sign-out waits at most this long. */
+export const SIGN_OUT_FLUSH_MS = 3000;
+
+type FormLike = { getAttribute(name: string): string | null; tagName?: string };
+type SubmitEventLike = { target: unknown; preventDefault(): void };
+type EventTargetLike = {
+  addEventListener(type: "submit", listener: (event: SubmitEventLike) => void, capture: boolean): void;
+  removeEventListener(type: "submit", listener: (event: SubmitEventLike) => void, capture: boolean): void;
+};
+
+/** A form whose action path ends with /auth/sign-out (relative or absolute). */
+export function isSignOutForm(target: unknown): target is FormLike {
+  if (!target || typeof (target as FormLike).getAttribute !== "function") return false;
+  const tag = (target as FormLike).tagName;
+  if (tag && tag.toUpperCase() !== "FORM") return false;
+  const action = (target as FormLike).getAttribute("action");
+  if (!action) return false;
+  try {
+    return new URL(action, "https://hub.invalid").pathname.replace(/\/+$/, "").endsWith(SIGN_OUT_PATH);
+  } catch {
+    return false;
+  }
+}
+
+function withTimeout(task: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    task.then(
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      () => {
+        clearTimeout(timer);
+        resolve();
+      }
+    );
+  });
+}
+
+/**
+ * Catches the Hub's sign-out form on a HULC page (capture phase, so it runs before the
+ * browser navigates): stops it, makes one last best-effort outbox flush (at most
+ * SIGN_OUT_FLUSH_MS), clears HULC's data (the server's Clear-Site-Data is the main wipe; this
+ * is the backup), then submits the same form for real. `submit` must not fire another submit
+ * event (HTMLFormElement.prototype.submit doesn't). Returns the unsubscribe.
+ */
+export function interceptSignOut({
+  target,
+  flush,
+  clear,
+  submit,
+  timeoutMs = SIGN_OUT_FLUSH_MS,
+}: {
+  target: EventTargetLike;
+  flush: () => Promise<unknown>;
+  clear: ClearFn;
+  submit: (form: FormLike) => void;
+  timeoutMs?: number;
+}): () => void {
+  let busy = false;
+  const listener = (event: SubmitEventLike) => {
+    if (!isSignOutForm(event.target)) return;
+    event.preventDefault();
+    if (busy) return;
+    busy = true;
+    const form = event.target;
+    void (async () => {
+      await withTimeout(Promise.resolve().then(flush), timeoutMs);
+      await withTimeout(Promise.resolve().then(() => clear({ reason: "signed_out" })), timeoutMs);
+      busy = false;
+      submit(form);
+    })();
+  };
+  target.addEventListener("submit", listener, true);
+  return () => target.removeEventListener("submit", listener, true);
+}

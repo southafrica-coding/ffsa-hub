@@ -12,14 +12,20 @@ import {
   HULC_COUNT_KINDS,
   HULC_GAP_KINDS,
   HULC_DEPARTMENT_SLUG,
+  HULC_RESPONSES,
+  HULC_ROLES,
+  HULC_SIDE_STATES,
   HULC_STAGES,
   hulcApiBase,
   type HulcAddGuestBody,
   type HulcAddGuestResult,
   type HulcAssignBody,
   type HulcAssignResult,
+  type HulcCampusOption,
   type HulcCaptureSource,
   type HulcCloseResult,
+  type HulcConnectCardInfo,
+  type HulcConnectLink,
   type HulcContactLogBody,
   type HulcCountBody,
   type HulcCounts,
@@ -29,17 +35,24 @@ import {
   type HulcGapLine,
   type HulcGrant,
   type HulcGrantBody,
+  type HulcHeldCapture,
   type HulcInbox,
   type HulcInviteResult,
+  type HulcMyPerson,
   type HulcNextStepBody,
   type HulcNightDetail,
   type HulcNightGuest,
   type HulcNightStatus,
   type HulcNightSummary,
+  type HulcNightTypeOption,
   type HulcPersonDetail,
   type HulcPersonState,
+  type HulcReasonBody,
   type HulcReconnectRequest,
+  type HulcResponse,
   type HulcReverseOptOutBody,
+  type HulcRole,
+  type HulcSideState,
   type HulcStage,
   type HulcStageBody,
 } from "@/lib/hulc/contract";
@@ -55,16 +68,17 @@ export type ApiFailure = {
   fieldKeys?: string[];
   /** gap_unresolved on close: the lines still missing people. */
   gaps?: HulcGapLine[];
+  /**
+   * A 403 here is about this one action (a captain-only list, a rotate, a confirm), not the
+   * viewer's HULC role, so it never counts as access lost.
+   */
+  scoped?: true;
 };
 
 export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
-/**
- * POST nights/:id/counts, the delta form, extended with an optional idempotencyKey.
- * Depends on Backend delta 3; until the route accepts it the field is ignored by the server;
- * do not edit contract.ts.
- */
-export type HulcCountDeltaBody = Extract<HulcCountBody, { delta: number }> & { idempotencyKey?: string };
+/** POST nights/:id/counts, the delta form (the contract's own type: delta + optional idempotencyKey). Never {kind, value}. */
+export type HulcCountDeltaBody = Extract<HulcCountBody, { delta: number }>;
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -128,18 +142,133 @@ const unwrapGuest: Unwrap<HulcAddGuestResult> = (body) => {
   return { outcome: "saved", noContact: v.noContact };
 };
 const GUEST_SOURCES: readonly unknown[] = HULC_CAPTURE_SOURCES;
-/** Guest rows: personId and stage may be null (a match the host can't see). Bad rows are dropped. */
+const isSource = (value: unknown): value is HulcCaptureSource => GUEST_SOURCES.includes(value);
+const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
+const textOrNull = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+
+/**
+ * Guest rows (Data efef1b18): one per capture, keyed by captureId, with the typed first name
+ * only ("Guest" for a minor's own card). Only the four contract fields are kept; anything else
+ * in a row (an old personId or stage) is dropped. Bad rows are dropped.
+ */
 const unwrapGuests: Unwrap<HulcNightGuest[]> = (body) => {
   const list = isRecord(body) ? body.guests : undefined;
   if (!Array.isArray(list)) return undefined;
   return list.flatMap((g): HulcNightGuest[] => {
-    if (!isRecord(g) || typeof g.firstName !== "string" || typeof g.capturedAt !== "string") return [];
-    if (!GUEST_SOURCES.includes(g.source)) return [];
-    const personId = typeof g.personId === "string" && g.personId ? g.personId : null;
-    const stage = (HULC_STAGES as readonly unknown[]).includes(g.stage) ? (g.stage as HulcStage) : null;
-    return [{ personId, firstName: g.firstName, stage, source: g.source as HulcCaptureSource, capturedAt: g.capturedAt }];
+    if (!isRecord(g) || !isText(g.captureId) || typeof g.firstName !== "string" || typeof g.capturedAt !== "string") return [];
+    if (!isSource(g.source)) return [];
+    return [{ captureId: g.captureId, firstName: g.firstName, source: g.source, capturedAt: g.capturedAt }];
   });
 };
+
+/** The public card header: names only. */
+const unwrapCardInfo: Unwrap<HulcConnectCardInfo> = (body) => {
+  if (!isRecord(body) || !isText(body.campusName)) return undefined;
+  return { campusName: body.campusName, nightName: textOrNull(body.nightName), nightDate: textOrNull(body.nightDate) };
+};
+
+const ROLE_SET: readonly unknown[] = HULC_ROLES;
+const unwrapCampuses: Unwrap<HulcCampusOption[]> = (body) => {
+  const list = isRecord(body) ? body.campuses : undefined;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((c): HulcCampusOption[] => {
+    if (!isRecord(c) || !isText(c.id) || !isText(c.name) || !isRecord(c.can)) return [];
+    const can = c.can;
+    const roles = Array.isArray(c.roles) ? (c.roles.filter((r) => ROLE_SET.includes(r)) as HulcRole[]) : [];
+    return [
+      {
+        id: c.id,
+        name: c.name,
+        regionId: typeof c.regionId === "string" ? c.regionId : "",
+        city: textOrNull(c.city),
+        roles,
+        can: { inbox: can.inbox === true, createNight: can.createNight === true, assign: can.assign === true, manageTeam: can.manageTeam === true },
+      },
+    ];
+  });
+};
+
+const unwrapNightTypes: Unwrap<HulcNightTypeOption[]> = (body) => {
+  const list = isRecord(body) ? body.nightTypes : undefined;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((t): HulcNightTypeOption[] =>
+    isRecord(t) && isText(t.id) && isText(t.name)
+      ? [{ id: t.id, slug: typeof t.slug === "string" ? t.slug : "", name: t.name, countsResponses: t.countsResponses === true }]
+      : []
+  );
+};
+
+/** A link is only kept if its url is http(s): it is drawn as a QR, so nothing else may get in. */
+function cleanLink(v: unknown): HulcConnectLink | null | undefined {
+  if (v === null) return null;
+  if (!isRecord(v) || !isText(v.token) || !isText(v.url) || !/^https?:\/\//i.test(v.url)) return undefined;
+  return {
+    nightId: typeof v.nightId === "string" ? v.nightId : "",
+    campusId: typeof v.campusId === "string" ? v.campusId : "",
+    token: v.token,
+    path: typeof v.path === "string" ? v.path : "",
+    url: v.url,
+    createdAt: typeof v.createdAt === "string" ? v.createdAt : "",
+  };
+}
+const unwrapLinkOrNull: Unwrap<HulcConnectLink | null> = (body) => (isRecord(body) ? cleanLink(body.link) : undefined);
+const unwrapLink: Unwrap<HulcConnectLink> = (body) => {
+  const link = isRecord(body) ? cleanLink(body.link) : undefined;
+  return link ?? undefined;
+};
+
+const STAGE_SET: readonly unknown[] = HULC_STAGES;
+const SIDE_SET: readonly unknown[] = HULC_SIDE_STATES;
+const unwrapMyPeople: Unwrap<HulcMyPerson[]> = (body) => {
+  const list = isRecord(body) ? body.people : undefined;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((p): HulcMyPerson[] => {
+    if (!isRecord(p) || !isText(p.id) || typeof p.displayName !== "string" || !STAGE_SET.includes(p.stage)) return [];
+    return [
+      {
+        id: p.id,
+        campusId: typeof p.campusId === "string" ? p.campusId : "",
+        displayName: p.displayName,
+        stage: p.stage as HulcStage,
+        sideState: SIDE_SET.includes(p.sideState) ? (p.sideState as HulcSideState) : null,
+        source: isSource(p.source) ? p.source : "connect_card",
+        summary: typeof p.summary === "string" ? p.summary : "",
+        isMinor: p.isMinor === true,
+        createdAt: typeof p.createdAt === "string" ? p.createdAt : "",
+        ownerAssignedAt: textOrNull(p.ownerAssignedAt),
+        nextStep: textOrNull(p.nextStep),
+        nextStepAt: textOrNull(p.nextStepAt),
+      },
+    ];
+  });
+};
+
+const RESPONSE_SET: readonly unknown[] = HULC_RESPONSES;
+const unwrapHeld: Unwrap<HulcHeldCapture[]> = (body) => {
+  const list = isRecord(body) ? body.held : undefined;
+  if (!Array.isArray(list)) return undefined;
+  return list.flatMap((h): HulcHeldCapture[] => {
+    if (!isRecord(h) || !isText(h.captureId) || typeof h.firstName !== "string" || !isSource(h.source)) return [];
+    return [
+      {
+        captureId: h.captureId,
+        source: h.source,
+        capturedAt: typeof h.capturedAt === "string" ? h.capturedAt : "",
+        firstName: h.firstName,
+        lastName: textOrNull(h.lastName),
+        email: textOrNull(h.email),
+        responses: Array.isArray(h.responses) ? (h.responses.filter((r) => RESPONSE_SET.includes(r)) as HulcResponse[]) : [],
+        prayerNeed: textOrNull(h.prayerNeed),
+        appliedAt: textOrNull(h.appliedAt),
+      },
+    ];
+  });
+};
+
+const unwrapFlag =
+  (key: "confirmed" | "attached"): Unwrap<true> =>
+  (body) =>
+    isRecord(body) && body[key] === true ? true : undefined;
 const unwrapPerson = field<HulcAssignResult>("person", (v) => isRecord(v) && typeof v.id === "string");
 const unwrapPersonState = field<HulcPersonState>("person", (v) => isRecord(v) && typeof v.id === "string" && typeof v.stage === "string");
 /** whatsappLink is left out for no_contact people: it becomes null, so the screen shows no button. */
@@ -157,8 +286,9 @@ const unwrapContactLog: Unwrap<{ contactLogId: string; person: HulcPersonState |
 const unwrapGrants = field<HulcGrant[]>("grants", Array.isArray);
 const unwrapGrant = field<HulcGrant>("grant", (v) => isRecord(v) && typeof v.id === "string");
 /**
- * POST roles: every 2xx means "invited", whatever else is in the body (no grant or invite
- * object is read, so nothing can say whether the account existed or an email went out).
+ * POST roles: every 2xx (201 a new grant, 200 already held) means "invited", whatever else is
+ * in the body (no grant or invite object is read, so nothing can say whether the account
+ * existed or an email went out).
  */
 const unwrapInvited: Unwrap<HulcInviteResult> = () => ({ status: "invited" });
 
@@ -195,13 +325,22 @@ function retryableStatus(status: number): boolean {
 
 /**
  * The viewer has lost HULC access: any 401, or a 403 whose code is forbidden or
- * not_authenticated. Other 403 codes (cannot_grant_self) are ordinary refusals.
- * Note: a captain-only action answered "forbidden" for core team counts too.
+ * not_authenticated. Other 403 codes (cannot_grant_self, agreement_required) are ordinary
+ * refusals, and so is a 403 that names a field (host add: fieldErrors.whatsapp) or comes from
+ * a scoped action (held captures, rotate, confirm, attach, unassign).
  */
-export function isAccessLost(result: { ok: boolean; status?: number; code?: HulcUiCode }): boolean {
+export function isAccessLost(result: {
+  ok: boolean;
+  status?: number;
+  code?: HulcUiCode;
+  fieldKeys?: readonly string[];
+  scoped?: boolean;
+}): boolean {
   if (result.ok) return false;
   if (result.status === 401) return true;
-  return result.status === 403 && (result.code === "forbidden" || result.code === "not_authenticated");
+  if (result.status !== 403 || result.scoped) return false;
+  if (result.fieldKeys && result.fieldKeys.length > 0) return false;
+  return result.code === "forbidden" || result.code === "not_authenticated";
 }
 
 /** Calls `onLost` at most once, however many calls fail. */
@@ -255,7 +394,13 @@ export function createHulcApi(options: HulcApiOptions = {}) {
   const base = hulcApiBase(options.slug ?? HULC_DEPARTMENT_SLUG);
   const accessLost = once(options.onAccessLost);
 
-  async function call<T>(method: "GET" | "POST", path: string, unwrap: Unwrap<T>, body?: unknown): Promise<ApiResult<T>> {
+  async function call<T>(
+    method: "GET" | "POST",
+    path: string,
+    unwrap: Unwrap<T>,
+    body?: unknown,
+    { scoped = false }: { scoped?: boolean } = {}
+  ): Promise<ApiResult<T>> {
     let response: Response;
     try {
       response = await doFetch(path, {
@@ -281,10 +426,11 @@ export function createHulcApi(options: HulcApiOptions = {}) {
     // busy (409 after the server's own retry): nothing was saved, so trying again is safe.
     const retryable = retryableStatus(response.status) || code === "busy";
     const failure: ApiFailure = { ok: false, code, retryable, status: response.status };
+    if (scoped) failure.scoped = true;
     const fieldKeys = fieldKeysFromResponse(parsed);
     if (fieldKeys.length > 0) failure.fieldKeys = fieldKeys;
     if (code === "gap_unresolved" && isRecord(parsed)) failure.gaps = cleanGapLines(parsed.gaps);
-    if (accessLost && path !== HULC_CONNECT_API && isAccessLost(failure)) accessLost();
+    if (accessLost && !path.startsWith(HULC_CONNECT_API) && isAccessLost(failure)) accessLost();
     return failure;
   }
 
@@ -293,10 +439,23 @@ export function createHulcApi(options: HulcApiOptions = {}) {
 
   return {
     /**
-     * Public connect card. 201 { ok: true }. Needs a fresh Turnstile token every time; the
-     * card sends no idempotencyKey (it is never replayed).
+     * Public connect card. 201 { ok: true }, at least 400 ms by design. Each NEW submit carries
+     * a fresh Turnstile token and a fresh idempotencyKey; an offline replay (card-outbox.ts)
+     * resends the same body with the same key, which the server answers 201 if it was saved.
      */
     connect: (body: HulcConnectBody) => call("POST", HULC_CONNECT_API, unwrapOk, body),
+    /**
+     * Public card header: { campusName, nightName, nightDate }. The token goes in the query of
+     * this one no-store fetch only; it is never logged or kept.
+     */
+    connectInfo: (token: string) => call("GET", `${HULC_CONNECT_API}?token=${encodeURIComponent(token)}`, unwrapCardInfo),
+
+    /** The caller's campuses, with what they can do on each. Never agreement-gated. */
+    listCampuses: () => call("GET", `${base}/campuses`, unwrapCampuses),
+    /** Night types for "Set up a night". Never agreement-gated. */
+    listNightTypes: () => call("GET", `${base}/night-types`, unwrapNightTypes),
+    /** Core team "my people": owner = me. */
+    listMyPeople: () => call("GET", `${base}/my-people`, unwrapMyPeople),
 
     listNights: (query: { status?: HulcNightStatus; campusId?: string } = {}) => {
       const params = new URLSearchParams();
@@ -309,7 +468,8 @@ export function createHulcApi(options: HulcApiOptions = {}) {
     getNight: (nightId: string) => call("GET", night(nightId), unwrapNight),
     /**
      * Tap-to-add (atomic). A live tap sends {kind, delta} with NO key. A sealed offline batch
-     * (outbox) adds its idempotencyKey, so a retry is a no-op that returns the first result.
+     * (outbox) adds its idempotencyKey, so a retry is a no-op. Either way the answer is the
+     * night's CURRENT counts (also on a replay): show what comes back, never the sent total.
      * No absolute values are ever sent.
      */
     bumpCount: (nightId: string, body: HulcCountDeltaBody) =>
@@ -323,10 +483,31 @@ export function createHulcApi(options: HulcApiOptions = {}) {
     addGuest: (nightId: string, body: HulcAddGuestBody) => call("POST", `${night(nightId)}/guests`, unwrapGuest, body),
     explainGap: (nightId: string, body: HulcExplainGapBody) => call("POST", `${night(nightId)}/gaps`, unwrapNight, body),
     closeNight: (nightId: string) => call("POST", `${night(nightId)}/close`, unwrapClose, {}),
+    /**
+     * The night's QR link. The token in it is the credential: kept in component state only,
+     * never logged, stored or cached.
+     */
+    getConnectLink: (nightId: string) => call("GET", `${night(nightId)}/connect-link`, unwrapLinkOrNull),
+    /** No body: make the link if there is none. { rotate: true }: captains / national / FFSA admins only. */
+    createConnectLink: (nightId: string, { rotate = false }: { rotate?: boolean } = {}) =>
+      call("POST", `${night(nightId)}/connect-link`, unwrapLink, rotate ? { rotate: true } : undefined, { scoped: true }),
+    /** Captain of the night's campus / national / FFSA admin only; 403 for everyone else (scoped). */
+    listHeldCaptures: (nightId: string) => call("GET", `${night(nightId)}/held-captures`, unwrapHeld, undefined, { scoped: true }),
+    attachHeldCapture: (nightId: string, captureId: string, body: HulcReasonBody) =>
+      call("POST", `${night(nightId)}/held-captures/${encodeURIComponent(captureId)}/attach`, unwrapFlag("attached"), body, {
+        scoped: true,
+      }),
 
     getInbox: (campusId?: string | null) =>
       call("GET", `${base}/inbox${campusId ? `?campusId=${encodeURIComponent(campusId)}` : ""}`, unwrapInbox),
     assign: (personId: string, body: HulcAssignBody) => call("POST", `${person(personId)}/assign`, unwrapPerson, body),
+    /** Back to the inbox: captain / national / FFSA admin, or the current owner. */
+    unassign: (personId: string) => call("POST", `${person(personId)}/unassign`, unwrapPerson, {}, { scoped: true }),
+    /** requestId = inbox.reconnectRequests[].id. Reason required. */
+    confirmReconnect: (requestId: string, body: HulcReasonBody) =>
+      call("POST", `${base}/reconnect-requests/${encodeURIComponent(requestId)}/confirm`, unwrapFlag("confirmed"), body, {
+        scoped: true,
+      }),
 
     getPerson: (personId: string) => call("GET", person(personId), unwrapPersonDetail),
     setStage: (personId: string, body: HulcStageBody) => call("POST", `${person(personId)}/stage`, unwrapPersonState, body),

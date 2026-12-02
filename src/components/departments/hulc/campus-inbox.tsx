@@ -8,26 +8,37 @@
  *     "Choose" (the owner chooser). Under-18s only go to captains.
  *   - false (core team): "Take <first name>" assigns the person to themselves ("me").
  *     Under-18s are a captain's call: no action.
+ * After an assign, the banner has Undo (POST people/:id/unassign): the viewer is either an
+ * assigner or the new owner, both of whom may unassign; the server decides.
+ * "Asked to be contacted again" rows have Confirm (captains and above), with a required reason.
  */
 import Link from "next/link";
-import { useState } from "react";
+import { useId, useState, type FormEvent } from "react";
 import type { HulcInbox, HulcInboxPerson, HulcOwnerOption, HulcReconnectRequest } from "@/lib/hulc/contract";
 import { COMMON, INBOX, ROLE_LABEL } from "./copy";
-import type { ErrorContext } from "./errors";
+import type { ErrorContext, HulcUiCode } from "./errors";
 import { dayAndTime, firstNameOf } from "./format";
 import { personHref } from "./hrefs";
 import { OwnerChooser, ownerLoadLabel } from "./owner-chooser";
-import { ErrorBanner, Masthead, Pill, Tile, cx } from "./parts";
+import { ErrorBanner, Masthead, Pill, Sheet, TextField, Tile, cx } from "./parts";
 import { eligibleOwners, isOwnerFull } from "./roles";
 import styles from "./hulc.module.css";
 
 export type CampusInboxState = "loading" | "ready" | "error";
 
 export interface AssignedBanner {
+  personId: string;
   personName: string;
   /** Null when the viewer took the person themselves. */
   ownerName: string | null;
+  /** Set once Undo worked: the banner says they're back in the inbox. */
+  undone?: boolean;
 }
+
+export const RECONNECT_REASON_MAX = 500;
+
+/** Resolves to an error code, or null when confirmed. */
+export type ConfirmReconnect = (request: HulcReconnectRequest, reason: string) => Promise<HulcUiCode | null>;
 
 export interface CampusInboxProps {
   state: CampusInboxState;
@@ -42,13 +53,28 @@ export interface CampusInboxProps {
   onRetry?: () => void;
   /** Captains and national admins (canSeeReconnectRequests). Core team: false, never shown. */
   showReconnect?: boolean;
+  /** Undo the last assign (the banner's button). */
+  onUndo?: () => void;
+  undoing?: boolean;
+  /** Captains and above: confirm a reconnect request with a reason. */
+  onConfirmReconnect?: ConfirmReconnect;
+  /** "<name> can be followed up again." after a confirm. */
+  reconnectNotice?: string | null;
 }
 
 /**
  * Opted-out people who sent a card again and said yes. Only for captains / national admins,
- * and only when there is someone in it: no empty heading.
+ * and only when there is someone in it: no empty heading. Each row has Confirm (reason
+ * required) when `onConfirm` is given.
  */
-export function ReconnectRequests({ requests }: { requests: readonly HulcReconnectRequest[] }) {
+export function ReconnectRequests({
+  requests,
+  onConfirm,
+}: {
+  requests: readonly HulcReconnectRequest[];
+  onConfirm?: ConfirmReconnect;
+}) {
+  const [confirming, setConfirming] = useState<HulcReconnectRequest | null>(null);
   if (requests.length === 0) return null;
   return (
     <section className={styles.stackTight} aria-labelledby="hulc-reconnect" data-testid="reconnect-requests">
@@ -58,20 +84,88 @@ export function ReconnectRequests({ requests }: { requests: readonly HulcReconne
       <p className={styles.hint}>{INBOX.reconnectBody}</p>
       <ul className={styles.list}>
         {requests.map((request) => (
-          <li key={request.id}>
-            <Link className={styles.row} href={personHref(request.personId)} data-reconnect={request.id}>
-              <span className={styles.rowMain}>
-                <span className={styles.rowName}>{request.displayName}</span>
-                <span className={styles.rowMeta}>{INBOX.reconnectAsked(dayAndTime(request.requestedAt))}</span>
-              </span>
-              <span className={styles.rowSide}>
+          <li key={request.id} className={styles.row} data-reconnect={request.id}>
+            <span className={styles.rowMain}>
+              <Link className={styles.rowName} href={personHref(request.personId)}>
+                {request.displayName}
+              </Link>
+              <span className={styles.rowMeta}>{INBOX.reconnectAsked(dayAndTime(request.requestedAt))}</span>
+            </span>
+            <span className={styles.rowSide}>
+              {onConfirm ? (
+                <button type="button" className={cx(styles.secondary, styles.small)} onClick={() => setConfirming(request)}>
+                  {INBOX.reconnectConfirm}
+                </button>
+              ) : (
                 <Pill tone="missing">{COMMON.optedOut}</Pill>
-              </span>
-            </Link>
+              )}
+            </span>
           </li>
         ))}
       </ul>
+      {confirming && onConfirm ? (
+        <ConfirmReconnectSheet
+          request={confirming}
+          onClose={() => setConfirming(null)}
+          onConfirm={async (reason) => {
+            const code = await onConfirm(confirming, reason);
+            if (!code) setConfirming(null);
+            return code;
+          }}
+        />
+      ) : null}
     </section>
+  );
+}
+
+function ConfirmReconnectSheet({
+  request,
+  onClose,
+  onConfirm,
+}: {
+  request: HulcReconnectRequest;
+  onClose: () => void;
+  onConfirm: (reason: string) => Promise<HulcUiCode | null>;
+}) {
+  const uid = useId();
+  const [reason, setReason] = useState("");
+  const [fieldError, setFieldError] = useState<HulcUiCode | undefined>(undefined);
+  const [errorCode, setErrorCode] = useState<HulcUiCode | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (saving) return;
+    const trimmed = reason.trim();
+    // Required (contract HulcReasonBody, 1-500 characters).
+    if (!trimmed) return setFieldError("missing_reason_text");
+    setFieldError(undefined);
+    setErrorCode(null);
+    setSaving(true);
+    const code = await onConfirm(trimmed.slice(0, RECONNECT_REASON_MAX));
+    setSaving(false);
+    if (code) setErrorCode(code);
+  }
+
+  return (
+    <Sheet title={INBOX.reconnectConfirmTitle(request.displayName)} onClose={onClose}>
+      <form className={styles.stack} onSubmit={(e) => void submit(e)} noValidate data-testid="confirm-reconnect">
+        <p className={styles.muted}>{INBOX.reconnectConfirmBody}</p>
+        <TextField
+          id={`${uid}-reason`}
+          label={INBOX.reconnectReason}
+          multiline
+          maxLength={RECONNECT_REASON_MAX}
+          value={reason}
+          onChange={setReason}
+          errorCode={fieldError}
+        />
+        {errorCode ? <ErrorBanner code={errorCode} /> : null}
+        <button type="submit" className={styles.primary} disabled={saving}>
+          {saving ? INBOX.reconnectConfirming : INBOX.reconnectConfirm}
+        </button>
+      </form>
+    </Sheet>
   );
 }
 
@@ -92,6 +186,10 @@ export function CampusInbox({
   onAssign,
   onRetry,
   showReconnect = false,
+  onUndo,
+  undoing = false,
+  onConfirmReconnect,
+  reconnectNotice,
 }: CampusInboxProps) {
   const [choosing, setChoosing] = useState<HulcInboxPerson | null>(null);
   const people = inbox?.people ?? [];
@@ -114,8 +212,25 @@ export function CampusInbox({
       ) : null}
 
       {assigned ? (
-        <p className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="assigned">
-          {assigned.ownerName ? INBOX.assignedBanner(assigned.personName, assigned.ownerName) : INBOX.takenBanner(assigned.personName)}
+        <div className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="assigned">
+          {assigned.undone
+            ? INBOX.undone(assigned.personName)
+            : assigned.ownerName
+              ? INBOX.assignedBanner(assigned.personName, assigned.ownerName)
+              : INBOX.takenBanner(assigned.personName)}
+          {!assigned.undone && onUndo ? (
+            <>
+              {" "}
+              <button type="button" className={styles.link} disabled={undoing} onClick={onUndo} data-testid="undo-assign">
+                {undoing ? INBOX.undoing : INBOX.undo}
+              </button>
+            </>
+          ) : null}
+        </div>
+      ) : null}
+      {reconnectNotice ? (
+        <p className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="reconnect-confirmed">
+          {reconnectNotice}
         </p>
       ) : null}
 
@@ -196,7 +311,9 @@ export function CampusInbox({
           })
         : null}
 
-      {showReconnect && state === "ready" && inbox ? <ReconnectRequests requests={inbox.reconnectRequests ?? []} /> : null}
+      {showReconnect && state === "ready" && inbox ? (
+        <ReconnectRequests requests={inbox.reconnectRequests ?? []} onConfirm={onConfirmReconnect} />
+      ) : null}
 
       {choosing && inbox ? (
         <OwnerChooser

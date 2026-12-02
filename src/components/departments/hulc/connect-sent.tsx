@@ -1,10 +1,10 @@
 "use client";
 
 /**
- * After the connect card: the thank-you, and the one closed state (every 404 card_closed, any
- * link that isn't a card, and a deployment with no Turnstile site key). There is
- * deliberately no Instagram button or slot, and no "waiting to send" state: the card has no
- * offline queue.
+ * After the connect card: the thank-you, the queued state (saved on this phone, sends when
+ * there is signal), and the one closed state (every 404 card_closed, any link that isn't a
+ * card, and a deployment with no Turnstile site key). There is deliberately no Instagram
+ * button or slot.
  */
 import { CONNECT, SENT } from "./copy";
 import { Masthead } from "./parts";
@@ -60,7 +60,39 @@ export function ConnectClosed() {
   return (
     <main className={styles.screen} data-variant="closed">
       <div className={styles.stack}>
-        <Masthead eyebrow={CONNECT.eyebrow} title={SENT.closedTitle} lede={SENT.closedBody} />
+        <Masthead eyebrow={CONNECT.eyebrow()} title={SENT.closedTitle} lede={SENT.closedBody} />
+      </div>
+    </main>
+  );
+}
+
+/**
+ * The card is saved on this phone (no signal) and sends by itself. `failed`: the queued card
+ * was refused for good, or waited more than a day; it was deleted, so they fill it in again.
+ * Nothing typed is shown here except the first name.
+ */
+export function ConnectQueued({ firstName, failed = false, onAgain }: { firstName?: string | null; failed?: boolean; onAgain?: () => void }) {
+  if (failed) {
+    return (
+      <main className={styles.screen} data-variant="queued-failed">
+        <div className={styles.stack}>
+          <Masthead eyebrow={CONNECT.eyebrow()} title={SENT.queuedFailedTitle} lede={SENT.queuedFailedBody} />
+          {onAgain ? (
+            <button type="button" className={styles.primary} onClick={onAgain}>
+              {SENT.queuedFailedAgain}
+            </button>
+          ) : null}
+        </div>
+      </main>
+    );
+  }
+  return (
+    <main className={styles.screen} data-variant="queued">
+      <div className={styles.stack}>
+        <Masthead eyebrow={SENT.queuedEyebrow} title={SENT.queuedTitle(firstName)} />
+        <p className={styles.lede} role="status">
+          {SENT.queuedBody}
+        </p>
       </div>
     </main>
   );

@@ -29,7 +29,7 @@ import {
   type GuestField,
 } from "./connect-validate";
 import { GUEST, TONIGHT_LABEL_THEY } from "./copy";
-import { fieldErrorCode } from "./errors";
+import { fieldErrorCode, type HulcUiCode } from "./errors";
 import { ErrorBanner, ErrorSummary, FieldError, Masthead, PhoneField, TextField, Toggles, cx } from "./parts";
 import styles from "./hulc.module.css";
 
@@ -50,6 +50,8 @@ export interface AddGuestProps {
   errorCode?: unknown;
   /** Keys of the fields the server refused. Each gets our own sentence. */
   serverFieldKeys?: readonly string[];
+  /** Our own sentence for a refused field, when the usual one doesn't fit (a 403 on the number: "Check this number."). */
+  serverFieldCodes?: Readonly<Record<string, HulcUiCode>>;
 }
 
 const OPTIONS = HULC_RESPONSES.map((key) => ({ key, label: TONIGHT_LABEL_THEY[key] }));
@@ -58,11 +60,12 @@ const FIELDS: ReadonlySet<string> = new Set(GUEST_FIELD_ORDER);
 /** The server names the tick consentConfirmed; the form calls it consent. */
 const SERVER_FIELD: Record<string, GuestField> = { consentConfirmed: "consent" };
 
-function serverErrors(keys: readonly string[] | undefined): FieldErrors<GuestField> {
+function serverErrors(keys: readonly string[] | undefined, codes?: Readonly<Record<string, HulcUiCode>>): FieldErrors<GuestField> {
   const out: FieldErrors<GuestField> = {};
   for (const key of keys ?? []) {
     const field = SERVER_FIELD[key] ?? key;
-    if (FIELDS.has(field)) out[field as GuestField] = fieldErrorCode(key);
+    const own = codes && Object.prototype.hasOwnProperty.call(codes, key) ? codes[key] : undefined;
+    if (FIELDS.has(field)) out[field as GuestField] = own ?? fieldErrorCode(key);
   }
   return out;
 }
@@ -77,16 +80,17 @@ export function AddGuest({
   savedName = "",
   errorCode,
   serverFieldKeys,
+  serverFieldCodes,
 }: AddGuestProps) {
   const uid = useId();
   const [draft, setDraft] = useState<GuestDraft>(emptyGuestDraft);
   const [errors, setErrors] = useState<FieldErrors<GuestField>>({});
-  const [fromServer, setFromServer] = useState<FieldErrors<GuestField>>(() => serverErrors(serverFieldKeys));
+  const [fromServer, setFromServer] = useState<FieldErrors<GuestField>>(() => serverErrors(serverFieldKeys, serverFieldCodes));
   const [attempted, setAttempted] = useState(false);
 
   useEffect(() => {
-    setFromServer(serverErrors(serverFieldKeys));
-  }, [serverFieldKeys]);
+    setFromServer(serverErrors(serverFieldKeys, serverFieldCodes));
+  }, [serverFieldKeys, serverFieldCodes]);
 
   // Nothing typed is kept once the guest is saved (or handed to the outbox).
   const done = state === "saved" || state === "queued";

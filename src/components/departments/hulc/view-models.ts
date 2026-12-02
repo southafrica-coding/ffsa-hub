@@ -6,7 +6,7 @@
  * from @/lib/hulc/contract instead. What is left here is either a UI shape built from contract
  * data (pickers) or has NO endpoint yet; each section says which.
  */
-import type { HulcRole, HulcStage } from "@/lib/hulc/contract";
+import type { HulcCampusOption, HulcRole } from "@/lib/hulc/contract";
 
 // ---------------------------------------------------------------------------
 // After the connect card: "This week at …"
@@ -22,45 +22,12 @@ export interface ThisWeekItem {
 }
 
 // ---------------------------------------------------------------------------
-// Core team home ("my people").
-// NOT IN CONTRACT YET: phase 1 has no "my people" list, so core-home.tsx isn't wired.
+// Invites (wired to POST roles). Campuses from GET campuses (can.manageTeam); nights from
+// GET nights.
 // ---------------------------------------------------------------------------
 
-export interface PersonFlags {
-  optedOut: boolean;
-  noContact: boolean;
-  under18: boolean;
-}
-
-export type DueKind = "overdue" | "today" | "week";
-
-/** Who can own people. Only core team carry the HULC_CORE_TEAM_CAP limit. */
-export type OwnerKind = "captain" | "core_team" | "follow_up_helper" | "national_admin";
-
-export interface MyPersonRow {
-  personId: string;
-  displayName: string;
-  stage: HulcStage;
-  dueKind: DueKind;
-  /** e.g. "2 days late", "Today", "Fri" */
-  dueLabel: string;
-  /** e.g. "Send a first message" */
-  nextStep: string;
-  campusColour: string;
-  flags: PersonFlags;
-}
-
-// ---------------------------------------------------------------------------
-// Invites (wired to POST roles). Pickers built from GET nights: there is no campus list
-// endpoint, so the campuses offered are the ones the viewer can see a night for.
-// ---------------------------------------------------------------------------
-
-export interface CampusOption {
-  id: string;
-  name: string;
-  /** A CSS colour for the campus tile and left borders. */
-  colour: string;
-}
+/** The part of HulcCampusOption a picker needs. */
+export type CampusOption = Pick<HulcCampusOption, "id" | "name">;
 
 /** The roles a captain invites from the team screen (campus scope). */
 export type InviteRole = Extract<HulcRole, "host" | "core_team" | "follow_up_helper">;

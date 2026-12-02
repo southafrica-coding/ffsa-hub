@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as COPY from "./copy";
-import { HULC_COUNT_KINDS, HULC_ERROR_CODES, HULC_GAP_REASONS, HULC_RESPONSES } from "@/lib/hulc/contract";
+import { HULC_AGREEMENT_VERSION, HULC_COUNT_KINDS, HULC_ERROR_CODES, HULC_GAP_REASONS, HULC_RESPONSES } from "@/lib/hulc/contract";
 import { hulcErrorMessage, HULC_CLIENT_CODES } from "./errors";
 
 /** Every string in a copy object, calling functions with sample arguments. */
@@ -54,9 +54,16 @@ describe("copy", () => {
     expect(COPY.CLOSE.gapTitle("need_prayer", 3)).toBe("3 people who need prayer aren’t added yet.");
   });
 
-  it("the connect card header is neutral (no endpoint names the campus for a token)", () => {
-    expect(COPY.CONNECT.eyebrow).toBe("HULC · Groot Universities");
-    expect(COPY.CONNECT.title).toBe("Welcome.");
+  it("the connect card header names the campus and night from the card info, with plain fallbacks", () => {
+    expect(COPY.CONNECT.eyebrow("Ridgeview Campus")).toBe("HULC · Ridgeview Campus");
+    expect(COPY.CONNECT.eyebrow()).toBe("HULC");
+    expect(COPY.CONNECT.title("Jesus Night")).toBe("Jesus Night");
+    expect(COPY.CONNECT.title(null)).toBe("Welcome.");
+  });
+
+  it("the agreement wording is keyed by the server's current version only (no local 'v1')", () => {
+    expect(Object.keys(COPY.AGREEMENT_WORDING)).toEqual([HULC_AGREEMENT_VERSION]);
+    expect(COPY.AGREEMENT_WORDING[HULC_AGREEMENT_VERSION]!.status).toBe(COPY.PLACEHOLDER);
   });
 
   it("labels are keyed by the contract's enums", () => {

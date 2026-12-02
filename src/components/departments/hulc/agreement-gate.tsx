@@ -7,13 +7,12 @@
  * `required` (from the server page) is true only for HULC users who skip the staff profile
  * gate (hulcSkipsStaffProfileGate): everyone else signed the Hub's own agreements there.
  *
- * When required, on mount it GETs the agreement and renders NOTHING from HULC until it is
- * accepted: the children (and so every HULC data fetch) only mount once it is.
- *   - accepted               -> children
- *   - not accepted           -> the agreement screen; "I agree" POSTs, then children
+ * When required, on mount it GETs the agreement (HulcAgreementStatus) and renders NOTHING from
+ * HULC until it is settled: the children (and so every HULC data fetch) only mount after.
+ *   - required && !accepted  -> the agreement screen; "I agree" POSTs, then children
+ *   - otherwise              -> children (the server says the gate is off, or it's accepted)
  *   - POST 409 outdated      -> GET again, and the screen shows the new version's wording
- *   - GET 404                -> children. Waiting on Backend; remove when route exists.
- *   - GET network / other    -> children: never blocked forever. The server still refuses
+ *   - GET failure            -> children: never blocked forever. The server still refuses
  *                               data with 403 agreement_required, which lands below.
  * Whatever `required` says, a 403 agreement_required from ANY HULC data call (through
  * useHulcAccess) unmounts the children and shows the screen.
@@ -49,16 +48,16 @@ export function AgreementGate({ required, children, client: injected }: Agreemen
   }, []);
 
   /**
-   * GET the agreement. On mount a missing route or a failure opens the gate; after a data call
-   * said agreement_required (`demanded`), the screen shows whatever the server names (nothing
-   * known: the "ask your captain" state).
+   * GET the agreement. On mount the screen shows only when required && !accepted; a failure
+   * opens the gate. After a data call said agreement_required (`demanded`), the screen shows
+   * whatever version the server names (nothing known: the "ask your captain" state).
    */
   const check = useCallback(
     async (demanded: boolean) => {
       const status = await client.get();
       if (!alive.current) return;
       if (status.kind === "ok") {
-        if (status.accepted && !demanded) return setState({ kind: "open" });
+        if (!demanded && !(status.required && !status.accepted)) return setState({ kind: "open" });
         return setState({ kind: "needed", version: status.version, saving: false, errorCode: null });
       }
       if (!demanded) return setState({ kind: "open" });

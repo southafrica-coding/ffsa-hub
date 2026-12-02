@@ -26,7 +26,7 @@ export default async function HulcPersonPage({ params }: { params: Promise<{ slu
     <>
       <HulcSessionGuard userId={userId} canUseHulcFollowUp />
       <AgreementGate required={agreementRequired}>
-        <PersonFlow personId={personId} isCaptain={isCaptainOrAbove(viewer)} />
+        <PersonFlow personId={personId} isCaptain={isCaptainOrAbove(viewer)} userId={userId} />
       </AgreementGate>
     </>
   );

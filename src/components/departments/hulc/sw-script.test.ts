@@ -171,6 +171,23 @@ describe("hulc-sw.js", () => {
     expect(w.caches.urls()).toEqual([]);
   });
 
+  it("the QR link (it carries the card token), held answers (prayer text), the card header and the card POST are never seen or cached", async () => {
+    for (const scope of ["/departments/hulk/follow-up", "/connect/hulc/"]) {
+      const w = loadWorker({ scope, fetchImpl: async () => staticResponse("{}") });
+      for (const path of [
+        "/api/departments/hulk/hulc/nights/n-1/connect-link",
+        "/api/departments/hulk/hulc/nights/n-1/held-captures",
+        "/api/departments/hulk/hulc/my-people",
+        "/api/hulc/connect?token=MadeUpToken_0123456789abcdefghij",
+      ]) {
+        expect(await fire(w.handlers.fetch!, get(path)), path).toBeUndefined();
+      }
+      expect(await fire(w.handlers.fetch!, { request: { method: "POST", mode: "cors", url: `${ORIGIN}/api/hulc/connect` } })).toBeUndefined();
+      expect(w.fetchMock).not.toHaveBeenCalled();
+      expect(w.caches.urls()).toEqual([]);
+    }
+  });
+
   it("navigations outside the scope are left alone", async () => {
     const w = loadWorker({ fetchImpl: async () => htmlResponse("<html></html>") });
     expect(await fire(w.handlers.fetch!, navigate("/dashboard"))).toBeUndefined();

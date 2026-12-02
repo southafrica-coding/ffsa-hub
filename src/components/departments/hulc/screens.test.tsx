@@ -3,7 +3,16 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HulcAddGuestResult, HulcGapLine, HulcNightDetail, HulcPersonDetail } from "@/lib/hulc/contract";
+import type {
+  HulcAddGuestResult,
+  HulcCampusOption,
+  HulcConnectLink,
+  HulcGapLine,
+  HulcHeldCapture,
+  HulcMyPerson,
+  HulcNightDetail,
+  HulcPersonDetail,
+} from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
 import { AddGuest } from "./add-guest";
 import { CloseNight, mergeGapLines, unresolvedGaps, type CloseNightProps } from "./close-night";
@@ -18,14 +27,13 @@ import {
   TONIGHT_LABEL_THEY,
   WHATSAPP_FIRST_MESSAGE,
 } from "./copy";
-import { CoreHome } from "./core-home";
+import { CoreHome, dueKind, isActive } from "./core-home";
 import { hulcErrorMessage } from "./errors";
 import { HostCounter } from "./host-counter";
-import { HostNightFlow, overlayCounts } from "./host-night-flow";
+import { HostNightFlow, isNumberRefusal, overlayCounts } from "./host-night-flow";
 import { createMemoryOutboxStore, createOutbox, sendWithApi } from "./outbox";
 import { PersonFlow } from "./person-flow";
-import { PersonScreen } from "./person-screen";
-import type { MyPersonRow } from "./view-models";
+import { PersonScreen, canUnassign, timelineText } from "./person-screen";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -115,6 +123,31 @@ const resolvedNight: HulcNightDetail = {
   canClose: true,
 };
 
+const hostCampusOption: HulcCampusOption = {
+  id: "c-1",
+  name: "Example Campus",
+  regionId: "r-1",
+  city: null,
+  roles: ["host"],
+  can: { inbox: false, createNight: true, assign: false, manageTeam: false },
+};
+const captainCampusOption: HulcCampusOption = {
+  ...hostCampusOption,
+  roles: ["captain"],
+  can: { inbox: true, createNight: true, assign: true, manageTeam: true },
+};
+
+/** A made-up token in the real shape: never a real one. */
+const LINK_TOKEN = "LinkTokenMadeUp_0123456789abcdef";
+const LINK: HulcConnectLink = {
+  nightId: NIGHT_ID,
+  campusId: "c-1",
+  token: LINK_TOKEN,
+  path: `/connect/hulc/${LINK_TOKEN}`,
+  url: `https://hub.example.test/connect/hulc/${LINK_TOKEN}`,
+  createdAt: "2026-12-04T16:00:00.000Z",
+};
+
 describe("HostCounter", () => {
   function counter(extra: Partial<Parameters<typeof HostCounter>[0]> = {}) {
     return render(
@@ -165,36 +198,35 @@ describe("HostCounter", () => {
     ]);
   });
 
-  it("lists tonight's added people by first name and how they came in, each linked with its stage", () => {
+  it("lists tonight's added people by typed first name and how they came in, keyed by captureId, with no links or stage chips", () => {
     const host = counter({
       guests: [
-        { personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" },
-        { personId: "g2", firstName: "Lerato", stage: "assigned", source: "connect_card", capturedAt: "2026-12-04T18:20:00.000Z" },
+        { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" },
+        { captureId: "cap-2", firstName: "Lerato", source: "connect_card", capturedAt: "2026-12-04T18:20:00.000Z" },
       ],
     });
     const list = host.querySelector('[data-testid="guests"]')!;
     const rows = Array.from(list.querySelectorAll("[data-guest]"));
-    expect(rows.map((g) => g.querySelector("a")!.textContent)).toEqual(["Sipho", "Lerato"]);
-    expect(rows[0]!.querySelector("a")!.getAttribute("href")).toBe("/departments/hulk/follow-up/people/g1");
-    expect(rows.map((g) => g.querySelector('[data-testid="guest-stage"]')!.textContent)).toEqual(["New", "Assigned"]);
+    expect(rows.map((g) => g.getAttribute("data-guest"))).toEqual(["cap-1", "cap-2"]);
+    expect(rows.map((g) => g.textContent)).toEqual([expect.stringContaining("Sipho"), expect.stringContaining("Lerato")]);
+    expect(list.querySelector("a")).toBeNull();
+    expect(list.querySelector('[data-testid="guest-stage"]')).toBeNull();
     expect(list.textContent).toContain("Added by a host · 20:05");
     expect(list.textContent).toContain(HOST.guestsNote);
   });
 
-  it("a row with no personId / stage (a match the host can't see): first name only, no link, no stage chip", () => {
+  it("an under-18's own card shows as Guest; two captures of the same name are two rows", () => {
     const host = counter({
       guests: [
-        { personId: null, firstName: "Thandi", stage: null, source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
-        { personId: null, firstName: "Thandi", stage: null, source: "host_added", capturedAt: "2026-12-04T18:10:00.000Z" },
+        { captureId: "cap-1", firstName: "Guest", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
+        { captureId: "cap-2", firstName: "Thandi", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
+        { captureId: "cap-3", firstName: "Thandi", source: "host_added", capturedAt: "2026-12-04T18:10:00.000Z" },
       ],
     });
     const rows = Array.from(host.querySelectorAll('[data-testid="guests"] [data-guest]'));
-    expect(rows).toHaveLength(2);
-    for (const row of rows) {
-      expect(row.querySelector("a")).toBeNull();
-      expect(row.querySelector('[data-testid="guest-stage"]')).toBeNull();
-      expect(row.textContent).toContain("Thandi");
-    }
+    expect(rows).toHaveLength(3);
+    expect(rows[0]!.textContent).toContain("Guest");
+    for (const row of rows) expect(row.querySelector("a")).toBeNull();
   });
 
   it("an empty guest list says so; a failed one shows the error by code", () => {
@@ -208,8 +240,12 @@ describe("HostCounter", () => {
     expect(host.querySelector<HTMLButtonElement>(`[aria-label="One less ${COUNTER_LABEL.recommitted}"]`)!.disabled).toBe(true);
   });
 
-  it("has no Show QR button (the contract gives the host no card token)", () => {
-    expect(counter().textContent).not.toMatch(/QR/);
+  it("shows the QR slot on an open night only, and the held answers slot when given", () => {
+    const open = counter({ qr: <button data-testid="qr-slot">qr</button>, held: <section data-testid="held-slot" /> });
+    expect(open.querySelector('[data-testid="qr-slot"]')).not.toBeNull();
+    expect(open.querySelector('[data-testid="held-slot"]')).not.toBeNull();
+    const closed = counter({ night: { ...night, status: "closed" }, qr: <button data-testid="qr-slot">qr</button> });
+    expect(closed.querySelector('[data-testid="qr-slot"]')).toBeNull();
   });
 
   it("a closed night: counters locked, no Finish, the added numbers shown", () => {
@@ -468,6 +504,12 @@ describe("HostNightFlow", () => {
       addGuest: vi.fn(async () => ({ ok: true, data: { outcome: "saved", noContact: false } }) as ApiResult<never>),
       explainGap: vi.fn(async () => ({ ok: true, data: resolvedNight }) as ApiResult<HulcNightDetail>),
       closeNight: vi.fn(async () => ({ ok: true, data: { night: { ...resolvedNight, status: "closed" }, closed: { peopleAdded: 16, withOwner: 3, waitingForOwner: 13 } } }) as ApiResult<never>),
+      // A host: the night's campus without can.assign (no rotate, no held answers).
+      listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampusOption] }) as ApiResult<never>),
+      getConnectLink: vi.fn(async () => ({ ok: true, data: null }) as ApiResult<never>),
+      createConnectLink: vi.fn(async () => ({ ok: true, data: LINK }) as ApiResult<never>),
+      listHeldCaptures: vi.fn(async () => ({ ok: true, data: [] }) as ApiResult<never>),
+      attachHeldCapture: vi.fn(async () => ({ ok: true, data: true }) as ApiResult<never>),
       ...overrides,
     } as Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
     const api = mocks as unknown as FlowApi;
@@ -575,12 +617,12 @@ describe("HostNightFlow", () => {
     const { api, outbox } = flowApi({
       listGuests: vi.fn(async () => ({
         ok: true,
-        data: [{ personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" }],
+        data: [{ captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" }],
       })),
     });
     const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
-    expect(host.querySelector('[data-guest="g1"]')!.textContent).toContain("Sipho");
+    expect(host.querySelector('[data-guest="cap-1"]')!.textContent).toContain("Sipho");
   });
 
   it("a night that can't be loaded shows the error, never server text", async () => {
@@ -719,54 +761,282 @@ describe("HostNightFlow", () => {
   });
 });
 
+describe("HostNightFlow: QR, held answers, a refused number", () => {
+  type FlowApi = NonNullable<Parameters<typeof HostNightFlow>[0]["api"]>;
+  function api(overrides: Partial<Record<keyof FlowApi, ReturnType<typeof vi.fn>>> = {}) {
+    const mocks = {
+      getNight: vi.fn(async () => ({ ok: true, data: night })),
+      listGuests: vi.fn(async () => ({ ok: true, data: [] })),
+      bumpCount: vi.fn(async () => ({ ok: true, data: night.counts })),
+      addGuest: vi.fn(async () => ({ ok: true, data: { outcome: "saved", noContact: false } })),
+      explainGap: vi.fn(async () => ({ ok: true, data: night })),
+      closeNight: vi.fn(),
+      listCampuses: vi.fn(async () => ({ ok: true, data: [hostCampusOption] })),
+      getConnectLink: vi.fn(async () => ({ ok: true, data: null })),
+      createConnectLink: vi.fn(async () => ({ ok: true, data: LINK })),
+      listHeldCaptures: vi.fn(async () => ({ ok: true, data: [] })),
+      attachHeldCapture: vi.fn(async () => ({ ok: true, data: true })),
+      ...overrides,
+    } as Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
+    const typed = mocks as unknown as FlowApi;
+    const outbox = createOutbox({ store: createMemoryOutboxStore(), send: sendWithApi(typed), ownerUserId: USER_ID, newKey: batchKeys() });
+    return { api: typed, mocks, outbox };
+  }
+
+  it("a host: Show QR GETs the link; none yet: 'Get a QR code' POSTs (no body) and draws it as inline SVG; no rotate", async () => {
+    const { api: a, mocks, outbox } = api();
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} />);
+    await settle();
+    click(host.querySelector('[data-testid="show-qr"]')!);
+    await settle();
+    expect(mocks.getConnectLink).toHaveBeenCalledWith(NIGHT_ID);
+    expect(host.textContent).toContain(HOST.qrNone);
+    click(host.querySelector('[data-testid="get-link"]')!);
+    await settle();
+    expect(mocks.createConnectLink).toHaveBeenCalledWith(NIGHT_ID, {});
+    const svg = host.querySelector('[data-testid="qr-svg"]')!;
+    expect(svg.tagName.toLowerCase()).toBe("svg");
+    expect(svg.getAttribute("aria-label")).toBe(HOST.qrAlt);
+    expect((svg as SVGElement).style.minWidth).toBe("240px");
+    // The token is drawn, never written out as text.
+    expect(host.textContent).not.toContain(LINK_TOKEN);
+    expect(host.querySelector('[data-testid="rotate-link"]')).toBeNull();
+    expect(host.querySelector('[data-testid="held-captures"]')).toBeNull();
+    expect(mocks.listHeldCaptures).not.toHaveBeenCalled();
+  });
+
+  it("a captain (can.assign): Make a new link asks first, then POSTs {rotate: true}", async () => {
+    const { api: a, mocks, outbox } = api({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampusOption] })),
+      getConnectLink: vi.fn(async () => ({ ok: true, data: LINK })),
+      createConnectLink: vi.fn(async () => ({ ok: true, data: { ...LINK, token: "RotatedTokenMadeUp_0123456789abcd" } })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} />);
+    await settle();
+    click(host.querySelector('[data-testid="show-qr"]')!);
+    await settle();
+    click(host.querySelector('[data-testid="rotate-link"]')!);
+    expect(mocks.createConnectLink).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(HOST.rotateBody);
+    click(document.querySelector('[data-testid="rotate-confirm"]')!);
+    await settle();
+    expect(mocks.createConnectLink).toHaveBeenCalledWith(NIGHT_ID, { rotate: true });
+    expect(host.textContent).toContain(HOST.rotated);
+  });
+
+  it("409 night_closed on the link: plain copy; hiding the code drops the link from the screen", async () => {
+    const { api: a, outbox } = api({ createConnectLink: vi.fn(async () => ({ ok: false, code: "night_closed", retryable: false, status: 409, scoped: true })) });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} />);
+    await settle();
+    click(host.querySelector('[data-testid="show-qr"]')!);
+    await settle();
+    click(host.querySelector('[data-testid="get-link"]')!);
+    await settle();
+    expect(host.textContent).toContain(hulcErrorMessage("link_night_closed"));
+    click(button(host, HOST.hideQr));
+    expect(host.querySelector('[data-testid="host-qr"]')).toBeNull();
+  });
+
+  const HELD: HulcHeldCapture = {
+    captureId: "cap-9",
+    source: "connect_card",
+    capturedAt: "2026-12-04T18:30:00.000Z",
+    firstName: "Ayanda",
+    lastName: "Z.",
+    email: null,
+    responses: ["gave_life"],
+    prayerNeed: "Example prayer need for a test",
+    appliedAt: null,
+  };
+
+  it("captains see held answers; the prayer need is behind 'Show prayer need' and never stored", async () => {
+    localStorage.clear();
+    sessionStorage.clear();
+    const { api: a, outbox } = api({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampusOption] })),
+      listHeldCaptures: vi.fn(async () => ({ ok: true, data: [HELD] })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} />);
+    await settle();
+    const section = host.querySelector('[data-testid="held-captures"]')!;
+    const row = section.querySelector('[data-held="cap-9"]')!;
+    expect(row.textContent).toContain("Ayanda Z.");
+    expect(row.textContent).toContain(TONIGHT_LABEL_THEY.gave_life);
+    expect(row.querySelector("a")).toBeNull();
+    expect(row.textContent).not.toContain(HELD.prayerNeed!);
+    click(button(row, HOST.heldShowPrayer));
+    expect(row.querySelector('[data-testid="held-prayer"]')!.textContent).toBe(HELD.prayerNeed);
+    // Nothing about it reaches the phone's storage or the outbox (which the service worker never reads either).
+    const stored = JSON.stringify([
+      { ...localStorage },
+      { ...sessionStorage },
+      await outbox.list(),
+    ]);
+    expect(stored).not.toContain("Example prayer need");
+    click(button(row, HOST.heldHidePrayer));
+    expect(row.textContent).not.toContain(HELD.prayerNeed!);
+  });
+
+  it("a 403 on held answers hides the section (it is not lost access)", async () => {
+    const clear = vi.fn(async () => undefined);
+    const { api: a, outbox } = api({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampusOption] })),
+      listHeldCaptures: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403, scoped: true })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} clear={clear} />);
+    await settle();
+    expect(host.querySelector('[data-testid="held-captures"]')).toBeNull();
+    expect(host.querySelector('[data-testid="access-lost"]')).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  async function attach(reply: unknown, reason = "Same person, she said so") {
+    const attachHeldCapture = vi.fn(async () => reply);
+    const { api: a, outbox } = api({
+      listCampuses: vi.fn(async () => ({ ok: true, data: [captainCampusOption] })),
+      listHeldCaptures: vi.fn(async () => ({ ok: true, data: [HELD] })),
+      attachHeldCapture,
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} />);
+    await settle();
+    click(button(host.querySelector('[data-held="cap-9"]')!, HOST.heldAttach));
+    const sheet = document.querySelector<HTMLElement>('[role="dialog"]') ?? document.body;
+    const textarea = sheet.querySelector<HTMLTextAreaElement>("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, reason);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      textarea.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    return { host, attachHeldCapture };
+  }
+
+  it("attach needs a reason (checked here); with one it POSTs and says so", async () => {
+    const empty = await attach({ ok: true, data: true }, "   ");
+    expect(empty.attachHeldCapture).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(hulcErrorMessage("missing_reason_text"));
+    document.body.innerHTML = "";
+    const done = await attach({ ok: true, data: true });
+    expect(done.attachHeldCapture).toHaveBeenCalledWith(NIGHT_ID, "cap-9", { reason: "Same person, she said so" });
+    expect(done.host.textContent).toContain(HOST.heldAttached);
+  });
+
+  it("attach errors by code: use_confirm_reconnect points to the inbox; opt_out_locked, minor_not_allowed, 404, 403 plain", async () => {
+    await attach({ ok: false, code: "use_confirm_reconnect", retryable: false, status: 409, scoped: true });
+    expect(document.body.textContent).toContain(hulcErrorMessage("use_confirm_reconnect"));
+    expect(document.querySelector('[data-testid="go-to-inbox"]')!.getAttribute("href")).toBe("/departments/hulk/follow-up?campusId=c-1");
+    for (const [code, status, shown] of [
+      ["opt_out_locked", 409, "opt_out_locked"],
+      ["minor_not_allowed", 400, "minor_not_allowed"],
+      ["not_found", 404, "cannot_open"],
+      ["forbidden", 403, "forbidden"],
+    ] as const) {
+      document.body.innerHTML = "";
+      await attach({ ok: false, code, retryable: false, status, scoped: true });
+      expect(document.body.textContent, code).toContain(hulcErrorMessage(shown));
+      expect(document.querySelector('[data-testid="access-lost"]'), code).toBeNull();
+    }
+  });
+
+  it("host add 403 with fieldErrors.whatsapp: 'Check this number.' under the WhatsApp field, NOT access lost", async () => {
+    const clear = vi.fn(async () => undefined);
+    const { api: a, outbox } = api({
+      addGuest: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403, fieldKeys: ["whatsapp"] })),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={a} outbox={outbox} clear={clear} />);
+    await settle();
+    click(button(host, HOST.addGuest));
+    setValue(host.querySelector<HTMLInputElement>('input[autocomplete="given-name"], input[type="text"]')!, "Sipho");
+    setValue(host.querySelector<HTMLInputElement>('input[type="tel"]')!, "082 555 0100");
+    const consent = Array.from(host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')).find((c) =>
+      c.closest("label")?.textContent?.includes(GUEST.consent)
+    )!;
+    click(consent);
+    await act(async () => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(clear).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="access-lost"]')).toBeNull();
+    const phone = host.querySelector<HTMLInputElement>('input[type="tel"]')!;
+    expect(phone.getAttribute("aria-invalid")).toBe("true");
+    expect(host.textContent).toContain("Check this number.");
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("isNumberRefusal: only a 403 that names the whatsapp field", () => {
+    expect(isNumberRefusal({ status: 403, fieldKeys: ["whatsapp"] })).toBe(true);
+    expect(isNumberRefusal({ status: 403 })).toBe(false);
+    expect(isNumberRefusal({ status: 400, fieldKeys: ["whatsapp"] })).toBe(false);
+  });
+});
+
 // ---------------------------------------------------------------------------
-// Unwired screens (no endpoint yet): still render from view-models
+// Your people (GET my-people)
 // ---------------------------------------------------------------------------
 
-const row: MyPersonRow = {
-  personId: "p1",
+const NOW = Date.parse("2026-12-04T10:00:00.000Z");
+const mine = (id: string, extra: Partial<HulcMyPerson> = {}): HulcMyPerson => ({
+  id,
+  campusId: "c-1",
   displayName: "Lerato M.",
   stage: "assigned",
-  dueKind: "overdue",
-  dueLabel: "2 days late",
+  sideState: null,
+  source: "connect_card",
+  summary: "",
+  isMinor: false,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  ownerAssignedAt: "2026-12-02T10:00:00.000Z",
   nextStep: "Send a first message",
-  campusColour: "#3E7F2B",
-  flags: { optedOut: false, noContact: false, under18: false },
-};
+  nextStepAt: null,
+  ...extra,
+});
 
-function home(ownerRole: "core_team" | "captain", extra: Partial<Parameters<typeof CoreHome>[0]> = {}) {
+function home(capped: boolean, extra: Partial<Parameters<typeof CoreHome>[0]> = {}) {
   return renderToStaticMarkup(
     <CoreHome
       state="ready"
-      viewerFirstName="Anri"
-      ownerRole={ownerRole}
-      activeCount={4}
-      overdueCount={1}
-      todayCount={0}
-      dueNow={[row]}
-      thisWeek={[]}
-      onOpenPerson={vi.fn()}
-      onAddPerson={vi.fn()}
+      capped={capped}
+      now={NOW}
+      people={[
+        mine("p1", { nextStepAt: "2026-12-03T08:00:00.000Z" }),
+        mine("p2", { displayName: "Sipho D.", nextStepAt: "2026-12-04T15:00:00.000Z" }),
+        mine("p3", { displayName: "Thandi K.", stage: "rooted" }),
+      ]}
       {...extra}
     />
   );
 }
 
-describe("CoreHome (not wired)", () => {
-  it("core team see n/5 and the capacity card; captains don't", () => {
-    expect(home("core_team")).toContain("4/5");
-    expect(home("core_team")).toContain('data-testid="capacity"');
-    const captain = home("captain", { activeCount: 12 });
+describe("CoreHome (your people)", () => {
+  it("core team see n/5 (active only) and the capacity card; captains have no cap", () => {
+    expect(home(true)).toContain("2/5");
+    expect(home(true)).toContain('data-testid="capacity"');
+    const captain = home(false);
     expect(captain).not.toContain("/5");
     expect(captain).not.toContain('data-testid="capacity"');
   });
 
+  it("overdue first, then today; each row links to the person page", () => {
+    const html = home(true);
+    expect(html.indexOf("Lerato M.")).toBeLessThan(html.indexOf("Sipho D."));
+    expect(html).toContain('href="/departments/hulk/follow-up/people/p1"');
+    expect(dueKind(mine("x", { nextStepAt: "2026-12-03T08:00:00.000Z" }), NOW)).toBe("overdue");
+    expect(dueKind(mine("x", { nextStepAt: "2026-12-04T15:00:00.000Z" }), NOW)).toBe("today");
+    expect(dueKind(mine("x", { nextStepAt: "2026-12-09T15:00:00.000Z" }), NOW)).toBe("later");
+    expect(dueKind(mine("x"), NOW)).toBe("none");
+    expect(isActive(mine("x", { sideState: "meetup_needed" }))).toBe(true);
+    expect(isActive(mine("x", { sideState: "opted_out" }))).toBe(false);
+  });
+
   it("empty, loading and error states; never server text", () => {
-    expect(home("core_team", { dueNow: [] })).toContain(CORE.emptyTitle);
-    expect(home("core_team", { state: "loading" })).toContain('data-testid="skeleton"');
-    const error = home("core_team", { state: "error", errorCode: "TypeError: Failed to fetch", lastSaved: { whenLabel: "18:02", rows: [row] } });
+    expect(home(true, { people: [] })).toContain(CORE.emptyTitle);
+    expect(home(true, { state: "loading" })).toContain('data-testid="skeleton"');
+    const error = home(true, { state: "error", errorCode: "TypeError: Failed to fetch" });
     expect(error).not.toContain("TypeError");
-    expect(error).toContain("Last saved on this phone · 18:02");
+    expect(error).toContain(hulcErrorMessage("unknown"));
   });
 });
 
@@ -797,9 +1067,11 @@ const person: HulcPersonDetail = {
   whatsappLink: SERVER_LINK,
   prayerNeeds: [{ body: "My exams", createdAt: "2026-12-04T18:00:00.000Z" }],
   timeline: [
-    { kind: "stage_changed", from: "assigned", to: "contacted", at: "2026-12-05T07:00:00.000Z" },
-    { kind: "owner_changed", from: null, to: "u-anri", at: "2026-12-04T19:00:00.000Z" },
+    { kind: "stage_changed", from: "assigned", to: "contacted", at: "2026-12-05T07:00:00.000Z", actorName: null, fromName: null, toName: null },
+    { kind: "owner_changed", from: null, to: "u-anri", at: "2026-12-04T19:00:00.000Z", actorName: null, fromName: null, toName: null },
   ],
+  campusName: "Example Campus",
+  ownerName: "Anri K.",
 };
 
 const optedOutPerson: HulcPersonDetail = { ...person, sideState: "opted_out", optedOut: true, whatsappLink: null };
@@ -982,9 +1254,80 @@ describe("PersonFlow", () => {
       setNextStep: vi.fn(async () => ({ ok: true, data: state })),
       logContact: vi.fn(async () => ({ ok: true, data: { contactLogId: "l1", person: state } })),
       reverseOptOut: vi.fn(async () => ({ ok: true, data: state })),
+      unassign: vi.fn(async () => ({ ok: true, data: { id: PERSON_ID, ownerUserId: null, stage: "new" } })),
       ...overrides,
     } as unknown as FlowApi & Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
   }
+
+  it("Unassign: shown to captains and to the current owner only; asks first, POSTs unassign, then reloads", async () => {
+    expect(canUnassign(person, false, "u-anri")).toBe(true);
+    expect(canUnassign(person, true, "u-other")).toBe(true);
+    expect(canUnassign(person, false, "u-other")).toBe(false);
+    expect(canUnassign({ ownerUserId: null }, true, "u-anri")).toBe(false);
+    const stranger = render(<PersonFlow personId={PERSON_ID} isCaptain={false} userId="u-other" api={personApi()} />);
+    await settle();
+    expect(stranger.querySelector('[data-testid="unassign"]')).toBeNull();
+    const unowned = { ...person, ownerUserId: null, ownerName: null };
+    const api = personApi({
+      getPerson: vi.fn().mockResolvedValueOnce({ ok: true, data: person }).mockResolvedValue({ ok: true, data: unowned }),
+    });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} userId="u-anri" api={api} />);
+    await settle();
+    click(host.querySelector('[data-testid="unassign"]')!);
+    expect(api.unassign).not.toHaveBeenCalled();
+    click(document.querySelector('[data-testid="unassign-confirm"]')!);
+    await settle();
+    expect(api.unassign).toHaveBeenCalledWith(PERSON_ID);
+    expect(api.getPerson).toHaveBeenCalledTimes(2);
+    expect(host.textContent).toContain(PERSON.unassigned);
+    expect(host.querySelector('[data-testid="owner-name"]')!.textContent).toBe(PERSON.ownerNone);
+    expect(host.querySelector('[data-testid="unassign"]')).toBeNull();
+  });
+
+  it("Unassign refused: plain copy by code, the sheet stays, never access lost", async () => {
+    const clear = vi.fn(async () => undefined);
+    const api = personApi({ unassign: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403, scoped: true })) });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain userId="u-capt" api={api} clear={clear} />);
+    await settle();
+    click(host.querySelector('[data-testid="unassign"]')!);
+    click(document.querySelector('[data-testid="unassign-confirm"]')!);
+    await settle();
+    expect(document.body.textContent).toContain(hulcErrorMessage("forbidden"));
+    expect(document.querySelector('[data-testid="unassign-confirm"]')).not.toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("campus and owner names show when the server gives them; neutral words when not", async () => {
+    const named = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={personApi()} />);
+    await settle();
+    const panel = named.querySelector('[data-testid="person-campus-owner"]')!;
+    expect(panel.textContent).toContain("Example Campus");
+    expect(panel.textContent).toContain("Anri K.");
+    const unnamed = render(
+      <PersonFlow
+        personId={PERSON_ID}
+        isCaptain={false}
+        api={personApi({ getPerson: vi.fn(async () => ({ ok: true, data: { ...person, campusName: null, ownerName: null } })) })}
+      />
+    );
+    await settle();
+    const plain = unnamed.querySelector('[data-testid="person-campus-owner"]')!;
+    expect(plain.textContent).not.toContain("Example Campus");
+    expect(plain.querySelector('[data-testid="owner-name"]')!.textContent).toBe(PERSON.ownerSomeone);
+  });
+
+  it("timeline: actor, from and to names when given; the plain wording when not", () => {
+    expect(timelineText({ kind: "stage_changed", from: "assigned", to: "contacted", actorName: "Anri K." })).toBe(
+      "Stage changed · Assigned → Contacted · by Anri K."
+    );
+    expect(timelineText({ kind: "owner_changed", from: "u-1", to: "u-2", fromName: "Sipho D.", toName: "Anri K.", actorName: null })).toBe(
+      "Owner changed · Sipho D. → Anri K."
+    );
+    expect(timelineText({ kind: "owner_changed", from: null, to: "u-2", fromName: null, toName: null })).toBe("Owner changed");
+    expect(timelineText({ kind: "stage_changed", from: "assigned", to: "contacted" })).toBe("Stage changed · Assigned → Contacted");
+    // Ids never show.
+    expect(timelineText({ kind: "owner_changed", from: "u-1", to: "u-2" })).not.toContain("u-");
+  });
 
   it("loads GET people/:id and shows the person", async () => {
     const api = personApi();

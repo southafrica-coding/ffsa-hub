@@ -9,13 +9,25 @@
  * session for someone else, clears too. The listener lives only as long as the page; there is
  * no global listener outside HULC.
  *
- * Sign-out itself is a form POST to /auth/sign-out (outside HULC), a full navigation; the next
- * HULC page load compares the user again, and the listener catches a sign-out in another tab.
+ * Sign-out itself is a form POST to /auth/sign-out (outside HULC), whose answer sends
+ * Clear-Site-Data for HULC users. As a backup, while a HULC page is open a capture-phase
+ * "submit" listener (interceptSignOut) holds that form back for one last outbox flush (at most
+ * 3 seconds) and clearHulcData, then submits the same form. The auth listener above still
+ * catches a sign-out in another tab.
  */
 import { useEffect } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { clearHulcData } from "./clear-data";
-import { HULC_USER_KEY, bindHulcUser, watchHulcAuth, type AuthLike, type ClearFn } from "./session-binding";
+import { flushAllOutboxes } from "./outbox";
+import {
+  HULC_USER_KEY,
+  SIGN_OUT_FLUSH_MS,
+  bindHulcUser,
+  interceptSignOut,
+  watchHulcAuth,
+  type AuthLike,
+  type ClearFn,
+} from "./session-binding";
 
 export { HULC_USER_KEY };
 
@@ -28,6 +40,10 @@ export interface HulcSessionGuardProps {
   storage?: Pick<Storage, "getItem" | "setItem"> | null;
   /** Injected in tests. Defaults to clearHulcData with the browser's pieces. */
   clear?: ClearFn;
+  /** Injected in tests: the last flush before sign-out. Defaults to every outbox on the page. */
+  flush?: () => Promise<unknown>;
+  /** Injected in tests: re-submits the sign-out form without another submit event. */
+  submitForm?: (form: unknown) => void;
 }
 
 function browserStorage(): Pick<Storage, "getItem" | "setItem"> | null {
@@ -46,15 +62,32 @@ function browserAuth(): AuthLike | null {
   }
 }
 
-export function HulcSessionGuard({ userId, canUseHulcFollowUp, auth, storage, clear }: HulcSessionGuardProps) {
+/** The real form submit: no submit event, so the listener doesn't catch it again. */
+function nativeSubmit(form: unknown): void {
+  HTMLFormElement.prototype.submit.call(form as HTMLFormElement);
+}
+
+export function HulcSessionGuard({ userId, canUseHulcFollowUp, auth, storage, clear, flush, submitForm }: HulcSessionGuardProps) {
   useEffect(() => {
     const store = storage === undefined ? browserStorage() : storage;
     const wipe: ClearFn = clear ?? ((args) => clearHulcData(args));
     void bindHulcUser({ userId, canUseHulcFollowUp, storage: store, clear: wipe });
-    if (!canUseHulcFollowUp) return;
+    const stopSignOut =
+      typeof document === "undefined"
+        ? () => undefined
+        : interceptSignOut({
+            target: document,
+            flush: flush ?? (() => flushAllOutboxes(SIGN_OUT_FLUSH_MS)),
+            clear: wipe,
+            submit: submitForm ?? nativeSubmit,
+          });
+    if (!canUseHulcFollowUp) return stopSignOut;
     const client = auth === undefined ? browserAuth() : auth;
-    if (!client) return;
-    return watchHulcAuth({ auth: client, storage: store, clear: wipe });
-  }, [userId, canUseHulcFollowUp, auth, storage, clear]);
+    const stopAuth = client ? watchHulcAuth({ auth: client, storage: store, clear: wipe }) : () => undefined;
+    return () => {
+      stopSignOut();
+      stopAuth();
+    };
+  }, [userId, canUseHulcFollowUp, auth, storage, clear, flush, submitForm]);
   return null;
 }

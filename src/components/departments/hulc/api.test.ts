@@ -144,7 +144,7 @@ describe("success", () => {
     expect(await api({ night, closed }).closeNight(NIGHT_ID)).toEqual({ ok: true, data: { night, closed } });
     const person = { id: PERSON_ID, ownerUserId: "u", stage: "assigned" };
     expect(await api({ person }).assign(PERSON_ID, { ownerUserId: "me" })).toEqual({ ok: true, data: person });
-    const guests = [{ personId: PERSON_ID, firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:00:00Z" }];
+    const guests = [{ captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: "2026-12-04T18:00:00Z" }];
     expect(await api({ guests }).listGuests(NIGHT_ID)).toEqual({ ok: true, data: guests });
     const state = { id: PERSON_ID, stage: "contacted", sideState: null, ownerUserId: "u", nextStep: null, nextStepAt: null };
     expect(await api({ person: state }).setStage(PERSON_ID, { stage: "contacted" })).toEqual({ ok: true, data: state });
@@ -183,22 +183,115 @@ describe("success", () => {
     }
   });
 
-  it("guests: personId and stage may be null; malformed rows are dropped", async () => {
+  it("guests (Data efef1b18): keyed by captureId; any personId / stage is dropped; malformed rows are dropped", async () => {
     const api = (guests: unknown) => createHulcApi({ fetch: mockFetch(json(200, { guests })).fetch });
     const at = "2026-12-04T18:00:00Z";
     const result = await api([
-      { personId: PERSON_ID, firstName: "Sipho", stage: "new", source: "host_added", capturedAt: at },
-      { personId: null, firstName: "Thandi", stage: null, source: "connect_card", capturedAt: at },
-      { firstName: "Nobody", source: "made_up", capturedAt: at },
+      { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at, personId: PERSON_ID, stage: "new" },
+      { captureId: "cap-2", firstName: "Guest", source: "connect_card", capturedAt: at },
+      { firstName: "No capture id", source: "connect_card", capturedAt: at },
+      { captureId: "cap-3", firstName: "Nobody", source: "made_up", capturedAt: at },
       "junk",
     ]).listGuests(NIGHT_ID);
     expect(result).toEqual({
       ok: true,
       data: [
-        { personId: PERSON_ID, firstName: "Sipho", stage: "new", source: "host_added", capturedAt: at },
-        { personId: null, firstName: "Thandi", stage: null, source: "connect_card", capturedAt: at },
+        { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at },
+        { captureId: "cap-2", firstName: "Guest", source: "connect_card", capturedAt: at },
       ],
     });
+    expect(JSON.stringify(result)).not.toMatch(/personId|stage/);
+  });
+
+  it("delta 3 reads: card header, campuses, night types, my people, connect link, held captures", async () => {
+    const api = (body: unknown, status = 200) => createHulcApi({ fetch: mockFetch(json(status, body)).fetch });
+    const card = { campusName: "Ridgeview Campus", nightName: "Jesus Night", nightDate: "2026-12-04T17:00:00Z" };
+    expect(await api(card).connectInfo("t".repeat(32))).toEqual({ ok: true, data: card });
+    expect(await api({ campusName: "Ridgeview Campus", nightName: null, nightDate: null }).connectInfo("t".repeat(32))).toEqual({
+      ok: true,
+      data: { campusName: "Ridgeview Campus", nightName: null, nightDate: null },
+    });
+    const campus = {
+      id: "c-1",
+      name: "Ridgeview Campus",
+      regionId: "r-1",
+      city: null,
+      roles: ["captain", "made_up"],
+      can: { inbox: true, createNight: true, assign: true, manageTeam: true },
+    };
+    expect(await api({ campuses: [campus, { id: "c-2" }] }).listCampuses()).toEqual({
+      ok: true,
+      data: [{ ...campus, roles: ["captain"] }],
+    });
+    const type = { id: "t-1", slug: "jesus_night", name: "Jesus Night", countsResponses: true };
+    expect(await api({ nightTypes: [type] }).listNightTypes()).toEqual({ ok: true, data: [type] });
+    const mine = {
+      id: PERSON_ID,
+      campusId: "c-1",
+      displayName: "Lerato M.",
+      stage: "assigned",
+      sideState: null,
+      source: "connect_card",
+      summary: "Gave their life",
+      isMinor: false,
+      createdAt: "2026-12-01T10:00:00Z",
+      ownerAssignedAt: "2026-12-02T10:00:00Z",
+      nextStep: "Send a first message",
+      nextStepAt: null,
+    };
+    expect(await api({ people: [mine] }).listMyPeople()).toEqual({ ok: true, data: [mine] });
+    const link = {
+      nightId: NIGHT_ID,
+      campusId: "c-1",
+      token: "A".repeat(32),
+      path: `/connect/hulc/${"A".repeat(32)}`,
+      url: `https://hub.example.test/connect/hulc/${"A".repeat(32)}`,
+      createdAt: "2026-12-04T16:00:00Z",
+    };
+    expect(await api({ link: null }).getConnectLink(NIGHT_ID)).toEqual({ ok: true, data: null });
+    expect(await api({ link }, 201).createConnectLink(NIGHT_ID)).toEqual({ ok: true, data: link });
+    // A link whose url isn't http(s) is never drawn.
+    expect(await api({ link: { ...link, url: "javascript:alert(1)" } }).getConnectLink(NIGHT_ID)).toMatchObject({ ok: false, code: "server_error" });
+    const held = {
+      captureId: "cap-9",
+      source: "connect_card",
+      capturedAt: "2026-12-04T18:00:00Z",
+      firstName: "Ayanda",
+      lastName: null,
+      email: null,
+      responses: ["gave_life"],
+      prayerNeed: "Example prayer need",
+      appliedAt: null,
+    };
+    expect(await api({ held: [held] }).listHeldCaptures(NIGHT_ID)).toEqual({ ok: true, data: [held] });
+    expect(await api({ confirmed: true }).confirmReconnect("rr-1", { reason: "They asked" })).toEqual({ ok: true, data: true });
+    expect(await api({ attached: true }).attachHeldCapture(NIGHT_ID, "cap-9", { reason: "Same person" })).toEqual({ ok: true, data: true });
+    const person = { id: PERSON_ID, ownerUserId: null, stage: "new" };
+    expect(await api({ person }).unassign(PERSON_ID)).toEqual({ ok: true, data: person });
+  });
+
+  it("delta 3 writes send the contract's bodies: POST link (no body, or {rotate:true}), unassign {}, reasons", async () => {
+    const link = { nightId: NIGHT_ID, campusId: "c", token: "A".repeat(32), path: "/p", url: "https://x.test/p", createdAt: "" };
+    const { fetch, calls } = mockFetch(json(201, { link }));
+    const api = createHulcApi({ fetch });
+    await api.createConnectLink(NIGHT_ID);
+    await api.createConnectLink(NIGHT_ID, { rotate: true });
+    expect(calls[0]!.init?.body).toBeUndefined();
+    expect(JSON.parse(String(calls[1]!.init?.body))).toEqual({ rotate: true });
+    expect(calls[0]!.url).toBe(`/api/departments/hulk/hulc/nights/${NIGHT_ID}/connect-link`);
+    const info = mockFetch(json(200, { campusName: "Ridgeview Campus", nightName: null, nightDate: null }));
+    await createHulcApi({ fetch: info.fetch }).connectInfo("Tok_en-1234567890abcdefghijklmnop");
+    expect(info.calls[0]!.url).toBe("/api/hulc/connect?token=Tok_en-1234567890abcdefghijklmnop");
+    expect(info.calls[0]!.init?.cache).toBe("no-store");
+  });
+
+  it("counts: a replayed key's answer is the night's CURRENT counts, and that is what is returned", async () => {
+    const current = { in_room: 41, gave_life: 3, recommitted: 1, healed: 0, need_prayer: 2 };
+    const { fetch, calls } = mockFetch(json(200, { counts: current }));
+    const api = createHulcApi({ fetch });
+    const result = await api.bumpCount(NIGHT_ID, { kind: "in_room", delta: 5, idempotencyKey: "k".repeat(20) });
+    expect(result).toEqual({ ok: true, data: current });
+    expect(JSON.parse(String(calls[0]!.init?.body))).toEqual({ kind: "in_room", delta: 5, idempotencyKey: "k".repeat(20) });
   });
 
   it("inbox: reconnectRequests are kept when well-formed and default to []", async () => {
@@ -343,6 +436,11 @@ describe("access lost (role loss)", () => {
     expect(isAccessLost({ ok: false, status: 401, code: "unknown" })).toBe(true);
     expect(isAccessLost({ ok: false, status: 403, code: "forbidden" })).toBe(true);
     expect(isAccessLost({ ok: false, status: 403, code: "cannot_grant_self" })).toBe(false);
+    expect(isAccessLost({ ok: false, status: 403, code: "agreement_required" })).toBe(false);
+    // Host add: 403 forbidden that names the WhatsApp field is a refusal of that number, not role loss.
+    expect(isAccessLost({ ok: false, status: 403, code: "forbidden", fieldKeys: ["whatsapp"] })).toBe(false);
+    // A captain-only action (held captures, rotate, confirm, attach, unassign) answering 403.
+    expect(isAccessLost({ ok: false, status: 403, code: "forbidden", scoped: true })).toBe(false);
     expect(isAccessLost({ ok: false, code: "offline" })).toBe(false);
     expect(isAccessLost({ ok: true })).toBe(false);
   });
@@ -360,6 +458,29 @@ describe("access lost (role loss)", () => {
     expect(await api.getInbox()).toBe(forbidden);
     await api.getInbox();
     expect(onLost).toHaveBeenCalledTimes(1);
+  });
+
+  it("onAccessLost: a host-add 403 with fieldErrors.whatsapp and a scoped 403 (held captures) never fire it", async () => {
+    const onAccessLost = vi.fn();
+    const numberRefused = json(403, { error: "server text", code: "forbidden", fieldErrors: { whatsapp: "server text" } });
+    const api = createHulcApi({ fetch: mockFetch(numberRefused).fetch, onAccessLost });
+    const result = await api.addGuest(NIGHT_ID, { firstName: "Sipho", whatsapp: "0825550100", consentConfirmed: true });
+    expect(result).toMatchObject({ ok: false, code: "forbidden", status: 403, fieldKeys: ["whatsapp"] });
+    expect(JSON.stringify(result)).not.toMatch(/server text/);
+    const held = createHulcApi({ fetch: mockFetch(json(403, { code: "forbidden" })).fetch, onAccessLost });
+    expect(await held.listHeldCaptures(NIGHT_ID)).toMatchObject({ ok: false, code: "forbidden", scoped: true });
+    expect(onAccessLost).not.toHaveBeenCalled();
+    // A plain 403 forbidden on a data route still means access is gone.
+    const plain = createHulcApi({ fetch: mockFetch(json(403, { code: "forbidden" })).fetch, onAccessLost });
+    await plain.addGuest(NIGHT_ID, { firstName: "Sipho" });
+    expect(onAccessLost).toHaveBeenCalledTimes(1);
+  });
+
+  it("the public card header never fires onAccessLost (any status)", async () => {
+    const onAccessLost = vi.fn();
+    const api = createHulcApi({ fetch: mockFetch(json(403, { code: "forbidden" })).fetch, onAccessLost });
+    await api.connectInfo("t".repeat(32));
+    expect(onAccessLost).not.toHaveBeenCalled();
   });
 });
 

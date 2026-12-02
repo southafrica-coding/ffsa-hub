@@ -3,20 +3,29 @@
 /**
  * Team and invites, for captains (and national / FFSA admins):
  *
- *   GET  nights                 the campuses the viewer can see a night for, and the nights a
- *                               host can be invited to (there is no campus list endpoint)
- *   GET  roles?campusId=        who has a role on the campus (HulcGrant: no names yet)
- *   POST roles                  invite by email (HulcGrantBody) → { status: "invited" }, the
- *                               same in every case: one neutral "Invite sent", then the list
- *                               is read again with GET roles
+ *   GET  campuses               the campuses whose team the viewer manages (can.manageTeam)
+ *   GET  nights                 the nights a host can be invited to
+ *   GET  roles?campusId=        who has a role on the campus (HulcGrant.grantee: name and
+ *                               email, or null when the server won't name them)
+ *   POST roles                  invite by email (HulcGrantBody): 201 a new grant, 200 already
+ *                               held; one neutral "Invite sent" for both, then the list is read
+ *                               again with GET roles
  *   POST roles/:id/revoke       remove a role
  *
- * already_granted (409), cannot_grant_self (403) and every other error is shown by code, never
- * by the server's text. 429 (30 invites an hour) has its own plain copy.
+ * already_granted (409), cannot_grant_self (403), existing_login_needs_admin_link (409) and
+ * every other error is shown by code, never by the server's text. 429 (30 invites an hour)
+ * has its own plain copy.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { HULC_FOLLOW_UP_HREF, type HulcGrant, type HulcGrantBody, type HulcNightSummary, type HulcRole } from "@/lib/hulc/contract";
+import {
+  HULC_FOLLOW_UP_HREF,
+  type HulcCampusOption,
+  type HulcGrant,
+  type HulcGrantBody,
+  type HulcNightSummary,
+  type HulcRole,
+} from "@/lib/hulc/contract";
 import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type HulcApi } from "./api";
 import { COMMON, ROLE_LABEL, TEAM } from "./copy";
@@ -28,7 +37,7 @@ import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 import type { CampusOption, NightOption } from "./view-models";
 
-type Api = Pick<HulcApi, "listNights" | "listGrants" | "grantRole" | "revokeRole">;
+type Api = Pick<HulcApi, "listCampuses" | "listNights" | "listGrants" | "grantRole" | "revokeRole">;
 
 export interface TeamFlowProps {
   /** ?campusId= from the URL. */
@@ -48,11 +57,19 @@ export function inviteErrorCode(code: HulcUiCode): HulcUiCode {
   return code === "rate_limited" ? "invite_rate_limited" : code;
 }
 
-/** Campuses from the nights list, by name. Colour isn't in the contract: the default is used. */
-export function campusesFromNights(nights: readonly HulcNightSummary[]): CampusOption[] {
-  const seen = new Map<string, string>();
-  for (const night of nights) if (!seen.has(night.campusId)) seen.set(night.campusId, night.campusName);
-  return [...seen].map(([id, name]) => ({ id, name, colour: "" })).sort((a, b) => a.name.localeCompare(b.name));
+/** The campuses whose team the viewer manages (GET campuses, can.manageTeam), by name. */
+export function teamCampuses(campuses: readonly HulcCampusOption[]): CampusOption[] {
+  return campuses
+    .filter((c) => c.can.manageTeam)
+    .map((c) => ({ id: c.id, name: c.name }))
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
+/** A grant's name line and the line under it. Null grantee: neutral words, nothing guessed. */
+export function granteeLines(grant: Pick<HulcGrant, "grantee">): { name: string; sub: string | null } {
+  const g = grant.grantee;
+  if (!g) return { name: TEAM.someone, sub: TEAM.nameNotShown };
+  return { name: g.displayName || TEAM.someone, sub: g.email };
 }
 
 /**
@@ -70,6 +87,7 @@ type Screen = "list" | "invite" | "sent";
 
 export function TeamFlow({ campusId: wanted = null, api: injected, startInviting = false, clear, now = Date.now }: TeamFlowProps) {
   const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
+  const [campusList, setCampusList] = useState<HulcCampusOption[] | null>(null);
   const [nights, setNights] = useState<HulcNightSummary[] | null>(null);
   const [campusId, setCampusId] = useState<string | null>(wanted);
   const [grants, setGrants] = useState<HulcGrant[] | null>(null);
@@ -84,18 +102,22 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
-  const campuses = useMemo(() => campusesFromNights(nights ?? []), [nights]);
+  const campuses = useMemo(() => teamCampuses(campusList ?? []), [campusList]);
   const options = useMemo(() => nightOptions(nights ?? [], now()), [nights, now]);
   const campus = campuses.find((c) => c.id === campusId) ?? null;
 
   useEffect(() => {
     let active = true;
-    void api.listNights().then((result) => {
+    void api.listCampuses().then((result) => {
       if (!active) return;
       if (!result.ok) return setErrorCode(result.code);
-      setNights(result.data);
-      const found = campusesFromNights(result.data);
+      setCampusList(result.data);
+      const found = teamCampuses(result.data);
       setCampusId((current) => (current && found.some((c) => c.id === current) ? current : (found[0]?.id ?? null)));
+    });
+    // Nights only feed the host invite's night picker; a failure leaves it empty.
+    void api.listNights().then((result) => {
+      if (active) setNights(result.ok ? result.data : []);
     });
     return () => {
       active = false;
@@ -220,7 +242,7 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
         ) : null}
         {errorCode ? <ErrorBanner code={errorCode} onRetry={campusId ? () => void loadGrants() : undefined} /> : null}
 
-        {nights && campuses.length === 0 ? <p className={styles.muted}>{TEAM.noCampus}</p> : null}
+        {campusList && campuses.length === 0 ? <p className={styles.muted}>{TEAM.noCampus}</p> : null}
 
         {campus ? (
           <button type="button" className={styles.primary} onClick={startInvite}>
@@ -239,14 +261,20 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
         {grants && grants.length === 0 ? <p className={styles.muted}>{TEAM.empty}</p> : null}
         {grants && grants.length > 0 ? (
           <ul className={styles.list} data-testid="grants">
-            {grants.map((grant, i) => (
+            {grants.map((grant) => {
+              const who = granteeLines(grant);
+              return (
               <li key={grant.id} className={styles.row} data-grant={grant.id}>
                 <span className={styles.rowMain}>
-                  {/* HulcGrant carries no name yet (contract gap): the row names the role. */}
-                  <span className={styles.rowName}>
-                    {ROLE_LABEL[grant.role]} · {TEAM.person(i + 1)}
+                  <span className={styles.rowName}>{who.name}</span>
+                  {who.sub ? (
+                    <span className={styles.rowMeta} data-testid="grantee-sub">
+                      {who.sub}
+                    </span>
+                  ) : null}
+                  <span className={styles.rowMeta}>
+                    {ROLE_LABEL[grant.role]} · {grant.expiresAt ? TEAM.ends(dayAndTime(grant.expiresAt)) : TEAM.noEnd}
                   </span>
-                  <span className={styles.rowMeta}>{grant.expiresAt ? TEAM.ends(dayAndTime(grant.expiresAt)) : TEAM.noEnd}</span>
                 </span>
                 <span className={styles.rowSide}>
                   {/* Whether this viewer may remove it is the server's call (forbidden / not_found). */}
@@ -255,7 +283,8 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
                   </button>
                 </span>
               </li>
-            ))}
+              );
+            })}
           </ul>
         ) : null}
 

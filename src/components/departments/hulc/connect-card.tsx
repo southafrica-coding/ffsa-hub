@@ -10,8 +10,9 @@
  * WhatsApp number are both needed. The "my parent / guardian is aware" tick is optional and its wording
  * is a placeholder. No "Tonight I…" answers, no prayer field and no consent for under-18s.
  *
- * There is no campus picker: nothing returns the campuses for a token yet, so campusId is
- * left out and the server uses the token's campus.
+ * The header names the campus and night (HulcConnectCardInfo, from the parent). There is no
+ * campus picker: the card info names only the token's campus, so campusId is left out and the
+ * server uses the token's campus.
  *
  * Cloudflare Turnstile sits above the send button. Every send carries the widget's current
  * token as turnstileToken; with no token yet the card shows "Please try the check again"
@@ -23,8 +24,10 @@ import {
   HULC_GUARDIAN_RELATIONSHIPS,
   HULC_RESPONSES,
   type HulcConnectBody,
+  type HulcConnectCardInfo,
   type HulcResponse,
 } from "@/lib/hulc/contract";
+import { dayAndTime } from "./format";
 import {
   CONNECT_FIELD_ORDER,
   emptyConnectDraft,
@@ -48,6 +51,8 @@ export interface ConnectCardProps {
   token: string;
   /** Turnstile's public site key (from the server page). */
   siteKey: string;
+  /** Campus and night names for the header. Null (no signal): a plain "HULC" header. */
+  header?: HulcConnectCardInfo | null;
   onSubmit: (body: HulcConnectBody) => void;
   /** True while the parent is sending. */
   sending?: boolean;
@@ -73,6 +78,7 @@ function serverErrors(keys: readonly string[] | undefined): FieldErrors<ConnectF
 export function ConnectCard({
   token,
   siteKey,
+  header = null,
   onSubmit,
   sending = false,
   turnstileReset = 0,
@@ -163,7 +169,12 @@ export function ConnectCard({
   return (
     <main className={styles.screen}>
       <form className={styles.stack} onSubmit={submit} noValidate aria-busy={sending || undefined}>
-        <Masthead eyebrow={CONNECT.eyebrow} title={CONNECT.title} lede={CONNECT.lede} />
+        <Masthead eyebrow={CONNECT.eyebrow(header?.campusName)} title={CONNECT.title(header?.nightName)} lede={CONNECT.lede} />
+        {header?.nightDate ? (
+          <p className={styles.mono} data-testid="card-night-date">
+            {dayAndTime(header.nightDate)}
+          </p>
+        ) : null}
 
         <ErrorSummary items={summary} />
 

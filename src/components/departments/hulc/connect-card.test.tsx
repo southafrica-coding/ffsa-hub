@@ -4,10 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiResult } from "./api";
-import type { HulcConnectBody } from "@/lib/hulc/contract";
+import { HULC_TURNSTILE_ACTION, type HulcConnectBody, type HulcConnectCardInfo } from "@/lib/hulc/contract";
+import { createCardOutbox, type CardOutboxItem } from "./card-outbox";
 import { ConnectCard } from "./connect-card";
 import { ConnectFlow, connectErrorCode } from "./connect-flow";
-import { ConnectClosed, ConnectSent } from "./connect-sent";
+import { ConnectClosed, ConnectQueued, ConnectSent } from "./connect-sent";
+import { createMemoryOutboxStore } from "./outbox";
 import { isConnectToken } from "./connect-token";
 import { CONNECT, SENT, TONIGHT_LABEL } from "./copy";
 import { hulcErrorMessage } from "./errors";
@@ -132,12 +134,26 @@ describe("ConnectCard", () => {
     expect(host.textContent).toContain("Fire & Fragrance");
   });
 
-  it("has a neutral header and no campus picker (no endpoint names the campus for a token)", () => {
-    const host = render(card());
-    expect(host.textContent).toContain("HULC · Groot Universities");
-    expect(host.textContent).toContain("Welcome.");
+  it("the header names the campus and night from the card info; no campus picker", () => {
+    const host = render(
+      card({ header: { campusName: "Ridgeview Campus", nightName: "Jesus Night", nightDate: "2026-12-04T17:00:00Z" } })
+    );
+    expect(host.textContent).toContain("HULC · Ridgeview Campus");
+    expect(host.textContent).toContain("Jesus Night");
+    expect(host.querySelector('[data-testid="card-night-date"]')!.textContent).toContain("19:00");
+    expect(host.textContent).not.toContain("Groot Universities ·");
     expect(host.querySelector("select")).toBeNull();
     expect(host.textContent).toContain("+27");
+  });
+
+  it("a campus card (no night) says Welcome; no card info at all (no signal) says plain HULC", () => {
+    const campusCard = render(card({ header: { campusName: "Ridgeview Campus", nightName: null, nightDate: null } }));
+    expect(campusCard.textContent).toContain("HULC · Ridgeview Campus");
+    expect(campusCard.textContent).toContain("Welcome.");
+    expect(campusCard.querySelector('[data-testid="card-night-date"]')).toBeNull();
+    const plain = render(card());
+    expect(plain.querySelector("h1")?.textContent).toBe("Welcome.");
+    expect(plain.textContent).toContain("HULC");
   });
 
   it("Tonight I… has exactly the contract's six responses, in order, with the brief's wording", () => {
@@ -351,7 +367,9 @@ describe("ConnectCard: Turnstile", () => {
     await settle();
     expect(ts.loader).toHaveBeenCalledTimes(1);
     expect(ts.api.render).toHaveBeenCalledTimes(1);
-    expect(ts.options()).toMatchObject({ sitekey: SITE_KEY });
+    // The server refuses a token made for any other action.
+    expect(ts.options()).toMatchObject({ sitekey: SITE_KEY, action: HULC_TURNSTILE_ACTION });
+    expect(HULC_TURNSTILE_ACTION).toBe("hulc-connect");
     expect(host.querySelector('[data-testid="turnstile"]')).not.toBeNull();
   });
 
@@ -429,14 +447,25 @@ describe("ConnectCard: Turnstile", () => {
 });
 
 describe("ConnectSent", () => {
-  it("has no Instagram text, link or slot, and no 'waiting to send' state", () => {
+  it("has no Instagram text, link or slot anywhere after the card", () => {
     const html = renderToStaticMarkup(
       <ConnectSent onSaveHub={() => undefined} thisWeek={[{ id: "1", label: "Sunday service", when: "Sun 10:00" }]} />
     );
     expect(html.toLowerCase()).not.toContain("instagram");
     expect(renderToStaticMarkup(<ConnectClosed />).toLowerCase()).not.toContain("instagram");
-    expect(html).not.toContain("waiting to send");
-    expect(SENT).not.toHaveProperty("queuedBody");
+    expect(renderToStaticMarkup(<ConnectQueued firstName="Lerato" />).toLowerCase()).not.toContain("instagram");
+    expect(html).not.toContain(SENT.queuedBody);
+  });
+
+  it("the queued state: saved on this phone, sends with signal; plain, no exclamation marks", () => {
+    const html = renderToStaticMarkup(<ConnectQueued firstName="Lerato" />);
+    expect(html).toContain("Thanks, Lerato.");
+    expect(html).toContain("Saved on this phone. It sends when you have signal.");
+    expect(html).not.toContain("!");
+    const failed = renderToStaticMarkup(<ConnectQueued failed onAgain={() => undefined} />);
+    expect(failed).toContain(SENT.queuedFailedTitle);
+    expect(failed).toContain(SENT.queuedFailedAgain);
+    expect(failed).not.toContain("!");
   });
 
   it("thanks them by name; under-18s get no WhatsApp promise", () => {
@@ -472,15 +501,73 @@ describe("isConnectToken", () => {
 
 describe("ConnectFlow", () => {
   type Reply = ApiResult<{ ok: true }>;
+  type InfoReply = ApiResult<HulcConnectCardInfo>;
+  type FlowApi = {
+    connect: (body: HulcConnectBody) => Promise<Reply>;
+    connectInfo: (token: string) => Promise<InfoReply>;
+  };
 
-  function flow(reply: Reply | (() => Reply)) {
+  const CARD_INFO: HulcConnectCardInfo = { campusName: "Ridgeview Campus", nightName: "Jesus Night", nightDate: "2026-12-04T17:00:00Z" };
+
+  function flow(reply: Reply | (() => Reply), info: InfoReply = { ok: true, data: CARD_INFO }) {
     const connect = vi.fn<(body: HulcConnectBody) => Promise<Reply>>(async () => (typeof reply === "function" ? reply() : reply));
-    return { api: { connect }, connect };
+    const connectInfo = vi.fn<(token: string) => Promise<InfoReply>>(async () => info);
+    return { api: { connect, connectInfo }, connect, connectInfo };
   }
 
-  function mountFlow(api: { connect: (body: HulcConnectBody) => Promise<Reply> }, siteKey: string | null = SITE_KEY) {
-    return render(<ConnectFlow token={TOKEN} siteKey={siteKey} api={api} turnstileLoader={ts.loader} />);
+  let keyCount = 0;
+  const newKey = () => `card-key-${String(++keyCount).padStart(8, "0")}`;
+  /** The card's queue on a memory store (inspectable); the tag is a fixed stand-in for the hash. */
+  let store = createMemoryOutboxStore<CardOutboxItem>();
+  beforeEach(() => {
+    keyCount = 0;
+    store = createMemoryOutboxStore<CardOutboxItem>();
+  });
+
+  function mountFlow(api: FlowApi, siteKey: string | null = SITE_KEY) {
+    const cardOutbox = createCardOutbox({
+      store,
+      tag: async (t) => `tag-of-${t.length}`,
+      send: async (body) => {
+        const r = await api.connect(body);
+        return r.ok ? { ok: true } : { ok: false, code: r.code, retryable: r.retryable };
+      },
+    });
+    return render(
+      <ConnectFlow
+        token={TOKEN}
+        siteKey={siteKey}
+        api={api}
+        turnstileLoader={ts.loader}
+        cardOutbox={cardOutbox}
+        newKey={newKey}
+        retryEveryMs={null}
+      />
+    );
   }
+
+  it("shows the campus and night from GET connect?token= in the header", async () => {
+    const { api, connectInfo } = flow({ ok: true, data: { ok: true } });
+    const host = mountFlow(api);
+    await settle();
+    expect(connectInfo).toHaveBeenCalledWith(TOKEN);
+    expect(host.textContent).toContain("HULC · Ridgeview Campus");
+    expect(host.querySelector("h1")?.textContent).toBe("Jesus Night");
+  });
+
+  it("header 404 card_closed: the same closed state; header 429: the card's own 429 copy; no signal: the form with a plain header", async () => {
+    const closed = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "card_closed", retryable: false, status: 404 }).api);
+    await settle();
+    expect(closed.innerHTML).toBe(renderToStaticMarkup(<ConnectClosed />));
+    const limited = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "rate_limited", retryable: true, status: 429 }).api);
+    await settle();
+    expect(limited.textContent).toContain(hulcErrorMessage("card_rate_limited"));
+    expect(limited.querySelector("form")).toBeNull();
+    const offline = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "offline", retryable: true }).api);
+    await settle();
+    expect(offline.querySelector("form")).not.toBeNull();
+    expect(offline.querySelector("h1")?.textContent).toBe("Welcome.");
+  });
 
   async function fillAndSend(host: HTMLElement, token = "turnstile-token-1") {
     await passCheck(token);
@@ -489,8 +576,9 @@ describe("ConnectFlow", () => {
     await settle();
   }
 
-  it("an invalid link shows the closed state", () => {
-    const { api } = flow({ ok: true, data: { ok: true } });
+  it("an invalid link shows the closed state, and asks nothing about it", () => {
+    const { api, connectInfo } = flow({ ok: true, data: { ok: true } });
+    expect(connectInfo).not.toHaveBeenCalled();
     const host = render(<ConnectFlow token={null} siteKey={SITE_KEY} api={api} turnstileLoader={ts.loader} />);
     expect(host.textContent).toContain(SENT.closedTitle);
     expect(host.querySelector("form")).toBeNull();
@@ -512,15 +600,95 @@ describe("ConnectFlow", () => {
     expect(document.querySelector('script[src*="challenges.cloudflare.com"]')).toBeNull();
   });
 
-  it("sends the widget's token (no idempotencyKey) and shows thank-you; the widget is reset", async () => {
+  it("sends the widget's token with a fresh idempotencyKey and shows thank-you; nothing is queued", async () => {
     const { api, connect } = flow({ ok: true, data: { ok: true } });
     const host = mountFlow(api);
     await fillAndSend(host);
     expect(connect).toHaveBeenCalledTimes(1);
     const body = connect.mock.calls[0]![0];
-    expect(body).toMatchObject({ token: TOKEN, turnstileToken: "turnstile-token-1" });
-    expect(body).not.toHaveProperty("idempotencyKey");
+    expect(body).toMatchObject({ token: TOKEN, turnstileToken: "turnstile-token-1", idempotencyKey: "card-key-00000001" });
     expect(host.textContent).toContain("Thank you, Lerato.");
+    expect(await store.getAll()).toEqual([]);
+  });
+
+  it("the sending state shows while the (>= 400 ms) answer is on its way: one send, no flash back to the form", async () => {
+    let answer!: (r: Reply) => void;
+    const connect = vi.fn(() => new Promise<Reply>((resolve) => (answer = resolve)));
+    const host = mountFlow({ connect, connectInfo: async () => ({ ok: true, data: CARD_INFO }) });
+    await passCheck();
+    fillAdult(host);
+    submit(host);
+    await settle();
+    const button = host.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(button.disabled).toBe(true);
+    expect(button.textContent).toBe(CONNECT.sending);
+    submit(host);
+    await settle();
+    expect(connect).toHaveBeenCalledTimes(1);
+    answer({ ok: true, data: { ok: true } });
+    await settle();
+    expect(host.textContent).toContain("Thank you, Lerato.");
+  });
+
+  it("each NEW submit after a refusal gets a fresh key and needs a fresh widget token", async () => {
+    let reply: Reply = { ok: false, code: "server_error", retryable: true, status: 500 };
+    const { api, connect } = flow(() => reply);
+    const host = mountFlow(api);
+    await fillAndSend(host, "first-token");
+    expect(ts.api.reset).toHaveBeenCalledTimes(1);
+    reply = { ok: true, data: { ok: true } };
+    ts.solve("second-token");
+    submit(host);
+    await settle();
+    expect(connect.mock.calls.map((c) => [c[0].idempotencyKey, c[0].turnstileToken])).toEqual([
+      ["card-key-00000001", "first-token"],
+      ["card-key-00000002", "second-token"],
+    ]);
+  });
+
+  it("no signal: the card is queued (no token stored), the queued screen shows, and a replay sends the SAME key", async () => {
+    let reply: Reply = { ok: false, code: "offline", retryable: true };
+    const { api, connect } = flow(() => reply);
+    const host = mountFlow(api);
+    await fillAndSend(host, "first-token");
+    expect(host.querySelector("form")).toBeNull();
+    expect(host.textContent).toContain("Saved on this phone. It sends when you have signal.");
+    expect(host.textContent).not.toContain("!");
+    // A queued network failure keeps the widget token: it goes with the card.
+    expect(ts.api.reset).not.toHaveBeenCalled();
+    const queued = await store.getAll();
+    expect(queued).toHaveLength(1);
+    expect(queued[0]!.id).toBe("card-key-00000001");
+    expect(queued[0]!.body).toMatchObject({ idempotencyKey: "card-key-00000001", turnstileToken: "first-token", firstName: "Lerato" });
+    expect(JSON.stringify(queued)).not.toContain(TOKEN);
+    // Signal returns: the same body, with the token put back from the page, and the SAME key.
+    reply = { ok: true, data: { ok: true } };
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await settle();
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect.mock.calls[1]![0]).toMatchObject({ token: TOKEN, idempotencyKey: "card-key-00000001", turnstileToken: "first-token" });
+    expect(host.textContent).toContain("Thank you, Lerato.");
+    expect(await store.getAll()).toEqual([]);
+  });
+
+  it("a queued card the server then refuses for good is deleted and the person is asked to fill it in again", async () => {
+    let reply: Reply = { ok: false, code: "network", retryable: true };
+    const { api } = flow(() => reply);
+    const host = mountFlow(api);
+    await fillAndSend(host);
+    reply = { ok: false, code: "invalid_input", retryable: false, status: 400, fieldKeys: ["turnstileToken"] };
+    await act(async () => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await settle();
+    expect(await store.getAll()).toEqual([]);
+    expect(host.textContent).toContain(SENT.queuedFailedTitle);
+    click(Array.from(host.querySelectorAll("button")).find((b) => b.textContent === SENT.queuedFailedAgain)!);
+    await settle();
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(inputByLabel(host, CONNECT.firstName).value).toBe("");
   });
 
   it("404 card_closed and 409 consent_unavailable show the friendly closed state", async () => {
@@ -536,27 +704,25 @@ describe("ConnectFlow", () => {
     }
   });
 
-  it("no signal: the form stays filled, the widget resets, plain copy, and nothing is queued", async () => {
+  it("no signal on a phone that can't queue (no WebCrypto): the form stays filled, the widget resets, plain copy", async () => {
     let reply: Reply = { ok: false, code: "offline", retryable: true };
     const { api, connect } = flow(() => reply);
-    const host = mountFlow(api);
+    const cardOutbox = createCardOutbox({ store, tag: async () => null, send: async () => ({ ok: true }) });
+    const host = render(
+      <ConnectFlow token={TOKEN} siteKey={SITE_KEY} api={api} turnstileLoader={ts.loader} cardOutbox={cardOutbox} newKey={newKey} retryEveryMs={null} />
+    );
     await fillAndSend(host, "first-token");
     expect(host.querySelector("form")).not.toBeNull();
     expect(host.textContent).toContain("No signal. Check your connection and try again.");
     expect(inputByLabel(host, CONNECT.firstName).value).toBe("Lerato");
     expect(ts.api.reset).toHaveBeenCalledTimes(1);
-    // The old token is gone: sending again without a fresh check is blocked.
-    submit(host);
-    await settle();
-    expect(connect).toHaveBeenCalledTimes(1);
-    // A fresh check, then the same filled-in card goes.
+    expect(await store.getAll()).toEqual([]);
     reply = { ok: true, data: { ok: true } };
     ts.solve("second-token");
     submit(host);
     await settle();
     expect(connect).toHaveBeenCalledTimes(2);
-    expect(connect.mock.calls[1]![0]).toMatchObject({ firstName: "Lerato", turnstileToken: "second-token" });
-    expect(host.textContent).toContain("Thank you, Lerato.");
+    expect(connect.mock.calls[1]![0]).toMatchObject({ firstName: "Lerato", turnstileToken: "second-token", idempotencyKey: "card-key-00000002" });
   });
 
   it("429 rate_limited: own copy, the form stays, the widget resets", async () => {
@@ -652,22 +818,34 @@ describe("PhoneField (any country, as the server allows)", () => {
   });
 });
 
-describe("the card stores nothing", () => {
-  it("no card source touches localStorage, sessionStorage, IndexedDB or an outbox queue", async () => {
+describe("the card keeps only its queue", () => {
+  it("no card source touches localStorage, sessionStorage or a raw IndexedDB; only connect-flow queues, through card-outbox", async () => {
     const { readFileSync } = await import("node:fs");
     const { join } = await import("node:path");
     const dir = join(process.cwd(), "src/components/departments/hulc");
-    for (const file of ["connect-card.tsx", "connect-flow.tsx", "connect-sent.tsx", "connect-validate.ts", "turnstile-widget.tsx"]) {
+    for (const file of ["connect-card.tsx", "connect-flow.tsx", "connect-sent.tsx", "connect-validate.ts", "turnstile-widget.tsx", "card-outbox.ts"]) {
       const source = readFileSync(join(dir, file), "utf8");
-      expect(source, file).not.toMatch(/localStorage|sessionStorage|indexedDB\.open|enqueue/);
+      expect(source, file).not.toMatch(/localStorage|sessionStorage|indexedDB\.open|console\./);
+    }
+    for (const file of ["connect-card.tsx", "connect-sent.tsx", "connect-validate.ts", "turnstile-widget.tsx"]) {
+      expect(readFileSync(join(dir, file), "utf8"), file).not.toMatch(/enqueue/);
     }
   });
 
-  it("on load, the old connect queue database is deleted (best effort)", async () => {
+  it("on load, the first card queue (which kept tokens) is deleted (best effort)", async () => {
     const deleteDatabase = vi.fn();
     vi.stubGlobal("indexedDB", { deleteDatabase });
     try {
-      render(<ConnectFlow token={null} siteKey={null} api={{ connect: vi.fn() }} />);
+      render(
+        <ConnectFlow
+          token={TOKEN}
+          siteKey={SITE_KEY}
+          turnstileLoader={ts.loader}
+          api={{ connect: vi.fn(), connectInfo: vi.fn(async () => ({ ok: false as const, code: "offline" as const, retryable: true })) }}
+          cardOutbox={createCardOutbox({ store: createMemoryOutboxStore<CardOutboxItem>(), send: async () => ({ ok: true }) })}
+          retryEveryMs={null}
+        />
+      );
       await act(async () => {
         await Promise.resolve();
       });

@@ -1,28 +1,27 @@
 /**
- * The HULC volunteer confidentiality agreement: our own typed client (the routes are confirmed
- * by Backend but NOT in contract.ts yet; do not edit contract.ts).
+ * The HULC volunteer confidentiality agreement: a small typed client on the contract's routes.
  *
- *   GET  <hulc base>/agreement            -> { accepted: boolean, version: string }
- *   POST <hulc base>/agreement {version}  -> 201 { accepted: true }
- *                                          | 409 { code: "agreement_outdated" } (a newer version is out)
- *   Any HULC data route                   -> 403 { code: "agreement_required" } until accepted
+ *   GET  <hulc base>/agreement            -> HulcAgreementStatus { accepted, version, required }
+ *   POST <hulc base>/agreement {version}  -> 201 HulcAgreementResult { accepted: true }
+ *                                          | 409 agreement_outdated (a newer version is out)
+ *   Any HULC data route                   -> 403 agreement_required until accepted
  *
- * The agreement route itself is exempt from agreement_required. Like api.ts, every call
- * resolves (never throws), and server text is never kept: only `code` is read.
+ * /agreement, /campuses and /night-types are never gated. Like api.ts, every call resolves
+ * (never throws), and server text is never kept: only `code` is read.
  */
 import { createContext } from "react";
-import { HULC_DEPARTMENT_SLUG, hulcApiBase } from "@/lib/hulc/contract";
+import {
+  HULC_DEPARTMENT_SLUG,
+  hulcApiBase,
+  type HulcAgreementBody,
+  type HulcAgreementStatus,
+} from "@/lib/hulc/contract";
 import { AGREEMENT_WORDING } from "./copy";
 import { errorCodeFromResponse, errorCodeFromStatus, type HulcUiCode } from "./errors";
 
-/** The one place the path lives: a one-line change if Backend's path differs. */
 export const HULC_AGREEMENT_API = `${hulcApiBase(HULC_DEPARTMENT_SLUG)}/agreement` as const;
 
-export type AgreementStatus =
-  | { kind: "ok"; accepted: boolean; version: string }
-  /** 404: the route isn't there yet (waiting on Backend). */
-  | { kind: "unavailable" }
-  | { kind: "error"; code: HulcUiCode };
+export type AgreementStatus = ({ kind: "ok" } & HulcAgreementStatus) | { kind: "error"; code: HulcUiCode };
 
 export type AgreementAccept = { kind: "ok" } | { kind: "outdated" } | { kind: "error"; code: HulcUiCode };
 
@@ -55,7 +54,7 @@ function failureCode(status: number, body: unknown): HulcUiCode {
 
 export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike } = {}): AgreementClient {
   const doFetch: FetchLike = injected ?? ((input, init) => fetch(input, init));
-  const init = (method: "GET" | "POST", body?: unknown): RequestInit => ({
+  const init = (method: "GET" | "POST", body?: HulcAgreementBody): RequestInit => ({
     method,
     credentials: "include",
     cache: "no-store",
@@ -72,12 +71,17 @@ export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike }
         return { kind: "error", code: "network" };
       }
       const body = await readBody(response);
-      if (response.status === 404) return { kind: "unavailable" };
       if (!response.ok) return { kind: "error", code: failureCode(response.status, body) };
-      if (!isRecord(body) || typeof body.accepted !== "boolean" || typeof body.version !== "string" || !VERSION.test(body.version)) {
+      if (
+        !isRecord(body) ||
+        typeof body.accepted !== "boolean" ||
+        typeof body.required !== "boolean" ||
+        typeof body.version !== "string" ||
+        !VERSION.test(body.version)
+      ) {
         return { kind: "error", code: "server_error" };
       }
-      return { kind: "ok", accepted: body.accepted, version: body.version };
+      return { kind: "ok", accepted: body.accepted, version: body.version, required: body.required };
     },
 
     async accept(version) {
