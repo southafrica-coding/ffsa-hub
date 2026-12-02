@@ -89,10 +89,11 @@ describe("Missio access card", () => {
     expect(offered).toEqual(["pastor", "coach", "house_church_leader", "team_leader"]);
   });
 
-  it("shows the after-the-fix hint when someone can open Missio but isn't FFSA staff", async () => {
+  it("shows a no-staff hint that does not promise where they land after signing in", async () => {
     const host = await mount(fakeClient({ roles: [{ role: "coach", grantedAt: null }], hasFfsaStaffRole: false }));
     const hint = host.querySelector("[data-testid=missio-no-staff-hint]");
-    expect(hint?.textContent).toContain("They’ll land on Missio when they sign in");
+    expect(hint?.textContent).toContain("Missio opens from the switcher on their FFSA profile");
+    expect(hint?.textContent).not.toContain("when they sign in");
   });
 
   it("gives no hint when their only Missio roles open nothing", async () => {
@@ -130,6 +131,8 @@ describe("Missio access card", () => {
     click(host.querySelector("[aria-label='Remove Coach']"));
     expect(dialog()?.textContent).toContain("Remove the Missio role “Coach” from Sam Example?");
     expect(dialog()?.textContent).toContain("they won’t be able to open it");
+    expect(dialogButton("Remove role")?.className).toContain("min-h-11");
+    expect(dialogButton("Cancel")?.className).toContain("min-h-11");
     click(dialogButton("Cancel"));
     await settle();
     expect(client.revoke).not.toHaveBeenCalled();
