@@ -97,6 +97,8 @@ export const HULC_TIMELINE_KINDS = [
   "opt_out_reversed",
   "out_of_scope_capture",
   "reconnect_requested",
+  "reconnect_confirmed",
+  "held_answers_attached",
 ] as const;
 export type HulcTimelineKind = (typeof HULC_TIMELINE_KINDS)[number];
 
@@ -363,12 +365,16 @@ export type HulcHeldAnswersRow = {
   prayer_need: string | null;
   submitted_first_name: string;
   created_at: string;
+  applied_at: string | null;
+  applied_by: string | null;
+  /** Open reconnect request this held row is linked to (nit 2). Null until a request is filed, or after the request is dropped. */
+  request_id: string | null;
 };
 
 export type HulcPersonResponseRow = {
   id: string;
   capture_id: string;
-  /** Trigger copies person_id and night_id from the capture. */
+  /** Trigger copies person_id and night_id from the capture. On an out-of-scope capture (person_id NULL), person_id is the followed matched person so held answers can be attached without revealing the person on the capture. */
   person_id: string;
   night_id: string | null;
   response: HulcResponse;
@@ -479,6 +485,31 @@ export type HulcRpcs = {
   hulc_host_night_people: { args: { p_night_id: string }; returns: HulcHostPerson[] };
   /** PROVISIONAL, pending Jack (D1). */
   hulc_reverse_opt_out: { args: { p_person_id: string; p_reason: string }; returns: HulcPersonRow };
+  /**
+   * PROVISIONAL, pending Jack. Confirm one reconnect request by request id
+   * (not person id): a person may have more than one open request.
+   */
+  hulc_confirm_reconnect: { args: { p_request_id: string; p_reason: string }; returns: HulcPersonRow };
+  /**
+   * PROVISIONAL, pending Jack. Attach held answers from an out-of-scope
+   * capture that is not an open reconnect. Full access only. Does not
+   * set capture.person_id.
+   */
+  hulc_attach_held_capture: { args: { p_capture_id: string; p_reason: string }; returns: HulcPersonRow };
+  /**
+   * PROVISIONAL, pending Jack (D4b). Night-campus captain / national admin
+   * in scope / FFSA admin. Typed name + held answers; no person link.
+   */
+  hulc_night_held_captures: {
+    args: { p_night_id: string };
+    returns: HulcNightHeldCapture[];
+  };
+  /**
+   * people_added matches hulc_night_capture_counts: distinct attached
+   * people plus each out-of-scope capture (a guest at the night whose
+   * identity is not revealed). with_owner / waiting_for_owner stay on
+   * attached, unmerged people only.
+   */
   hulc_close_night: {
     args: { p_night_id: string };
     returns: {
@@ -502,7 +533,10 @@ export type HulcRpcs = {
  * guardian_* (HU006). Consent is optional for everyone (consent_given
  * true needs consent_wording or a known consent_text_id). idempotency_key
  * is required. Host attestation (consent_attested_by_host) is host_added
- * only and never counts as consent_given.
+ * only and never counts as consent_given. National admins covering the
+ * campus and FFSA admin / super_admin may attest without being a live
+ * host or captain; attested_by must still be the caller or captured_by.
+ * Under-18s cannot be attested (HU005, D7).
  * Out-of-scope matches (D4, provisional): person_id and owner_user_id
  * come back null, the capture stays on the night, answers are held.
  */
@@ -536,8 +570,10 @@ export type HulcCaptureInput = {
   /**
    * Host-attested consent (provisional, pending Jack). Allowed only for
    * source=host_added with a night_id — not after_the_night or connect_card.
-   * attested_by must be the caller or captured_by, and a live host or
-   * captain for that night (22023 / 42501 otherwise).
+   * attested_by must be the caller or captured_by, and a live host,
+   * a captain, a national admin covering the campus, or an FFSA
+   * admin / super_admin (22023 / 42501 otherwise). Under-18s are
+   * refused (HU005, D7). Provisional, pending Jack.
    */
   consent_attested_by_host?: boolean;
   attested_by?: string;
@@ -563,6 +599,15 @@ export type HulcCaptureInput = {
 
 export type HulcCaptureOutcome = "created" | "matched" | "already_saved";
 
+/**
+ * Service-role return from hulc_capture. Do not relay this shape to a
+ * public connect-card client (D6, provisional, pending Jack): outcome,
+ * person_id, owner_user_id, out_of_scope_match and reconnect_requested
+ * would reveal whether the number was new, matched, opted-out or
+ * out-of-scope. The public card response must be identical in every
+ * case. Backend may use these fields on authenticated / host / captain
+ * paths only.
+ */
 export type HulcCaptureResult = {
   /** Null when out_of_scope_match is true (D4). */
   person_id: string | null;
@@ -575,16 +620,36 @@ export type HulcCaptureResult = {
   reconnect_requested: boolean;
 };
 
+/** D4b (provisional). Typed fields + held answers; no person link. */
+export type HulcNightHeldCapture = {
+  capture_id: string;
+  night_id: string;
+  source: HulcCaptureSource;
+  captured_at: string;
+  first_name: string;
+  last_name: string | null;
+  email: string | null;
+  responses: HulcResponse[];
+  prayer_need: string | null;
+  applied_at: string | null;
+};
+
 /**
- * Host-level fields (decision D2, provisional): the only newcomer data a
- * host sees. No last name, next_step, contact_id, school, residence, home
- * church, phone, responses or owner. Under-18s, opted-out and merged
- * people are not listed.
+ * Host-level fields (D2 / D5 / MF1 addendum, provisional; Data's call,
+ * for Review and Jack): one row per capture, the only newcomer data a
+ * host sees. capture_id is the key. person_id and stage are always null.
+ * first_name is what was typed, or the placeholder "Guest" for a
+ * self-submitted (connect_card / after_the_night) minor; a host_added
+ * minor shows the typed name. Opted-out, minor, merged and out-of-scope
+ * captures are included so the list length equals the counts RPC. No last
+ * name, next_step, contact_id, school, residence, home church, phone,
+ * responses, held answers or owner.
  */
 export type HulcHostPerson = {
-  /** Null on an out-of-scope match; first_name is then the typed name, stage is null, campus is the night's campus (D4). */
+  /** Always null (MF1 addendum). Key the row by capture_id. */
   person_id: string | null;
   capture_id: string;
+  /** Typed name, or "Guest" for a self-submitted minor. */
   first_name: string;
   campus_id: string | null;
   night_id: string;
