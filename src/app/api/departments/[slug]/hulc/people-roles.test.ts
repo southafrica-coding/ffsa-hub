@@ -360,6 +360,19 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.prepareInvitee).not.toHaveBeenCalled();
   });
 
+  it("N-d: a last name made only of zero-width characters is a 400; blank or missing is fine; inner zero-width is cleaned", async () => {
+    for (const lastName of ["\u200B", "\uFEFF\u2060"]) {
+      expect(await json(await rolesPOST(post("/roles", body({ lastName })), params({})))).toMatchObject({ status: 400 });
+    }
+    expect(invite.prepareInvitee).not.toHaveBeenCalled();
+    for (const lastName of ["", "  ", undefined]) {
+      expect((await rolesPOST(post("/roles", body({ lastName })), params({}))).status).toBeLessThan(300);
+    }
+    expect(invite.prepareInvitee).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ lastName: null }));
+    await rolesPOST(post("/roles", body({ lastName: "Mo\u200Bkoena" })), params({}));
+    expect(invite.prepareInvitee).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ lastName: "Mokoena" }));
+  });
+
   it("a host whose night add fails keeps the grant, creates nothing more and sends no email (a re-invite completes it)", async () => {
     store.addNightHost.mockResolvedValueOnce(sqlstate("23503"));
     expect((await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({}))).status).toBeGreaterThanOrEqual(400);
