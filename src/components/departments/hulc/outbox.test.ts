@@ -358,6 +358,19 @@ describe("owner", () => {
     expect(JSON.stringify(await store.getAll())).not.toContain("Thandi");
   });
 
+  it("another user's items are purged as soon as the outbox opens, before any list or flush", async () => {
+    const store = createMemoryOutboxStore();
+    const first = make({ store, ownerUserId: OTHER_USER });
+    await first.enqueueGuest(NIGHT, guest(KEY_A, "Thandi"));
+    await first.enqueueGuest(NIGHT, guest(KEY_B, "Lerato"));
+    const { send, calls } = scripted();
+    make({ store, ownerUserId: USER, send });
+    // Only the open: no list, count or flush has been asked for.
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    expect(await store.getAll()).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it("items saved before items had an owner are deleted too", async () => {
     const store = createMemoryOutboxStore();
     const legacy = { id: KEY_A, kind: "add_guest", payload: { nightId: NIGHT, body: guest(KEY_A) }, createdAt: 1, rev: 0, attempts: 0 };

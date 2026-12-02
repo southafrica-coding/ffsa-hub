@@ -1,4 +1,5 @@
 import { HubShell } from "@/components/hub-shell";
+import { HulcSignOutWatch } from "@/components/departments/hulc/signout-watch";
 import { departmentsForShell } from "@/lib/departments/load";
 import { getSidebarAccess } from "@/lib/sidebar-access";
 import { getShellProfile } from "@/lib/user-initials";
@@ -38,6 +39,7 @@ export default async function AdminLayout({
       equipmentStaff={equipmentStaff}
       variant="staff"
     >
+      <HulcSignOutWatch />
       {children}
     </HubShell>
   );

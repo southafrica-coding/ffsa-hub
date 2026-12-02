@@ -19,7 +19,8 @@
  * - Cache names carry CACHE_VERSION. On activate, every "hulc-" cache not of this version is
  *   deleted (including hulc-pages-v1, which held HTML in the first version).
  * - Message { type: "hulc:clear" } (or the old string "hulc:clear"): every "hulc-" cache is
- *   deleted and nothing is re-cached until the next install / activate.
+ *   deleted and nothing is re-cached until the next install / activate. Only "hulc-" caches:
+ *   other caches on the origin (the Store's "ffsa-store-v1", anyone's) are never touched.
  * - No push.
  */
 /** Bump to drop every cache the previous worker kept. */
@@ -46,10 +47,14 @@ self.addEventListener("install", (event) => {
   );
 });
 
+/** HULC's caches start with this. Nothing else on the origin (the Store's, anyone's) is touched. */
+const CACHE_PREFIX = "hulc-";
+
+/** Deletes only "hulc-" caches (minus `keep`); never every cache on the origin. */
 function deleteHulcCaches(keep) {
   return caches
     .keys()
-    .then((keys) => Promise.all(keys.filter((k) => k.startsWith("hulc-") && !keep.includes(k)).map((k) => caches.delete(k))));
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && !keep.includes(k)).map((k) => caches.delete(k))));
 }
 
 self.addEventListener("activate", (event) => {
@@ -60,7 +65,9 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("message", (event) => {
   const data = event.data;
   const clear = data === "hulc:clear" || (data && typeof data === "object" && data.type === "hulc:clear");
-  if (clear) event.waitUntil(deleteHulcCaches([]));
+  if (!clear) return;
+  const done = deleteHulcCaches([]).catch(() => undefined);
+  if (typeof event.waitUntil === "function") event.waitUntil(done);
 });
 
 function scopePath() {

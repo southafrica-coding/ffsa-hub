@@ -66,7 +66,7 @@ describe("clearHulcData", () => {
   it("clears outboxes, hulc- caches, hulc* storage keys and hulc* databases, and tells the service worker", async () => {
     const { deps, controller, active, waiting, other } = allDeps();
     const result = await clearHulcData({ reason: "signed_out" }, deps as ClearDeps);
-    expect(result).toEqual({ reason: "signed_out", failed: [] });
+    expect(result).toEqual({ reason: "signed_out", scope: "all", failed: [] });
     expect(deps.clearOutboxes).toHaveBeenCalledTimes(1);
     expect(Array.from(deps.caches.live).sort()).toEqual(["hub-static", "workbox-precache"]);
     expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["sb-auth-token", "theme"]);
@@ -140,6 +140,58 @@ describe("clearHulcData", () => {
   });
 
   it("with nothing available (SSR), it resolves and does nothing", async () => {
-    await expect(clearHulcData({ reason: "signed_out" }, {})).resolves.toEqual({ reason: "signed_out", failed: [] });
+    await expect(clearHulcData({ reason: "signed_out" }, {})).resolves.toEqual({ reason: "signed_out", scope: "all", failed: [] });
+  });
+});
+
+describe("clearHulcData only ever touches HULC's own things", () => {
+  /** A device shared with the Store, the cart and Fleet drafts. Fake values only. */
+  function sharedDevice() {
+    return {
+      clearOutboxes: vi.fn(async () => undefined),
+      localStorage: fakeStorage({
+        "hulc:user": "u-1",
+        "hulc:agreement": "1",
+        cart: "[{\"sku\":\"FAKE-1\"}]",
+        "fleet-draft:1": "{\"km\":1}",
+        "ffsa-theme": "light",
+        "sb-hub-auth-token": "keep",
+      }),
+      sessionStorage: fakeStorage({ "hulc:tab": "night", cart: "keep", "fleet-draft:2": "keep" }),
+      caches: fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1", "store-static-v2", "workbox-precache"]),
+      indexedDB: fakeIdb(["hulc-host-outbox", "hulc-card-outbox", "ffsa-store", "fleet-drafts", "keyval-store"]),
+      serviceWorker: null,
+    };
+  }
+
+  it("scope all (sign-out): hulc- caches, hulc* keys and hulc* databases go; the Store, cart, Fleet and others SURVIVE", async () => {
+    const deps = sharedDevice();
+    await clearHulcData({ reason: "sign_out" }, deps as ClearDeps);
+    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-v1", "store-static-v2", "workbox-precache"]);
+    // Only named deletes, never "delete everything keys() returned".
+    for (const [name] of deps.caches.delete.mock.calls) expect(name.startsWith("hulc-")).toBe(true);
+    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
+    expect(Array.from(deps.sessionStorage.map.keys()).sort()).toEqual(["cart", "fleet-draft:2"]);
+    for (const name of deps.indexedDB.deleted) expect(name.startsWith("hulc")).toBe(true);
+    expect(deps.indexedDB.deleted).toEqual(expect.arrayContaining(["hulc-host-outbox", "hulc-card-outbox"]));
+    for (const keep of ["ffsa-store", "fleet-drafts", "keyval-store"]) expect(deps.indexedDB.deleted).not.toContain(keep);
+  });
+
+  it("scope user (the public card): the host's data goes, the card's public queue and everything non-HULC stay", async () => {
+    const deps = sharedDevice();
+    const result = await clearHulcData({ reason: "public_page", scope: "user" }, deps as ClearDeps);
+    expect(result).toEqual({ reason: "public_page", scope: "user", failed: [] });
+    expect(deps.indexedDB.deleted).toContain("hulc-host-outbox");
+    expect(deps.indexedDB.deleted).not.toContain("hulc-card-outbox");
+    for (const keep of ["ffsa-store", "fleet-drafts", "keyval-store"]) expect(deps.indexedDB.deleted).not.toContain(keep);
+    expect(deps.localStorage.map.has("hulc:user")).toBe(false);
+    expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["cart", "ffsa-theme", "fleet-draft:1", "sb-hub-auth-token"]);
+    expect(Array.from(deps.caches.live).sort()).toEqual(["ffsa-store-v1", "store-static-v2", "workbox-precache"]);
+  });
+
+  it("scope user keeps the card's queue even when the browser can't list databases", async () => {
+    const deps = { ...sharedDevice(), indexedDB: fakeIdb(null) };
+    await clearHulcData({ reason: "public_page", scope: "user" }, deps as ClearDeps);
+    expect(deps.indexedDB.deleted.sort()).toEqual(["hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox"]);
   });
 });

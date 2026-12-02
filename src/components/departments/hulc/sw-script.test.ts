@@ -214,6 +214,28 @@ describe("hulc-sw.js", () => {
     expect(Array.from(caches.stores.keys())).toEqual(["hulc-static-v2"]);
   });
 
+  it("the clear message deletes ONLY hulc- caches: the Store's and every other cache survive", async () => {
+    const caches = fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1", "store-static-v2", "workbox-precache", "hulcx"]);
+    const deleteSpy = vi.spyOn(caches.api, "delete");
+    const w = loadWorker({ caches, fetchImpl: async () => staticResponse("") });
+    await fire(w.handlers.message!, { data: { type: "hulc:clear" } });
+    expect(Array.from(caches.stores.keys()).sort()).toEqual(["ffsa-store-v1", "hulcx", "store-static-v2", "workbox-precache"]);
+    for (const [name] of deleteSpy.mock.calls) expect(String(name).startsWith("hulc-")).toBe(true);
+    // A message event without waitUntil (an odd host) still clears and never throws.
+    const bare = fakeCaches(["hulc-static-v3", "ffsa-store-v1"]);
+    const w2 = loadWorker({ caches: bare, fetchImpl: async () => staticResponse("") });
+    expect(() => w2.handlers.message!({ data: "hulc:clear" })).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(Array.from(bare.stores.keys())).toEqual(["ffsa-store-v1"]);
+  });
+
+  it("activate keeps every non-hulc- cache too", async () => {
+    const caches = fakeCaches(["hulc-static-v2", "ffsa-store-v1", "workbox-precache"]);
+    const w = loadWorker({ caches, fetchImpl: async () => staticResponse("") });
+    await fire(w.handlers.activate!, {});
+    expect(Array.from(caches.stores.keys()).sort()).toEqual(["ffsa-store-v1", "workbox-precache"]);
+  });
+
   it("the source never puts a page or an /api/ answer in a cache", () => {
     // The only cache writes are the offline page and /_next/static/ files.
     const puts = SOURCE.match(/\.put\([^;]*;/g) ?? [];

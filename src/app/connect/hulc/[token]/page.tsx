@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { HULC_TURNSTILE_SITE_KEY_ENV } from "@/lib/hulc/contract";
+import { HulcCardDeviceCheck } from "@/components/departments/hulc/card-device-check";
 import { ConnectFlow } from "@/components/departments/hulc/connect-flow";
 import { isConnectToken } from "@/components/departments/hulc/connect-token";
 import { HulcServiceWorker } from "@/components/departments/hulc/service-worker";
@@ -39,6 +40,8 @@ export default async function HulcConnectPage({ params }: { params: Promise<{ to
   const valid = isConnectToken(token) ? token : null;
   return (
     <div className="theme-light">
+      {/* A host's HULC data on this phone is cleared here; the card's own queue is kept. */}
+      <HulcCardDeviceCheck />
       <ConnectFlow token={valid} siteKey={turnstileSiteKey()} />
       {valid ? <HulcServiceWorker scope={HULC_CONNECT_SW_SCOPE} /> : null}
     </div>

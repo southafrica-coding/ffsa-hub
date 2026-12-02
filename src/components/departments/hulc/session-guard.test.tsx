@@ -236,6 +236,63 @@ describe("interceptSignOut", () => {
     expect(isSignOutForm(fakeForm(null))).toBe(false);
     expect(isSignOutForm(fakeForm("/auth/sign-out", "DIV"))).toBe(false);
     expect(isSignOutForm(null)).toBe(false);
+    // Relative actions resolve against the page.
+    expect(isSignOutForm(fakeForm("auth/sign-out"), "https://hub.example.test/"))
+      .toBe(true);
+    expect(isSignOutForm(fakeForm("../auth/sign-out"), "https://hub.example.test/departments/x")).toBe(true);
+    expect(isSignOutForm(fakeForm("sign-out"), "https://hub.example.test/auth/")).toBe(true);
+    expect(isSignOutForm(fakeForm("sign-out"), "https://hub.example.test/store/")).toBe(false);
+  });
+
+  it("with no HULC data on the phone it doesn't touch the event at all", async () => {
+    const target = fakeTarget();
+    const flush = vi.fn(async () => undefined);
+    const clear = vi.fn(async () => undefined);
+    const submit = vi.fn();
+    interceptSignOut({ target, flush, clear, submit, hasData: () => false });
+    const event = target.submit(fakeForm("/auth/sign-out"));
+    await settle();
+    expect(event.defaultPrevented).toBe(false);
+    expect(flush).not.toHaveBeenCalled();
+    expect(clear).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  });
+
+  it("a data check that throws counts as HULC data (it holds the form and clears)", async () => {
+    const target = fakeTarget();
+    const clear = vi.fn(async () => undefined);
+    const submit = vi.fn();
+    interceptSignOut({
+      target,
+      flush: async () => undefined,
+      clear,
+      submit,
+      hasData: () => {
+        throw new Error("storage blocked");
+      },
+    });
+    const event = target.submit(fakeForm("/auth/sign-out"));
+    await settle();
+    expect(event.defaultPrevented).toBe(true);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledTimes(1);
+  });
+
+  it("re-entry: a submit fired by the re-submit itself passes through, and the form is submitted exactly once", async () => {
+    const target = fakeTarget();
+    const clear = vi.fn(async () => undefined);
+    let reentered: { defaultPrevented: boolean } | null = null;
+    const submit = vi.fn((form: unknown) => {
+      // A browser (or polyfill) that fires submit again on the re-submit.
+      reentered = target.submit(form);
+    });
+    interceptSignOut({ target, flush: async () => undefined, clear, submit });
+    const form = fakeForm("/auth/sign-out");
+    target.submit(form);
+    await settle();
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(reentered).toEqual(expect.objectContaining({ defaultPrevented: false }));
   });
 
   it("listens in the capture phase; holds the form, flushes, clears (signed_out), then submits the SAME form once", async () => {
@@ -259,7 +316,7 @@ describe("interceptSignOut", () => {
     target.submit(form);
     await settle();
     expect(order).toEqual(["flush", "clear", "submit"]);
-    expect(clear).toHaveBeenCalledWith({ reason: "signed_out" });
+    expect(clear).toHaveBeenCalledWith({ reason: "sign_out", scope: "all" });
     expect(submit).toHaveBeenCalledTimes(1);
     expect(submit).toHaveBeenCalledWith(form);
     stop();
@@ -289,7 +346,7 @@ describe("interceptSignOut", () => {
       await vi.advanceTimersByTimeAsync(2999);
       expect(submit).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(2);
-      expect(clear).toHaveBeenCalledWith({ reason: "signed_out" });
+      expect(clear).toHaveBeenCalledWith({ reason: "sign_out", scope: "all" });
       expect(submit).toHaveBeenCalledTimes(1);
 
       const failing = fakeTarget();
@@ -312,10 +369,8 @@ describe("interceptSignOut", () => {
     }
   });
 
-  it("HulcSessionGuard wires it on the document while mounted (a real form submit, no browser navigation)", async () => {
-    const flush = vi.fn(async () => undefined);
-    const clear = vi.fn(async () => undefined);
-    const submitForm = vi.fn();
+  it("HulcSessionGuard adds NO submit listener of its own (HulcSignOutWatch in the admin layout owns sign-out)", async () => {
+    const add = vi.spyOn(document, "addEventListener");
     const mount = document.createElement("div");
     document.body.appendChild(mount);
     const root = createRoot(mount);
@@ -326,30 +381,13 @@ describe("interceptSignOut", () => {
           canUseHulcFollowUp
           auth={null}
           storage={memoryStorage({ [HULC_USER_KEY]: USER_A })}
-          clear={clear}
-          flush={flush}
-          submitForm={submitForm}
+          clear={vi.fn(async () => undefined)}
         />
       )
     );
     await settle();
-    const form = document.createElement("form");
-    form.setAttribute("action", "/auth/sign-out");
-    form.setAttribute("method", "post");
-    document.body.appendChild(form);
-    act(() => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(flush).toHaveBeenCalledTimes(1);
-    expect(clear).toHaveBeenCalledWith({ reason: "signed_out" });
-    expect(submitForm).toHaveBeenCalledWith(form);
+    expect(add.mock.calls.filter(([type]) => type === "submit")).toEqual([]);
     act(() => root.unmount());
-    // Unmounted: the listener is gone.
-    act(() => {
-      form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-    });
-    await settle();
-    expect(submitForm).toHaveBeenCalledTimes(1);
+    add.mockRestore();
   });
 });

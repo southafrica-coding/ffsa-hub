@@ -457,6 +457,11 @@ function droppedFrom(item: OutboxItem, code: HulcUiCode): DroppedItem {
 /** Every outbox made on this page, so clearHulcData can empty them (and their memory). */
 const LIVE_OUTBOXES = new Set<Outbox>();
 
+/** How many outboxes are open on this page (synchronous; sign-out uses it to decide). */
+export function liveOutboxCount(): number {
+  return LIVE_OUTBOXES.size;
+}
+
 /** Empties every outbox made on this page. Never throws. */
 export async function clearAllOutboxes(): Promise<void> {
   await Promise.all(Array.from(LIVE_OUTBOXES, (outbox) => outbox.clear().catch(() => undefined)));

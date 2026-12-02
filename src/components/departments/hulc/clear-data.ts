@@ -1,6 +1,10 @@
 /**
- * Wipes everything HULC keeps on this phone: on sign-out, when another person signs in on the
- * same phone, and when HULC access is lost.
+ * Wipes what HULC keeps on this phone: on every sign-out (signout-watch.tsx), when another
+ * person (or nobody) is signed in on the same phone, and when HULC access is lost.
+ *
+ * ONLY HULC's own things are touched, always filtered by name prefix; nothing is cleared
+ * wholesale. The Store's cache ("ffsa-store-v1"), the cart, Fleet drafts and every other app's
+ * caches, IndexedDB databases and storage keys survive.
  *
  *   1. every outbox on this page (IndexedDB items and the in-memory fallback)
  *   2. every Cache Storage cache whose name starts "hulc-"
@@ -10,19 +14,42 @@
  *   5. every IndexedDB database starting "hulc" (indexedDB.databases() where the browser has
  *      it), and always the outbox databases by name
  *
+ * Scope: "all" (the default) clears all of it. "user" (the public connect card, which has no
+ * signed-in user) clears what belongs to a signed-in host but keeps the card's own public queue
+ * (HULC_CARD_OUTBOX_DB: no token, no user, 24 h at most), so an attendee's queued card still
+ * sends.
+ *
  * Each step is independent: one that throws (or a browser without the API) never stops the
  * others, and clearHulcData always resolves. Everything it touches is injected, so tests need
  * no browser.
  */
-import { HULC_OUTBOX_DB_NAMES, clearAllOutboxes } from "./outbox";
+import { HULC_CARD_OUTBOX_DB, HULC_OUTBOX_DB_NAMES, clearAllOutboxes } from "./outbox";
 import { HULC_SW_URL } from "./sw";
 
-export type ClearReason = "signed_out" | "user_mismatch" | "role_lost";
+export type ClearReason =
+  /** The Hub's sign-out form (signout-watch.tsx). */
+  | "sign_out"
+  /** The auth client's SIGNED_OUT event (e.g. a sign-out in another tab). */
+  | "signed_out"
+  | "user_mismatch"
+  /** HULC data on the phone and nobody signed in. */
+  | "no_session"
+  | "role_lost"
+  /** The public connect card found a host's data on the phone. */
+  | "public_page";
+
+/** "all": everything HULC keeps. "user": all but the connect card's public queue. */
+export type ClearScope = "all" | "user";
 
 export const HULC_CLEAR_MESSAGE = { type: "hulc:clear" } as const;
 
-const PREFIX = "hulc";
-const CACHE_PREFIX = "hulc-";
+/** Storage keys and IndexedDB databases HULC owns start with this. */
+export const HULC_PREFIX = "hulc";
+/** Cache Storage caches HULC owns start with this (the service worker uses the same). */
+export const HULC_CACHE_PREFIX = "hulc-";
+
+const PREFIX = HULC_PREFIX;
+const CACHE_PREFIX = HULC_CACHE_PREFIX;
 
 type StorageLike = Pick<Storage, "length" | "key" | "removeItem">;
 type CachesLike = Pick<CacheStorage, "keys" | "delete">;
@@ -46,8 +73,15 @@ export interface ClearDeps {
   serviceWorker?: ServiceWorkerLike | null;
 }
 
+export interface ClearArgs {
+  reason: ClearReason;
+  /** Defaults to "all". */
+  scope?: ClearScope;
+}
+
 export interface ClearResult {
   reason: ClearReason;
+  scope: ClearScope;
   /** Steps that threw (their names only). Nothing is ever rethrown. */
   failed: string[];
 }
@@ -132,7 +166,7 @@ function deleteDatabase(idb: IdbLike, name: string): Promise<void> {
   });
 }
 
-async function clearDatabases(idb: IdbLike | null | undefined): Promise<void> {
+async function clearDatabases(idb: IdbLike | null | undefined, scope: ClearScope): Promise<void> {
   if (!idb) return;
   const names = new Set<string>(HULC_OUTBOX_DB_NAMES);
   if (typeof idb.databases === "function") {
@@ -142,11 +176,13 @@ async function clearDatabases(idb: IdbLike | null | undefined): Promise<void> {
       // Listing isn't essential: the known names are still deleted.
     }
   }
+  // The card's public queue belongs to no user: a "user" clear keeps it.
+  if (scope === "user") names.delete(HULC_CARD_OUTBOX_DB);
   await Promise.all(Array.from(names, (name) => deleteDatabase(idb, name)));
 }
 
 /** Clears everything HULC keeps on this phone. Always resolves; see the file comment. */
-export async function clearHulcData({ reason }: { reason: ClearReason }, deps: ClearDeps = browserClearDeps()): Promise<ClearResult> {
+export async function clearHulcData({ reason, scope = "all" }: ClearArgs, deps: ClearDeps = browserClearDeps()): Promise<ClearResult> {
   const failed: string[] = [];
   const step = async (name: string, run: () => unknown) => {
     try {
@@ -155,14 +191,15 @@ export async function clearHulcData({ reason }: { reason: ClearReason }, deps: C
       failed.push(name);
     }
   };
-  // The outboxes first, so their connections close before the databases are deleted.
+  // The outboxes first, so their connections close before the databases are deleted. Only host
+  // outboxes are ever "live" (the card's queue never is), so a "user" clear runs this too.
   await step("outbox", () => deps.clearOutboxes?.());
   await Promise.all([
     step("caches", () => clearCaches(deps.caches)),
     step("service_worker", () => tellServiceWorkers(deps.serviceWorker)),
     step("local_storage", () => clearStorage(deps.localStorage)),
     step("session_storage", () => clearStorage(deps.sessionStorage)),
-    step("indexed_db", () => clearDatabases(deps.indexedDB)),
+    step("indexed_db", () => clearDatabases(deps.indexedDB, scope)),
   ]);
-  return { reason, failed };
+  return { reason, scope, failed };
 }
