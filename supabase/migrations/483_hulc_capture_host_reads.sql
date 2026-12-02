@@ -101,11 +101,22 @@
 -- Opted-out match with consent_given and source = connect_card
 -- (in-scope or out-of-scope; provisional, pending Jack):
 --   the person stays opted out; this card's answers are held
---   (hulc_held_answers); a hulc_reconnect_requests row is created
---   (captains / national admins in scope, or FFSA admin); a
---   reconnect_requested timeline row is written; the call returns
---   reconnect_requested = true. Only hulc_reverse_opt_out clears
---   the opt-out, and it resolves open reconnect requests.
+--   (hulc_held_answers); one open hulc_reconnect_requests row
+--   per person (captains / national admins in scope, or FFSA
+--   admin); a later consented card links its held answers to
+--   that request and does not write another timeline row; a
+--   reconnect_requested timeline row is written on the first
+--   request; the call returns reconnect_requested = true.
+--   hulc_confirm_reconnect attaches every linked held capture
+--   and clears the opt-out. hulc_reverse_opt_out clears the
+--   opt-out and resolves open reconnect requests without
+--   attaching answers.
+--
+-- Gap "added" (MF2, provisional): hulc_night_gap_status counts
+-- a response once per capture, from person_responses or from
+-- unapplied held answers, so out-of-scope and opted-out guests
+-- who ticked a response count and the night can close. Confirm
+-- or attach does not double-count.
 --
 -- Error codes: 22023 bad input (also unparseable values); HU004 night
 -- closed; HU005 / HU006 minor rules; 23514 CHECK (bad enum or format,
@@ -328,10 +339,18 @@ CREATE TABLE IF NOT EXISTS public.hulc_reconnect_requests (
     CHECK ((resolved_at IS NULL) = (resolved_by IS NULL))
 );
 
-CREATE INDEX IF NOT EXISTS hulc_reconnect_requests_person_open_idx
+DROP INDEX IF EXISTS public.hulc_reconnect_requests_person_open_idx;
+-- Nit 2: one open reconnect request per person. Resubmits link to it
+-- (hulc_held_answers.request_id) and do not write another timeline row.
+CREATE UNIQUE INDEX IF NOT EXISTS hulc_reconnect_requests_one_open_person
   ON public.hulc_reconnect_requests (person_id) WHERE resolved_at IS NULL;
 CREATE INDEX IF NOT EXISTS hulc_reconnect_requests_person_id_idx
   ON public.hulc_reconnect_requests (person_id);
+
+ALTER TABLE public.hulc_held_answers
+  ADD COLUMN IF NOT EXISTS request_id uuid REFERENCES public.hulc_reconnect_requests (id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS hulc_held_answers_request_id_idx
+  ON public.hulc_held_answers (request_id) WHERE request_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS hulc_reconnect_requests_resolved_by_idx
   ON public.hulc_reconnect_requests (resolved_by) WHERE resolved_by IS NOT NULL;
 
@@ -474,6 +493,50 @@ AS $$
         OR public.hulc_user_is_ffsa_admin(p_user_id)
       )
   );
+$$;
+
+
+-- File or link a reconnect request (nit 2). One open request per
+-- person. A new request writes the timeline row; a resubmit only
+-- points the capture's held answers at the existing request.
+CREATE OR REPLACE FUNCTION public.hulc_file_reconnect(
+  p_person_id uuid,
+  p_capture_id uuid,
+  p_night_id uuid,
+  p_actor uuid
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_req_id uuid;
+BEGIN
+  SELECT r.id INTO v_req_id
+  FROM public.hulc_reconnect_requests r
+  WHERE r.person_id = p_person_id AND r.resolved_at IS NULL
+  FOR UPDATE;
+
+  IF v_req_id IS NULL THEN
+    BEGIN
+      INSERT INTO public.hulc_reconnect_requests (person_id, capture_id)
+      VALUES (p_person_id, p_capture_id)
+      RETURNING id INTO v_req_id;
+      INSERT INTO public.hulc_timeline (person_id, kind, from_value, to_value, night_id, actor_user_id)
+      VALUES (p_person_id, 'reconnect_requested', p_capture_id::text, 'wants to reconnect', p_night_id, p_actor);
+    EXCEPTION WHEN unique_violation THEN
+      SELECT r.id INTO v_req_id
+      FROM public.hulc_reconnect_requests r
+      WHERE r.person_id = p_person_id AND r.resolved_at IS NULL
+      FOR UPDATE;
+    END;
+  END IF;
+
+  UPDATE public.hulc_held_answers
+     SET request_id = v_req_id
+   WHERE capture_id = p_capture_id;
+END;
 $$;
 
 -- ── hulc_capture ─────────────────────────────────────────────
@@ -754,10 +817,7 @@ BEGIN
 
         IF v_opted_out IS NOT NULL AND v_consent AND v_source = 'connect_card'
            AND NOT COALESCE(v_person_minor, false) THEN
-          INSERT INTO public.hulc_reconnect_requests (person_id, capture_id)
-          VALUES (v_person, v_capture);
-          INSERT INTO public.hulc_timeline (person_id, kind, from_value, to_value, night_id, actor_user_id)
-          VALUES (v_person, 'reconnect_requested', v_capture::text, 'wants to reconnect', v_night_id, v_captured_by);
+          PERFORM public.hulc_file_reconnect(v_person, v_capture, v_night_id, v_captured_by);
           v_reconnect := true;
         END IF;
 
@@ -820,10 +880,7 @@ BEGIN
         ) VALUES (
           v_capture, v_person, v_responses, v_prayer, v_first
         );
-        INSERT INTO public.hulc_reconnect_requests (person_id, capture_id)
-        VALUES (v_person, v_capture);
-        INSERT INTO public.hulc_timeline (person_id, kind, from_value, to_value, night_id, actor_user_id)
-        VALUES (v_person, 'reconnect_requested', v_capture::text, 'wants to reconnect', v_night_id, v_captured_by);
+        PERFORM public.hulc_file_reconnect(v_person, v_capture, v_night_id, v_captured_by);
         v_reconnect := true;
       END IF;
 
@@ -1264,6 +1321,7 @@ DECLARE
   v_live_id uuid;
   v_person  public.hulc_people;
   v_cleared boolean := false;
+  v_cap     uuid;
 BEGIN
   IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
     RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
@@ -1303,7 +1361,17 @@ BEGIN
     v_cleared := true;
   END IF;
 
-  PERFORM public.hulc_apply_held_answers(v_req.capture_id, v_live_id, v_uid);
+  -- Attach every held row linked to this request (resubmits share
+  -- the request id), plus the request's own capture if it is still
+  -- unapplied. Each capture is applied once.
+  FOR v_cap IN
+    SELECT h.capture_id
+    FROM public.hulc_held_answers h
+    WHERE h.applied_at IS NULL
+      AND (h.request_id = p_request_id OR h.capture_id = v_req.capture_id)
+  LOOP
+    PERFORM public.hulc_apply_held_answers(v_cap, v_live_id, v_uid);
+  END LOOP;
 
   UPDATE public.hulc_reconnect_requests
      SET resolved_at = now(), resolved_by = v_uid
@@ -1381,6 +1449,60 @@ BEGIN
 END;
 $$;
 
+-- Gap "added" (MF2, provisional): count a response once per capture
+-- for this night, from hulc_person_responses or from unapplied
+-- hulc_held_answers. Out-of-scope and opted-out guests who ticked a
+-- response therefore count, the night can close, and attaching or
+-- confirming later does not double-count (applied held rows are
+-- skipped; the responses then live on hulc_person_responses).
+-- Signature unchanged from 482.
+CREATE OR REPLACE FUNCTION public.hulc_night_gap_status(p_night_id uuid)
+RETURNS TABLE (kind text, counted integer, added integer, explained integer, missing integer)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+#variable_conflict use_column
+BEGIN
+  PERFORM public.hulc_require_caller();
+  IF NOT public.hulc_can_see_night(p_night_id) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  RETURN QUERY
+  SELECT k.kind,
+         COALESCE(c.value, 0),
+         COALESCE(a.n, 0),
+         COALESCE(g.n, 0),
+         GREATEST(COALESCE(c.value, 0) - COALESCE(a.n, 0) - COALESCE(g.n, 0), 0)
+  FROM unnest(ARRAY['gave_life', 'recommitted', 'healed', 'need_prayer']) WITH ORDINALITY AS k(kind, ord)
+  LEFT JOIN public.hulc_night_counts c
+         ON c.night_id = p_night_id AND c.kind = k.kind
+  LEFT JOIN LATERAL (
+         SELECT count(*)::integer AS n
+         FROM (
+           SELECT r.capture_id
+           FROM public.hulc_person_responses r
+           WHERE r.night_id = p_night_id AND r.response = k.kind
+           UNION
+           SELECT h.capture_id
+           FROM public.hulc_held_answers h
+           JOIN public.hulc_captures cap ON cap.id = h.capture_id
+           WHERE cap.night_id = p_night_id
+             AND h.applied_at IS NULL
+             AND k.kind = ANY (h.responses)
+         ) x
+       ) a ON true
+  LEFT JOIN LATERAL (
+         SELECT COALESCE(sum(gp.quantity), 0)::integer AS n
+         FROM public.hulc_night_gaps gp
+         WHERE gp.night_id = p_night_id AND gp.kind = k.kind AND gp.reason <> 'counted_by_mistake'
+       ) g ON true
+  ORDER BY k.ord;
+END;
+$$;
+
 -- close_night.people_added matches hulc_night_capture_counts: distinct
 -- attached people plus each out-of-scope capture (a guest at the night
 -- whose identity is not revealed). with_owner / waiting_for_owner still
@@ -1451,6 +1573,7 @@ REVOKE ALL ON FUNCTION public.hulc_follow_merged(uuid)                  FROM PUB
 REVOKE ALL ON FUNCTION public.hulc_user_is_ffsa_admin(uuid)             FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_user_can_attest_night(uuid, uuid)    FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_apply_held_answers(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.hulc_file_reconnect(uuid, uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
 REVOKE ALL ON FUNCTION public.hulc_confirm_reconnect(uuid, text)        FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_attach_held_capture(uuid, text)      FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_capture(jsonb)                       FROM PUBLIC, anon, authenticated;
@@ -1467,10 +1590,14 @@ GRANT EXECUTE ON FUNCTION public.hulc_follow_merged(uuid)               TO servi
 GRANT EXECUTE ON FUNCTION public.hulc_user_is_ffsa_admin(uuid)          TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_user_can_attest_night(uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_apply_held_answers(uuid, uuid, uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.hulc_file_reconnect(uuid, uuid, uuid, uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_confirm_reconnect(uuid, text)     TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_attach_held_capture(uuid, text)   TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_capture(jsonb)                    TO service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_lookup_whatsapp(text, uuid, uuid) TO service_role;
+-- Authenticated EXECUTE is required: the reconnect_requests SELECT
+-- policy calls this SECURITY DEFINER helper, and Postgres checks
+-- EXECUTE as the current user. Not a client RPC. (Round-3 nit 6.)
 GRANT EXECUTE ON FUNCTION public.hulc_can_see_reconnect(uuid)           TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_bump_count(uuid, text, integer)   TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_night_capture_counts(uuid)        TO authenticated, service_role;
