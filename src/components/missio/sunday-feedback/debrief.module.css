@@ -1,4 +1,4 @@
-/* Last Sunday debrief — sits on the Sundays board, uses Missio warm tokens. */
+/* Last Sunday on the Sundays board: a link card to Volunteers → Team feedback. */
 
 .panel {
   min-width: 0;
@@ -15,13 +15,24 @@
   letter-spacing: 0.02em;
 }
 
+.card {
+  max-width: 36rem;
+  min-width: 0;
+  margin-top: 16px;
+  padding: 16px 18px;
+  border: 1px solid var(--rule, #ddd7c8);
+  border-radius: var(--radius-lg, 20px);
+  background: var(--panel, #fbf9f4);
+}
+
 .title {
-  margin: 4px 0 0;
-  font-family: var(--display), var(--font-missio-display), Fraunces, Georgia, serif;
+  margin: 0;
+  font-family: var(--font-missio-display), Fraunces, Georgia, serif !important;
   font-weight: 560;
   font-size: 26px;
   line-height: 32px;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.3px !important;
+  text-transform: none !important;
   overflow-wrap: anywhere;
 }
 
@@ -32,141 +43,37 @@
   line-height: 1.5;
 }
 
-.empty {
-  margin: 14px 0 0;
+.body {
+  margin: 8px 0 16px;
   color: var(--ink-2, #5b574d);
   font-size: 15px;
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
-.teams {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 12px;
-  margin-top: 16px;
-  min-width: 0;
-  align-items: start;
-}
-
-@media (min-width: 800px) {
-  .teams {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-}
-
-.team {
-  min-width: 0;
-  padding: 12px 14px 14px;
-  border: 1px solid var(--rule, #e4dfd2);
-  border-radius: var(--radius-md, 14px);
-  background: var(--panel, #fff);
-}
-
-/* Sent/Missing cards: just the team name + pill. Leave height for notes nearby. */
-.compact {
-  padding: 8px 12px;
-}
-
-.teamHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px 12px;
-  min-width: 0;
-}
-
-.name {
-  font-weight: 600;
-  font-size: 16px;
-  line-height: 24px;
-  overflow-wrap: anywhere;
-}
-
-.pills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.pill {
+.open {
   display: inline-flex;
   align-items: center;
-  height: 24px;
-  padding: 0 8px;
+  justify-content: center;
+  min-height: 44px;
+  padding: 10px 16px;
+  border: 1px solid #9a3f22;
   border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 16px;
-}
-
-.pillSubmitted {
-  composes: pill;
-  background: #e7efe6;
-  color: #21532a;
-}
-
-.pillSent {
-  composes: pill;
-  background: #eee8d8;
-  color: #5c4a1f;
-}
-
-.pillMissing {
-  composes: pill;
-  background: #f3e6e3;
-  color: #6b1d1d;
-}
-
-.note {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--rule, #e4dfd2);
-  min-width: 0;
-}
-
-/* teamHead is also a div, so :first-of-type never matched the first note. */
-.teamHead + .note {
-  margin-top: 8px;
-}
-
-.position {
-  margin: 0 0 8px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-3, #6e685b);
-}
-
-.rating {
-  margin: 0 0 8px;
+  background: var(--terra, #b4532e);
+  color: #fff !important;
   font-size: 14px;
   font-weight: 600;
+  line-height: 1.3;
+  text-decoration: none;
 }
 
-.facts {
-  display: grid;
-  /* Labels shrink; the notes column keeps the rest, including at 390. */
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: 6px 12px;
-  margin: 0;
-  min-width: 0;
+.open:hover {
+  background: #9a3f22;
 }
 
-.facts dt {
-  margin: 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--ink-3, #6e685b);
-  overflow-wrap: anywhere;
-}
-
-.facts dd {
-  margin: 0;
-  font-size: 14px;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-  min-width: 0;
+.open:focus-visible {
+  outline: 2px solid var(--link, #2f5d50);
+  outline-offset: 2px;
 }
 
 @media (max-width: 430px) {
@@ -175,51 +82,12 @@
     padding-top: 16px;
   }
 
-  .title {
-    font-size: 22px;
-    line-height: 28px;
-  }
-
-  .teams {
-    gap: 8px;
+  .card {
     margin-top: 12px;
   }
 
-  .team {
-    padding: 12px;
-  }
-
-  .compact {
-    padding: 8px 12px;
-  }
-
-  .name {
-    font-size: 16px;
-    line-height: 20px;
-  }
-
-  .facts {
-    /* Stack label above the note so long text wraps at 390px with no overflow. */
-    grid-template-columns: minmax(0, 1fr);
-    gap: 2px 0;
-  }
-
-  .facts dt {
-    font-size: 12px;
-  }
-
-  .facts dd {
-    font-size: 13px;
-    line-height: 1.4;
-    margin-bottom: 8px;
-  }
-
-  .facts dd:last-child {
-    margin-bottom: 0;
-  }
-
-  .note {
-    margin-top: 8px;
-    padding-top: 8px;
+  .title {
+    font-size: 22px;
+    line-height: 28px;
   }
 }

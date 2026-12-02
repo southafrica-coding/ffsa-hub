@@ -1,25 +1,11 @@
-import { Fragment } from "react";
+import Link from "next/link";
 import { asRating } from "@/lib/missio/sunday-feedback/format";
 import { teamCopy, type TeamQuestionField } from "@/lib/missio/sunday-feedback/teams";
-import type { DebriefInviteState, DebriefNote, SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
+import type { SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
 import styles from "./debrief.module.css";
 
-const STATE_LABEL: Record<DebriefInviteState, string> = {
-  submitted: "Submitted",
-  sent: "Sent",
-  missing: "Missing",
-};
-
-const PILL: Record<DebriefInviteState, string> = {
-  submitted: styles.pillSubmitted,
-  sent: styles.pillSent,
-  missing: styles.pillMissing,
-};
-
-function teamStates(notes: DebriefNote[]): DebriefInviteState[] {
-  const order: DebriefInviteState[] = ["submitted", "sent", "missing"];
-  return order.filter((state) => notes.some((note) => note.state === state));
-}
+/** Where the team notes live now (Volunteers → Team feedback tab). */
+export const TEAM_FEEDBACK_HREF = "/missio/volunteers?tab=feedback";
 
 function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: string; value: string } | null {
   if (value == null || value === "") return null;
@@ -33,10 +19,9 @@ function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: strin
 
 /** Short labels so the facts grid stays inside 390px. Empty answers are omitted.
  * Unknown keys (including leftover Tech `av_quality` / `equipment` rows) are
- * shown with the stored key as the label so the debrief never crashes; they
- * are not remapped to Rating/Details.
+ * shown with the stored key as the label so the notes never crash; they
+ * are not remapped to Rating/Details. Used by Volunteers → Team feedback.
  */
-
 export function teamAnswerFacts(
   teamAnswers: Record<string, unknown> | null | undefined,
   kind: SundayDebriefView["teams"][number]["kind"],
@@ -57,87 +42,25 @@ export function teamAnswerFacts(
   return rows;
 }
 
-function NoteFacts({ note, kind }: { note: DebriefNote; kind: SundayDebriefView["teams"][number]["kind"] }) {
-  if (note.state !== "submitted") return null;
-  const extras = teamAnswerFacts(note.teamAnswers, kind);
-  return (
-    <div className={styles.note}>
-      {note.position ? <p className={styles.position}>{note.position}</p> : null}
-      {note.rating != null ? <p className={styles.rating}>Overall {note.rating}/5</p> : null}
-      <dl className={styles.facts}>
-        {note.wentWell ? (
-          <>
-            <dt>Went well</dt>
-            <dd>{note.wentWell}</dd>
-          </>
-        ) : null}
-        {note.improve ? (
-          <>
-            <dt>Improve</dt>
-            <dd>{note.improve}</dd>
-          </>
-        ) : null}
-        {note.issues ? (
-          <>
-            <dt>Issues</dt>
-            <dd>{note.issues}</dd>
-          </>
-        ) : null}
-        {note.celebrateFollowup ? (
-          <>
-            <dt>Celebrate</dt>
-            <dd>{note.celebrateFollowup}</dd>
-          </>
-        ) : null}
-        {extras.map((item, index) => (
-          <Fragment key={`${item.label}-${index}`}>
-            <dt>{item.label}</dt>
-            <dd>{item.value}</dd>
-          </Fragment>
-        ))}
-      </dl>
-    </div>
-  );
-}
-
-export function SundayDebrief({ view }: { view: SundayDebriefView }) {
+/**
+ * Last Sunday on the Sundays board. The team notes moved to Volunteers →
+ * Team feedback (Jack, 2 Dec 2026), so this is a small link card now.
+ * Only the date from `view` is used.
+ */
+export function SundayDebrief({ view }: { view: Pick<SundayDebriefView, "serviceDateLabel"> }) {
   return (
     <section className={styles.panel} data-testid="sunday-feedback-debrief" aria-labelledby="sunday-debrief-title">
       <p className={styles.eyebrow}>Last Sunday</p>
-      <h2 id="sunday-debrief-title" className={styles.title}>
-        Team notes
-      </h2>
-      <p className={styles.date}>{view.serviceDateLabel}</p>
-      {view.teams.length === 0 ? (
-        <p className={styles.empty}>No notes were requested for last Sunday.</p>
-      ) : (
-        <div className={styles.teams}>
-          {view.teams.map((team) => {
-            const compact = team.notes.every((note) => note.state !== "submitted");
-            return (
-              <article
-                key={team.key}
-                className={compact ? `${styles.team} ${styles.compact}` : styles.team}
-                data-testid={`debrief-team-${team.key}`}
-              >
-                <div className={styles.teamHead}>
-                  <div className={styles.name}>{team.label}</div>
-                  <div className={styles.pills}>
-                    {teamStates(team.notes).map((state) => (
-                      <span key={state} className={PILL[state]}>
-                        {STATE_LABEL[state]}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-                {team.notes.map((note) => (
-                  <NoteFacts key={note.inviteId} note={note} kind={team.kind} />
-                ))}
-              </article>
-            );
-          })}
-        </div>
-      )}
+      <div className={styles.card}>
+        <h2 id="sunday-debrief-title" className={styles.title}>
+          Team feedback
+        </h2>
+        <p className={styles.date}>{view.serviceDateLabel}</p>
+        <p className={styles.body}>This week’s team notes now live in Volunteers, with earlier Sundays kept there too.</p>
+        <Link href={TEAM_FEEDBACK_HREF} className={styles.open} data-testid="sunday-feedback-open-volunteers">
+          Open Volunteers
+        </Link>
+      </div>
     </section>
   );
 }

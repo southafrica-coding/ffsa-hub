@@ -214,35 +214,14 @@ describe("Missio Sundays tab", () => {
     }
   });
 
-  const debrief = {
-    serviceDate: "2026-11-29",
-    serviceDateLabel: "Sunday 29 November",
-    teams: [
-      {
-        key: "tech-team",
-        label: "Audio/Visual",
-        kind: "tech-team" as const,
-        notes: [
-          {
-            inviteId: "i1",
-            position: "Lead",
-            state: "submitted" as const,
-            rating: 4,
-            wentWell: "Tight set.",
-            improve: "Start on time.",
-            issues: null,
-            celebrateFollowup: "Lerato — Played beautifully",
-            teamAnswers: { overall: 5 },
-          },
-        ],
-      },
-    ],
-  };
+  const debrief = { serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] };
 
-  it("shows the Last Sunday debrief when it is passed, including on the empty state", async () => {
+  it("shows the Last Sunday link card to Volunteers when it is passed, including on the empty state", async () => {
     const on = await render(<MissioSundays enabled result={okResult} debrief={debrief} />);
-    expect(on.host.querySelector("[data-testid=sunday-feedback-debrief]")?.textContent).toContain("Tight set.");
-    expect(on.host.textContent).toContain("Last Sunday");
+    const card = on.host.querySelector("[data-testid=sunday-feedback-debrief]");
+    expect(card?.textContent).toContain("Last Sunday");
+    expect(card?.textContent).toContain("Sunday 29 November");
+    expect(card?.querySelector("a")?.getAttribute("href")).toBe("/missio/volunteers?tab=feedback");
     await on.unmount();
 
     const empty = await render(<MissioSundays enabled={false} debrief={debrief} />);
@@ -251,17 +230,9 @@ describe("Missio Sundays tab", () => {
     await empty.unmount();
   });
 
-  it("hides the debrief when it is not passed (team leaders and flag off)", async () => {
+  it("hides the link card when it is not passed (not a pastor, or flag off)", async () => {
     const { host, unmount } = await render(<MissioSundays enabled result={okResult} />);
     expect(host.querySelector("[data-testid=sunday-feedback-debrief]")).toBeNull();
-    await unmount();
-  });
-
-  it("shows the empty debrief copy when no notes were requested", async () => {
-    const { host, unmount } = await render(
-      <MissioSundays enabled result={okResult} debrief={{ serviceDate: "2026-11-29", serviceDateLabel: "Sunday 29 November", teams: [] }} />,
-    );
-    expect(host.textContent).toContain("No notes were requested for last Sunday.");
     await unmount();
   });
 });
