@@ -72,6 +72,7 @@ const NOT_FOUND: SendResult = { ok: false, code: "not_found", retryable: false }
 const FORBIDDEN: SendResult = { ok: false, code: "forbidden", retryable: false };
 const SIGNED_OUT: SendResult = { ok: false, code: "not_authenticated", retryable: false };
 const AGREEMENT: SendResult = { ok: false, code: "agreement_required", retryable: false };
+const AGREEMENT_OUTDATED: SendResult = { ok: false, code: "agreement_outdated", retryable: false };
 const BAD_INPUT: SendResult = { ok: false, code: "invalid_input", retryable: false };
 
 /** Fake names only. */
@@ -483,6 +484,7 @@ describe("flush", () => {
     expect(failureVerdict({ code: "forbidden", retryable: false }, 9)).toBe("hold");
     expect(failureVerdict({ code: "not_authenticated", retryable: false }, 9)).toBe("hold");
     expect(failureVerdict({ code: "agreement_required", retryable: false }, 9)).toBe("hold");
+    expect(failureVerdict({ code: "agreement_outdated", retryable: false }, 9)).toBe("hold");
     expect(failureVerdict({ code: "rate_limited", retryable: true }, 99)).toBe("retry");
     expect(failureVerdict({ code: "server_error", retryable: true }, 2)).toBe("retry");
     expect(failureVerdict({ code: "server_error", retryable: true }, 3)).toBe("drop");
@@ -525,13 +527,32 @@ describe("flush", () => {
     expect(await outbox.pendingCount()).toBe(0);
   });
 
-  it("401 / 403 (access lost) and 403 agreement_required keep the item and stop", async () => {
-    for (const reply of [FORBIDDEN, SIGNED_OUT, AGREEMENT]) {
+  it("401 / 403 (access lost) and agreement holds keep the item and stop", async () => {
+    for (const reply of [FORBIDDEN, SIGNED_OUT, AGREEMENT, AGREEMENT_OUTDATED]) {
       const { send, calls } = scripted(reply);
       const outbox = await seeded(send, [KEY_A, KEY_B]);
       const result = await outbox.flush();
       expect(calls).toHaveLength(1);
       expect(result).toMatchObject({ failed: 0, stopped: true, pending: 2 });
+      expect(outbox.dropped()).toEqual([]);
+    }
+  });
+
+  it("403 agreement_required and 409 agreement_outdated stay PENDING: not dropped, not expired, and they send after acceptance", async () => {
+    for (const reply of [AGREEMENT, AGREEMENT_OUTDATED]) {
+      const { send, calls } = scripted(reply, reply, { ok: true });
+      const outbox = await seeded(send, [KEY_A]);
+      expect(await outbox.flush()).toMatchObject({ failed: 0, stopped: true, pending: 1, sent: 0 });
+      expect(outbox.dropped()).toEqual([]);
+      expect((await outbox.list())[0]).toMatchObject({ id: KEY_A, lastErrorCode: reply.code });
+      // Past the 24h expiry the item is still pending (not counted as a terminal failure).
+      c.tick(OUTBOX_MAX_AGE_MS + 1);
+      expect(await outbox.flush()).toMatchObject({ failed: 0, stopped: true, pending: 1, sent: 0 });
+      expect(outbox.dropped()).toEqual([]);
+      expect(await outbox.pendingCount()).toBe(1);
+      // After the agreement is accepted, the next flush sends it.
+      expect(await outbox.flush()).toMatchObject({ sent: 1, failed: 0, pending: 0, stopped: false });
+      expect(calls).toHaveLength(3);
       expect(outbox.dropped()).toEqual([]);
     }
   });

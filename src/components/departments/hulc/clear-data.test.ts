@@ -47,7 +47,21 @@ function allDeps() {
   const controller = worker();
   const active = worker();
   const waiting = worker();
-  const other = worker("https://hub.example/other-sw.js");
+  const other = worker("https://hub.example/store-sw.js");
+  const hulcReg = {
+    scope: "https://hub.example/departments/hulk/follow-up",
+    active,
+    waiting,
+    installing: null,
+    unregister: vi.fn(async () => true),
+  };
+  const storeReg = {
+    scope: "https://hub.example/store/library/",
+    active: other,
+    waiting: null,
+    installing: null,
+    unregister: vi.fn(async () => true),
+  };
   const deps = {
     clearOutboxes: vi.fn(async () => undefined),
     localStorage: fakeStorage({ "hulc:user": "u-1", "hulc-draft": "x", "sb-auth-token": "keep", theme: "light" }),
@@ -56,15 +70,15 @@ function allDeps() {
     indexedDB: fakeIdb(["hulc-host-outbox", "hulc-something", "supabase-auth", "hulcx"]),
     serviceWorker: {
       controller,
-      getRegistrations: vi.fn(async () => [{ active, waiting }, { active: other, waiting: null }]),
+      getRegistrations: vi.fn(async () => [hulcReg, storeReg]),
     },
   };
-  return { deps, controller, active, waiting, other };
+  return { deps, controller, active, waiting, other, hulcReg, storeReg };
 }
 
 describe("clearHulcData", () => {
-  it("clears outboxes, hulc- caches, hulc* storage keys and hulc* databases, and tells the service worker", async () => {
-    const { deps, controller, active, waiting, other } = allDeps();
+  it("clears outboxes, hulc- caches, hulc* storage keys and hulc- databases, and tells then unregisters only the HULC worker", async () => {
+    const { deps, controller, active, waiting, other, hulcReg, storeReg } = allDeps();
     const result = await clearHulcData({ reason: "signed_out" }, deps as ClearDeps);
     expect(result).toEqual({ reason: "signed_out", scope: "all", failed: [] });
     expect(deps.clearOutboxes).toHaveBeenCalledTimes(1);
@@ -72,11 +86,40 @@ describe("clearHulcData", () => {
     expect(Array.from(deps.localStorage.map.keys()).sort()).toEqual(["sb-auth-token", "theme"]);
     expect(Array.from(deps.sessionStorage.map.keys())).toEqual(["other"]);
     expect(deps.indexedDB.deleted.sort()).toEqual(
-      ["hulc-card-outbox", "hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox", "hulc-something", "hulcx"].sort()
+      ["hulc-card-outbox", "hulc-connect-outbox", "hulc-host-outbox", "hulc-outbox", "hulc-something"].sort()
     );
     expect(deps.indexedDB.deleted).not.toContain("supabase-auth");
+    expect(deps.indexedDB.deleted).not.toContain("hulcx");
     for (const w of [controller, active, waiting]) expect(w.postMessage).toHaveBeenCalledWith(HULC_CLEAR_MESSAGE);
     expect(HULC_CLEAR_MESSAGE).toEqual({ type: "hulc:clear" });
+    expect(other.postMessage).not.toHaveBeenCalled();
+    expect(hulcReg.unregister).toHaveBeenCalledTimes(1);
+    expect(storeReg.unregister).not.toHaveBeenCalled();
+  });
+
+  it("unregisters a HULC registration matched only by scope, and leaves an unknown registration alone", async () => {
+    const { deps, other } = allDeps();
+    const card = {
+      scope: "https://hub.example/connect/hulc/",
+      active: { postMessage: vi.fn() },
+      waiting: null,
+      installing: null,
+      unregister: vi.fn(async () => true),
+    };
+    const unknown = {
+      scope: "https://hub.example/",
+      active: { postMessage: vi.fn() },
+      waiting: null,
+      installing: null,
+      unregister: vi.fn(async () => true),
+    };
+    await clearHulcData(
+      { reason: "sign_out" },
+      { ...deps, serviceWorker: { controller: null, getRegistrations: vi.fn(async () => [card, unknown]) } } as unknown as ClearDeps
+    );
+    expect(card.unregister).toHaveBeenCalledTimes(1);
+    expect(unknown.unregister).not.toHaveBeenCalled();
+    expect(unknown.active.postMessage).not.toHaveBeenCalled();
     expect(other.postMessage).not.toHaveBeenCalled();
   });
 

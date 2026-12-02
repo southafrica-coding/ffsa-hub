@@ -8,11 +8,12 @@
  *
  *   1. every outbox on this page (IndexedDB items and the in-memory fallback)
  *   2. every Cache Storage cache whose name starts "hulc-"
- *   3. { type: "hulc:clear" } to the HULC service worker (controller, active and waiting),
- *      which deletes its "hulc-" caches too
+ *   3. { type: "hulc:clear" } to the HULC service worker, then unregister only HULC
+ *      registrations (script path /hulc-sw.js, or a HULC scope). Other workers (Store, etc.)
+ *      are never messaged or unregistered.
  *   4. every localStorage and sessionStorage key starting "hulc"
- *   5. every IndexedDB database starting "hulc" (indexedDB.databases() where the browser has
- *      it), and always the outbox databases by name
+ *   5. every IndexedDB database whose name starts "hulc-" (the outbox databases), and always
+ *      the known outbox names. Never a database that only happens to start "hulc".
  *
  * Scope: "all" (the default) clears all of it. "user" (the public connect card, which has no
  * signed-in user) clears what belongs to a signed-in host but keeps the card's own public queue
@@ -24,7 +25,7 @@
  * no browser.
  */
 import { HULC_CARD_OUTBOX_DB, HULC_OUTBOX_DB_NAMES, clearAllOutboxes } from "./outbox";
-import { HULC_SW_URL } from "./sw";
+import { HULC_CONNECT_SW_SCOPE, HULC_FOLLOW_UP_SW_SCOPE, HULC_SW_URL, isInFollowUpScope } from "./sw";
 
 export type ClearReason =
   /** The Hub's sign-out form (signout-watch.tsx). */
@@ -43,9 +44,9 @@ export type ClearScope = "all" | "user";
 
 export const HULC_CLEAR_MESSAGE = { type: "hulc:clear" } as const;
 
-/** Storage keys and IndexedDB databases HULC owns start with this. */
+/** Storage keys HULC owns start with this ("hulc:user", "hulc-draft", …). */
 export const HULC_PREFIX = "hulc";
-/** Cache Storage caches HULC owns start with this (the service worker uses the same). */
+/** Cache Storage caches and outbox IndexedDB databases HULC owns start with this. */
 export const HULC_CACHE_PREFIX = "hulc-";
 
 const PREFIX = HULC_PREFIX;
@@ -58,7 +59,13 @@ type IdbLike = {
   databases?: () => Promise<Array<{ name?: string }>>;
 };
 type WorkerLike = { postMessage(message: unknown): void; scriptURL?: string };
-type RegistrationLike = { active?: WorkerLike | null; waiting?: WorkerLike | null; installing?: WorkerLike | null };
+type RegistrationLike = {
+  scope?: string;
+  active?: WorkerLike | null;
+  waiting?: WorkerLike | null;
+  installing?: WorkerLike | null;
+  unregister?: () => Promise<boolean>;
+};
 type ServiceWorkerLike = {
   controller?: WorkerLike | null;
   getRegistrations?: () => Promise<readonly RegistrationLike[]>;
@@ -130,25 +137,56 @@ async function clearCaches(caches: CachesLike | null | undefined): Promise<void>
   await Promise.all(names.filter((name) => name.startsWith(CACHE_PREFIX)).map((name) => caches.delete(name)));
 }
 
-function isHulcWorker(worker: WorkerLike | null | undefined): worker is WorkerLike {
-  if (!worker) return false;
-  // A worker whose script we can't see is still told: the message is harmless to any other.
-  return !worker.scriptURL || worker.scriptURL.endsWith(HULC_SW_URL);
+function pathOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url, "https://example.invalid").pathname;
+  } catch {
+    return url;
+  }
 }
 
-async function tellServiceWorkers(sw: ServiceWorkerLike | null | undefined): Promise<void> {
+/** The worker's script is public/hulc-sw.js. */
+function workerScriptIsHulc(worker: WorkerLike | null | undefined): worker is WorkerLike {
+  const path = pathOf(worker?.scriptURL);
+  return Boolean(path && (path === HULC_SW_URL || path.endsWith(HULC_SW_URL)));
+}
+
+/** A registration for the public card or the signed-in follow-up pages. */
+export function scopeIsHulc(scope: string | undefined): boolean {
+  const path = pathOf(scope);
+  if (!path) return false;
+  return (
+    path === HULC_CONNECT_SW_SCOPE ||
+    path.startsWith(HULC_CONNECT_SW_SCOPE) ||
+    isInFollowUpScope(path) ||
+    path === `${HULC_FOLLOW_UP_SW_SCOPE}/`
+  );
+}
+
+/** Only a registration whose script or scope is HULC's is a HULC registration. Unknown = not HULC. */
+export function isHulcRegistration(registration: RegistrationLike): boolean {
+  if (scopeIsHulc(registration.scope)) return true;
+  return [registration.active, registration.waiting, registration.installing].some(workerScriptIsHulc);
+}
+
+async function tellAndUnregisterHulcWorkers(sw: ServiceWorkerLike | null | undefined): Promise<void> {
   if (!sw) return;
   const told = new Set<WorkerLike>();
   const tell = (worker: WorkerLike | null | undefined) => {
-    if (!isHulcWorker(worker) || told.has(worker)) return;
+    if (!workerScriptIsHulc(worker) || told.has(worker)) return;
     told.add(worker);
     worker.postMessage(HULC_CLEAR_MESSAGE);
   };
   tell(sw.controller);
   const registrations = sw.getRegistrations ? await sw.getRegistrations() : [];
   for (const registration of registrations) {
+    if (!isHulcRegistration(registration)) continue;
     tell(registration.active);
     tell(registration.waiting);
+    tell(registration.installing);
+    // Unregister only this HULC registration. Store / other apps are left alone.
+    if (typeof registration.unregister === "function") await registration.unregister();
   }
 }
 
@@ -171,7 +209,7 @@ async function clearDatabases(idb: IdbLike | null | undefined, scope: ClearScope
   const names = new Set<string>(HULC_OUTBOX_DB_NAMES);
   if (typeof idb.databases === "function") {
     try {
-      for (const db of await idb.databases()) if (db.name && db.name.startsWith(PREFIX)) names.add(db.name);
+      for (const db of await idb.databases()) if (db.name && db.name.startsWith(CACHE_PREFIX)) names.add(db.name);
     } catch {
       // Listing isn't essential: the known names are still deleted.
     }
@@ -196,7 +234,7 @@ export async function clearHulcData({ reason, scope = "all" }: ClearArgs, deps: 
   await step("outbox", () => deps.clearOutboxes?.());
   await Promise.all([
     step("caches", () => clearCaches(deps.caches)),
-    step("service_worker", () => tellServiceWorkers(deps.serviceWorker)),
+    step("service_worker", () => tellAndUnregisterHulcWorkers(deps.serviceWorker)),
     step("local_storage", () => clearStorage(deps.localStorage)),
     step("session_storage", () => clearStorage(deps.sessionStorage)),
     step("indexed_db", () => clearDatabases(deps.indexedDB, scope)),

@@ -28,6 +28,7 @@ import {
   type HulcConnectLink,
   type HulcContactLogBody,
   type HulcCountBody,
+  type HulcCountKind,
   type HulcCounts,
   type HulcConnectBody,
   type HulcCreateNightBody,
@@ -79,6 +80,16 @@ export type ApiResult<T> = { ok: true; data: T } | ApiFailure;
 
 /** POST nights/:id/counts, the delta form (the contract's own type: delta + optional idempotencyKey). Never {kind, value}. */
 export type HulcCountDeltaBody = Extract<HulcCountBody, { delta: number }>;
+
+/**
+ * The exact JSON body for POST /counts. A live tap is {kind, delta} with no key field at all
+ * (never `idempotencyKey: null` or undefined, which a loose serialiser could emit). A sealed
+ * offline batch adds the key. Never a `value`.
+ */
+export function hulcCountBody(kind: HulcCountKind, delta: number, idempotencyKey?: string | null): HulcCountDeltaBody {
+  if (typeof idempotencyKey === "string" && idempotencyKey.length > 0) return { kind, delta, idempotencyKey };
+  return { kind, delta };
+}
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -498,7 +509,7 @@ export function createHulcApi(options: HulcApiOptions = {}) {
         "POST",
         `${night(nightId)}/counts`,
         unwrapCounts,
-        body.idempotencyKey ? { kind: body.kind, delta: body.delta, idempotencyKey: body.idempotencyKey } : { kind: body.kind, delta: body.delta }
+        hulcCountBody(body.kind, body.delta, body.idempotencyKey)
       ),
     listGuests: (nightId: string) => call("GET", `${night(nightId)}/guests`, unwrapGuests),
     addGuest: (nightId: string, body: HulcAddGuestBody) => call("POST", `${night(nightId)}/guests`, unwrapGuest, body),

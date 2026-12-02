@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { HulcNightDetail } from "@/lib/hulc/contract";
-import { cleanGapLines, createHulcApi, isAccessLost, withAccessLost } from "./api";
+import { cleanGapLines, createHulcApi, hulcCountBody, isAccessLost, withAccessLost } from "./api";
 
 const NIGHT_ID = "11111111-1111-4111-8111-111111111111";
 const PERSON_ID = "22222222-2222-4222-8222-222222222222";
@@ -109,6 +109,27 @@ describe("requests", () => {
       { kind: "in_room", delta: -1 },
       { kind: "in_room", delta: 7, idempotencyKey: "batch-key-00000001" },
     ]);
+    for (const raw of calls.map((c) => String(c.init.body))) {
+      expect(raw).not.toMatch(/"value"/);
+      if (raw.includes("batch-key")) continue;
+      expect(raw).not.toMatch(/idempotencyKey/);
+    }
+  });
+
+  it("hulcCountBody: a live tap omits the key field entirely; null/undefined/empty never appear in the JSON", () => {
+    expect(hulcCountBody("in_room", 1)).toEqual({ kind: "in_room", delta: 1 });
+    expect(hulcCountBody("in_room", 1, undefined)).toEqual({ kind: "in_room", delta: 1 });
+    expect(hulcCountBody("in_room", 1, null)).toEqual({ kind: "in_room", delta: 1 });
+    expect(hulcCountBody("in_room", 1, "")).toEqual({ kind: "in_room", delta: 1 });
+    for (const body of [hulcCountBody("in_room", 1), hulcCountBody("in_room", 1, null), hulcCountBody("healed", -1, undefined)]) {
+      const json = JSON.stringify(body);
+      expect(json).not.toMatch(/idempotencyKey/);
+      expect(json).not.toMatch(/"value"/);
+      expect(Object.prototype.hasOwnProperty.call(body, "idempotencyKey")).toBe(false);
+    }
+    const sealed = hulcCountBody("in_room", 3, "batch-key-00000001");
+    expect(sealed).toEqual({ kind: "in_room", delta: 3, idempotencyKey: "batch-key-00000001" });
+    expect(JSON.stringify(sealed)).toBe('{"kind":"in_room","delta":3,"idempotencyKey":"batch-key-00000001"}');
   });
 
   it("agreement_required / agreement_outdated are read by code (local codes, not in contract.ts)", async () => {
