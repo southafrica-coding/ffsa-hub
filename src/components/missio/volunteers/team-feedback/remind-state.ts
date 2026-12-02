@@ -1,6 +1,6 @@
 import { formatSastTime, isFuture } from "@/lib/missio/volunteers/team-feedback/time";
-import type { WeekTeam } from "@/lib/missio/volunteers/team-feedback/types";
-import type { RemindChannel, RemindErrorCode, RemindResult } from "./remind-client";
+import type { FeedbackTeam } from "@/lib/missio/volunteers/team-feedback/types";
+import type { RemindChannel, RemindErrorCode, RemindResult, RemindSkipReason } from "./remind-client";
 
 /**
  * Per-team Remind button state. The cooldown is enforced on the server
@@ -11,16 +11,16 @@ import type { RemindChannel, RemindErrorCode, RemindResult } from "./remind-clie
 export type RemindState =
   | { kind: "idle"; lastRemindedAt: string | null }
   | { kind: "sending" }
-  | { kind: "reminded"; remindedAt: string; nextAllowedAt: string | null; channels: RemindChannel[] }
+  | { kind: "reminded"; remindedAt: string; nextAllowedAt: string | null; channels: RemindChannel[]; skipped: RemindSkipReason[] }
   | { kind: "cooldown"; lastRemindedAt: string | null; nextAllowedAt: string | null }
   | { kind: "unavailable"; code: "not_enabled" | "not_deployed" }
   | { kind: "answered" }
   | { kind: "error"; code: RemindErrorCode };
 
-export function initialRemindState(team: Pick<WeekTeam, "lastRemindedAt" | "nextAllowedAt">, now: Date): RemindState {
+export function initialRemindState(team: Pick<FeedbackTeam, "lastRemindedAt" | "nextAllowedAt">, now: Date): RemindState {
   if (isFuture(team.nextAllowedAt, now)) {
     if (team.lastRemindedAt) {
-      return { kind: "reminded", remindedAt: team.lastRemindedAt, nextAllowedAt: team.nextAllowedAt, channels: [] };
+      return { kind: "reminded", remindedAt: team.lastRemindedAt, nextAllowedAt: team.nextAllowedAt, channels: [], skipped: [] };
     }
     return { kind: "cooldown", lastRemindedAt: null, nextAllowedAt: team.nextAllowedAt };
   }
@@ -29,7 +29,13 @@ export function initialRemindState(team: Pick<WeekTeam, "lastRemindedAt" | "next
 
 export function applyRemindResult(result: RemindResult): RemindState {
   if (result.ok) {
-    return { kind: "reminded", remindedAt: result.remindedAt, nextAllowedAt: result.nextAllowedAt, channels: result.channels };
+    return {
+      kind: "reminded",
+      remindedAt: result.remindedAt,
+      nextAllowedAt: result.nextAllowedAt,
+      channels: result.channels,
+      skipped: result.skipped,
+    };
   }
   switch (result.code) {
     case "not_enabled":

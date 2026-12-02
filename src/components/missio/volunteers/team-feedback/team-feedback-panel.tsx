@@ -1,15 +1,14 @@
-import { loadTeamFeedbackPageData } from "@/lib/missio/volunteers/team-feedback/page-data";
+import { canSeeTeamFeedback } from "@/lib/missio/volunteers/team-feedback/page-data";
 import { TeamFeedbackView } from "./team-feedback-view";
 
 /**
- * Team feedback for one Sunday, loading its own server data (Past feedback
- * history, gated on Sunday feedback + the Volunteers pastor gate). Renders
+ * Team feedback for one Sunday, gated on the server (read side on + Missio
+ * pastor). All data comes from Backend's read path in the browser. Renders
  * nothing when the gate refuses. Drop it into any tab host:
- *   <TeamFeedbackPanel />                      // last Sunday (SAST)
+ *   <TeamFeedbackPanel />                          // this week's Sunday (the route's rule)
  *   <TeamFeedbackPanel serviceDate="2026-11-29" />
  */
 export async function TeamFeedbackPanel({ serviceDate }: { serviceDate?: string } = {}) {
-  const data = await loadTeamFeedbackPageData({ serviceDate });
-  if (!data) return null;
-  return <TeamFeedbackView {...data} />;
+  if (!(await canSeeTeamFeedback())) return null;
+  return <TeamFeedbackView serviceDate={serviceDate} />;
 }

@@ -1,28 +1,33 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { teamAnswerFacts } from "@/components/missio/sunday-feedback/debrief";
-import { isTeamKind } from "@/lib/missio/volunteers/team-feedback/team-key";
-import type {
-  HistorySunday,
-  TeamFeedbackEntry,
-  TeamFeedbackPageData,
-  WeekTeam,
-} from "@/lib/missio/volunteers/team-feedback/types";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { FeedbackSunday, FeedbackTeam, TeamFeedbackEntry } from "@/lib/missio/volunteers/team-feedback/types";
 import {
   HISTORY_EMPTY_BODY,
   HISTORY_EMPTY_TITLE,
+  HISTORY_END,
   HISTORY_ERROR,
+  HISTORY_LOADING,
+  HISTORY_MORE,
   HISTORY_NONE_FOR_TEAM,
+  NOT_REMINDABLE,
   PENDING_NOTE,
   RETRY,
   WEEK_EMPTY_BODY,
   WEEK_EMPTY_TITLE,
   WEEK_LOADING,
+  pendingLine,
   remindErrorMessage,
   remindHint,
   weekErrorMessage,
 } from "./copy";
+import {
+  answeredOnly,
+  fetchEntries,
+  historyWindow,
+  type EntriesErrorCode,
+  type EntriesResult,
+} from "./entries-client";
 import { sendRemind } from "./remind-client";
 import {
   applyRemindResult,
@@ -32,60 +37,106 @@ import {
   remindLabel,
   type RemindState,
 } from "./remind-state";
-import { fetchWeek, type WeekErrorCode, type WeekResult } from "./week-client";
 import styles from "./team-feedback.module.css";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 type WeekPhase =
   | { phase: "loading" }
-  | { phase: "ready"; teams: WeekTeam[] }
-  | { phase: "error"; code: WeekErrorCode };
+  | { phase: "ready"; sunday: FeedbackSunday | null }
+  | { phase: "error"; code: EntriesErrorCode };
 
-function fromResult(result: WeekResult): WeekPhase {
-  return result.ok ? { phase: "ready", teams: result.teams } : { phase: "error", code: result.code };
+type HistoryPhase =
+  | { phase: "idle" }
+  | { phase: "loading"; sundays: FeedbackSunday[] }
+  | { phase: "ready"; sundays: FeedbackSunday[]; nextBefore: string | null }
+  | { phase: "error"; sundays: FeedbackSunday[]; before: string };
+
+function weekFrom(result: EntriesResult, serviceDate?: string): WeekPhase {
+  if (!result.ok) return { phase: "error", code: result.code };
+  const sunday = serviceDate
+    ? (result.sundays.find((item) => item.serviceDate === serviceDate) ?? null)
+    : (result.sundays[0] ?? null);
+  return { phase: "ready", sunday };
 }
 
 /**
- * Team feedback, self-contained: this week's teams (Backend's GET, fetched here),
- * Remind on pending teams, and Past feedback. No knowledge of the tab host, so it
- * can move to another tabbed module later. Server data comes from
- * TeamFeedbackPanel (team-feedback-panel.tsx) or, in tests/harness, from props.
+ * Team feedback, self-contained: this week's teams and Remind, then Past
+ * feedback paged in 91-day windows, all from Backend's read path. It knows
+ * nothing about the tab host, so it can move into the Sundays module later.
+ * `serviceDate` picks a Sunday; without it the route's own "this week" is used.
  */
 export function TeamFeedbackView({
   serviceDate,
-  serviceDateLabel,
-  history,
-  initialWeek = null,
+  initialWeek,
+  initialHistory,
   initialRemind = {},
-  live = initialWeek == null,
+  live = initialWeek === undefined,
   fetchImpl,
   now: fixedNow,
-}: TeamFeedbackPageData & {
-  /** Server- or harness-provided week. When set and `live` is false, nothing is fetched. */
-  initialWeek?: WeekResult | null;
-  /** Starting Remind state per team key (tests and the screenshot harness). */
+}: {
+  serviceDate?: string;
+  /** Tests/harness: a fixed GET result for this week (null = still loading). */
+  initialWeek?: EntriesResult | null;
+  /** Tests/harness: a fixed GET result for the first history window (null = still loading). */
+  initialHistory?: EntriesResult | null;
+  /** Tests/harness: starting Remind state per team key. */
   initialRemind?: Record<string, RemindState>;
   live?: boolean;
   fetchImpl?: FetchLike;
-  /** Pins the clock (tests and the harness). */
+  /** Tests/harness: pins the clock. */
   now?: Date;
 }) {
-  const [week, setWeek] = useState<WeekPhase>(initialWeek ? fromResult(initialWeek) : { phase: "loading" });
+  const [week, setWeek] = useState<WeekPhase>(() =>
+    initialWeek ? weekFrom(initialWeek, serviceDate) : { phase: "loading" },
+  );
+  const [history, setHistory] = useState<HistoryPhase>(() => {
+    if (!initialHistory) return initialHistory === null ? { phase: "loading", sundays: [] } : { phase: "idle" };
+    if (!initialHistory.ok) return { phase: "error", sundays: [], before: "" };
+    return { phase: "ready", sundays: answeredOnly(initialHistory.sundays), nextBefore: initialHistory.range?.from ?? null };
+  });
   const [remind, setRemind] = useState<Record<string, RemindState>>(initialRemind);
   const [clock, setClock] = useState<Date>(() => fixedNow ?? new Date());
   const [teamFilter, setTeamFilter] = useState<string | null>(null);
   const now = fixedNow ?? clock;
 
-  const load = useCallback(async () => {
+  const sunday = week.phase === "ready" ? week.sunday : null;
+  const loadedDate = sunday?.serviceDate ?? null;
+
+  const loadHistory = useCallback(
+    async (before: string, keep: FeedbackSunday[]) => {
+      setHistory({ phase: "loading", sundays: keep });
+      const range = historyWindow(before);
+      const result = await fetchEntries(range, fetchImpl);
+      if (!result.ok) {
+        setHistory({ phase: "error", sundays: keep, before });
+        return;
+      }
+      const found = answeredOnly(result.sundays);
+      // An empty window ends the paging: nothing older is likely to come back.
+      setHistory({ phase: "ready", sundays: [...keep, ...found], nextBefore: found.length ? range.from : null });
+    },
+    [fetchImpl],
+  );
+
+  const loadWeek = useCallback(async () => {
     setWeek({ phase: "loading" });
-    setWeek(fromResult(await fetchWeek(serviceDate, fetchImpl)));
+    const result = await fetchEntries(serviceDate ? { sunday: serviceDate } : {}, fetchImpl);
+    setWeek(weekFrom(result, serviceDate));
+    return result;
   }, [serviceDate, fetchImpl]);
 
+  const started = useRef(false);
   useEffect(() => {
-    if (!live) return;
-    void load();
-  }, [live, load]);
+    if (!live || started.current) return;
+    started.current = true;
+    void (async () => {
+      const result = await loadWeek();
+      const first = result.ok ? (serviceDate ?? result.sundays[0]?.serviceDate) : null;
+      if (first) await loadHistory(first, []);
+      else if (!result.ok) setHistory({ phase: "idle" });
+    })();
+  }, [live, loadWeek, loadHistory, serviceDate]);
 
   // Re-check cooldowns once a minute so "Reminded at …" turns back into "Remind again".
   useEffect(() => {
@@ -96,28 +147,31 @@ export function TeamFeedbackView({
 
   const featureOff = useMemo(() => Object.values(remind).find(isFeatureWide) ?? null, [remind]);
 
-  function stateFor(team: WeekTeam): RemindState {
+  function stateFor(team: FeedbackTeam): RemindState {
     if (featureOff) return featureOff;
-    return remind[team.teamKey] ?? initialRemindState(team, now);
+    return remind[team.key] ?? initialRemindState(team, now);
   }
 
-  async function onRemind(team: WeekTeam) {
-    setRemind((current) => ({ ...current, [team.teamKey]: { kind: "sending" } }));
-    const result = await sendRemind({ serviceDate: serviceDate, team: team.teamKey }, fetchImpl);
+  async function onRemind(team: FeedbackTeam) {
+    if (!loadedDate || !team.teamKey) return;
+    setRemind((current) => ({ ...current, [team.key]: { kind: "sending" } }));
+    const result = await sendRemind({ serviceDate: loadedDate, team: team.teamKey }, fetchImpl);
     const next = applyRemindResult(result);
-    setRemind((current) => ({ ...current, [team.teamKey]: next }));
+    setRemind((current) => ({ ...current, [team.key]: next }));
     setClock(new Date());
-    if (next.kind === "answered" && live) void load();
+    if (next.kind === "answered" && live) void loadWeek();
   }
+
+  const hasPending = !!sunday && sunday.teams.some((team) => !team.answered);
 
   return (
     <div className={styles.root} data-testid="team-feedback-panel">
       <section aria-labelledby="team-feedback-week">
         <div className={styles.sectionHead}>
           <h2 id="team-feedback-week">This week</h2>
-          <p className={styles.meta}>{weekMeta(serviceDateLabel, week)}</p>
+          <p className={styles.meta}>{weekMeta(week)}</p>
         </div>
-        {featureOff && featureOff.kind === "unavailable" && week.phase === "ready" && week.teams.some((team) => !team.answered) ? (
+        {featureOff && featureOff.kind === "unavailable" && hasPending ? (
           <p className={`${styles.notice} ${styles.unavailableNote}`} role="status" data-testid="remind-unavailable">
             {remindErrorMessage(featureOff.code)}
           </p>
@@ -127,20 +181,29 @@ export function TeamFeedbackView({
           stateFor={stateFor}
           now={now}
           onRemind={(team) => void onRemind(team)}
-          onRetry={() => void load()}
-          answeredOverride={remind}
+          onRetry={() => void loadWeek()}
+          remind={remind}
         />
       </section>
 
-      <History history={history} teamFilter={teamFilter} setTeamFilter={setTeamFilter} />
+      {week.phase === "error" ? null : (
+        <History
+          history={history}
+          teamFilter={teamFilter}
+          setTeamFilter={setTeamFilter}
+          onMore={(before, keep) => void loadHistory(before, keep)}
+        />
+      )}
     </div>
   );
 }
 
-function weekMeta(label: string, week: WeekPhase): string {
-  if (week.phase !== "ready" || week.teams.length === 0) return label;
-  const answered = week.teams.filter((team) => team.answered).length;
-  return `${label} · ${answered} of ${week.teams.length} answered`;
+function weekMeta(week: WeekPhase): string {
+  if (week.phase !== "ready" || !week.sunday) return "";
+  const { teams, serviceDateLabel } = week.sunday;
+  if (teams.length === 0) return serviceDateLabel;
+  const answered = teams.filter((team) => team.answered).length;
+  return `${serviceDateLabel} · ${answered} of ${teams.length} answered`;
 }
 
 function WeekBody({
@@ -149,14 +212,14 @@ function WeekBody({
   now,
   onRemind,
   onRetry,
-  answeredOverride,
+  remind,
 }: {
   week: WeekPhase;
-  stateFor: (team: WeekTeam) => RemindState;
+  stateFor: (team: FeedbackTeam) => RemindState;
   now: Date;
-  onRemind: (team: WeekTeam) => void;
+  onRemind: (team: FeedbackTeam) => void;
   onRetry: () => void;
-  answeredOverride: Record<string, RemindState>;
+  remind: Record<string, RemindState>;
 }) {
   if (week.phase === "loading") {
     return (
@@ -183,29 +246,29 @@ function WeekBody({
       </div>
     );
   }
-  if (week.teams.length === 0) {
+  if (!week.sunday || week.sunday.teams.length === 0) {
     return <Empty title={WEEK_EMPTY_TITLE} body={WEEK_EMPTY_BODY} testId="team-feedback-week-empty" />;
   }
-  const answered = week.teams.filter((team) => team.answered);
-  const pending = week.teams.filter((team) => !team.answered);
+  const answered = week.sunday.teams.filter((team) => team.answered);
+  const pending = week.sunday.teams.filter((team) => !team.answered);
   return (
     <ul className={styles.teams}>
       {answered.map((team) => (
-        <li key={team.teamKey} className={styles.card} data-testid={`week-team-${team.teamKey}`} data-state="answered">
+        <li key={team.key} className={styles.card} data-testid={`week-team-${team.key}`} data-state="answered">
           <TeamHead name={team.displayName} answered />
           {team.entries.map((entry, index) => (
-            <Entry key={index} entry={entry} teamKey={team.teamKey} />
+            <Entry key={entry.id ?? index} entry={entry} />
           ))}
         </li>
       ))}
       {pending.map((team) => {
-        const state = stateFor(team);
-        const flipped = answeredOverride[team.teamKey]?.kind === "answered";
+        const flipped = remind[team.key]?.kind === "answered";
+        const waiting = pendingLine(team.pending);
         return (
           <li
-            key={team.teamKey}
+            key={team.key}
             className={`${styles.card} ${styles.pending}`}
-            data-testid={`week-team-${team.teamKey}`}
+            data-testid={`week-team-${team.key}`}
             data-state={flipped ? "answered" : "pending"}
           >
             <TeamHead name={team.displayName} answered={flipped} />
@@ -214,7 +277,12 @@ function WeekBody({
             ) : (
               <>
                 <p className={styles.waiting}>{PENDING_NOTE}</p>
-                <RemindControl team={team} state={state} now={now} onRemind={onRemind} />
+                {waiting ? <p className={styles.who}>{waiting}</p> : null}
+                {team.teamKey ? (
+                  <RemindControl team={team} state={stateFor(team)} now={now} onRemind={onRemind} />
+                ) : (
+                  <p className={styles.hint}>{NOT_REMINDABLE}</p>
+                )}
               </>
             )}
           </li>
@@ -230,14 +298,14 @@ function RemindControl({
   now,
   onRemind,
 }: {
-  team: WeekTeam;
+  team: FeedbackTeam;
   state: RemindState;
   now: Date;
-  onRemind: (team: WeekTeam) => void;
+  onRemind: (team: FeedbackTeam) => void;
 }) {
   // Feature-wide "not on / not available" is said once above the list, not on every card.
   const hint = state.kind === "unavailable" ? null : remindHint(state, now);
-  const hintId = `remind-hint-${team.teamKey.replace(/[^a-z0-9-]/gi, "-")}`;
+  const hintId = `remind-hint-${team.key.replace(/[^a-z0-9-]/gi, "-")}`;
   const tone = state.kind === "error" ? "error" : undefined;
   return (
     <div className={styles.remind}>
@@ -249,7 +317,7 @@ function RemindControl({
         aria-describedby={hint ? hintId : undefined}
         aria-label={`${remindLabel(state, now)}: ${team.displayName}`}
         onClick={() => onRemind(team)}
-        data-testid={`remind-${team.teamKey}`}
+        data-testid={`remind-${team.key}`}
         data-remind-state={state.kind}
       >
         {remindLabel(state, now)}
@@ -281,30 +349,22 @@ function Dots({ rating }: { rating: number }) {
   );
 }
 
-function Entry({ entry, teamKey }: { entry: TeamFeedbackEntry; teamKey: string }) {
+function Entry({ entry }: { entry: TeamFeedbackEntry }) {
   const who = [entry.submitterName, entry.position].filter(Boolean).join(" · ");
-  const answers = teamAnswerFacts(entry.teamAnswers, isTeamKind(teamKey) ? teamKey : null);
-  // The team's own 1–5 answer is shown as the Overall row with dots, not twice.
-  const ratingFact = answers.find((item) => item.label === "Rating") ?? null;
-  const factRating = ratingFact ? Number.parseInt(ratingFact.value, 10) : null;
-  const overall = entry.rating ?? (factRating != null && Number.isFinite(factRating) ? factRating : null);
-  const extras = answers
-    .filter((item) => !(item === ratingFact && factRating === overall))
-    .map((item) => (item === ratingFact ? { ...item, label: "Team rating" } : item));
   const facts: Array<{ label: string; value: string }> = [
+    entry.details ? { label: "Details", value: entry.details } : null,
     entry.wentWell ? { label: "Went well", value: entry.wentWell } : null,
     entry.improve ? { label: "Improve", value: entry.improve } : null,
     entry.issues ? { label: "Issues", value: entry.issues } : null,
     entry.celebrateFollowup ? { label: "Celebrate", value: entry.celebrateFollowup } : null,
-    ...extras,
   ].filter((item): item is { label: string; value: string } => item !== null);
   return (
     <div className={styles.entry}>
       {who ? <p className={styles.who}>{who}</p> : null}
-      {overall != null ? (
+      {entry.rating != null ? (
         <div className={styles.ratingRow}>
-          <p className={styles.rating}>Overall {overall}/5</p>
-          <Dots rating={overall} />
+          <p className={styles.rating}>Overall {entry.rating}/5</p>
+          <Dots rating={entry.rating} />
         </div>
       ) : null}
       {facts.length ? (
@@ -340,30 +400,34 @@ function History({
   history,
   teamFilter,
   setTeamFilter,
+  onMore,
 }: {
-  history: TeamFeedbackPageData["history"];
+  history: HistoryPhase;
   teamFilter: string | null;
   setTeamFilter: (value: string | null) => void;
+  onMore: (before: string, keep: FeedbackSunday[]) => void;
 }) {
-  const sundays = useMemo<HistorySunday[]>(() => (history.status === "ok" ? history.sundays : []), [history]);
+  const sundays = useMemo(() => (history.phase === "idle" ? [] : history.sundays), [history]);
   const teams = useMemo(() => {
     const counts = new Map<string, { key: string; label: string; count: number }>();
     for (const sunday of sundays) {
       for (const team of sunday.teams) {
-        const current = counts.get(team.teamKey) ?? { key: team.teamKey, label: team.displayName, count: 0 };
+        const current = counts.get(team.key) ?? { key: team.key, label: team.displayName, count: 0 };
         current.count += 1;
-        counts.set(team.teamKey, current);
+        counts.set(team.key, current);
       }
     }
     return [...counts.values()].sort((a, b) => a.label.localeCompare(b.label));
   }, [sundays]);
 
+  if (history.phase === "idle") return null;
+
   const visible = sundays
-    .map((sunday) => ({ ...sunday, teams: sunday.teams.filter((team) => !teamFilter || team.teamKey === teamFilter) }))
+    .map((sunday) => ({ ...sunday, teams: sunday.teams.filter((team) => !teamFilter || team.key === teamFilter) }))
     .filter((sunday) => sunday.teams.length > 0);
 
   const meta =
-    history.status !== "ok" || sundays.length === 0
+    sundays.length === 0
       ? null
       : teamFilter
         ? visible.length === 1
@@ -373,15 +437,27 @@ function History({
           ? "1 earlier Sunday"
           : `${sundays.length} earlier Sundays`;
 
+  const loadingFirst = history.phase === "loading" && sundays.length === 0;
+  const failedFirst = history.phase === "error" && sundays.length === 0;
+
   return (
     <section aria-labelledby="team-feedback-history" data-testid="team-feedback-history">
       <div className={styles.sectionHead}>
         <h2 id="team-feedback-history">Past feedback</h2>
         {meta ? <p className={styles.meta}>{meta}</p> : null}
       </div>
-      {history.status === "error" ? (
-        <div className={styles.alert} role="alert">
+      {loadingFirst ? (
+        <p className={styles.loading} role="status" data-testid="team-feedback-history-loading">
+          {HISTORY_LOADING}
+        </p>
+      ) : failedFirst ? (
+        <div className={styles.alert} role="alert" data-testid="team-feedback-history-error">
           <p>{HISTORY_ERROR}</p>
+          {history.before ? (
+            <button type="button" className={styles.retry} onClick={() => onMore(history.before, [])}>
+              {RETRY}
+            </button>
+          ) : null}
         </div>
       ) : sundays.length === 0 ? (
         <Empty title={HISTORY_EMPTY_TITLE} body={HISTORY_EMPTY_BODY} testId="team-feedback-history-empty" />
@@ -415,16 +491,43 @@ function History({
               <h3>{sunday.serviceDateLabel}</h3>
               <ul className={styles.teams}>
                 {sunday.teams.map((team) => (
-                  <li key={team.teamKey} className={styles.card} data-testid={`history-${sunday.serviceDate}-${team.teamKey}`}>
+                  <li key={team.key} className={styles.card} data-testid={`history-${sunday.serviceDate}-${team.key}`}>
                     <TeamHead name={team.displayName} answered />
                     {team.entries.map((entry, index) => (
-                      <Entry key={index} entry={entry} teamKey={team.teamKey} />
+                      <Entry key={entry.id ?? index} entry={entry} />
                     ))}
                   </li>
                 ))}
               </ul>
             </section>
           ))}
+          <div className={styles.more}>
+            {history.phase === "loading" ? (
+              <p className={styles.loading} role="status">
+                {HISTORY_LOADING}
+              </p>
+            ) : history.phase === "error" ? (
+              <>
+                <p className={styles.hint} data-tone="error" role="alert">
+                  {HISTORY_ERROR}
+                </p>
+                <button type="button" className={styles.retry} onClick={() => onMore(history.before, sundays)}>
+                  {RETRY}
+                </button>
+              </>
+            ) : history.nextBefore ? (
+              <button
+                type="button"
+                className={styles.retry}
+                onClick={() => onMore(history.nextBefore as string, sundays)}
+                data-testid="team-feedback-history-more"
+              >
+                {HISTORY_MORE}
+              </button>
+            ) : (
+              <p className={styles.notice}>{HISTORY_END}</p>
+            )}
+          </div>
         </>
       )}
     </section>

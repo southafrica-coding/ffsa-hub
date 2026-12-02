@@ -1,8 +1,9 @@
 /**
- * Client for Backend's remind endpoint (contract agreed with Hub Backend).
+ * Client for Backend's remind endpoint (CONTRACT.md, #834). Pastor-only in the Hub UI.
  *
  *   POST /api/missio/sunday-feedback/remind  { serviceDate: "YYYY-MM-DD", team: "<team key>" }
- *   200 { team, remindedAt, nextAllowedAt, channels: ("email" | "notification" | "whatsapp")[] }
+ *   200 { team, remindedAt, nextAllowedAt, channels: ("email" | "notification")[], skipped?: [{channel, reason}] }
+ *   skipped always lists whatsapp/template_not_suitable (never shown); the other reasons get a quiet line.
  *   errors are { error: code } only (429 cooldown also carries nextAllowedAt).
  *
  * Server text is never passed on: callers get a code and map it to our copy.
@@ -10,7 +11,7 @@
  */
 export const REMIND_PATH = "/api/missio/sunday-feedback/remind";
 
-export const REMIND_CHANNELS = ["email", "notification", "whatsapp"] as const;
+export const REMIND_CHANNELS = ["email", "notification"] as const;
 export type RemindChannel = (typeof REMIND_CHANNELS)[number];
 
 export const REMIND_ERROR_CODES = [
@@ -34,7 +35,12 @@ export type RemindSuccess = {
   remindedAt: string;
   nextAllowedAt: string | null;
   channels: RemindChannel[];
+  /** Why email or the Hub notification reached nobody. WhatsApp's skip is dropped: it always applies. */
+  skipped: RemindSkipReason[];
 };
+export const REMIND_SKIP_REASONS = ["no_email", "email_failed", "no_hub_account", "notification_failed"] as const;
+export type RemindSkipReason = (typeof REMIND_SKIP_REASONS)[number];
+
 export type RemindFailure = { ok: false; code: RemindErrorCode; nextAllowedAt: string | null };
 export type RemindResult = RemindSuccess | RemindFailure;
 
@@ -77,7 +83,13 @@ export function parseRemindSuccess(body: unknown): RemindSuccess | null {
   const channels = Array.isArray(record.channels)
     ? REMIND_CHANNELS.filter((channel) => (record.channels as unknown[]).includes(channel))
     : [];
-  return { ok: true, team: record.team, remindedAt, nextAllowedAt: isoOrNull(record.nextAllowedAt), channels };
+  const reasons = Array.isArray(record.skipped)
+    ? (record.skipped as unknown[]).map((item) =>
+        item && typeof item === "object" ? (item as { reason?: unknown }).reason : null,
+      )
+    : [];
+  const skipped = REMIND_SKIP_REASONS.filter((reason) => reasons.includes(reason));
+  return { ok: true, team: record.team, remindedAt, nextAllowedAt: isoOrNull(record.nextAllowedAt), channels, skipped };
 }
 
 export function parseRemindFailure(status: number, body: unknown): RemindFailure {

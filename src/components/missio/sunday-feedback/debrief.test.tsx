@@ -51,7 +51,7 @@ describe("SundayDebrief link card", () => {
   });
 });
 
-describe("teamAnswerFacts (used by Volunteers → Team feedback)", () => {
+describe("teamAnswerFacts", () => {
   it("drops blank ratings and details, and leaves unknown keys as stored", () => {
     expect(teamAnswerFacts({}, "worship")).toEqual([]);
     expect(teamAnswerFacts(null, "worship")).toEqual([]);

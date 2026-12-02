@@ -28,12 +28,26 @@ describe("sendRemind", () => {
       remindedAt: "2026-11-30T12:05:00.000Z",
       nextAllowedAt: "2026-11-30T18:05:00.000Z",
       channels: ["email", "notification"],
+      skipped: [],
     });
   });
 
-  it("keeps only known channels, and treats a bad 200 body as server_error", async () => {
-    const odd = await sendRemind(INPUT, reply(200, { team: "worship", remindedAt: "2026-11-30T12:05:00Z", channels: ["sms", "whatsapp"] }));
-    expect(odd.ok && odd.channels).toEqual(["whatsapp"]);
+  it("keeps only email/notification, drops the whatsapp skip, and keeps other skip reasons", async () => {
+    const odd = await sendRemind(
+      INPUT,
+      reply(200, {
+        team: "worship",
+        remindedAt: "2026-11-30T12:05:00Z",
+        channels: ["sms", "whatsapp", "notification"],
+        skipped: [
+          { channel: "whatsapp", reason: "template_not_suitable" },
+          { channel: "email", reason: "no_email" },
+          { channel: "email", reason: "something new" },
+        ],
+      }),
+    );
+    expect(odd.ok && odd.channels).toEqual(["notification"]);
+    expect(odd.ok && odd.skipped).toEqual(["no_email"]);
     expect(odd.ok && odd.nextAllowedAt).toBeNull();
     expect(await sendRemind(INPUT, reply(200, { ok: true }))).toEqual({ ok: false, code: "server_error", nextAllowedAt: null });
     expect(await sendRemind(INPUT, reply(200, undefined))).toEqual({ ok: false, code: "server_error", nextAllowedAt: null });

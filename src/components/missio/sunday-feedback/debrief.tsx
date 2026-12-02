@@ -20,7 +20,7 @@ function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: strin
 /** Short labels so the facts grid stays inside 390px. Empty answers are omitted.
  * Unknown keys (including leftover Tech `av_quality` / `equipment` rows) are
  * shown with the stored key as the label so the notes never crash; they
- * are not remapped to Rating/Details. Used by Volunteers → Team feedback.
+ * are not remapped to Rating/Details.
  */
 export function teamAnswerFacts(
   teamAnswers: Record<string, unknown> | null | undefined,
