@@ -1,0 +1,429 @@
+/**
+ * Hand-written row types for the HULC phase 1 tables and RPCs
+ * (migrations 479–482, NOT APPLIED). Same stance as
+ * src/lib/missio/db-types.ts: do not edit src/types/database.ts for
+ * these tables and do not wait for `supabase gen types`.
+ *
+ * Owned by Hub Data. The human-readable contract (RLS, RPC rules,
+ * error codes) is docs/contracts/hulc-phase1.md. Hub Backend's
+ * src/lib/hulc/contract.ts builds on these types.
+ *
+ * Timestamps are ISO strings, uuids are strings, as PostgREST returns them.
+ */
+
+// ── Enums (CHECK constraints) ───────────────────────────────
+
+export const HULC_ROLES = [
+  "national_admin",
+  "captain",
+  "core_team",
+  "host",
+  "follow_up_helper",
+  "member",
+] as const;
+export type HulcRole = (typeof HULC_ROLES)[number];
+
+export const HULC_SCOPE_TYPES = ["national", "region", "campus"] as const;
+export type HulcScopeType = (typeof HULC_SCOPE_TYPES)[number];
+
+export const HULC_CAMPUS_KINDS = ["university", "community", "high_school"] as const;
+export type HulcCampusKind = (typeof HULC_CAMPUS_KINDS)[number];
+
+export const HULC_CAMPUS_STATUSES = [
+  "scouting",
+  "catalysts_found",
+  "planted",
+  "established",
+  "paused",
+] as const;
+export type HulcCampusStatus = (typeof HULC_CAMPUS_STATUSES)[number];
+
+export const HULC_STAGES = ["new", "assigned", "contacted", "met_up", "connected", "rooted"] as const;
+export type HulcStage = (typeof HULC_STAGES)[number];
+
+export const HULC_SIDE_STATES = [
+  "meetup_needed",
+  "unreachable",
+  "not_now",
+  "moved",
+  "already_rooted",
+  "opted_out",
+] as const;
+export type HulcSideState = (typeof HULC_SIDE_STATES)[number];
+
+export const HULC_INBOX_SCOPES = ["campus", "region", "national"] as const;
+export type HulcInboxScope = (typeof HULC_INBOX_SCOPES)[number];
+
+export const HULC_CAPTURE_SOURCES = ["connect_card", "host_added", "after_the_night"] as const;
+export type HulcCaptureSource = (typeof HULC_CAPTURE_SOURCES)[number];
+
+export const HULC_RESPONSES = [
+  "gave_life",
+  "recommitted",
+  "healed",
+  "wants_to_join",
+  "need_prayer",
+  "just_visiting",
+] as const;
+export type HulcResponse = (typeof HULC_RESPONSES)[number];
+
+export const HULC_NIGHT_STATUSES = ["scheduled", "open", "ended", "closed"] as const;
+export type HulcNightStatus = (typeof HULC_NIGHT_STATUSES)[number];
+
+/** Live counters on the host screen. in_room is not part of the gap check. */
+export const HULC_COUNT_KINDS = ["in_room", "gave_life", "recommitted", "healed", "need_prayer"] as const;
+export type HulcCountKind = (typeof HULC_COUNT_KINDS)[number];
+
+/** Kinds compared at close-night (counted vs added). */
+export const HULC_GAP_KINDS = ["gave_life", "recommitted", "healed", "need_prayer"] as const;
+export type HulcGapKind = (typeof HULC_GAP_KINDS)[number];
+
+export const HULC_GAP_REASONS = ["left_before_details", "declined_number", "counted_by_mistake"] as const;
+export type HulcGapReason = (typeof HULC_GAP_REASONS)[number];
+
+export const HULC_CONTACT_CHANNELS = ["whatsapp", "call", "sms", "in_person", "other"] as const;
+export type HulcContactChannel = (typeof HULC_CONTACT_CHANNELS)[number];
+
+export const HULC_ACCESS_ACTIONS = ["view_person", "view_private", "view_contact", "export"] as const;
+export type HulcAccessAction = (typeof HULC_ACCESS_ACTIONS)[number];
+
+export const HULC_TIMELINE_KINDS = [
+  "captured",
+  "stage_changed",
+  "side_state_changed",
+  "owner_changed",
+  "next_step_changed",
+  "contact_logged",
+] as const;
+export type HulcTimelineKind = (typeof HULC_TIMELINE_KINDS)[number];
+
+export const HULC_GUARDIAN_RELATIONSHIPS = ["parent", "guardian", "other"] as const;
+export type HulcGuardianRelationship = (typeof HULC_GUARDIAN_RELATIONSHIPS)[number];
+
+/** hulc_person_access() result. null = no access. */
+export type HulcPersonAccess = "full" | "inbox" | "host" | null;
+
+/** public.hulc_core_team_cap(). Captains, national admins and FFSA admins have no cap. */
+export const HULC_CORE_TEAM_CAP = 5;
+
+/** Department slug the HULC service lives under (do not rename). */
+export const HULC_DEPARTMENT_SLUG = "hulk";
+
+// ── Error codes raised by triggers and RPCs ─────────────────
+
+export const HULC_DB_ERROR_CODES = {
+  HU001: "owner_at_cap",
+  HU002: "owner_not_eligible",
+  HU003: "night_has_gaps",
+  HU004: "night_closed",
+  HU005: "minor_field_not_allowed",
+  HU006: "guardian_only_for_minor",
+  HU008: "append_only",
+  HU009: "person_not_contactable",
+  "42501": "forbidden",
+  P0002: "not_found",
+  "22023": "invalid_input",
+  "23505": "duplicate",
+  "23514": "check_violation",
+} as const;
+export type HulcDbErrorSqlstate = keyof typeof HULC_DB_ERROR_CODES;
+export type HulcDbErrorCode = (typeof HULC_DB_ERROR_CODES)[HulcDbErrorSqlstate];
+
+// ── Rows (479) ──────────────────────────────────────────────
+
+export type HulcRegionRow = {
+  id: string;
+  slug: string;
+  name: string;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HulcCampusRow = {
+  id: string;
+  region_id: string;
+  slug: string;
+  name: string;
+  kind: HulcCampusKind;
+  status: HulcCampusStatus;
+  city: string | null;
+  colour: string | null;
+  logo_url: string | null;
+  first_owner_hours: number;
+  first_message_hours: number;
+  stuck_days: number;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HulcRoleRow = {
+  id: string;
+  user_id: string;
+  role: HulcRole;
+  scope_type: HulcScopeType;
+  /** Set only when scope_type = 'region'. */
+  region_id: string | null;
+  /** Set only when scope_type = 'campus'. */
+  campus_id: string | null;
+  granted_by: string | null;
+  granted_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  note: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+// ── Rows (480) ──────────────────────────────────────────────
+
+export type HulcNightTypeRow = {
+  id: string;
+  slug: string;
+  name: string;
+  counts_responses: boolean;
+  sort_order: number;
+  is_active: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HulcNightRow = {
+  id: string;
+  campus_id: string;
+  night_type_id: string;
+  title: string | null;
+  location: string | null;
+  starts_at: string;
+  status: HulcNightStatus;
+  ended_at: string | null;
+  closed_at: string | null;
+  closed_by: string | null;
+  event_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HulcNightHostRow = {
+  night_id: string;
+  user_id: string;
+  added_by: string | null;
+  created_at: string;
+};
+
+export type HulcNightCountRow = {
+  night_id: string;
+  kind: HulcCountKind;
+  value: number;
+  updated_by: string | null;
+  updated_at: string;
+};
+
+export type HulcNightGapRow = {
+  id: string;
+  night_id: string;
+  kind: HulcGapKind;
+  reason: HulcGapReason;
+  quantity: number;
+  note: string | null;
+  explained_by: string | null;
+  created_at: string;
+};
+
+/** Service role only. Never select this with a user session. */
+export type HulcConnectLinkRow = {
+  id: string;
+  token: string;
+  campus_id: string;
+  night_id: string | null;
+  created_by: string | null;
+  created_at: string;
+  revoked_at: string | null;
+};
+
+// ── Rows (481) ──────────────────────────────────────────────
+
+export type HulcConsentTextRow = {
+  id: string;
+  version: number;
+  locale: "en" | "af";
+  body: string;
+  is_active: boolean;
+  created_by: string | null;
+  created_at: string;
+};
+
+/** No phone, email, faith response or prayer need on this row. */
+export type HulcPersonRow = {
+  id: string;
+  campus_id: string | null;
+  /** Follows campus_id (trigger) when a campus is set. */
+  region_id: string | null;
+  inbox_scope: HulcInboxScope;
+  first_name: string;
+  last_name: string | null;
+  is_minor: boolean;
+  school_name: string | null;
+  year_of_study: number | null;
+  residence: string | null;
+  home_church: string | null;
+  new_place: string | null;
+  stage: HulcStage;
+  side_state: HulcSideState | null;
+  owner_user_id: string | null;
+  /** Trigger-maintained. */
+  owner_assigned_at: string | null;
+  no_contact: boolean;
+  next_step: string | null;
+  next_step_at: string | null;
+  /** Trigger-maintained from side_state = 'opted_out'. */
+  opted_out_at: string | null;
+  merged_into: string | null;
+  /** FFSA CRM contacts.id created at capture. Always null for minors. */
+  contact_id: string | null;
+  first_source: HulcCaptureSource;
+  created_by: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+/** Readable with 'full' access only. */
+export type HulcPersonContactRow = {
+  person_id: string;
+  /** E.164 (+27...). Unique unless shared_phone. Always null for minors. */
+  whatsapp_e164: string | null;
+  /** Lower-case. Always null for minors. */
+  email: string | null;
+  shared_phone: boolean;
+  /** Under-18s only. */
+  guardian_name: string | null;
+  guardian_whatsapp_e164: string | null;
+  guardian_relationship: HulcGuardianRelationship | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+};
+
+export type HulcCaptureRow = {
+  id: string;
+  person_id: string;
+  night_id: string | null;
+  campus_id: string | null;
+  source: HulcCaptureSource;
+  idempotency_key: string | null;
+  consent_given: boolean;
+  consent_text_id: string | null;
+  consent_wording: string | null;
+  captured_by: string | null;
+  created_at: string;
+};
+
+export type HulcPersonResponseRow = {
+  id: string;
+  capture_id: string;
+  /** Trigger copies person_id and night_id from the capture. */
+  person_id: string;
+  night_id: string | null;
+  response: HulcResponse;
+  created_at: string;
+};
+
+/** Prayer needs. Readable with 'full' access only. */
+export type HulcPersonPrivateRow = {
+  id: string;
+  person_id: string;
+  capture_id: string | null;
+  kind: "prayer_need";
+  body: string;
+  created_by: string | null;
+  created_at: string;
+};
+
+export type HulcTimelineRow = {
+  id: number;
+  person_id: string;
+  kind: HulcTimelineKind;
+  from_value: string | null;
+  to_value: string | null;
+  night_id: string | null;
+  actor_user_id: string | null;
+  created_at: string;
+};
+
+export type HulcContactLogRow = {
+  id: string;
+  person_id: string;
+  channel: HulcContactChannel;
+  note: string | null;
+  actor_user_id: string | null;
+  created_at: string;
+};
+
+export type HulcAccessLogRow = {
+  id: number;
+  person_id: string | null;
+  actor_user_id: string | null;
+  action: HulcAccessAction;
+  created_at: string;
+};
+
+// ── RPCs (479–482) ──────────────────────────────────────────
+
+export type HulcRpcs = {
+  hulc_caller_has_role: { args: { p_roles?: HulcRole[] | null }; returns: boolean };
+  hulc_role_covers: {
+    args: { p_campus_id: string | null; p_region_id?: string | null; p_roles?: HulcRole[] | null };
+    returns: boolean;
+  };
+  hulc_core_team_cap: { args: Record<string, never>; returns: number };
+  hulc_caller_hosts_night: { args: { p_night_id: string }; returns: boolean };
+  hulc_can_see_night: { args: { p_night_id: string }; returns: boolean };
+  hulc_can_run_night: { args: { p_night_id: string }; returns: boolean };
+  hulc_person_access: { args: { p_person_id: string }; returns: HulcPersonAccess };
+  hulc_can_see_person: { args: { p_person_id: string }; returns: boolean };
+  hulc_can_see_private: { args: { p_person_id: string }; returns: boolean };
+  hulc_can_see_capture: { args: { p_person_id: string; p_night_id: string | null }; returns: boolean };
+  hulc_assign_owner: { args: { p_person_id: string; p_owner_user_id: string | null }; returns: HulcPersonRow };
+  hulc_set_stage: {
+    args: { p_person_id: string; p_stage: HulcStage; p_side_state?: HulcSideState | null };
+    returns: HulcPersonRow;
+  };
+  hulc_set_next_step: {
+    args: { p_person_id: string; p_next_step: string | null; p_next_step_at?: string | null };
+    returns: HulcPersonRow;
+  };
+  hulc_log_contact: {
+    args: { p_person_id: string; p_channel: HulcContactChannel; p_note?: string | null; p_mark_contacted?: boolean };
+    returns: string;
+  };
+  hulc_log_access: { args: { p_person_id: string | null; p_action: HulcAccessAction }; returns: null };
+  hulc_owner_load: {
+    args: { p_campus_id: string };
+    returns: { user_id: string; roles: HulcRole[]; active_count: number; cap: number | null; at_cap: boolean }[];
+  };
+  hulc_set_count: { args: { p_night_id: string; p_kind: HulcCountKind; p_value: number }; returns: number };
+  hulc_night_gap_status: {
+    args: { p_night_id: string };
+    returns: { kind: HulcGapKind; counted: number; added: number; explained: number; missing: number }[];
+  };
+  hulc_explain_gap: {
+    args: { p_night_id: string; p_kind: HulcGapKind; p_reason: HulcGapReason; p_quantity?: number; p_note?: string | null };
+    returns: string;
+  };
+  hulc_close_night: {
+    args: { p_night_id: string };
+    returns: {
+      night_id: string;
+      closed_at: string;
+      people_added: number;
+      with_owner: number;
+      waiting_for_owner: number;
+    }[];
+  };
+};
