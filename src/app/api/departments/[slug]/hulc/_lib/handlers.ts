@@ -23,6 +23,7 @@ import "server-only";
 
 import { z } from "zod";
 import { normalizePhoneE164 } from "@/lib/phone";
+import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import { isOpened, openDepartment, type OpenedDepartment } from "@/lib/departments/internal/open";
 import { readJson } from "@/lib/departments/http";
 import {
@@ -242,6 +243,20 @@ const guestSchema = z.object({
  * person (a new capture on them). No CRM write: a host-added guest ticked no
  * consent (open question for Lead).
  */
+export const HULC_HOST_ADD_LIMIT = 60;
+export const HULC_HOST_ADD_WINDOW_SECONDS = 60 * 60;
+
+async function hostAddLimit(userId: string): Promise<Response | null> {
+  try {
+    const hit = await getRateLimiter().hit(`hulc:hostadd:${userId}`, { limit: HULC_HOST_ADD_LIMIT, windowSeconds: HULC_HOST_ADD_WINDOW_SECONDS });
+    if (hit.allowed) return null;
+    return hulcError("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
+  } catch {
+    console.error("[hulc] host add limiter unavailable");
+    return hulcError("server_error");
+  }
+}
+
 export async function addGuestRoute(request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
@@ -261,9 +276,14 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
   const seen = await captureByKey(ctx.admin, parsed.value.idempotencyKey);
   if (seen.error) return hulcError(mapHulcDbError(seen.error, "guest idempotency"));
   if (seen.data) {
-    const retry: HulcAddGuestResult = { personId: null, outcome: "already_saved", noContact: !whatsapp };
+    const retry: HulcAddGuestResult = { outcome: "saved", noContact: !whatsapp };
     return hulcJson({ guest: retry }, 201);
   }
+
+  // Per-host limit (F1): a host is a 7-day role and must not be able to test
+  // numbers in bulk. Counted after authorisation and the retry check.
+  const hostLimited = await hostAddLimit(ctx.userId);
+  if (hostLimited) return hostLimited;
 
   // National dedupe by WhatsApp, but nothing about the match comes back to
   // the host: no id, owner or campus (#844 review must-fix 1; Lead's default,
@@ -300,11 +320,8 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     existingCampusId: existing?.campus_id ?? null,
   });
   if (captured.error) return hulcError(mapHulcDbError(captured.error, "guest capture"));
-  const outcome = captured.data.outcome;
-  const guest: HulcAddGuestResult =
-    outcome === "created"
-      ? { personId: captured.data.person_id, outcome: "created", noContact: !whatsapp }
-      : { personId: null, outcome: outcome === "already_saved" ? "already_saved" : "already_connected", noContact: !whatsapp };
+  // Same body whether created, matched (any campus) or already saved.
+  const guest: HulcAddGuestResult = { outcome: "saved", noContact: !whatsapp };
   return hulcJson({ guest }, 201);
 }
 

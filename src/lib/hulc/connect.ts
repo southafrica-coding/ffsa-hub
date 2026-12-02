@@ -42,7 +42,9 @@ import {
   type HulcConnectField,
   type HulcErrorCode,
 } from "./contract";
-import { hulcConnectCardLive } from "./flags";
+import { hulcConnectCardOpen } from "./flags";
+import { ipBucketIdentity } from "./ip";
+import { verifyTurnstile } from "./turnstile";
 import { hulcRateKeyHash } from "./rate-key";
 import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
 import {
@@ -52,21 +54,27 @@ import {
   capturePerson,
   getCampus,
   personByWhatsapp,
-  reopenOptedOut,
   resolveConnectLink,
   type Client,
   type KnownPerson,
 } from "./store";
 
-// Rate limits (#844 review must-fix 3; Lead's defaults 2 Dec, provisional
-// until Jack sets the numbers). The token is resolved FIRST, so junk tokens
-// never count against a real link or the global cap:
-//   unknown / closed token   per IP (HMAC)        20 / 10 min  (slows enumeration;
+// Rate limits (#844 review must-fix 3 and C1/C2; Lead's defaults 2 Dec,
+// provisional until Jack sets the numbers). The token is resolved FIRST, so
+// junk tokens never count against a real link or the global cap. Checks run
+// in this order and stop at the first denial, so a denied request is never
+// counted against a later bucket (one IP can't burn a link's budget):
+//   unknown / closed token   per IP               20 / 10 min  (slows enumeration;
 //                                                               only bad-token requests count)
-//   valid link               per link token        200 / 10 min (a full room)
-//                            per IP + link         60 / 10 min  (loose backstop: campus
+//   valid link               1. per IP + link     60 / 10 min  (loose backstop: campus
 //                                                               Wi-Fi / carrier NAT share one IP)
-//                            global, valid only    1000 / 10 min (several nights at once)
+//                            2. Turnstile         verified before the shared buckets, so a
+//                                                 bot can't spend them
+//                            3. per link token    200 / 10 min (a full room)
+//                            4. global, valid     1000 / 10 min (several nights at once)
+// IPv6 clients are keyed on their /64 (ip.ts). A determined attacker with a
+// real Turnstile solve can still spend a link's 200: the fallback is the
+// host-add path (offline-capable) and a paper form (Jack, D3).
 export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
 export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
 export const HULC_CONNECT_LINK_LIMIT = 200;
@@ -117,6 +125,7 @@ const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizeP
 
 const common = {
   token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
+  turnstileToken: z.string().trim().min(1).max(2048),
   idempotencyKey: z.string().uuid(),
   firstName: z.string().trim().min(1).max(60),
   lastName: optionalText(80),
@@ -156,6 +165,7 @@ function fieldErrorsFrom(error: z.ZodError): Partial<Record<HulcConnectField, st
 
 const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   token: "This card link isn't valid.",
+  turnstileToken: "Please try the check again.",
   idempotencyKey: "Please try sending again.",
   isAdult: "Please say if you're 18 or older.",
   firstName: "Please add your first name.",
@@ -262,14 +272,16 @@ export async function submitHulcConnect(args: {
   adminClient: () => Client;
   now?: number;
 }): Promise<ConnectResult> {
-  if (!hulcConnectCardLive()) return refuse("card_closed");
+  // Flag on AND the Turnstile secret set, else closed (fails closed).
+  if (!hulcConnectCardOpen()) return refuse("card_closed");
   if (honeypotTripped(args.body)) return { ok: true };
 
   const parsed = parseConnectBody(args.body);
   if (!("value" in parsed)) return parsed;
   const value = parsed.value;
 
-  const rateKey = hulcRateKeyHash(args.ip);
+  // IPv6 by /64 so rotating low bits can't mint buckets (C2).
+  const rateKey = hulcRateKeyHash(ipBucketIdentity(args.ip));
   if (!rateKey) {
     console.error("[hulc] connect rate key missing");
     return refuse("server_error");
@@ -287,9 +299,18 @@ export async function submitHulcConnect(args: {
     const slowed = await limit([[`hulc:connect:badtoken:${rateKey}`, HULC_CONNECT_BAD_TOKEN_IP_LIMIT]]);
     return slowed ?? refuse("card_closed");
   }
+  // 1. This IP's own bucket first: a denied request is not counted below.
+  const ipLimited = await limit([[`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT]]);
+  if (ipLimited) return ipLimited;
+
+  // 2. Bot check before the shared buckets and before any write.
+  const human = await verifyTurnstile(value.data.turnstileToken, args.ip);
+  if (human === "rejected") return invalid({ turnstileToken: MESSAGES.turnstileToken! });
+  if (human !== "ok") return refuse("server_error");
+
+  // 3-4. Shared buckets, only for requests that passed the two checks above.
   const limited = await limit([
     [`hulc:connect:link:${tokenKey}`, HULC_CONNECT_LINK_LIMIT],
-    [`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT],
     ["hulc:connect:global", HULC_CONNECT_GLOBAL_LIMIT],
   ]);
   if (limited) return limited;
@@ -361,12 +382,11 @@ export async function submitHulcConnect(args: {
     existingCampusId: known?.campus_id ?? null,
   });
   if (captured.error) return refuse(mapHulcDbError(captured.error, "connect capture"));
-  // Opted out before, consent ticked now: new self-consent (Lead's default,
-  // provisional). The answer stays the same 201 { ok: true } either way.
-  if (known?.opted_out_at && captured.data.outcome === "matched") {
-    const reopened = await reopenOptedOut(admin, known.id);
-    if (reopened.error) mapHulcDbError(reopened.error, "connect reopen opted out");
-  }
+  // An opted-out person stays opted out: a public card never reopens them
+  // (Lead, 2 Dec, provisional pending Jack). hulc_capture keeps the capture
+  // (its 'captured' timeline row names the source) and holds the answers;
+  // only a captain or national admin clears an opt-out, through
+  // hulc_reverse_opt_out with a reason. The answer is the same 201 { ok: true }.
   return { ok: true };
 }
 

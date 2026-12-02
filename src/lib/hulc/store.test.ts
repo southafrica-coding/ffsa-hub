@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
-  HULC_SELF_CONSENT_REASON,
   assignOwner,
   bumpNightCount,
   capturePerson,
   capturePlacement,
   listHostNightPeople,
   readNightState,
-  reopenOptedOut,
   resolveConnectLink,
   type CaptureInput,
 } from "./store";
@@ -102,6 +100,21 @@ describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
     expect(p).not.toHaveProperty("night_id");
   });
 
+  it("F2: an out-of-scope match carries NO answers and NO prayer text", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ existingPersonId: "known", existingCampusId: "c2", responses: ["need_prayer", "gave_life"], prayerNeed: "private words" }));
+    const p = rpcArgs(fake).p;
+    expect(p).not.toHaveProperty("responses");
+    expect(p).not.toHaveProperty("prayer_need");
+    expect(JSON.stringify(p)).not.toContain("private words");
+    const noCampus = admin();
+    await capturePerson(noCampus.client, input({ existingPersonId: "known", existingCampusId: null, responses: ["gave_life"], prayerNeed: "x" }));
+    expect(rpcArgs(noCampus).p).not.toHaveProperty("responses");
+    const same = admin();
+    await capturePerson(same.client, input({ existingPersonId: "known", existingCampusId: "c1", responses: ["gave_life"], prayerNeed: "kept" }));
+    expect(rpcArgs(same).p).toMatchObject({ responses: ["gave_life"], prayer_need: "kept" });
+  });
+
   it("a known person on the same campus keeps the night", async () => {
     const fake = admin();
     await capturePerson(fake.client, input({ existingPersonId: "known", existingCampusId: "c1" }));
@@ -119,27 +132,11 @@ describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
 });
 
 describe("capturePlacement", () => {
-  it("only a different known campus moves the capture off the night", () => {
+  it("only a different (or missing) campus moves the capture off the night", () => {
     expect(capturePlacement({ campusId: "c1", nightId: "n1" }, null)).toEqual({ campusId: "c1", nightId: "n1", crossCampus: false });
-    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, "c1")).toEqual({ campusId: "c1", nightId: "n1", crossCampus: false });
-    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, "c2")).toEqual({ campusId: "c2", nightId: null, crossCampus: true });
-  });
-});
-
-describe("reopenOptedOut (interim self-consent, service role)", () => {
-  it("clears side_state only when opted out, then logs opt_out_reversed with the source", async () => {
-    const fake = createFakeSupabase({ resolve: (q) => (q.table === "hulc_people" && q.action === "update" ? { data: [{ id: "p1" }] } : { data: null }) });
-    expect(await reopenOptedOut(fake.client, "p1")).toEqual({ data: true, error: null });
-    const upd = fake.queries.find((q) => q.action === "update");
-    expect(upd?.payload).toEqual({ side_state: null, updated_by: null });
-    const log = fake.queries.find((q) => q.table === "hulc_timeline");
-    expect(log?.payload).toMatchObject({ person_id: "p1", kind: "opt_out_reversed", from_value: "opted_out", to_value: HULC_SELF_CONSENT_REASON });
-  });
-
-  it("not opted out (no row updated): nothing logged", async () => {
-    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
-    expect(await reopenOptedOut(fake.client, "p1")).toEqual({ data: false, error: null });
-    expect(fake.queries.some((q) => q.table === "hulc_timeline")).toBe(false);
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, { campusId: "c1" })).toEqual({ campusId: "c1", nightId: "n1", crossCampus: false });
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, { campusId: "c2" })).toEqual({ campusId: "c2", nightId: null, crossCampus: true });
+    expect(capturePlacement({ campusId: "c1", nightId: "n1" }, { campusId: null })).toEqual({ campusId: "c1", nightId: null, crossCampus: true });
   });
 });
 

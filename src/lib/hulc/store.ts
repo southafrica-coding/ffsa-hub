@@ -220,9 +220,13 @@ export type CaptureInput = {
  */
 export function capturePlacement(
   input: Pick<CaptureInput, "campusId" | "nightId">,
-  personCampusId: string | null | undefined
+  /** The known person this capture goes onto, or null for a new person. */
+  existing: { campusId: string | null | undefined } | null
 ): { campusId: string; nightId: string | null; crossCampus: boolean } {
-  if (personCampusId && personCampusId !== input.campusId) return { campusId: personCampusId, nightId: null, crossCampus: true };
+  if (!existing) return { campusId: input.campusId, nightId: input.nightId, crossCampus: false };
+  // A person with no campus (region / national inbox) is out of scope too.
+  if (!existing.campusId) return { campusId: input.campusId, nightId: null, crossCampus: true };
+  if (existing.campusId !== input.campusId) return { campusId: existing.campusId, nightId: null, crossCampus: true };
   return { campusId: input.campusId, nightId: input.nightId, crossCampus: false };
 }
 
@@ -236,7 +240,7 @@ export type CaptureOutcome = {
   cross_campus: boolean;
 };
 
-function captureRpcInput(input: CaptureInput, placement: { campusId: string; nightId: string | null }): HulcCaptureInput {
+function captureRpcInput(input: CaptureInput, placement: { campusId: string; nightId: string | null; crossCampus: boolean }): HulcCaptureInput {
   const p: HulcCaptureInput = {
     idempotency_key: input.idempotencyKey,
     source: input.source,
@@ -256,8 +260,13 @@ function captureRpcInput(input: CaptureInput, placement: { campusId: string; nig
     if (input.whatsappE164) p.whatsapp_e164 = input.whatsappE164;
     if (input.email) p.email = input.email;
     if (input.contactId) p.contact_id = input.contactId;
-    if (input.responses.length > 0) p.responses = [...new Set(input.responses)];
-    if (input.prayerNeed) p.prayer_need = input.prayerNeed;
+    // F2 (#844 review): on an out-of-scope match (another campus, or a person
+    // with no campus) write NO answers or prayer text onto that person. Data's
+    // next hulc_capture holds them instead (then this is its job).
+    if (!placement.crossCampus) {
+      if (input.responses.length > 0) p.responses = [...new Set(input.responses)];
+      if (input.prayerNeed) p.prayer_need = input.prayerNeed;
+    }
   }
   if (input.consent) {
     p.consent_given = true;
@@ -285,7 +294,7 @@ function captureRpcInput(input: CaptureInput, placement: { campusId: string; nig
  * 23503 server_error, 42501 forbidden.
  */
 export async function capturePerson(admin: Client, input: CaptureInput): Promise<Result<CaptureOutcome>> {
-  const placement = capturePlacement(input, input.existingPersonId ? input.existingCampusId : null);
+  const placement = capturePlacement(input, input.existingPersonId ? { campusId: input.existingCampusId } : null);
   const args: HulcRpcs["hulc_capture"]["args"] = { p: captureRpcInput(input, placement) };
   const { data, error } = await admin.rpc("hulc_capture", args);
   if (error) return fail(error);
@@ -298,38 +307,6 @@ export async function capturePerson(admin: Client, input: CaptureInput): Promise
     capture_id: row.capture_id,
     cross_campus: placement.crossCampus,
   });
-}
-
-/**
- * An opted-out person who sends the card again with consent ticked: that is
- * new self-consent (Lead's default, 2 Dec, provisional). hulc_reverse_opt_out
- * needs a signed-in captain (hulc_require_caller), so the public card cannot
- * use it; this is the INTERIM service-role path, after hulc_capture has
- * saved the capture (consent snapshot, source connect_card):
- *   1. clear side_state (Data's trigger clears opted_out_at and writes a
- *      side_state_changed row; HU001 if the owner is now at the cap);
- *   2. add an opt_out_reversed timeline row naming the source, like the
- *      captain RPC does (service role may insert into hulc_timeline).
- * Not atomic with the capture, and hulc_capture keeps no answers for an
- * opted-out match. Asked Data for a self-consent option inside hulc_capture.
- * Never used for host adds: a host cannot opt someone back in.
- */
-export const HULC_SELF_CONSENT_REASON = "self-consent: connect card resubmitted with consent ticked";
-
-export async function reopenOptedOut(admin: Client, personId: string): Promise<Result<boolean>> {
-  const { data, error } = await admin
-    .from("hulc_people")
-    .update({ side_state: null, updated_by: null })
-    .eq("id", personId)
-    .eq("side_state", "opted_out")
-    .select("id");
-  if (error) return fail(error);
-  if ((data ?? []).length === 0) return ok(false);
-  const logged = await admin
-    .from("hulc_timeline")
-    .insert({ person_id: personId, kind: "opt_out_reversed", from_value: "opted_out", to_value: HULC_SELF_CONSENT_REASON, actor_user_id: null });
-  if (logged.error) return fail(logged.error);
-  return ok(true);
 }
 
 /* -------------------------------- nights ------------------------------- */

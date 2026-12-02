@@ -16,6 +16,12 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
   readHulcViewer: viewerMock.readHulcViewer,
 }));
 
+const limiter = vi.hoisted(() => ({ hit: vi.fn() }));
+vi.mock("@/lib/rate-limit", async (importActual) => ({
+  ...(await importActual<typeof import("@/lib/rate-limit")>()),
+  getRateLimiter: () => ({ hit: limiter.hit }),
+}));
+
 const store = vi.hoisted(() => ({
   assignOwner: vi.fn(),
   bumpNightCount: vi.fn(),
@@ -105,6 +111,7 @@ const ADMIN = { session: "service" };
 
 beforeEach(() => {
   vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  limiter.hit.mockResolvedValue({ allowed: true, remaining: 59, resetAt: new Date(Date.now() + 60_000) });
   open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
   viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
   store.getCampus.mockResolvedValue(ok({ id: CAMPUS, name: "Wits", region_id: REGION, is_active: true }));
@@ -242,28 +249,49 @@ describe("HULC routes: nights", () => {
   it("a host-added guest: run check with the session, capture with the service role, no CRM; no number = no_contact", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", responses: ["gave_life"] }), params({ nightId: NIGHT }));
-    expect(await json(res)).toEqual({ status: 201, body: { guest: { personId: PERSON, outcome: "created", noContact: true } } });
+    expect(await json(res)).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: true } } });
     expect(store.canRunNight).toHaveBeenCalledWith(USER, NIGHT);
     const [client, input] = store.capturePerson.mock.calls[0]!;
     expect(client).toBe(ADMIN);
     expect(input).toMatchObject({ source: "host_added", campusId: CAMPUS, nightId: NIGHT, noContact: true, contactId: null, consent: null, actorUserId: ME, isMinor: false });
   });
 
-  it("a known number (any campus) is a neutral already_connected: no personId, owner or campus (#844 review must-fix 1)", async () => {
+  it("F1: a known number (any campus) answers IDENTICALLY to a new one: no personId, owner or campus", async () => {
     store.personByWhatsapp.mockResolvedValueOnce(ok({ id: PERSON, owner_user_id: OTHER, contact_id: null, campus_id: "99999999-9999-4999-8999-999999999999", opted_out_at: null }));
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, cross_campus: true }));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT })));
-    expect(res).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_connected", noContact: false } } });
+    expect(res).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: false } } });
     expect(JSON.stringify(res.body)).not.toContain(PERSON);
     expect(JSON.stringify(res.body)).not.toContain(OTHER);
     expect(store.ownerName).not.toHaveBeenCalled();
     expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ existingPersonId: PERSON, existingCampusId: "99999999-9999-4999-8999-999999999999" });
   });
 
+  it("F1: created, matched and retried adds are byte-identical for the same input shape", async () => {
+    const body = { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" };
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const created = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
+    const matched = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: NIGHT, captured_by: ME }));
+    const retried = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
+    expect(JSON.stringify(matched)).toBe(JSON.stringify(created));
+    expect(JSON.stringify(retried)).toBe(JSON.stringify(created));
+  });
+
+  it("F1: a host is limited to 60 adds an hour (429, Retry-After); retries and other hosts don't count", async () => {
+    limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(429);
+    expect(res.headers.get("Retry-After")).toBeTruthy();
+    expect(limiter.hit).toHaveBeenCalledWith(`hulc:hostadd:${ME}`, { limit: 60, windowSeconds: 3600 });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
   it("a number first saved by someone else mid-add (Data matches it) is also neutral", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT })));
-    expect(res.body).toEqual({ guest: { personId: null, outcome: "already_connected", noContact: false } });
+    expect(res.body).toEqual({ guest: { outcome: "saved", noContact: false } });
   });
 
   it("a guest: refused when the caller cannot run the night, or it is closed; a retry writes nothing and returns no id", async () => {
@@ -273,7 +301,7 @@ describe("HULC routes: nights", () => {
     expect((await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }))).status).toBe(409);
     store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: "another-night", captured_by: OTHER }));
     const retry = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "T" }), params({ nightId: NIGHT }));
-    expect(await json(retry)).toEqual({ status: 201, body: { guest: { personId: null, outcome: "already_saved", noContact: true } } });
+    expect(await json(retry)).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: true } } });
     expect(store.capturePerson).not.toHaveBeenCalled();
     // Data's HU004 (closed between the read and the write) is night_closed.
     store.capturePerson.mockResolvedValueOnce(sqlstate("HU004"));

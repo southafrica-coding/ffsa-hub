@@ -10,7 +10,6 @@ const store = vi.hoisted(() => ({
   personByWhatsapp: vi.fn(),
   capturedSince: vi.fn(),
   capturePerson: vi.fn(),
-  reopenOptedOut: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", () => store);
 vi.mock("./store", () => store);
@@ -38,6 +37,7 @@ const KEY = "44444444-4444-4444-8444-444444444444";
 
 const adultBody = (extra: Record<string, unknown> = {}) => ({
   token: TOKEN,
+  turnstileToken: "ts-token",
   idempotencyKey: KEY,
   isAdult: true,
   firstName: "Lerato",
@@ -52,6 +52,7 @@ const adultBody = (extra: Record<string, unknown> = {}) => ({
 
 const minorBody = (extra: Record<string, unknown> = {}) => ({
   token: TOKEN,
+  turnstileToken: "ts-token",
   idempotencyKey: KEY,
   isAdult: false,
   firstName: "Sipho",
@@ -61,8 +62,14 @@ const minorBody = (extra: Record<string, unknown> = {}) => ({
 
 const ok = <T>(data: T) => ({ data, error: null });
 
+const fetchMock = vi.fn();
+const siteverify = (success: boolean) => ({ ok: true, status: 200, json: async () => ({ success }) });
+
 beforeEach(() => {
   vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
+  vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "ts-secret");
+  fetchMock.mockResolvedValue(siteverify(true));
+  vi.stubGlobal("fetch", fetchMock);
   vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-service-role-key");
   limiter.hit.mockResolvedValue({ allowed: true, remaining: 5, resetAt: new Date(Date.now() + 60_000) });
   store.resolveConnectLink.mockResolvedValue(ok({ campus_id: CAMPUS, region_id: REGION, night_id: "night-1", accepting: true }));
@@ -78,6 +85,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
   vi.restoreAllMocks();
 });
@@ -92,6 +100,21 @@ describe("submitHulcConnect: flag", () => {
       expect(result).toMatchObject({ ok: false, status: 404, body: { code: "card_closed" } });
     }
     expect(limiter.hit).not.toHaveBeenCalled();
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("fails closed: flag on but no Turnstile secret is card_closed, with no limiter, fetch or write", async () => {
+    for (const value of ["", "   "]) {
+      vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", value);
+      const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
+      expect(result).toMatchObject({ ok: false, status: 404, body: { code: "card_closed" } });
+      const request = new Request("https://hub.test/api/hulc/connect", { method: "POST", body: JSON.stringify(adultBody()) });
+      const text = vi.spyOn(request, "text");
+      expect((await POST(request)).status).toBe(404);
+      expect(text).not.toHaveBeenCalled();
+    }
+    expect(limiter.hit).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(store.capturePerson).not.toHaveBeenCalled();
   });
 
@@ -159,18 +182,21 @@ describe("submitHulcConnect: honeypot and validation", () => {
 });
 
 describe("submitHulcConnect: rate limits", () => {
-  it("token first: a valid link counts per link (200), per IP + link (60), then globally (1000); never the raw IP or token", async () => {
+  it("token first, then IP + link (60), Turnstile, then per link (200) and globally (1000); never the raw IP or token", async () => {
     const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(result).toEqual({ ok: true });
     expect(store.resolveConnectLink.mock.invocationCallOrder[0]!).toBeLessThan(limiter.hit.mock.invocationCallOrder[0]!);
     const calls = limiter.hit.mock.calls.map((c) => [c[0], c[1].limit]);
-    expect(calls[0]![0]).toMatch(/^hulc:connect:link:[A-Za-z0-9_-]{43}$/);
-    expect(calls[0]![1]).toBe(200);
-    expect(calls[1]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);
-    expect(calls[1]![1]).toBe(60);
+    expect(calls[0]![0]).toMatch(/^hulc:connect:ip:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);
+    expect(calls[0]![1]).toBe(60);
+    expect(calls[1]![0]).toMatch(/^hulc:connect:link:[A-Za-z0-9_-]{43}$/);
+    expect(calls[1]![1]).toBe(200);
     expect(calls[2]).toEqual(["hulc:connect:global", 1000]);
     expect(JSON.stringify(calls)).not.toContain("1.2.3.4");
     expect(JSON.stringify(calls)).not.toContain(TOKEN);
+    // Turnstile sits between the IP bucket and the shared buckets.
+    expect(limiter.hit.mock.invocationCallOrder[0]!).toBeLessThan(fetchMock.mock.invocationCallOrder[0]!);
+    expect(fetchMock.mock.invocationCallOrder[0]!).toBeLessThan(limiter.hit.mock.invocationCallOrder[1]!);
 
     limiter.hit.mockResolvedValueOnce({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 90_000) });
     const limited = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
@@ -189,6 +215,62 @@ describe("submitHulcConnect: rate limits", () => {
       expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toEqual({ ok: true });
     }
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip: "10.0.0.1" })).toMatchObject({ status: 429 });
+  });
+
+  const countingLimiter = () => {
+    const counts = new Map<string, number>();
+    limiter.hit.mockImplementation(async (key: string, opts: { limit: number }) => {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { allowed: n <= opts.limit, remaining: Math.max(0, opts.limit - n), resetAt: new Date(Date.now() + 60_000) };
+    });
+    return counts;
+  };
+  const submitFrom = (ip: string) =>
+    submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ idempotencyKey: crypto.randomUUID() }), ip });
+
+  it("C1 (probe D-oneIP): one IP hammering a valid link is stopped by its OWN bucket and never burns the link's 200 or the global cap", async () => {
+    const counts = countingLimiter();
+    let denied = 0;
+    for (let i = 0; i < 500; i++) {
+      const res = await submitFrom("10.9.9.9");
+      if (!("ok" in res) || !res.ok) denied++;
+    }
+    expect(denied).toBe(440);
+    const linkKey = [...counts.keys()].find((k) => k.startsWith("hulc:connect:link:"))!;
+    expect(counts.get(linkKey)).toBe(60); // only the 60 that passed the IP bucket
+    expect(counts.get("hulc:connect:global")).toBe(60);
+    // Another IP still gets in.
+    expect(await submitFrom("10.8.8.8")).toEqual({ ok: true });
+    // Denied requests never reached Cloudflare either.
+    expect(fetchMock).toHaveBeenCalledTimes(61);
+  });
+
+  it("C1: a request denied by the link bucket does not count against the global bucket", async () => {
+    const counts = countingLimiter();
+    for (let i = 0; i < 200; i++) expect(await submitFrom(`10.1.${Math.floor(i / 50)}.${i % 50}`)).toEqual({ ok: true });
+    expect(await submitFrom("10.2.0.1")).toMatchObject({ status: 429 });
+    expect(counts.get("hulc:connect:global")).toBe(200);
+  });
+
+  it("C1: a flood of valid-token requests from many IPs is capped per link at 200 and the rest are 429", async () => {
+    countingLimiter();
+    let passed = 0;
+    for (let i = 0; i < 260; i++) {
+      const res = await submitFrom(`172.16.${Math.floor(i / 250)}.${i % 250}`);
+      if ("ok" in res && res.ok) passed++;
+    }
+    expect(passed).toBe(200);
+  });
+
+  it("C2: IPv6 is keyed on its /64: rotating the low 64 bits shares one bucket; another /64 does not", async () => {
+    const counts = countingLimiter();
+    await submitFrom("2001:db8:1:2:aaaa:bbbb:cccc:1");
+    await submitFrom("2001:db8:1:2::9");
+    await submitFrom("2001:0db8:0001:0002:ffff:ffff:ffff:ffff");
+    await submitFrom("2001:db8:1:3::1");
+    const ipKeys = [...counts.entries()].filter(([k]) => k.startsWith("hulc:connect:ip:"));
+    expect(ipKeys.map(([, n]) => n).sort()).toEqual([1, 3]);
   });
 
   it("junk tokens never touch the link or global buckets, so they can't close a real card", async () => {
@@ -215,6 +297,54 @@ describe("submitHulcConnect: rate limits", () => {
     const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
     expect(result).toMatchObject({ ok: false, status: 500, body: { code: "server_error" } });
     expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+});
+
+describe("submitHulcConnect: Turnstile (C2)", () => {
+  it("verifies the widget token against Cloudflare siteverify with the secret, the token and the IP, before any write", async () => {
+    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "203.0.113.9" })).toEqual({ ok: true });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchMock.mock.calls[0]!;
+    expect(url).toBe("https://challenges.cloudflare.com/turnstile/v0/siteverify");
+    expect(init.method).toBe("POST");
+    const form = init.body as URLSearchParams;
+    expect(form.get("secret")).toBe("ts-secret");
+    expect(form.get("response")).toBe("ts-token");
+    expect(form.get("remoteip")).toBe("203.0.113.9");
+    expect(fetchMock.mock.invocationCallOrder[0]!).toBeLessThan(store.capturePerson.mock.invocationCallOrder[0]!);
+    expect(fetchMock.mock.invocationCallOrder[0]!).toBeLessThan(store.activeConsentText.mock.invocationCallOrder[0]!);
+  });
+
+  it("a missing or empty turnstileToken is invalid input and never reaches Cloudflare or the database", async () => {
+    for (const turnstileToken of [undefined, "", "   "]) {
+      const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody({ turnstileToken }), ip: "1.2.3.4" });
+      expect(result).toMatchObject({ ok: false, status: 400, body: { code: "invalid_input", fieldErrors: { turnstileToken: expect.any(String) } } });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("a token Cloudflare rejects is invalid input (turnstileToken) and writes nothing, not even the shared buckets", async () => {
+    fetchMock.mockResolvedValueOnce(siteverify(false));
+    const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
+    expect(result).toMatchObject({ ok: false, status: 400, body: { code: "invalid_input", fieldErrors: { turnstileToken: expect.any(String) } } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+    expect(upsert.upsertContactWithDedup).not.toHaveBeenCalled();
+    expect(limiter.hit).toHaveBeenCalledTimes(1);
+  });
+
+  it("Cloudflare down, slow or answering garbage fails closed (500 server_error) with no write", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const answer of [() => Promise.reject(new Error("net")), () => Promise.resolve({ ok: false, status: 503, json: async () => ({}) }), () => Promise.resolve({ ok: true, status: 200, json: async () => { throw new Error("bad json"); } })]) {
+      fetchMock.mockImplementationOnce(answer);
+      expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toMatchObject({ ok: false, status: 500, body: { code: "server_error" } });
+    }
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("an under-18 card needs it too", async () => {
+    const result = await submitHulcConnect({ adminClient: admin.createAdminClient, body: minorBody({ turnstileToken: undefined }), ip: "1.2.3.4" });
+    expect(result).toMatchObject({ ok: false, status: 400, body: { fieldErrors: { turnstileToken: expect.any(String) } } });
   });
 });
 
@@ -280,27 +410,13 @@ describe("submitHulcConnect: token, campus, dedupe", () => {
     expect(store.capturedSince.mock.calls[0]![2]).toBe(OTHER_CAMPUS);
   });
 
-  it("an opted-out person resubmitting with consent: new self-consent, the opt-out is reversed after the capture (PROVISIONAL)", async () => {
+  it("N2: an opted-out person resubmitting is captured as a match and NEVER reopened by the app; the answer is the same ok", async () => {
     store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: "c9", campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
-    store.reopenOptedOut.mockResolvedValueOnce(ok(true));
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
-    expect(payload()).toMatchObject({ consent: { textId: "consent-1" } });
-    expect(store.reopenOptedOut).toHaveBeenCalledWith(expect.anything(), "known");
-    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(store.reopenOptedOut.mock.invocationCallOrder[0]!);
-  });
-
-  it("a failed reopen (e.g. owner at cap, HU001) still answers ok; the card is saved", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    store.personByWhatsapp.mockResolvedValueOnce(ok({ id: "known", owner_user_id: "owner", contact_id: null, campus_id: CAMPUS, opted_out_at: "2026-11-01T00:00:00Z" }));
-    store.capturePerson.mockResolvedValueOnce(ok({ person_id: "known", outcome: "matched" }));
-    store.reopenOptedOut.mockResolvedValueOnce({ data: null, error: { code: "HU001" } });
-    expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" })).toEqual({ ok: true });
-  });
-
-  it("not opted out: no reopen", async () => {
-    await submitHulcConnect({ adminClient: admin.createAdminClient, body: adultBody(), ip: "1.2.3.4" });
-    expect(store.reopenOptedOut).not.toHaveBeenCalled();
+    expect(store.capturePerson).toHaveBeenCalledTimes(1);
+    // The only write the app makes is the capture RPC: no side_state UPDATE, no timeline insert from here.
+    expect(Object.keys(store).filter((k) => /reopen|reverse/i.test(k))).toEqual([]);
   });
 
   it("a field the database refuses for a minor (HU005) is invalid input", async () => {
