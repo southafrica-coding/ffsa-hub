@@ -133,16 +133,21 @@ const adultSchema = z.object({
   consent: z.literal(true),
 });
 
-// PROVISIONAL (Lead, 2 Dec; until POPIA sign-off): guardian name and number
-// are required, plus the "my parent / guardian is aware" tick.
+// PROVISIONAL (Lead correction, 2 Dec; until POPIA sign-off). Jack: "Yes,
+// allow a parent or guardian contact for under-18s" — allowed, not required.
+// Each of name, WhatsApp and the aware tick is optional. If any of name,
+// WhatsApp or relationship is given, a name and a contact method are both
+// required. There is no guardian email column on hulc_person_contacts, so
+// the contact method is WhatsApp.
 const minorSchema = z.object({
   ...common,
   isAdult: z.literal(false),
   school: z.string().trim().min(1).max(120),
-  guardianName: z.string().trim().min(1).max(80),
-  guardianWhatsapp: phoneField,
+  guardianName: optionalText(80),
+  guardianWhatsapp: z.preprocess(blank, z.string().trim().max(40).optional()),
   guardianRelationship: z.preprocess(blank, z.enum(HULC_GUARDIAN_RELATIONSHIPS).optional()),
-  guardianAware: z.literal(true),
+  // false / omitted = not ticked. Only the literal true records awareness.
+  guardianAware: z.preprocess((v) => (v === true ? true : v == null || v === false || v === "" ? undefined : v), z.literal(true).optional()),
 });
 
 /**
@@ -178,14 +183,14 @@ const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   consent: "Please agree so we can follow up.",
   school: "Please add your school or campus.",
   guardianName: "Please add the parent or guardian's name.",
-  guardianWhatsapp: "Please check the parent or guardian's number.",
+  guardianWhatsapp: "Please add the parent or guardian's WhatsApp number.",
   guardianRelationship: "Please check who this is.",
   guardianAware: "Please confirm your parent or guardian knows.",
 };
 
 type Parsed =
   | { kind: "adult"; data: z.infer<typeof adultSchema>; whatsapp: string; email: string | null }
-  | { kind: "minor"; data: z.infer<typeof minorSchema>; guardianWhatsapp: string };
+  | { kind: "minor"; data: z.infer<typeof minorSchema>; guardianWhatsapp: string | null };
 
 export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | ConnectResult {
   const raw = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : null;
@@ -195,8 +200,18 @@ export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | C
   if (raw.isAdult === false) {
     const parsed = minorSchema.safeParse(raw);
     if (!parsed.success) return invalid(fieldErrorsFrom(parsed.error));
-    const guardianWhatsapp = normalizePhoneE164(parsed.data.guardianWhatsapp);
-    if (!guardianWhatsapp) return invalid({ guardianWhatsapp: MESSAGES.guardianWhatsapp! });
+    const name = parsed.data.guardianName?.trim() || null;
+    const rawNumber = parsed.data.guardianWhatsapp?.trim() || "";
+    const relationship = parsed.data.guardianRelationship ?? null;
+    const anyDetail = Boolean(name || rawNumber || relationship);
+    if (!anyDetail) return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp: null } };
+    // A partial guardian contact: name and a WhatsApp number are both needed
+    // (no guardian email column to use as the other contact method).
+    const fieldErrors: Partial<Record<HulcConnectField, string>> = {};
+    if (!name) fieldErrors.guardianName = MESSAGES.guardianName!;
+    const guardianWhatsapp = rawNumber ? normalizePhoneE164(rawNumber) : null;
+    if (!guardianWhatsapp) fieldErrors.guardianWhatsapp = MESSAGES.guardianWhatsapp!;
+    if (Object.keys(fieldErrors).length > 0) return invalid(fieldErrors);
     return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp } };
   }
 
@@ -337,7 +352,7 @@ export async function submitHulcConnect(args: {
     schoolName: value.kind === "minor" ? value.data.school : null,
     whatsappE164: value.kind === "adult" ? value.whatsapp : null,
     email: value.kind === "adult" ? value.email : null,
-    guardianName: value.kind === "minor" ? value.data.guardianName : null,
+    guardianName: value.kind === "minor" ? (value.data.guardianName ?? null) : null,
     guardianWhatsappE164: value.kind === "minor" ? value.guardianWhatsapp : null,
     guardianRelationship: value.kind === "minor" ? (value.data.guardianRelationship ?? null) : null,
     // Under-18s answer no questions. Prayer text is kept only when "Need prayer" was ticked.
@@ -346,7 +361,7 @@ export async function submitHulcConnect(args: {
     // Adults tick consent on the card. An under-18 records the guardian-aware tick
     // (PROVISIONAL, placeholder wording), not consent.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
-    awarenessWording: value.kind === "minor" ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
+    awarenessWording: value.kind === "minor" && value.data.guardianAware === true ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
     contactId,
     noContact: false,
     actorUserId: null,

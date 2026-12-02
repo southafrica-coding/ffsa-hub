@@ -161,9 +161,13 @@ export type HulcConnectAdultBody = {
 };
 
 /**
- * PROVISIONAL (Lead, 2 Dec; until POPIA sign-off): an under-18 card records
- * the parent / guardian's name and WhatsApp (both required) and a required
- * "my parent / guardian is aware" tick. The wording is a placeholder.
+ * PROVISIONAL (Lead correction, 2 Dec; until POPIA sign-off). Jack: "Yes,
+ * allow a parent or guardian contact for under-18s" — allowed, not required.
+ * guardianName, guardianWhatsapp and guardianAware are each optional. If ANY
+ * of name, WhatsApp or relationship is given, both a name and a contact
+ * method are required. The only contact method is WhatsApp: Data's
+ * hulc_person_contacts has no guardian email column (name, whatsapp_e164,
+ * relationship only). The aware-tick wording is a placeholder.
  */
 export type HulcConnectMinorBody = {
   token: string;
@@ -173,11 +177,11 @@ export type HulcConnectMinorBody = {
   lastName?: string | null;
   /** School or campus as typed / picked. Max 120. */
   school: string;
-  guardianName: string;
-  guardianWhatsapp: string;
+  guardianName?: string | null;
+  guardianWhatsapp?: string | null;
   guardianRelationship?: "parent" | "guardian" | "other" | null;
-  /** Must be true. PROVISIONAL. */
-  guardianAware: true;
+  /** Optional. True records the placeholder awareness wording (not consent). */
+  guardianAware?: true;
   website?: string;
 };
 
