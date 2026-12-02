@@ -7,51 +7,130 @@ const admin = vi.hoisted(() => ({ createAdminClient: vi.fn(() => ({})) }));
 vi.mock("@/lib/supabase/admin", () => admin);
 const fetchSpy = vi.hoisted(() => vi.fn());
 
-import { MISSIO_SUNDAY_FEEDBACK_ENABLED, sundayFeedbackActive } from "../flags";
+import { isMissioSundayFeedbackEnabled, sundayFeedbackActive } from "../flags";
 import { GET as send } from "@/app/api/cron/missio-sunday-feedback-send/route";
 import { GET as remind } from "@/app/api/cron/missio-sunday-feedback-remind/route";
 import { GET as summary } from "@/app/api/cron/missio-sunday-feedback-summary/route";
 
-// Nothing here mocks the flags: this is the shipped state, with the crons in vercel.json.
-describe("Sunday feedback crons as shipped (flags untouched, scheduled in vercel.json)", () => {
+const handlers = [["send", send, "2026-11-30T06:00:00Z"], ["remind", remind, "2026-11-30T16:00:00Z"], ["summary", summary, "2026-12-01T06:00:00Z"]] as const;
+const OFF_VALUES = [undefined, "1", "TRUE", " true", "false"] as const;
+
+function call(handler: typeof send, iso: string) {
+  vi.setSystemTime(new Date(iso));
+  return handler(new Request("https://hub.test/api/cron/x", { headers: { authorization: "Bearer s3cret" } }) as never);
+}
+
+function bothOn() {
+  vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_ENABLED", "true");
+  vi.stubEnv("PCO_SUNDAYS_ENABLED", "true");
+}
+
+/** The flags are not mocked: this is the shipped check, with the crons in vercel.json. */
+describe("Sunday feedback crons (env gate, scheduled in vercel.json)", () => {
   beforeEach(() => {
     vi.stubEnv("CRON_SECRET", "s3cret");
+    delete process.env.MISSIO_SUNDAY_FEEDBACK_ENABLED;
+    delete process.env.PCO_SUNDAYS_ENABLED;
+    delete process.env.PCO_APP_ID;
+    delete process.env.PCO_SECRET;
+    delete process.env.VERCEL_ENV;
+    delete process.env.PREVIEW_WRITES_DISABLED;
     vi.stubGlobal("fetch", fetchSpy);
+    live.liveRunDeps.mockImplementation(() => ({}));
     vi.clearAllMocks();
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
 
-  it("MISSIO_SUNDAY_FEEDBACK_ENABLED is false and nothing is active", () => {
-    expect(MISSIO_SUNDAY_FEEDBACK_ENABLED).toBe(false);
+  it("ships off when the env is unset", () => {
+    expect(isMissioSundayFeedbackEnabled()).toBe(false);
     expect(sundayFeedbackActive()).toBe(false);
   });
 
-  it.each([["send", send], ["remind", remind], ["summary", summary]] as const)(
-    "%s: with the right secret it answers off, builds no client and makes no network call, at any hour of the schedule",
-    async (_name, handler) => {
-      vi.useFakeTimers();
-      try {
-        for (const iso of ["2026-11-30T06:00:00Z", "2026-11-30T16:00:00Z", "2026-12-01T06:00:00Z"]) {
-          vi.setSystemTime(new Date(iso));
-          const res = await handler(new Request("https://hub.test/api/cron/x", { headers: { authorization: "Bearer s3cret" } }) as never);
-          expect(res.status).toBe(200);
-          expect(await res.json()).toEqual({ status: "off" });
-        }
-      } finally {
-        vi.useRealTimers();
-      }
-      expect(live.liveRunDeps).not.toHaveBeenCalled();
-      expect(admin.createAdminClient).not.toHaveBeenCalled();
-      expect(fetchSpy).not.toHaveBeenCalled();
+  it.each(OFF_VALUES)("%s: every cron answers off, builds no client and makes no network call, at any hour of the schedule", async (value) => {
+    if (value !== undefined) {
+      vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_ENABLED", value);
+      vi.stubEnv("PCO_SUNDAYS_ENABLED", "true"); // even with PCO on, a non-exact feedback value stays off
     }
-  );
+    vi.useFakeTimers();
+    for (const [name, handler, iso] of handlers) {
+      const res = await call(handler, iso);
+      expect(res.status, `${name} at ${iso} value=${String(value)}`).toBe(200);
+      expect(await res.json()).toEqual({ status: "off" });
+    }
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(admin.createAdminClient).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 
-  it.each([["send", send], ["remind", remind], ["summary", summary]] as const)("%s: without the secret it is 401", async (_name, handler) => {
+  it("feedback env 'true' alone (PCO Sundays unset) is still off", async () => {
+    vi.stubEnv("MISSIO_SUNDAY_FEEDBACK_ENABLED", "true");
+    vi.useFakeTimers();
+    for (const [, handler, iso] of handlers) {
+      expect(await (await call(handler, iso)).json()).toEqual({ status: "off" });
+    }
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(handlers)("%s: both envs 'true' but PCO creds missing → not_configured (send/remind) or runs without sending (summary); no WhatsApp call", async (name, handler, iso) => {
+    bothOn();
+    live.liveRunDeps.mockImplementation(() => ({
+      env: process.env,
+      store: {
+        missioOrgId: async () => null,
+        listInvites: async () => [],
+        listFeedback: async () => [],
+      },
+      sender: { prepare: async () => ({ ok: false, reason: "not_configured" }) },
+      loadConfig: async () => null,
+    }));
+    vi.useFakeTimers();
+    const res = await call(handler, iso);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    if (name === "summary") {
+      // Summary does not call Planning Center or WhatsApp; missing creds are not a send.
+      expect(body.status).toBe("no_org");
+    } else {
+      expect(body).toMatchObject({ status: "not_configured", serviceDate: "2026-11-29" });
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["send", send, "2026-11-30T06:00:00Z"],
+    ["remind", remind, "2026-11-30T16:00:00Z"],
+  ] as const)("%s: both envs 'true' and PCO creds set, but the WA template is missing → template_unavailable, no send", async (_name, handler, iso) => {
+    bothOn();
+    vi.stubEnv("PCO_APP_ID", "app");
+    vi.stubEnv("PCO_SECRET", "secret");
+    const sendFn = vi.fn();
+    live.liveRunDeps.mockImplementation(() => ({
+      env: process.env,
+      sender: {
+        prepare: async () => ({ ok: false, reason: "template_unavailable" }),
+        send: sendFn,
+      },
+      store: {},
+      loadConfig: async () => null,
+    }));
+    vi.useFakeTimers();
+    const res = await call(handler, iso);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ status: "template_unavailable", serviceDate: "2026-11-29" });
+    expect(sendFn).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it.each(handlers)("%s: without the secret it is 401, even when the flags are on", async (_name, handler) => {
+    bothOn();
     for (const headers of [{} as Record<string, string>, { authorization: "Bearer wrong" }]) {
       expect((await handler(new Request("https://hub.test/api/cron/x", { headers }) as never)).status).toBe(401);
     }
+    expect(live.liveRunDeps).not.toHaveBeenCalled();
   });
 });

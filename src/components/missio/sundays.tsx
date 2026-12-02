@@ -1,7 +1,6 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { Calendar } from "lucide-react";
-import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 import content from "./content.module.css";
 import { ShareJoinLink } from "./sundays-actions";
 import {
@@ -27,13 +26,13 @@ import type { SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
 import styles from "./sundays.module.css";
 
 /**
- * The Sundays tab (boards M11a, M9). When PCO_SUNDAYS_ENABLED is off, this is
- * the original empty state and nothing more. When the flag is on, `result`
- * from loadMissioSundayPlan drives the board.
+ * The Sundays tab (boards M11a, M9). When `enabled` is off, this is the
+ * original empty state and nothing more. The server page passes `enabled`
+ * from isPcoSundaysEnabled() — this component does not read the env.
  */
 export function MissioSundays({
   result,
-  enabled = PCO_SUNDAYS_ENABLED,
+  enabled = false,
   viewer,
   canOpenRoster = false,
   debrief,

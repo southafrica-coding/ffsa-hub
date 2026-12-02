@@ -11,7 +11,7 @@ import type { SundayFeedbackStep } from "./schedule";
  * CRON_SECRET isn't set. The routes are scheduled in vercel.json (Mon 08:00,
  * Mon 18:00 and Tue 08:00 SAST). With the flags off it answers
  * { status: "off" } before building any client, so the schedule does nothing
- * until they're on. Responses carry counts only.
+ * until both env flags are the exact string "true". Responses carry counts only.
  */
 export async function handleSundayFeedbackCron(request: Request, step: SundayFeedbackStep): Promise<NextResponse> {
   const secret = process.env.CRON_SECRET;

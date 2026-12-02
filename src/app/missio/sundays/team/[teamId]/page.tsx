@@ -3,7 +3,7 @@ import { notFound, redirect } from "next/navigation";
 import { MissioSundayTeam } from "@/components/missio/sundays-team";
 import { loadMissioSundayTeamRoster } from "@/components/missio/sundays-data";
 import { sundayTeamNotFound } from "@/components/missio/sundays-types";
-import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
+import { isPcoSundaysEnabled } from "@/lib/missio/serve-join/flags";
 
 export const dynamic = "force-dynamic";
 
@@ -25,7 +25,7 @@ export default async function MissioSundayTeamPage({
   params: Promise<{ teamId: string }>;
   searchParams: Promise<{ plan?: string | string[] }>;
 }) {
-  if (sundayTeamNotFound(PCO_SUNDAYS_ENABLED)) notFound();
+  if (sundayTeamNotFound(isPcoSundaysEnabled())) notFound();
 
   const { teamId } = await params;
   const query = await searchParams;

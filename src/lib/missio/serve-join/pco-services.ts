@@ -1,7 +1,7 @@
 import "server-only";
 import { pcoBasicAuth } from "./pco-client";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { PCO_SUNDAYS_ENABLED } from "./flags";
+import { isPcoSundaysEnabled } from "./flags";
 
 /**
  * Read-only Planning Center Services loader for the next Missio Sunday plan.
@@ -593,7 +593,7 @@ export function resetPcoSundayCache(): void {
 
 export type LoadSundayOptions = PcoServicesDeps & {
   config?: PcoSundaysConfig;
-  /** Defaults to PCO_SUNDAYS_ENABLED. Tests only. */
+  /** Defaults to isPcoSundaysEnabled(). Tests only. */
   enabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   /** Client for the config read when no config is passed. Defaults to the service role. */
@@ -606,7 +606,7 @@ export type LoadSundayOptions = PcoServicesDeps & {
  * failure becomes a non-"ok" status with an empty plan.
  */
 export async function loadMissioSundayPlan(options: LoadSundayOptions = {}): Promise<PcoSundayResult> {
-  const enabled = options.enabled ?? PCO_SUNDAYS_ENABLED;
+  const enabled = options.enabled ?? isPcoSundaysEnabled();
   if (!enabled) return emptyResult("disabled", (options.config ?? DEFAULT_PCO_SUNDAYS_CONFIG).serviceTypeId);
 
   const auth = pcoBasicAuth(options.env ?? process.env);

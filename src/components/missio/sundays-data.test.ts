@@ -4,7 +4,7 @@ const loadMissioSundayPlan = vi.fn();
 const loadRoster = vi.fn();
 
 vi.mock("@/lib/missio/serve-join/flags", () => ({
-  PCO_SUNDAYS_ENABLED: false,
+  isPcoSundaysEnabled: () => false,
 }));
 
 vi.mock("@/lib/missio/serve-join/pco-services", () => ({

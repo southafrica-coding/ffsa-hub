@@ -1,6 +1,5 @@
 import Link from "next/link";
 import { Calendar } from "lucide-react";
-import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
 import content from "./content.module.css";
 import { ShareJoinLink } from "./sundays-actions";
 import {
@@ -33,7 +32,7 @@ import styles from "./sundays.module.css";
  */
 export function MissioSundayTeam({
   roster,
-  enabled = PCO_SUNDAYS_ENABLED,
+  enabled = false,
   accessDenied = false,
   canViewContacts = false,
 }: {

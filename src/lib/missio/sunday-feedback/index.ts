@@ -1,4 +1,4 @@
-export { missioSundayFeedbackEnabled, MISSIO_SUNDAY_FEEDBACK_ENABLED } from "./flags";
+export { isMissioSundayFeedbackEnabled, missioSundayFeedbackEnabled, sundayFeedbackActive } from "./flags";
 export { hashSundayFeedbackToken } from "./hash";
 export { canSeeSundayFeedbackDebrief } from "./roles";
 export { loadLastSundayDebrief, loadSundayFeedbackForm, isInviteExpired } from "./load";

@@ -26,8 +26,8 @@ import { teamLabel, type PreparedSender, type SundayFeedbackSender } from "./wha
  * claim matched sends. A failed WhatsApp send undoes its claim, so the next
  * run retries it.
  *
- * Off (no reads, no writes, no PCO or WhatsApp calls) unless both
- * MISSIO_SUNDAY_FEEDBACK_ENABLED and PCO_SUNDAYS_ENABLED are on. Preview
+ * Off (no reads, no writes, no PCO or WhatsApp calls) unless both env
+ * flags are the exact string "true". Preview
  * deployments (which share the production database) never send.
  *
  * Results carry counts only: no names, phones, person ids or tokens.
@@ -94,7 +94,7 @@ type Gate =
   | { ok: true; now: Date; serviceDate: string; auth: string; env: Env; sender: PreparedSender };
 
 async function gate(deps: RunDeps, step: "send" | "remind"): Promise<Gate> {
-  if (!sundayFeedbackActive(deps.flags)) return { ok: false, result: early("off") };
+  if (!sundayFeedbackActive(deps.flags, deps.env)) return { ok: false, result: early("off") };
   const env = deps.env ?? process.env;
   if (previewWritesDisabled(env as NodeJS.ProcessEnv)) return { ok: false, result: early("preview") };
   const now = deps.now?.() ?? new Date();
@@ -287,9 +287,9 @@ export async function runSundayFeedbackRemind(deps: RunDeps): Promise<SendRunRes
  * the cron log shows whether anyone is still missing.
  */
 export async function runSundayFeedbackSummary(
-  deps: Pick<RunDeps, "store" | "now" | "flags">
+  deps: Pick<RunDeps, "store" | "now" | "flags" | "env">
 ): Promise<SummaryRunResult> {
-  if (!sundayFeedbackActive(deps.flags)) return { status: "off", serviceDate: null, counts: null };
+  if (!sundayFeedbackActive(deps.flags, deps.env)) return { status: "off", serviceDate: null, counts: null };
   const now = deps.now?.() ?? new Date();
   if (!inStepWindow("summary", now)) return { status: "not_time", serviceDate: null, counts: null };
   const serviceDate = feedbackSunday(now);

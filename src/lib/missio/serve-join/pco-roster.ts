@@ -2,7 +2,7 @@ import "server-only";
 import { NextResponse } from "next/server";
 import { accountIsActive } from "@/lib/auth/grant-scope";
 import { MISSIO_SLUG, requireOrgRole } from "@/lib/missio/access";
-import { PCO_SUNDAYS_ENABLED } from "./flags";
+import { isPcoSundaysEnabled } from "./flags";
 import { pcoBasicAuth } from "./pco-client";
 import {
   PCO_PEOPLE,
@@ -499,7 +499,7 @@ export function resetPcoRosterCache(): void {
 
 export type LoadRosterOptions = PcoServicesDeps & {
   config?: PcoSundaysConfig;
-  /** Defaults to PCO_SUNDAYS_ENABLED. Tests only. */
+  /** Defaults to isPcoSundaysEnabled(). Tests only. */
   enabled?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -510,7 +510,7 @@ const TEAM_ID = /^[A-Za-z0-9_-]{1,64}$/;
 const PLAN_ID = /^\d{1,20}$/;
 
 async function readRoster(teamId: string, planId: string | null, options: LoadRosterOptions): Promise<PcoSundayRoster> {
-  const enabled = options.enabled ?? PCO_SUNDAYS_ENABLED;
+  const enabled = options.enabled ?? isPcoSundaysEnabled();
   if (!enabled) return emptyRoster("disabled");
   const auth = pcoBasicAuth(options.env ?? process.env);
   if (!auth) {

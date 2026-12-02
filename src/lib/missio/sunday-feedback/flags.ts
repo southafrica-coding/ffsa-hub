@@ -1,40 +1,50 @@
-import { PCO_SUNDAYS_ENABLED } from "@/lib/missio/serve-join/flags";
+import { isPcoSundaysEnabled } from "@/lib/missio/serve-join/flags";
 
 /**
  * Missio Sunday team-lead feedback: the public form, the token submit route,
  * the pastors' debrief and summary, and the Mon 08:00 / Mon 18:00 / Tue 08:00 steps.
- * HARD-OFF in this draft.
  *
- * MISSIO_SUNDAY_FEEDBACK_ENABLED is a constant, like serve-join/flags.ts, so a
- * stray env value on a deployment can't switch it on. Jack has to OK a
- * separate change before it becomes true. Even then everything stays off
- * unless PCO_SUNDAYS_ENABLED (serve-join/flags.ts) is on too, because the
- * leads come from the Planning Center Sunday plan.
+ * On only when MISSIO_SUNDAY_FEEDBACK_ENABLED is the exact string "true", and
+ * PCO_SUNDAYS_ENABLED is also the exact string "true" (leads come from the
+ * Planning Center Sunday plan). Unset, "TRUE", " true", "1", and any other
+ * value are off. Same pattern as isMissioWaJoinEnabled (#805).
  *
- * Backend owns this file (it replaces Hub UI's env-based draft of the same
- * name). missioSundayFeedbackEnabled() keeps its signature; the env argument
- * is accepted for compatibility and ignored.
+ * Read at request time through isMissioSundayFeedbackEnabled() /
+ * sundayFeedbackActive() / missioSundayFeedbackEnabled() — never a
+ * module-level const — so the runtime env is what counts, and Next cannot
+ * bake a build-time boolean into a bundle. The env object is passed in so
+ * the access is not a static process.env.MISSIO_SUNDAY_FEEDBACK_ENABLED
+ * member that webpack would replace. There is no NEXT_PUBLIC_ name.
+ *
+ * Merging a PR that adds this check leaves everything off until both env
+ * values are set to "true" on the deployment and it is redeployed. Client
+ * components do not read these flags; server pages pass booleans down.
  */
-export const MISSIO_SUNDAY_FEEDBACK_ENABLED = false as boolean;
-
 export type EnvMap = Record<string, string | undefined>;
 
 export type SundayFeedbackFlags = {
-  /** Defaults to MISSIO_SUNDAY_FEEDBACK_ENABLED. Tests only. */
+  /** Overrides the feedback env. Tests only. */
   feedbackEnabled?: boolean;
-  /** Defaults to PCO_SUNDAYS_ENABLED. Tests only. */
+  /** Overrides the PCO Sundays env. Tests only. */
   pcoSundaysEnabled?: boolean;
 };
 
-/** True only when both switches are on. */
-export function sundayFeedbackActive(flags: SundayFeedbackFlags = {}): boolean {
-  const feedback = flags.feedbackEnabled ?? MISSIO_SUNDAY_FEEDBACK_ENABLED;
-  const sundays = flags.pcoSundaysEnabled ?? PCO_SUNDAYS_ENABLED;
+/** On only when MISSIO_SUNDAY_FEEDBACK_ENABLED is the exact string "true". */
+export function isMissioSundayFeedbackEnabled(env: EnvMap = process.env): boolean {
+  return env.MISSIO_SUNDAY_FEEDBACK_ENABLED === "true";
+}
+
+/** True only when both env flags are on (or the test overrides say so). */
+export function sundayFeedbackActive(flags: SundayFeedbackFlags = {}, env: EnvMap = process.env): boolean {
+  const feedback = flags.feedbackEnabled ?? isMissioSundayFeedbackEnabled(env);
+  const sundays = flags.pcoSundaysEnabled ?? isPcoSundaysEnabled(env);
   return feedback === true && sundays === true;
 }
 
-/** Same as sundayFeedbackActive(). `env` is ignored (kept for Hub UI's call sites). */
+/**
+ * Same as sundayFeedbackActive(). `env`, when passed, is the source for both
+ * flags unless a test override is set in `flags`.
+ */
 export function missioSundayFeedbackEnabled(env?: EnvMap, flags: SundayFeedbackFlags = {}): boolean {
-  void env;
-  return sundayFeedbackActive(flags);
+  return sundayFeedbackActive(flags, env ?? process.env);
 }

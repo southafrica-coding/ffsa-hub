@@ -34,7 +34,7 @@ export async function loadSundayFeedbackSummary(
   deps: SummaryLoadDeps,
   input: { serviceDate?: string | null } = {}
 ): Promise<SummaryLoadResult> {
-  if (!sundayFeedbackActive(deps.flags)) return { status: "off" };
+  if (!sundayFeedbackActive(deps.flags, deps.env)) return { status: "off" };
   const now = deps.now?.() ?? new Date();
   const serviceDate = input.serviceDate ?? feedbackSunday(now);
   if (!isSundayDate(serviceDate)) return { status: "invalid_date" };
