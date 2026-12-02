@@ -202,8 +202,12 @@ export function isContactUrl(token: string): boolean {
 const URLISH =
   /(?:mailto|tel|sms):[^\s<>]*|(?:\bhttps?:\/\/|(?<![\w:/])\/\/)[^\s<>]+|\bwww\.[^\s<>]+|\b(?:wa\.me|api\.whatsapp\.com|maps\.google\.[a-z.]+|maps\.app\.goo\.gl|goo\.gl\/maps|maps\.apple\.com|(?:(?:www|m|mobile)\.)?(?:facebook|instagram|linkedin|twitter)\.com|fb\.com|fb\.me|instagr\.am|lnkd\.in|x\.com|people\.planningcenteronline\.com|api\.planningcenteronline\.com|(?:[a-z.]+\.)?planningcenteronline\.com\/(?:people|profiles|me))[^\s<>]*/gi;
 
-/** A markdown link or image: [text](target "title"). The target is group 1. */
-const MARKDOWN_LINK = /!?\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"\n]*")?\s*\)/g;
+/** Hard cap on notes, titles and other free text before scrubbing. PCO fields are far shorter. */
+export const SCRUB_FREE_TEXT_MAX_CHARS = 10_000;
+
+/** A markdown link or image: [text](target "title"). The target is group 1.
+ *  Link text and title are length-bounded so a long run of unmatched '[' is linear. */
+const MARKDOWN_LINK = /!?\[[^\]\n]{0,200}\]\(\s*<?([^)\s>]{1,2000})>?(?:\s+"[^"\n]{0,200}")?\s*\)/g;
 
 export function stripContactUrls(value: string): string {
   return value
@@ -226,7 +230,7 @@ export function tidyAfterStrip(value: string): string {
   for (let i = 0; i < 3; i += 1) {
     text = text.replace(/[\(\[{]\s*[\)\]}]/g, " ");
     // Safety net: a markdown link whose target was removed ("[Jack](") and a bare "//" left by a protocol-relative URL.
-    text = text.replace(/!?\[[^\]\n]*\]\(\s*(?=\s|$|[.,;:!?])/g, " ");
+    text = text.replace(/!?\[[^\]\n]{0,200}\]\(\s*(?=\s|$|[.,;:!?])/g, " ");
     text = text.replace(/(^|\s)\/{2,}(?=\s|$|[.,;:!?])/g, "$1");
     text = text.replace(/\(\s*$/g, "").replace(/^\s*\)/g, "");
     text = text.replace(/\(\s*(?=[.,;:!?])/g, "");
@@ -371,7 +375,9 @@ export function scrubPersonNamesInText(value: string): string {
 /** Notes and descriptions: plain text only, no HTML, no emails or phones, names shortened. */
 export function scrubFreeText(value: string | null | undefined): string | null {
   if (value == null) return null;
-  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(String(value)))));
+  const raw = String(value);
+  const clipped = raw.length > SCRUB_FREE_TEXT_MAX_CHARS ? raw.slice(0, SCRUB_FREE_TEXT_MAX_CHARS) : raw;
+  const plain = tidyAfterStrip(stripPhonesAndEmails(stripContactUrls(stripHtml(clipped))));
   const scrubbed = tidyAfterStrip(scrubPersonNamesInText(plain)).trim();
   return scrubbed || null;
 }

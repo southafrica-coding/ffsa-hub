@@ -42,6 +42,7 @@ import {
   normalizeItemKind,
   normalizeServicePosition,
   resetPcoRunSheetCache,
+  SCRUB_FREE_TEXT_MAX_CHARS,
   scrubFreeText,
   shortPersonName,
   stripContactUrls,
@@ -232,6 +233,15 @@ describe("contact URL strip and leftover tidy", () => {
     expect(tidyAfterStrip("Chat //")).toBe("Chat");
     expect(tidyAfterStrip("Message [Jack]( if late")).toBe("Message if late");
     expect(tidyAfterStrip("Link: http://x.test/a//b ok")).toBe("Link: http://x.test/a//b ok");
+  });
+
+  it("scrubs 50k unmatched '[' in well under 200ms (bounded markdown patterns and a 10k cap)", () => {
+    const input = "[".repeat(50_000);
+    const started = performance.now();
+    const out = scrubFreeText(input);
+    const elapsed = performance.now() - started;
+    expect(out).toBe("[".repeat(SCRUB_FREE_TEXT_MAX_CHARS));
+    expect(elapsed).toBeLessThan(200);
   });
 
   it("tidies leftover labels, empty parentheses, dangling separators and doubled spaces", () => {
