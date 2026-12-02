@@ -4,16 +4,18 @@
  * Wraps the signed-in follow-up flows (home, night, person, team). The public connect card
  * never uses it.
  *
- * `required` (from the server page) is true only for HULC users who skip the staff profile
- * gate (hulcSkipsStaffProfileGate): everyone else signed the Hub's own agreements there.
- *
- * When required, on mount it GETs the agreement (HulcAgreementStatus) and renders NOTHING from
- * HULC until it is settled: the children (and so every HULC data fetch) only mount after.
+ * The gate is ON by default whenever follow-up is on. On mount it ALWAYS GETs the agreement
+ * (HulcAgreementStatus); the server's answer decides:
  *   - required && !accepted  -> the agreement screen; "I agree" POSTs, then children
  *   - otherwise              -> children (the server says the gate is off, or it's accepted)
  *   - POST 409 outdated      -> GET again, and the screen shows the new version's wording
  *   - GET failure            -> children: never blocked forever. The server still refuses
  *                               data with 403 agreement_required, which lands below.
+ *
+ * `required` (from the server page: a HULC user who skips the staff profile gate) is only a
+ * hint for what to show while that GET is in flight. True: NOTHING from HULC renders until it
+ * is settled, so no data fetch runs first. False: the children render at once, and the screen
+ * still replaces them if the GET says required && !accepted.
  * Whatever `required` says, a 403 agreement_required from ANY HULC data call (through
  * useHulcAccess) unmounts the children and shows the screen.
  */
@@ -30,6 +32,7 @@ type GateState =
   | { kind: "needed"; version: string | null; saving: boolean; errorCode: HulcUiCode | null };
 
 export interface AgreementGateProps {
+  /** Hint only (see above): hold the children back until the GET answers. */
   required: boolean;
   children: ReactNode;
   /** Injected in tests. */
@@ -57,18 +60,21 @@ export function AgreementGate({ required, children, client: injected }: Agreemen
       const status = await client.get();
       if (!alive.current) return;
       if (status.kind === "ok") {
-        if (!demanded && !(status.required && !status.accepted)) return setState({ kind: "open" });
+        if (!demanded && !(status.required && !status.accepted)) {
+          // Leave a screen that a data call put up meanwhile (a 403 wins over a stale GET).
+          return setState((current) => (current.kind === "checking" ? { kind: "open" } : current));
+        }
         return setState({ kind: "needed", version: status.version, saving: false, errorCode: null });
       }
-      if (!demanded) return setState({ kind: "open" });
+      if (!demanded) return setState((current) => (current.kind === "checking" ? { kind: "open" } : current));
       setState({ kind: "needed", version: null, saving: false, errorCode: null });
     },
     [client]
   );
 
   useEffect(() => {
-    if (required) void check(false);
-  }, [required, check]);
+    void check(false);
+  }, [check]);
 
   const demand = useCallback(() => {
     setState((current) => (current.kind === "open" ? { kind: "checking" } : current));

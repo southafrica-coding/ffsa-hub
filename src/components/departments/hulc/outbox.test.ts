@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { HulcCounts } from "@/lib/hulc/contract";
-import type { ApiResult } from "./api";
+import { createHulcApi, type ApiResult } from "./api";
 import {
   COUNT_DELTA_LIMIT,
   HULC_CARD_OUTBOX_DB,
@@ -765,6 +765,58 @@ describe("tapCounter: live delta, offline batch", () => {
       code: "night_closed",
     });
     expect(await outbox.list()).toEqual([]);
+  });
+
+  it("on the wire (real API client, real key maker): a live tap is sent ONCE as exactly {kind, delta}; the batch is ONE summed delta with ONE key matching the contract, reused on retry", async () => {
+    const bodies: unknown[] = [];
+    const replies: Array<() => Response> = [
+      // The live tap: a 500. It is NOT retried (a re-sent tap would count twice): it moves to the batch.
+      () => new Response(JSON.stringify({ code: "server_error", error: "Server words" }), { status: 500 }),
+      // The batch's first send: no signal.
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+      // The retry: a repeat of a key answers the result stored for it; whatever comes back is shown.
+      () => new Response(JSON.stringify({ counts: { ...COUNTS, in_room: 7 } }), { status: 200 }),
+    ];
+    const fetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      bodies.push(JSON.parse(String(init?.body)));
+      return replies.shift()!();
+    });
+    const api = createHulcApi({ fetch, isOnline: () => true });
+    const outbox = createOutbox({ store: createMemoryOutboxStore(), send: sendWithApi(api), ownerUserId: USER });
+
+    expect(await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1 })).toEqual({ via: "outbox" });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1 });
+    await tapCounter({ api, outbox, nightId: NIGHT, kind: "in_room", delta: 1 });
+    expect(fetch).toHaveBeenCalledTimes(1); // waiting taps skip the live call
+
+    await outbox.flush(); // no signal: kept, sealed with its key
+    await outbox.flush(); // sent again with the SAME key
+    expect(await outbox.list()).toEqual([]);
+
+    expect(bodies).toHaveLength(3);
+    expect(bodies[0]).toEqual({ kind: "in_room", delta: 1 });
+    expect(Object.keys(bodies[0] as object).sort()).toEqual(["delta", "kind"]);
+    const [first, retry] = bodies.slice(1) as Array<{ kind: string; delta: number; idempotencyKey: string }>;
+    expect(first).toEqual({ kind: "in_room", delta: 3, idempotencyKey: first!.idempotencyKey });
+    expect(Object.keys(first!).sort()).toEqual(["delta", "idempotencyKey", "kind"]);
+    expect(first!.idempotencyKey).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
+    expect(retry).toEqual(first);
+    for (const body of bodies) expect(body).not.toHaveProperty("value");
+  });
+});
+
+describe("the generated key", () => {
+  it("newIdempotencyKey always matches ^[A-Za-z0-9_-]{16,100}$ (with and without crypto.randomUUID)", () => {
+    for (let i = 0; i < 50; i++) expect(newIdempotencyKey()).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
+    vi.stubGlobal("crypto", { getRandomValues: (b: Uint8Array) => b.fill(7) });
+    try {
+      expect(newIdempotencyKey()).toMatch(/^[A-Za-z0-9_-]{16,100}$/);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 

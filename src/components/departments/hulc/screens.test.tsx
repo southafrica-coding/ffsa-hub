@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   HulcAddGuestResult,
   HulcCampusOption,
+  HulcCloseResult,
   HulcConnectLink,
   HulcGapLine,
   HulcHeldCapture,
@@ -215,17 +216,18 @@ describe("HostCounter", () => {
     expect(list.textContent).toContain(HOST.guestsNote);
   });
 
-  it("an under-18's own card shows as Guest; two captures of the same name are two rows", () => {
+  it("a self-submitted card's name shows exactly as it comes (\"Card guest\", never renamed); two captures of the same name are two rows", () => {
     const host = counter({
       guests: [
-        { captureId: "cap-1", firstName: "Guest", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
+        { captureId: "cap-1", firstName: "Card guest", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
         { captureId: "cap-2", firstName: "Thandi", source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
         { captureId: "cap-3", firstName: "Thandi", source: "host_added", capturedAt: "2026-12-04T18:10:00.000Z" },
       ],
     });
     const rows = Array.from(host.querySelectorAll('[data-testid="guests"] [data-guest]'));
     expect(rows).toHaveLength(3);
-    expect(rows[0]!.textContent).toContain("Guest");
+    const names = rows.map((row) => row.querySelector('[class*="rowName"]')?.textContent);
+    expect(names).toEqual(["Card guest", "Thandi", "Thandi"]);
     for (const row of rows) expect(row.querySelector("a")).toBeNull();
   });
 
@@ -486,6 +488,45 @@ describe("CloseNight", () => {
     expect(html).toContain(CLOSE.closedTitle);
     expect(html).toContain("15 people are in follow-up");
     expect(html).toContain(">11<");
+  });
+
+  function closedScreen(closed: HulcCloseResult) {
+    return render(
+      <CloseNight night={night} state="closed" closed={closed} onAddNow={vi.fn()} onExplain={vi.fn()} onClose={vi.fn()} onBack={vi.fn()} />
+    );
+  }
+
+  it("closed, host ({ peopleAdded } only): no owner split anywhere", () => {
+    const host = closedScreen({ peopleAdded: 9 });
+    expect(host.textContent).toContain(CLOSE.closedTitle);
+    expect(host.textContent).toContain(CLOSE.summaryAdded);
+    expect(host.textContent).not.toContain(CLOSE.summaryWithOwner);
+    expect(host.textContent).not.toContain(CLOSE.summaryWaiting);
+  });
+
+  it("closed, captain: peopleAdded, withOwner and waitingForOwner", () => {
+    const host = closedScreen({ peopleAdded: 9, withOwner: 4, waitingForOwner: 5 });
+    expect(host.textContent).toContain(CLOSE.summaryWithOwner);
+    expect(host.textContent).toContain(CLOSE.summaryWaiting);
+  });
+
+  it("host gap lines (no `added`): counted, explained and missing show; no added label", () => {
+    const hostNight: HulcNightDetail = {
+      ...night,
+      gaps: [
+        { kind: "gave_life", counted: 3, explained: 0, missing: 0 },
+        { kind: "recommitted", counted: 4, explained: 1, missing: 2 },
+      ],
+    };
+    const host = close({ night: hostNight });
+    const row = host.querySelector('[data-row="recommitted"]')!;
+    expect(row.textContent).toContain(`${CLOSE.counted} 4`);
+    expect(row.textContent).toContain("explained 1");
+    expect(row.textContent).toContain(CLOSE.missingPill(2));
+    for (const r of Array.from(host.querySelectorAll("[data-row]"))) expect(r.textContent).not.toContain(`${CLOSE.added} `);
+    // A captain's line shows added.
+    const captain = close();
+    expect(captain.querySelector('[data-row="recommitted"]')!.textContent).toContain(CLOSE.added);
   });
 });
 

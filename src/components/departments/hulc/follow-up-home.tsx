@@ -302,9 +302,10 @@ function InboxSection({
       void refresh();
       return null;
     }
-    // Someone else already dealt with it: the list is out of date.
-    if (result.code === "already_resolved") void refresh();
-    return result.code === "not_found" ? "cannot_open" : result.code;
+    // Someone else already dealt with it, or it is gone (404): the list is out of date. A 404
+    // is not an error page: the row itself says it is no longer available (ReconnectRequests).
+    if (result.code === "already_resolved" || result.code === "not_found") void refresh();
+    return result.code;
   }
 
   return (

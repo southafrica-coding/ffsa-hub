@@ -188,7 +188,7 @@ describe("success", () => {
     const at = "2026-12-04T18:00:00Z";
     const result = await api([
       { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at, personId: PERSON_ID, stage: "new" },
-      { captureId: "cap-2", firstName: "Guest", source: "connect_card", capturedAt: at },
+      { captureId: "cap-2", firstName: "Card guest", source: "connect_card", capturedAt: at },
       { firstName: "No capture id", source: "connect_card", capturedAt: at },
       { captureId: "cap-3", firstName: "Nobody", source: "made_up", capturedAt: at },
       "junk",
@@ -197,7 +197,7 @@ describe("success", () => {
       ok: true,
       data: [
         { captureId: "cap-1", firstName: "Sipho", source: "host_added", capturedAt: at },
-        { captureId: "cap-2", firstName: "Guest", source: "connect_card", capturedAt: at },
+        { captureId: "cap-2", firstName: "Card guest", source: "connect_card", capturedAt: at },
       ],
     });
     expect(JSON.stringify(result)).not.toMatch(/personId|stage/);
@@ -491,5 +491,37 @@ describe("cleanGapLines", () => {
     expect(cleanGapLines([{ kind: "healed", counted: 1, added: 0, explained: 0, missing: 1, extra: "x" }])).toEqual([
       { kind: "healed", counted: 1, added: 0, explained: 0, missing: 1 },
     ]);
+  });
+
+  it("a host's line has no `added`: it is kept, and no `added` is made up", () => {
+    const [line] = cleanGapLines([{ kind: "gave_life", counted: 3, explained: 1, missing: 2 }]);
+    expect(line).toEqual({ kind: "gave_life", counted: 3, explained: 1, missing: 2 });
+    expect(line).not.toHaveProperty("added");
+  });
+});
+
+describe("host vs captain shapes (close and gap lines)", () => {
+  const api = (body: unknown) => createHulcApi({ fetch: mockFetch(json(200, body)).fetch });
+  const hostGaps = [{ kind: "gave_life", counted: 3, explained: 0, missing: 1 }];
+
+  it("host: close is { peopleAdded } only, with gap lines of counted / explained / missing", async () => {
+    const hostNight = { ...night, gaps: hostGaps };
+    const result = await api({ night: hostNight, closed: { peopleAdded: 9 } }).closeNight(NIGHT_ID);
+    expect(result).toEqual({ ok: true, data: { night: hostNight, closed: { peopleAdded: 9 } } });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.data.closed).not.toHaveProperty("withOwner");
+    expect(result.data.closed).not.toHaveProperty("waitingForOwner");
+    expect(result.data.night.gaps[0]).not.toHaveProperty("added");
+    const detail = await api({ night: hostNight }).getNight(NIGHT_ID);
+    expect(detail).toEqual({ ok: true, data: hostNight });
+  });
+
+  it("captain: withOwner, waitingForOwner and added come through", async () => {
+    const closed = { peopleAdded: 9, withOwner: 4, waitingForOwner: 5 };
+    expect(await api({ night, closed }).closeNight(NIGHT_ID)).toEqual({ ok: true, data: { night, closed } });
+  });
+
+  it("a close with no peopleAdded is a bad body (server_error)", async () => {
+    expect(await api({ night, closed: { withOwner: 1 } }).closeNight(NIGHT_ID)).toMatchObject({ ok: false, code: "server_error" });
   });
 });

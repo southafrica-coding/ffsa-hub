@@ -84,9 +84,11 @@ function sharedDevice(user: string | null = USER_A) {
     ...(user ? { [HULC_USER_KEY]: user } : {}),
     cart: "[{\"sku\":\"FAKE-1\"}]",
     "fleet-draft:1": "{\"km\":1}",
+    "application-draft:1": "{\"step\":2}",
+    "hulc-outbox-meta": "x",
   });
   const sessionStorage = fakeStorage({ "hulc:tab": "night", cart: "keep" });
-  const caches = fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1"]);
+  const caches = fakeCaches(["hulc-static-v3", "hulc-shell-v3", "ffsa-store-v1", "ffsa-store-device"]);
   const indexedDB = fakeIdb(["hulc-host-outbox", "hulc-card-outbox", "ffsa-store"]);
   const clearDeps = { clearOutboxes: async () => undefined, localStorage, sessionStorage, caches, indexedDB, serviceWorker: null };
   const calls: ClearArgs[] = [];
@@ -100,8 +102,10 @@ function sharedDevice(user: string | null = USER_A) {
 function expectNonHulcSurvived(d: ReturnType<typeof sharedDevice>) {
   expect(d.localStorage.map.get("cart")).toBe("[{\"sku\":\"FAKE-1\"}]");
   expect(d.localStorage.map.get("fleet-draft:1")).toBe("{\"km\":1}");
+  expect(d.localStorage.map.get("application-draft:1")).toBe("{\"step\":2}");
   expect(d.sessionStorage.map.get("cart")).toBe("keep");
   expect(d.caches.live.has("ffsa-store-v1")).toBe(true);
+  expect(d.caches.live.has("ffsa-store-device")).toBe(true);
   expect(d.indexedDB.live.has("ffsa-store")).toBe(true);
 }
 
@@ -184,7 +188,8 @@ describe("HulcSignOutWatch: sign-out on any admin page", () => {
     expect(d.sessionStorage.map.has("hulc:tab")).toBe(false);
     expect(d.caches.live.has("hulc-static-v3")).toBe(false);
     expect(d.indexedDB.live.has("hulc-host-outbox")).toBe(false);
-    // …and nobody else's.
+    expect(d.localStorage.map.has("hulc-outbox-meta")).toBe(false);
+    // …and nobody else's: cache "ffsa-store-device", "cart", "fleet-draft:1", "application-draft:1".
     expectNonHulcSurvived(d);
   });
 

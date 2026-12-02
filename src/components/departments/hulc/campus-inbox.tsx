@@ -66,6 +66,10 @@ export interface CampusInboxProps {
  * Opted-out people who sent a card again and said yes. Only for captains / national admins,
  * and only when there is someone in it: no empty heading. Each row has Confirm (reason
  * required) when `onConfirm` is given.
+ *
+ * A confirm that answers 404 (`onConfirm` resolves "not_found") closes the sheet and leaves the
+ * row in place with "This one is no longer available." beside it (no button), while the parent
+ * refreshes the list. The row stays until this screen is left, so the note is seen.
  */
 export function ReconnectRequests({
   requests,
@@ -75,7 +79,10 @@ export function ReconnectRequests({
   onConfirm?: ConfirmReconnect;
 }) {
   const [confirming, setConfirming] = useState<HulcReconnectRequest | null>(null);
-  if (requests.length === 0) return null;
+  const [gone, setGone] = useState<readonly HulcReconnectRequest[]>([]);
+  const goneIds = new Set(gone.map((r) => r.id));
+  const rows = [...requests, ...gone.filter((r) => !requests.some((q) => q.id === r.id))];
+  if (rows.length === 0) return null;
   return (
     <section className={styles.stackTight} aria-labelledby="hulc-reconnect" data-testid="reconnect-requests">
       <h3 id="hulc-reconnect" className={styles.sectionTitle}>
@@ -83,16 +90,24 @@ export function ReconnectRequests({
       </h3>
       <p className={styles.hint}>{INBOX.reconnectBody}</p>
       <ul className={styles.list}>
-        {requests.map((request) => (
+        {rows.map((request) => (
           <li key={request.id} className={styles.row} data-reconnect={request.id}>
             <span className={styles.rowMain}>
-              <Link className={styles.rowName} href={personHref(request.personId)}>
-                {request.displayName}
-              </Link>
+              {goneIds.has(request.id) ? (
+                <span className={styles.rowName}>{request.displayName}</span>
+              ) : (
+                <Link className={styles.rowName} href={personHref(request.personId)}>
+                  {request.displayName}
+                </Link>
+              )}
               <span className={styles.rowMeta}>{INBOX.reconnectAsked(dayAndTime(request.requestedAt))}</span>
             </span>
             <span className={styles.rowSide}>
-              {onConfirm ? (
+              {goneIds.has(request.id) ? (
+                <span className={styles.muted} role="status" data-testid="no-longer-available">
+                  {COMMON.noLongerAvailable}
+                </span>
+              ) : onConfirm ? (
                 <button type="button" className={cx(styles.secondary, styles.small)} onClick={() => setConfirming(request)}>
                   {INBOX.reconnectConfirm}
                 </button>
@@ -108,7 +123,13 @@ export function ReconnectRequests({
           request={confirming}
           onClose={() => setConfirming(null)}
           onConfirm={async (reason) => {
-            const code = await onConfirm(confirming, reason);
+            const request = confirming;
+            const code = await onConfirm(request, reason);
+            if (code === "not_found") {
+              setGone((current) => [...current.filter((r) => r.id !== request.id), request]);
+              setConfirming(null);
+              return null;
+            }
             if (!code) setConfirming(null);
             return code;
           }}

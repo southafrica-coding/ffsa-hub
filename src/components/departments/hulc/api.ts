@@ -104,16 +104,27 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const count = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
 
-/** Only well-formed gap lines survive; anything else is dropped. */
+/**
+ * Only well-formed gap lines survive; anything else is dropped. Hosts get counted, explained and
+ * missing only; `added` (captains / national / FFSA admins) is kept only when the server sent a
+ * valid one, and is never made up.
+ */
 export function cleanGapLines(value: unknown): HulcGapLine[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((line) => {
     if (!isRecord(line)) return [];
     const { kind, counted, added, explained, missing } = line;
     if (!(HULC_GAP_KINDS as readonly unknown[]).includes(kind)) return [];
-    if (![counted, added, explained, missing].every(count)) return [];
-    return [{ kind, counted, added, explained, missing } as HulcGapLine];
+    if (![counted, explained, missing].every(count)) return [];
+    const clean = { kind, counted, explained, missing } as HulcGapLine;
+    if (count(added)) clean.added = added;
+    return [clean];
   });
+}
+
+/** A night detail with its gap lines cleaned (hosts' lines have no `added`). */
+function withCleanGaps(night: HulcNightDetail): HulcNightDetail {
+  return { ...night, gaps: cleanGapLines((night as { gaps?: unknown }).gaps) };
 }
 
 function isCounts(value: unknown): value is HulcCounts {
@@ -128,7 +139,11 @@ const field =
   (body) =>
     isRecord(body) && check(body[key]) ? (body[key] as T) : undefined;
 
-const unwrapNight = field<HulcNightDetail>("night", (v) => isRecord(v) && typeof v.id === "string" && isCounts(v.counts));
+const unwrapNightRaw = field<HulcNightDetail>("night", (v) => isRecord(v) && typeof v.id === "string" && isCounts(v.counts));
+const unwrapNight: Unwrap<HulcNightDetail> = (body) => {
+  const night = unwrapNightRaw(body);
+  return night ? withCleanGaps(night) : undefined;
+};
 const unwrapNightSummary = field<HulcNightSummary>("night", (v) => isRecord(v) && typeof v.id === "string");
 const unwrapNights = field<HulcNightSummary[]>("nights", Array.isArray);
 const unwrapCounts = field<HulcCounts>("counts", isCounts);
@@ -147,9 +162,10 @@ const isText = (value: unknown): value is string => typeof value === "string" &&
 const textOrNull = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
 
 /**
- * Guest rows (Data efef1b18): one per capture, keyed by captureId, with the typed first name
- * only ("Guest" for a minor's own card). Only the four contract fields are kept; anything else
- * in a row (an old personId or stage) is dropped. Bad rows are dropped.
+ * Guest rows (Data efef1b18): one per capture, keyed by captureId, with the first name exactly
+ * as the server sends it (the placeholder "Card guest" for every self-submitted card). It is
+ * never renamed here or on screen. Only the four contract fields are kept; anything else in a
+ * row (an old personId or stage) is dropped. Bad rows are dropped.
  */
 const unwrapGuests: Unwrap<HulcNightGuest[]> = (body) => {
   const list = isRecord(body) ? body.guests : undefined;
@@ -313,9 +329,14 @@ const unwrapInbox: Unwrap<HulcInbox> = (body) => {
 const unwrapClose: Unwrap<{ night: HulcNightDetail; closed: HulcCloseResult }> = (body) => {
   const night = unwrapNight(body);
   if (!night || !isRecord(body) || !isRecord(body.closed)) return undefined;
+  // Hosts get { peopleAdded } only; captains / national / FFSA admins also withOwner and
+  // waitingForOwner. Each is kept only when the server sent it: an owner split is never made up.
   const { peopleAdded, withOwner, waitingForOwner } = body.closed;
-  if (![peopleAdded, withOwner, waitingForOwner].every(count)) return undefined;
-  return { night, closed: { peopleAdded, withOwner, waitingForOwner } as HulcCloseResult };
+  if (!count(peopleAdded)) return undefined;
+  const closed: HulcCloseResult = { peopleAdded };
+  if (count(withOwner)) closed.withOwner = withOwner;
+  if (count(waitingForOwner)) closed.waitingForOwner = waitingForOwner;
+  return { night, closed };
 };
 const unwrapOk: Unwrap<{ ok: true }> = (body) => (isRecord(body) && body.ok === true ? { ok: true } : undefined);
 

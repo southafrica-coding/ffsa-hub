@@ -4,9 +4,10 @@
  * The public connect card page's client side: header → form → send → thank-you, the queued
  * state (no signal), and the one closed state for card_closed.
  *
- * Header: GET /api/hulc/connect?token= names the campus and the night. 404 card_closed shows
- * the closed state; 429 the card's own "try again in a minute" copy; no signal shows the form
- * with a plain "HULC" header so a card can still be filled in and queued.
+ * Header: GET /api/hulc/connect?token= only fills in the campus and night names. A 404
+ * card_closed shows the closed state. Anything else that fails (no signal, 429, 5xx, a bad
+ * body) shows the form anyway with a plain "HULC" header, so a card can still be filled in and
+ * queued; the submit has its own error handling.
  *
  * Every NEW submit gets a fresh idempotencyKey (and the widget's current, fresh token). The
  * answer takes at least 400 ms by design; the sending state shows meanwhile.
@@ -30,11 +31,11 @@ import { ConnectClosed, ConnectQueued, ConnectSent } from "./connect-sent";
 import { COMMON, CONNECT } from "./copy";
 import type { HulcUiCode } from "./errors";
 import { deleteLegacyConnectOutbox, newIdempotencyKey } from "./outbox";
-import { ErrorBanner, Masthead } from "./parts";
+import { Masthead } from "./parts";
 import type { TurnstileLoader } from "./turnstile-widget";
 import styles from "./hulc.module.css";
 
-type Phase = "loading" | "limited" | "form" | "sending" | "sent" | "queued" | "queued_failed" | "closed";
+type Phase = "loading" | "form" | "sending" | "sent" | "queued" | "queued_failed" | "closed";
 
 const CLOSED_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["card_closed", "not_found", "consent_unavailable"]);
 const NO_SIGNAL: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["offline", "network"]);
@@ -130,8 +131,8 @@ export function ConnectFlow({
       return setPhase((p) => (p === "loading" ? "form" : p));
     }
     if (CLOSED_CODES.has(result.code)) return setPhase("closed");
-    if (result.code === "rate_limited") return setPhase("limited");
-    // No signal (or the server's own trouble): the card still works, with a plain header.
+    // The GET only fills in the title. No signal, 429 or the server's own trouble: the card
+    // still works, with a plain (neutral) header.
     setHeader(null);
     setPhase((p) => (p === "loading" ? "form" : p));
   }, [api, token]);
@@ -211,21 +212,15 @@ export function ConnectFlow({
       />
     );
   }
-  if (phase === "loading" || phase === "limited") {
+  if (phase === "loading") {
     return (
-      <main className={styles.screen} aria-busy={phase === "loading" || undefined} data-testid="card-header-loading">
+      <main className={styles.screen} aria-busy data-testid="card-header-loading">
         <div className={styles.stack}>
           <Masthead eyebrow={CONNECT.eyebrow()} title={CONNECT.title()} />
-          {phase === "limited" ? (
-            <ErrorBanner code="card_rate_limited" onRetry={() => void loadHeader()} />
-          ) : (
-            <>
-              <p className={styles.visuallyHidden} role="status">
-                {COMMON.loading}
-              </p>
-              <div className={styles.skeleton} />
-            </>
-          )}
+          <p className={styles.visuallyHidden} role="status">
+            {COMMON.loading}
+          </p>
+          <div className={styles.skeleton} />
         </div>
       </main>
     );

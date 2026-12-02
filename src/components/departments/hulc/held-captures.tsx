@@ -11,7 +11,8 @@
  * Rows are keyed by captureId and never link to a person. The prayer need is behind a tap
  * ("Show prayer need") and lives in React state only: never stored, cached or sent anywhere.
  * Attach needs a reason (checked here). 409 use_confirm_reconnect points to the inbox's
- * Confirm; 409 opt_out_locked, 400 minor_not_allowed, 404 (neutral) and 403 have plain copy.
+ * Confirm; 409 opt_out_locked, 400 minor_not_allowed and 403 have plain copy. A 404 on attach
+ * closes the sheet, shows "This one is no longer available." on that row and refreshes the list.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
@@ -44,6 +45,8 @@ export function HeldCaptures({ nightId, campusId, api }: HeldCapturesProps) {
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const [attaching, setAttaching] = useState<HulcHeldCapture | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Attach answered 404: kept on screen with "no longer available" until the screen is left. */
+  const [gone, setGone] = useState<readonly HulcHeldCapture[]>([]);
 
   const load = useCallback(async () => {
     setLoadError(null);
@@ -68,6 +71,9 @@ export function HeldCaptures({ nightId, campusId, api }: HeldCapturesProps) {
 
   if (hidden) return null;
 
+  const goneIds = new Set(gone.map((h) => h.captureId));
+  const rows = held ? [...held, ...gone.filter((g) => !held.some((h) => h.captureId === g.captureId))] : null;
+
   return (
     <section className={styles.stackTight} aria-labelledby="hulc-held" data-testid="held-captures">
       <h2 id="hulc-held" className={styles.sectionTitle}>
@@ -85,11 +91,25 @@ export function HeldCaptures({ nightId, campusId, api }: HeldCapturesProps) {
           {COMMON.loading}
         </p>
       ) : null}
-      {held && held.length === 0 ? <p className={styles.muted}>{HOST.heldEmpty}</p> : null}
-      {held && held.length > 0 ? (
+      {rows && rows.length === 0 ? <p className={styles.muted}>{HOST.heldEmpty}</p> : null}
+      {rows && rows.length > 0 ? (
         <ul className={styles.list}>
-          {held.map((h) => {
+          {rows.map((h) => {
             const name = h.lastName ? `${h.firstName} ${h.lastName}` : h.firstName;
+            if (goneIds.has(h.captureId)) {
+              return (
+                <li key={h.captureId} className={styles.inboxCard} data-held={h.captureId}>
+                  <div className={styles.inboxHead}>
+                    <div className={styles.rowMain}>
+                      <span className={styles.rowName}>{name}</span>
+                      <span className={styles.rowMeta} role="status" data-testid="no-longer-available">
+                        {COMMON.noLongerAvailable}
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              );
+            }
             const open = shown.has(h.captureId);
             return (
               <li key={h.captureId} className={styles.inboxCard} data-held={h.captureId}>
@@ -143,7 +163,15 @@ export function HeldCaptures({ nightId, campusId, api }: HeldCapturesProps) {
           campusId={campusId}
           onClose={() => setAttaching(null)}
           onAttach={async (reason) => {
-            const result = await api.attachHeldCapture(nightId, attaching.captureId, { reason });
+            const capture = attaching;
+            const result = await api.attachHeldCapture(nightId, capture.captureId, { reason });
+            if (!result.ok && result.code === "not_found") {
+              // Not an error page: the row says so, and the list is fetched again.
+              setGone((current) => [...current.filter((g) => g.captureId !== capture.captureId), capture]);
+              setAttaching(null);
+              void load();
+              return null;
+            }
             if (!result.ok) return heldErrorCode(result.code);
             setAttaching(null);
             setNotice(HOST.heldAttached);

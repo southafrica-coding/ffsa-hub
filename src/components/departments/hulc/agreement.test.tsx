@@ -287,16 +287,36 @@ describe("AgreementGate", () => {
     expect(host.querySelector('[data-testid="child"]')).toBeNull();
   });
 
-  it("not required by the page: no GET, the children render straight away", async () => {
-    const client = fakeClient([status(false)]);
+  it("gate on by default: the GET always runs; the server's required=false (or accepted) opens it", async () => {
+    for (const [hint, answer] of [
+      [false, status(false, KNOWN, false)],
+      [true, status(false, KNOWN, false)],
+      [false, status(true, KNOWN, true)],
+    ] as const) {
+      const client = fakeClient([answer]);
+      const host = render(
+        <AgreementGate required={hint} client={client}>
+          <p data-testid="child">hulc</p>
+        </AgreementGate>
+      );
+      await settle();
+      expect(client.get).toHaveBeenCalledTimes(1);
+      expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="agreement"]')).toBeNull();
+    }
+  });
+
+  it("the server's required && !accepted shows the screen even when the page's hint said not required", async () => {
+    const client = fakeClient([status(false, HULC_AGREEMENT_VERSION, true), status(true, HULC_AGREEMENT_VERSION, true)]);
     const host = render(
       <AgreementGate required={false} client={client}>
         <p data-testid="child">hulc</p>
       </AgreementGate>
     );
     await settle();
-    expect(client.get).not.toHaveBeenCalled();
-    expect(host.querySelector('[data-testid="child"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="child"]')).toBeNull();
+    const screen = host.querySelector('[data-testid="agreement"]');
+    expect(screen?.getAttribute("data-version")).toBe("2026-12-draft-1");
   });
 
   it("403 agreement_required from a data call shows the agreement screen", async () => {

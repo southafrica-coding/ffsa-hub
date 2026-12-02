@@ -125,6 +125,8 @@ export const COMMON = {
   optedOut: "Opted out",
   noNumber: "No contact",
   you: "You",
+  /** Next to a row whose confirm / attach answered 404 (gone, or not yours to see any more). */
+  noLongerAvailable: "This one is no longer available.",
 };
 
 export const CONNECT = {
@@ -604,7 +606,10 @@ export const SETUP = {
  * sign-off. A version with no entry here shows AGREEMENT.unknownTitle / unknownBody (ask your
  * captain): the screen never makes up wording for a version it doesn't know.
  *
- * Keyed by the server's current version, HULC_AGREEMENT_VERSION (contract.ts, read only).
+ * Keyed by the server's current version, HULC_AGREEMENT_VERSION (contract.ts, read only;
+ * "2026-12-draft-1"). This is the ONE place the agreement wording lives.
+ *
+ * TODO(sign-off): wording is a PLACEHOLDER pending Jack and POPIA sign-off
  */
 export const AGREEMENT_WORDING: Readonly<Record<string, { title: string; lines: readonly string[]; status: typeof PLACEHOLDER }>> = {
   [HULC_AGREEMENT_VERSION]: {

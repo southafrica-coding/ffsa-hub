@@ -555,18 +555,32 @@ describe("ConnectFlow", () => {
     expect(host.querySelector("h1")?.textContent).toBe("Jesus Night");
   });
 
-  it("header 404 card_closed: the same closed state; header 429: the card's own 429 copy; no signal: the form with a plain header", async () => {
+  it("header 404 card_closed: the same closed state", async () => {
     const closed = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "card_closed", retryable: false, status: 404 }).api);
     await settle();
     expect(closed.innerHTML).toBe(renderToStaticMarkup(<ConnectClosed />));
-    const limited = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "rate_limited", retryable: true, status: 429 }).api);
-    await settle();
-    expect(limited.textContent).toContain(hulcErrorMessage("card_rate_limited"));
-    expect(limited.querySelector("form")).toBeNull();
-    const offline = mountFlow(flow({ ok: true, data: { ok: true } }, { ok: false, code: "offline", retryable: true }).api);
-    await settle();
-    expect(offline.querySelector("form")).not.toBeNull();
-    expect(offline.querySelector("h1")?.textContent).toBe("Welcome.");
+    expect(closed.querySelector("form")).toBeNull();
+  });
+
+  it("header GET fails (no signal, network, 429, 5xx, a bad body): the form shows anyway, with a neutral title and no error", async () => {
+    const failures: InfoReply[] = [
+      { ok: false, code: "offline", retryable: true },
+      { ok: false, code: "network", retryable: true },
+      { ok: false, code: "rate_limited", retryable: true, status: 429 },
+      { ok: false, code: "server_error", retryable: true, status: 500 },
+      { ok: false, code: "server_error", retryable: true, status: 503 },
+    ];
+    for (const info of failures) {
+      const host = mountFlow(flow({ ok: true, data: { ok: true } }, info).api);
+      await settle();
+      expect(host.querySelector("form"), info.ok ? "" : info.code).not.toBeNull();
+      expect(host.querySelector("h1")?.textContent).toBe("Welcome.");
+      expect(host.textContent).toContain("HULC");
+      expect(host.textContent).not.toContain("Ridgeview");
+      expect(host.textContent).not.toContain(hulcErrorMessage("card_rate_limited"));
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(host.textContent).not.toContain(SENT.closedTitle);
+    }
   });
 
   async function fillAndSend(host: HTMLElement, token = "turnstile-token-1") {
