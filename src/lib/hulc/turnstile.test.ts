@@ -45,16 +45,14 @@ describe("verifyTurnstile: hostname and action (C2 nit)", () => {
     expect(await verifyTurnstile("t", null)).toBe("ok");
     fetchMock.mockResolvedValueOnce(answer({ success: true, action: "hulc-connect", hostname: "other.test" }));
     expect(await verifyTurnstile("t", null)).toBe("rejected");
-    for (const value of ["", " , "]) {
+    for (const value of ["", " , ", "*", " * ", "*,,*"]) {
       vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", value);
       expect(allowedTurnstileHostnames()).toEqual([]);
       expect(await verifyTurnstile("t", null)).toBe("unavailable");
     }
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    // a wildcard is not a wildcard
-    vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", "*");
-    fetchMock.mockResolvedValueOnce(answer({ success: true, action: "hulc-connect", hostname: "anything.test" }));
-    expect(await verifyTurnstile("t", null)).toBe("rejected");
+    vi.stubEnv("HULC_TURNSTILE_HOSTNAMES", "hub.test, *");
+    expect(allowedTurnstileHostnames()).toEqual(["hub.test"]);
   });
 
   it("success:false is rejected; no secret is unavailable without a fetch", async () => {
