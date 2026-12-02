@@ -331,6 +331,14 @@ export type HulcCaptureRow = {
   captured_by: string | null;
   /** Name the host typed. Required when person_id is null. */
   submitted_first_name: string | null;
+  /** Typed last name on a match; does not overwrite the person. */
+  submitted_last_name: string | null;
+  /** Typed email on a match; does not overwrite the person. */
+  submitted_email: string | null;
+  /** Host-attested consent (provisional). True only for host_added. Never implies consent_given. */
+  consent_attested_by_host: boolean;
+  /** FK to users. Required when consent_attested_by_host is true. */
+  attested_by: string | null;
   /** Internal link to the matched person on an out-of-scope capture. Never returned to a host. */
   matched_person_id: string | null;
   created_at: string;
@@ -492,12 +500,15 @@ export type HulcRpcs = {
  * after_the_night is still accepted. Minors: guardian_* only, no
  * whatsapp_e164 / email / responses / prayer_need (HU005); adults: no
  * guardian_* (HU006). Consent is optional for everyone (consent_given
- * true needs consent_wording or a known consent_text_id).
+ * true needs consent_wording or a known consent_text_id). idempotency_key
+ * is required. Host attestation (consent_attested_by_host) is host_added
+ * only and never counts as consent_given.
  * Out-of-scope matches (D4, provisional): person_id and owner_user_id
  * come back null, the capture stays on the night, answers are held.
  */
 export type HulcCaptureInput = {
-  idempotency_key?: string;
+  /** Required. [A-Za-z0-9_-]{16,100}. Missing or bad format → 22023. */
+  idempotency_key: string;
   source: HulcCaptureSource;
   night_id?: string;
   campus_id?: string;
@@ -518,9 +529,18 @@ export type HulcCaptureInput = {
   guardian_name?: string;
   guardian_whatsapp_e164?: string;
   guardian_relationship?: HulcGuardianRelationship;
+  /** True only when the person ticks consent themselves. Host attestation never sets this. */
   consent_given?: boolean;
   consent_text_id?: string;
   consent_wording?: string;
+  /**
+   * Host-attested consent (provisional, pending Jack). Allowed only for
+   * source=host_added with a night_id — not after_the_night or connect_card.
+   * attested_by must be the caller or captured_by, and a live host or
+   * captain for that night (22023 / 42501 otherwise).
+   */
+  consent_attested_by_host?: boolean;
+  attested_by?: string;
   captured_by?: string;
   /** CRM contacts.id Backend already created (adults only; filled on a matched person only if empty). */
   contact_id?: string;

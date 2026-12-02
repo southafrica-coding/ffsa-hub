@@ -16,6 +16,8 @@ DROP FUNCTION IF EXISTS public.hulc_bump_count(uuid, text, integer);
 DROP FUNCTION IF EXISTS public.hulc_lookup_whatsapp(text, uuid, uuid);
 DROP FUNCTION IF EXISTS public.hulc_person_in_capture_scope(uuid, uuid);
 DROP FUNCTION IF EXISTS public.hulc_capture(jsonb);
+DROP FUNCTION IF EXISTS public.hulc_follow_merged(uuid);
+DROP FUNCTION IF EXISTS public.hulc_user_can_attest_night(uuid, uuid);
 
 DROP TABLE IF EXISTS public.hulc_reconnect_requests;
 DROP TABLE IF EXISTS public.hulc_held_answers;
@@ -31,9 +33,17 @@ DELETE FROM public.hulc_captures WHERE person_id IS NULL;
 DROP POLICY IF EXISTS "HULC roles in scope and admins read captures" ON public.hulc_captures;
 ALTER TABLE public.hulc_captures DROP CONSTRAINT IF EXISTS hulc_captures_person_or_held;
 ALTER TABLE public.hulc_captures DROP CONSTRAINT IF EXISTS hulc_captures_submitted_first_name_len;
+ALTER TABLE public.hulc_captures DROP CONSTRAINT IF EXISTS hulc_captures_submitted_last_name_len;
+ALTER TABLE public.hulc_captures DROP CONSTRAINT IF EXISTS hulc_captures_submitted_email;
+ALTER TABLE public.hulc_captures DROP CONSTRAINT IF EXISTS hulc_captures_host_attestation;
 DROP INDEX IF EXISTS public.hulc_captures_matched_person_id_idx;
+DROP INDEX IF EXISTS public.hulc_captures_attested_by_idx;
 ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS matched_person_id;
 ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS submitted_first_name;
+ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS submitted_last_name;
+ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS submitted_email;
+ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS consent_attested_by_host;
+ALTER TABLE public.hulc_captures DROP COLUMN IF EXISTS attested_by;
 
 -- person_id may already be NOT NULL if 483 was never applied.
 DO $$
