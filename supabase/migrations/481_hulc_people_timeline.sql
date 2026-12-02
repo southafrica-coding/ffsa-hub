@@ -369,12 +369,26 @@ CREATE TRIGGER hulc_access_log_append_only
 --     data (HU005) or a non-captain owner (HU002: rejected, not
 --     silently cleared, so nobody loses a person without a decision).
 --
--- The cap check first updates the owner's live core_team role rows
--- (updated_at = now()), in id order. That row lock serialises
--- concurrent assignments to the same owner at any isolation level:
--- under READ COMMITTED the second writer waits, then counts with a
--- fresh snapshot; under REPEATABLE READ / SERIALIZABLE it fails with
--- 40001 (serialization_failure) instead of counting a stale snapshot.
+
+-- Dedicated cap-lock row: the grant itself is locked with SELECT
+-- … FOR UPDATE so its updated_at is not bumped. A write on this
+-- table is what makes REPEATABLE READ / SERIALIZABLE raise 40001
+-- (SELECT FOR UPDATE alone does not, if the locked row was not
+-- actually updated). Internal; no authenticated reads.
+CREATE TABLE IF NOT EXISTS public.hulc_core_cap_locks (
+  owner_user_id uuid PRIMARY KEY REFERENCES public.users (id) ON DELETE CASCADE
+);
+ALTER TABLE public.hulc_core_cap_locks ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.hulc_core_cap_locks FROM PUBLIC, anon, authenticated;
+GRANT ALL ON TABLE public.hulc_core_cap_locks TO service_role;
+
+-- The cap check first locks the owner's live core_team role rows
+-- with SELECT … FOR UPDATE, in id order (updated_at is not bumped),
+-- and upserts a hulc_core_cap_locks row (the write that serialises
+-- REPEATABLE READ / SERIALIZABLE). Under READ COMMITTED the second
+-- writer waits, then counts with a fresh snapshot; under REPEATABLE
+-- READ / SERIALIZABLE it fails with 40001 (serialization_failure)
+-- instead of counting a stale snapshot.
 CREATE OR REPLACE FUNCTION public.hulc_people_before_write()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -453,14 +467,19 @@ BEGIN
   IF v_now_active AND NOT v_was_active
      AND public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['core_team'])
      AND NOT public.hulc_user_role_covers(NEW.owner_user_id, NEW.campus_id, NEW.region_id, ARRAY['national_admin', 'captain']) THEN
-    UPDATE public.hulc_roles r
-       SET updated_at = now()
-     WHERE r.id IN (
-       SELECT x.id FROM public.hulc_roles x
-        WHERE x.user_id = NEW.owner_user_id AND x.role = 'core_team' AND x.revoked_at IS NULL
-        ORDER BY x.id
-          FOR UPDATE
-     );
+    -- Lock the grants in id order without bumping updated_at (Review nit).
+    PERFORM x.id
+      FROM public.hulc_roles x
+     WHERE x.user_id = NEW.owner_user_id AND x.role = 'core_team' AND x.revoked_at IS NULL
+     ORDER BY x.id
+       FOR UPDATE;
+    -- Write a dedicated lock row so RR / SERIALIZABLE raise 40001.
+    -- SELECT FOR UPDATE alone is not enough: Postgres only serializes
+    -- if the locked row was actually updated or deleted.
+    INSERT INTO public.hulc_core_cap_locks (owner_user_id)
+    VALUES (NEW.owner_user_id)
+    ON CONFLICT (owner_user_id) DO UPDATE
+      SET owner_user_id = EXCLUDED.owner_user_id;
     SELECT count(*) INTO v_active
     FROM public.hulc_people p
     WHERE p.owner_user_id = NEW.owner_user_id

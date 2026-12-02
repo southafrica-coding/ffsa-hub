@@ -73,13 +73,16 @@ describe("HULC phase 1 migrations 479–483", () => {
         "public.hulc_captures",
         "public.hulc_person_responses",
         "public.hulc_person_private",
+        "public.hulc_held_answers",
+        "public.hulc_reconnect_requests",
+        "public.hulc_core_cap_locks",
       ])
     );
   });
 
   it("enables RLS on every table, revokes anon, grants authenticated SELECT only", () => {
     const tables = [...all.matchAll(/CREATE TABLE IF NOT EXISTS (public\.hulc_\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(18);
+    expect(tables.length).toBe(21);
     for (const t of tables) {
       expect(all).toMatch(new RegExp(`ALTER TABLE ${t.replace(".", "\\.")}\\s+ENABLE ROW LEVEL SECURITY;`));
       expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated;`));
@@ -93,7 +96,7 @@ describe("HULC phase 1 migrations 479–483", () => {
 
   it("every policy is SELECT for authenticated, active users, and admin-or-HULC", () => {
     const policies = [...all.matchAll(/CREATE POLICY "[^"]+"\s+ON (public\.\w+)\s+FOR (\w+)\s+TO (\w+)\s+USING \(([\s\S]*?)\);/g)];
-    expect(policies.length).toBe(17);
+    expect(policies.length).toBe(20); // 17 from 479–481, captures policy rewritten in 483, plus held_answers and reconnect_requests
     for (const p of policies) {
       expect(`${p[2]} ${p[3]}`).toBe("SELECT authenticated");
       expect(p[4]).toMatch(/\(SELECT public\.is_active_hub_user\(\)\)/);
@@ -137,7 +140,9 @@ describe("HULC phase 1 migrations 479–483", () => {
     expect(trig).toMatch(/ARRAY\['core_team'\]\)\s+AND NOT public\.hulc_user_role_covers\([^)]*ARRAY\['national_admin', 'captain'\]\)/);
     expect(trig).toMatch(/ERRCODE = 'HU001'/);
     // Lock the owner's live core_team role rows (any isolation level), not an advisory lock.
-    expect(trig).toMatch(/UPDATE public\.hulc_roles r\s+SET updated_at = now\(\)[\s\S]*?FOR UPDATE/);
+    expect(trig).toMatch(/FOR UPDATE/);
+    expect(trig).toMatch(/hulc_core_cap_locks/);
+    expect(trig).not.toMatch(/SET updated_at = now\(\)/);
     expect(trig).not.toMatch(/pg_advisory_xact_lock/);
     // Checked whenever a row becomes active again, not only on owner change.
     expect(trig).toMatch(/v_now_active AND NOT v_was_active/);

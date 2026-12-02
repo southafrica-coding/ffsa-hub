@@ -8,9 +8,10 @@ import "server-only";
 
 import { z } from "zod";
 import { HULC_ROLES, HULC_SCOPE_TYPES, type HulcGrant, type HulcInviteResult, type HulcRole } from "@/lib/hulc/contract";
-import { canManageGrant, hostExpiresAt, laterExpiry, type GrantTarget } from "@/lib/hulc/grants";
+import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD, canManageGrant, hostExpiresAt, hostNightProblem, laterExpiry, type GrantTarget } from "@/lib/hulc/grants";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
-import { ensureInvitedUser } from "@/lib/hulc/invite";
+import { lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail } from "@/lib/hulc/invite";
+import { getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
 import {
   addNightHost,
   extendGrant,
@@ -85,6 +86,21 @@ async function targetFor(ctx: Ctx, value: z.infer<typeof grantSchema>): Promise<
   return { target: { role: value.role, scopeType: "campus", regionId: campus.data.region_id, campusId: campus.data.id } };
 }
 
+export const HULC_INVITE_LIMIT = 30;
+export const HULC_INVITE_WINDOW_SECONDS = 60 * 60;
+
+/** Per caller: invites send email and probe accounts, so they are not unlimited. */
+async function inviteLimit(userId: string): Promise<Response | null> {
+  try {
+    const hit = await getRateLimiter().hit(`hulc:invite:${userId}`, { limit: HULC_INVITE_LIMIT, windowSeconds: HULC_INVITE_WINDOW_SECONDS });
+    if (hit.allowed) return null;
+    return hulcError("rate_limited", undefined, { "Retry-After": String(retryAfterSeconds(hit)) });
+  } catch {
+    console.error("[hulc] invite limiter unavailable");
+    return hulcError("server_error");
+  }
+}
+
 export async function grantRoute(request: Request, slug: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
@@ -98,7 +114,8 @@ export async function grantRoute(request: Request, slug: string) {
   const target = resolved.target;
   if (!canManageGrant(ctx.viewer, target)) return hulcError("forbidden");
 
-  // Hosts are for one night: access ends 7 days after it starts.
+  // Hosts are for one night: access ends 7 days after it starts. A night more
+  // than 60 days ahead, or already over, can't take a host (expiry is bounded).
   let expiresAt: string | null = null;
   if (value.role === "host") {
     if (!value.nightId) return bad({ nightId: "Pick the night they will host." });
@@ -106,53 +123,88 @@ export async function grantRoute(request: Request, slug: string) {
     if (night.error) return hulcError(mapHulcDbError(night.error, "grant night"));
     if (!night.data || night.data.campus_id !== target.campusId) return bad({ nightId: "That night isn't on this campus." });
     if (night.data.status === "closed") return hulcError("night_closed");
+    const problem = hostNightProblem(night.data.starts_at);
+    if (problem === "too_far") return bad({ nightId: `Hosts can only be added up to ${HULC_HOST_NIGHT_MAX_DAYS_AHEAD} days before the night.` });
+    if (problem === "ended") return bad({ nightId: "That night is already over." });
     expiresAt = hostExpiresAt(night.data.starts_at);
     if (!expiresAt) return hulcError("server_error");
   } else if (value.nightId) {
     return bad({ nightId: "Only hosts are added to a night." });
   }
 
-  const invited = await ensureInvitedUser(ctx.admin, {
-    email: value.email,
-    firstName: value.firstName,
-    lastName: value.lastName ?? null,
-    invitedBy: ctx.userId,
-    roleLabel: ROLE_LABEL[value.role],
-  });
-  if (!invited.ok) {
-    if (invited.reason === "invalid_email") return bad({ email: "Please check the email address." });
-    if (invited.reason === "deactivated") return bad({ email: "That account is deactivated." });
+  // From here: every check first, nothing created until they all pass.
+  const limited = await inviteLimit(ctx.userId);
+  if (limited) return limited;
+
+  const lookup = await lookupInvitee(ctx.admin, value.email);
+  if (!lookup.ok) {
+    if (lookup.reason === "invalid_email") return bad({ email: "Please check the email address." });
+    // One neutral message for a deactivated account: no account enumeration.
+    if (lookup.reason === "deactivated") return bad({ email: "We couldn't add that address. Please ask a Hub admin." });
     return hulcError("server_error");
   }
+  // MF1: no role, of any kind, to your own account.
+  if (lookup.existing && lookup.existing.id === ctx.userId) return hulcError("cannot_grant_self");
 
-  const row = {
-    user_id: invited.userId,
+  const areaRow = {
     role: value.role,
     scope_type: target.scopeType,
     region_id: target.scopeType === "region" ? target.regionId : null,
     campus_id: target.scopeType === "campus" ? target.campusId : null,
   };
+  // An existing account that already holds this live role is refused before anything is created.
+  if (lookup.existing && value.role !== "host") {
+    const live = await findLiveGrant(ctx.admin, { ...areaRow, user_id: lookup.existing.id });
+    if (live.error) return hulcError(mapHulcDbError(live.error, "grant pre-check"));
+    if (live.data) return hulcError("already_granted");
+  }
+
+  // Create or reuse the account, then the grant, then (last) the email.
+  const prepared = await prepareInvitee(ctx.admin, { email: lookup.email, firstName: value.firstName, lastName: value.lastName ?? null, existing: lookup.existing });
+  if (!prepared.ok) return hulcError("server_error");
+  const invitee = prepared.invitee;
+  const undo = async (response: Response) => {
+    await rollbackInvitee(ctx.admin, invitee);
+    return response;
+  };
+
+  const row = { ...areaRow, user_id: invitee.userId };
   let grant: RoleGrantRow;
   const inserted = await insertGrant(ctx.admin, { ...row, expires_at: expiresAt, granted_by: ctx.userId, note: value.note ?? null });
   if (inserted.error) {
-    if (inserted.error.code !== "23505") return hulcError(mapHulcDbError(inserted.error, "grant insert"));
+    if (inserted.error.code !== "23505") return undo(hulcError(mapHulcDbError(inserted.error, "grant insert")));
     // One live row per (user, role, area). A host for another night: keep the later expiry.
-    if (value.role !== "host") return hulcError("already_granted");
+    if (value.role !== "host") return undo(hulcError("already_granted"));
     const live = await findLiveGrant(ctx.admin, row);
-    if (live.error || !live.data) return hulcError(live.error ? mapHulcDbError(live.error, "grant find") : "already_granted");
+    if (live.error || !live.data) return undo(live.error ? hulcError(mapHulcDbError(live.error, "grant find")) : hulcError("already_granted"));
     const extended = await extendGrant(ctx.admin, live.data.id, laterExpiry(live.data.expires_at, expiresAt));
-    if (extended.error) return hulcError(mapHulcDbError(extended.error, "grant extend"));
+    if (extended.error) return undo(hulcError(mapHulcDbError(extended.error, "grant extend")));
     grant = extended.data;
   } else {
     grant = inserted.data;
   }
 
   if (value.role === "host" && value.nightId) {
-    const host = await addNightHost(ctx.admin, value.nightId, invited.userId, ctx.userId);
+    const host = await addNightHost(ctx.admin, value.nightId, invitee.userId, ctx.userId);
+    // The grant stands and the account is left inert (no email yet); the same
+    // invite again finds the grant, adds the night and sends the email.
     if (host.error) return hulcError(mapHulcDbError(host.error, "night host"));
   }
 
-  const invite: HulcInviteResult = { createdAccount: invited.created, emailSent: invited.emailSent, suppressed: invited.suppressed };
+  // Last: the setup email, only after the grant (and the night) are written.
+  // Anyone who has not finished setup gets it, so a re-invite resends it.
+  if (invitee.needsSetup) {
+    await sendInviteEmail(ctx.admin, {
+      userId: invitee.userId,
+      email: lookup.email,
+      firstName: value.firstName,
+      invitedBy: ctx.userId,
+      roleLabel: ROLE_LABEL[value.role],
+    });
+  }
+
+  // The same answer for a new address and an existing account.
+  const invite: HulcInviteResult = { status: "invited" };
   return hulcJson({ grant: toGrant(grant), invite }, 201);
 }
 
