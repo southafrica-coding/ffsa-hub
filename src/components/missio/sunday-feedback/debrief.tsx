@@ -1,5 +1,6 @@
 import { Fragment } from "react";
-import { teamCopy } from "@/lib/missio/sunday-feedback/teams";
+import { asRating } from "@/lib/missio/sunday-feedback/format";
+import { teamCopy, type TeamQuestionField } from "@/lib/missio/sunday-feedback/teams";
 import type { DebriefInviteState, DebriefNote, SundayDebriefView } from "@/lib/missio/sunday-feedback/types";
 import styles from "./debrief.module.css";
 
@@ -20,22 +21,40 @@ function teamStates(notes: DebriefNote[]): DebriefInviteState[] {
   return order.filter((state) => notes.some((note) => note.state === state));
 }
 
-function scaleLabel(key: string, value: unknown, kind: SundayDebriefView["teams"][number]["kind"]): string | null {
+function teamAnswerRow(field: TeamQuestionField, value: unknown): { label: string; value: string } | null {
   if (value == null || value === "") return null;
-  if (!kind) return `${key}: ${String(value)}`;
-  const field = teamCopy(kind).fields.find((item) => item.key === key);
-  if (!field) return `${key}: ${String(value)}`;
-  if (field.kind === "scale") return `${field.label} ${String(value)}/5`;
-  return `${field.label} ${String(value)}`;
+  if (field.kind === "scale") {
+    const rating = asRating(value);
+    if (rating == null) return null;
+    return { label: "Rating", value: `${rating}/5` };
+  }
+  return { label: "Details", value: String(value) };
+}
+
+/** Short labels so the facts grid stays inside 390px. Empty answers are omitted. */
+export function teamAnswerFacts(
+  teamAnswers: Record<string, unknown> | null | undefined,
+  kind: SundayDebriefView["teams"][number]["kind"],
+): Array<{ label: string; value: string }> {
+  const answers = teamAnswers ?? {};
+  const rows: Array<{ label: string; value: string }> = [];
+  const seen = new Set<string>();
+  const fields = kind ? teamCopy(kind).fields : [];
+  for (const field of fields) {
+    seen.add(field.key);
+    const row = teamAnswerRow(field, answers[field.key]);
+    if (row) rows.push(row);
+  }
+  for (const [key, value] of Object.entries(answers)) {
+    if (seen.has(key) || value == null || value === "") continue;
+    rows.push({ label: key, value: String(value) });
+  }
+  return rows;
 }
 
 function NoteFacts({ note, kind }: { note: DebriefNote; kind: SundayDebriefView["teams"][number]["kind"] }) {
   if (note.state !== "submitted") return null;
-  const extras: Array<{ label: string; value: string }> = [];
-  for (const [key, value] of Object.entries(note.teamAnswers ?? {})) {
-    const line = scaleLabel(key, value, kind);
-    if (line) extras.push({ label: "Team", value: line });
-  }
+  const extras = teamAnswerFacts(note.teamAnswers, kind);
   return (
     <div className={styles.note}>
       {note.position ? <p className={styles.position}>{note.position}</p> : null}

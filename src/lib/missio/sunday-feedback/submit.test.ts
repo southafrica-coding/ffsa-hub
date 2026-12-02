@@ -223,6 +223,21 @@ describe("submitSundayFeedback: writes", () => {
     expect(await run(store)).toEqual({ ok: true, status: "submitted" });
   });
 
+  it("round-trips overall + details for a non-Tech team, and accepts an empty team_answers", async () => {
+    const worship = seeded({ hub_team_id: null, team_name: "Worship Team", pco_team_id: "7" });
+    const answered = await run(worship, {
+      ...good(),
+      teamAnswers: { overall: "5", details: "  The room sang.  " },
+    });
+    expect(answered).toEqual({ ok: true, status: "submitted" });
+    expect(worship.feedback[0].team_answers).toEqual({ overall: 5, details: "The room sang." });
+
+    const empty = seeded({ id: "invite-2", hub_team_id: null, team_name: "Ushers", pco_team_id: "3" });
+    // unique token so it doesn't collide with TOKEN already hashed on invite-1 style
+    expect(await run(empty, { ...good(), teamAnswers: {} })).toEqual({ ok: true, status: "submitted" });
+    expect(empty.feedback[0].team_answers).toEqual({});
+  });
+
   it("any other write failure → 503 unavailable, claim undone, no DB text leaked", async () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     const store = seeded({ status: "reminded", reminded_at: "2026-12-01T09:00:00.000Z" });

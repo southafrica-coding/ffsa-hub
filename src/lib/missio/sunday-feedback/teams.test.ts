@@ -27,8 +27,30 @@ describe("resolveTeamKind", () => {
     expect(SUNDAY_FEEDBACK_TEAM_KINDS).toHaveLength(9);
     expect(ALLOWED_TEAM_ANSWER_KEYS["tech-team"]).toEqual(["av_quality", "equipment"]);
     expect(teamCopy("tech-team").heading).toBe("For the tech team");
+    expect(teamCopy("tech-team").fields.map((field) => field.key)).toEqual(["av_quality", "equipment"]);
+    expect(teamCopy("tech-team").fields[0]!.label).toBe("How was the sound and visuals in the room?");
     for (const kind of SUNDAY_FEEDBACK_TEAM_KINDS) {
       expect(teamCopy(kind).fields.length).toBeGreaterThan(0);
+    }
+  });
+
+  it("gives each non-Tech team Jack's two optional questions, using the display name", () => {
+    const details = "Anything you want the pastors to know? Wins, issues, people to follow up with. Totally up to you.";
+    const nonTech = SUNDAY_FEEDBACK_TEAM_KINDS.filter((kind) => kind !== "tech-team");
+    expect(nonTech).toHaveLength(8);
+    for (const kind of nonTech) {
+      const copy = teamCopy(kind);
+      expect(ALLOWED_TEAM_ANSWER_KEYS[kind]).toEqual(["overall", "details"]);
+      expect(copy.fields).toHaveLength(2);
+      expect(copy.fields[0]).toMatchObject({
+        kind: "scale",
+        key: "overall",
+        optional: true,
+        label: `How did ${copy.displayName} go this Sunday overall?`,
+      });
+      expect(copy.fields[1]).toMatchObject({ kind: "text", key: "details", optional: true, label: details });
+      expect(copy.fields[0]!.label).not.toMatch(/PCO team /);
+      expect(copy.displayName).not.toMatch(/PCO team /);
     }
   });
 });

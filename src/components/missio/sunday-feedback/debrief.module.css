@@ -199,7 +199,9 @@
   }
 
   .facts {
-    gap: 4px 12px;
+    /* Stack label above the note so long text wraps at 390px with no overflow. */
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px 0;
   }
 
   .facts dt {
@@ -209,6 +211,11 @@
   .facts dd {
     font-size: 13px;
     line-height: 1.4;
+    margin-bottom: 8px;
+  }
+
+  .facts dd:last-child {
+    margin-bottom: 0;
   }
 
   .note {

@@ -61,6 +61,50 @@ describe("loadSundayFeedbackSummary", () => {
     expect(pco.requests.every((r) => r.method === "GET")).toBe(true);
   });
 
+  it("includes each team's rating and details (and an empty team_answers object when neither was answered)", async () => {
+    const store = memoryStore();
+    await runSundayFeedbackSend({
+      store,
+      sender: senderFake().sender,
+      loadConfig: async () => DEFAULT_PCO_SUNDAYS_CONFIG,
+      pco: pcoFake().deps,
+      env: PCO_ENV,
+      now: () => new Date("2026-11-30T06:00:00Z"),
+      flags: ON,
+    });
+    const setup = store.invites.find((i) => i.pco_person_id === "1002")!;
+    Object.assign(setup, { status: "submitted", submitted_at: "2026-11-30T09:00:00.000Z" });
+    await store.insertFeedback({
+      invite: setup,
+      rating: 4,
+      wentWell: "Load-in was quick",
+      improve: "More hands at teardown",
+      issues: null,
+      celebrateFollowup: null,
+      teamAnswers: { overall: 4, details: "The room was ready early." },
+      submittedAt: "2026-11-30T09:00:00.000Z",
+    });
+    const worship = store.invites.find((i) => i.team_name && /worship/i.test(i.team_name))!;
+    Object.assign(worship, { status: "submitted", submitted_at: "2026-11-30T10:00:00.000Z" });
+    await store.insertFeedback({
+      invite: worship,
+      rating: 5,
+      wentWell: "The room sang.",
+      improve: "In-ears earlier.",
+      issues: null,
+      celebrateFollowup: null,
+      teamAnswers: {},
+      submittedAt: "2026-11-30T10:00:00.000Z",
+    });
+    const out = await loadSundayFeedbackSummary({ store, pco: pcoFake().deps, env: PCO_ENV, now: () => WED, flags: ON });
+    expect(out.status).toBe("ok");
+    if (out.status !== "ok") return;
+    const setupNote = out.summary.teams.find((t) => t.pcoTeamId === setup.pco_team_id)?.notes[0];
+    expect(setupNote?.teamAnswers).toEqual({ overall: 4, details: "The room was ready early." });
+    const worshipNote = out.summary.teams.find((t) => t.pcoTeamId === worship.pco_team_id)?.notes[0];
+    expect(worshipNote?.teamAnswers).toEqual({});
+  });
+
   it("team names come from invites.team_name: PCO-only teams (Service Leaders, Host) keep their real names, even with PCO down", async () => {
     const store = await seeded();
     vi.spyOn(console, "error").mockImplementation(() => undefined);

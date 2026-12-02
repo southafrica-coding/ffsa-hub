@@ -375,17 +375,17 @@ function LiveForm({
               {team.fields.map((field) =>
                 field.kind === "scale" ? (
                   <div className={styles.field} key={field.key}>
-                    <p className={styles.fieldLabel} id={`${field.key}-label`}>
+                    <p className={styles.fieldLabel} id={`team-${field.key}-label`}>
                       {field.label} <span className={styles.optional}>{OPTIONAL}</span>
                     </p>
-                    <div className={styles.scale} role="radiogroup" aria-labelledby={`${field.key}-label`}>
+                    <div className={styles.scale} role="radiogroup" aria-labelledby={`team-${field.key}-label`}>
                       {[1, 2, 3, 4, 5].map((value) => (
                         <Score
                           key={value}
-                          name={field.key}
+                          name={`team-${field.key}`}
                           value={value}
                           selected={draft.teamAnswers[field.key] ? Number(draft.teamAnswers[field.key]) : null}
-                          labelledBy={`${field.key}-label`}
+                          labelledBy={`team-${field.key}-label`}
                           onChange={(rating) => updateTeam(field.key, String(rating))}
                         />
                       ))}

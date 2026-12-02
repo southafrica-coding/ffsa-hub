@@ -59,6 +59,31 @@ describe("validateSundayFeedback", () => {
     expect(sanitizeTeamAnswers({ av_quality: "9" }, "tech-team")).toEqual({});
     expect(sanitizeTeamAnswers({ av_quality: 4 }, null)).toEqual({});
   });
+
+  it.each([
+    [0, {}],
+    [6, {}],
+    [2.5, {}],
+    [null, {}],
+    ["3", { overall: 3 }],
+  ] as const)("team rating %j is an integer 1–5 or is dropped", (value, expected) => {
+    expect(sanitizeTeamAnswers({ overall: value }, "worship")).toEqual(expected);
+  });
+
+  it("a submission with neither team question answered is still valid, with empty team_answers", () => {
+    const result = validateSundayFeedback(draft({ teamAnswers: {} }), "worship");
+    expect(result.ok).toBe(true);
+    expect(result.payload?.teamAnswers).toEqual({});
+  });
+
+  it("keeps a 1–5 overall rating as an integer and clips optional details", () => {
+    const result = validateSundayFeedback(
+      draft({ teamAnswers: { overall: "4", details: "  Band was tight.  ", extra: "nope" } }),
+      "worship",
+    );
+    expect(result.ok).toBe(true);
+    expect(result.payload?.teamAnswers).toEqual({ overall: 4, details: "Band was tight." });
+  });
 });
 
 // Three free-text team questions, so team_answers can reach the 16 KiB cap

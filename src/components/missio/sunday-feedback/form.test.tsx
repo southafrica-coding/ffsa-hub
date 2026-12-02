@@ -194,4 +194,33 @@ describe("SundayFeedbackForm", () => {
     expect(storedTeamName("Audio/Visual")).toBe("Audio/Visual");
   });
 
+  it("renders Jack's overall + details copy for a non-Tech team, never a PCO team fallback", async () => {
+    const copy = teamCopy("worship");
+    const { host, unmount } = await render(
+      <SundayFeedbackForm
+        token="x"
+        view={{ status: "ok", invite: invitePreview({ teamKind: "worship", pcoTeamName: "PCO team 211" }), existing: null }}
+      />,
+    );
+    const text = host.textContent ?? "";
+    expect(text).toContain("How did Worship go this Sunday overall?");
+    expect(text).toContain("Anything you want the pastors to know? Wins, issues, people to follow up with. Totally up to you.");
+    expect(text).toContain(copy.heading);
+    expect(text).not.toContain("PCO team");
+    expect(host.querySelectorAll('[role="radiogroup"]').length).toBe(2);
+    expect(host.querySelectorAll('input[type="radio"][name="overall"]').length).toBe(5);
+    expect(host.querySelectorAll('input[type="radio"][name="team-overall"]').length).toBe(5);
+    expect(host.querySelector('[role="radiogroup"][aria-labelledby="team-overall-label"]')).toBeTruthy();
+    await unmount();
+  });
+
+  it("is phone-first at 390px: rating buttons share a 5-column grid and labels wrap", () => {
+    const css = readFileSync(path.join(process.cwd(), "src/components/missio/sunday-feedback/form.module.css"), "utf8");
+    expect(css).toMatch(/\.scale\s*\{[\s\S]*?grid-template-columns:\s*repeat\(5,\s*minmax\(0,\s*1fr\)\)/);
+    expect(css).toMatch(/\.score\s*\{[\s\S]*?min-height:\s*52px/);
+    expect(css).toMatch(/\.fieldLabel[\s\S]*?overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.page\s*\{[\s\S]*?overflow-x:\s*hidden/);
+    expect(css).toMatch(/\.column\s*\{[\s\S]*?min-width:\s*0/);
+  });
+
 });
