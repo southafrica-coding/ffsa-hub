@@ -11,10 +11,10 @@
  */
 import Link from "next/link";
 import { useState } from "react";
-import type { HulcInbox, HulcInboxPerson, HulcOwnerOption } from "@/lib/hulc/contract";
+import type { HulcInbox, HulcInboxPerson, HulcOwnerOption, HulcReconnectRequest } from "@/lib/hulc/contract";
 import { COMMON, INBOX, ROLE_LABEL } from "./copy";
 import type { ErrorContext } from "./errors";
-import { firstNameOf } from "./format";
+import { dayAndTime, firstNameOf } from "./format";
 import { personHref } from "./hrefs";
 import { OwnerChooser, ownerLoadLabel } from "./owner-chooser";
 import { ErrorBanner, Masthead, Pill, Tile, cx } from "./parts";
@@ -40,6 +40,39 @@ export interface CampusInboxProps {
   errorContext?: ErrorContext;
   onAssign: (person: HulcInboxPerson, owner: HulcOwnerOption | "me") => void;
   onRetry?: () => void;
+  /** Captains and national admins (canSeeReconnectRequests). Core team: false, never shown. */
+  showReconnect?: boolean;
+}
+
+/**
+ * Opted-out people who sent a card again and said yes. Only for captains / national admins,
+ * and only when there is someone in it: no empty heading.
+ */
+export function ReconnectRequests({ requests }: { requests: readonly HulcReconnectRequest[] }) {
+  if (requests.length === 0) return null;
+  return (
+    <section className={styles.stackTight} aria-labelledby="hulc-reconnect" data-testid="reconnect-requests">
+      <h3 id="hulc-reconnect" className={styles.sectionTitle}>
+        {INBOX.reconnectTitle}
+      </h3>
+      <p className={styles.hint}>{INBOX.reconnectBody}</p>
+      <ul className={styles.list}>
+        {requests.map((request) => (
+          <li key={request.id}>
+            <Link className={styles.row} href={personHref(request.personId)} data-reconnect={request.id}>
+              <span className={styles.rowMain}>
+                <span className={styles.rowName}>{request.displayName}</span>
+                <span className={styles.rowMeta}>{INBOX.reconnectAsked(dayAndTime(request.requestedAt))}</span>
+              </span>
+              <span className={styles.rowSide}>
+                <Pill tone="missing">{COMMON.optedOut}</Pill>
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
 }
 
 /** The suggested owner can be assigned in one tap: not Full, and a captain for an under-18. */
@@ -58,6 +91,7 @@ export function CampusInbox({
   errorContext,
   onAssign,
   onRetry,
+  showReconnect = false,
 }: CampusInboxProps) {
   const [choosing, setChoosing] = useState<HulcInboxPerson | null>(null);
   const people = inbox?.people ?? [];
@@ -161,6 +195,8 @@ export function CampusInbox({
             );
           })
         : null}
+
+      {showReconnect && state === "ready" && inbox ? <ReconnectRequests requests={inbox.reconnectRequests ?? []} /> : null}
 
       {choosing && inbox ? (
         <OwnerChooser

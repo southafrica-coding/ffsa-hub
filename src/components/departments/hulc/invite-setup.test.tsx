@@ -4,8 +4,9 @@ import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { INVITE, SETUP, TEAM } from "./copy";
-import { TeamFlow } from "./team-flow";
-import { InviteForm, InviteSentView, SetupView, emailLooksOk, toGrantBody, validateInvite } from "./invite-setup";
+import { hulcErrorMessage } from "./errors";
+import { TeamFlow, nightOptions } from "./team-flow";
+import { InviteForm, InviteSentView, SetupView, emailLooksOk, hostNightError, toGrantBody, validateInvite } from "./invite-setup";
 import type { SetupInfo } from "./view-models";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -123,6 +124,28 @@ describe("invite validation", () => {
     expect(validateInvite({ ...base, role: "host", nightId: "n1" })).toEqual({});
   });
 
+  it("a host's night must be within Backend's window: at most 60 days ahead, and not over", () => {
+    const now = Date.parse("2026-12-02T10:00:00.000Z");
+    const day = 24 * 60 * 60 * 1000;
+    const nights = [
+      { id: "soon", startsAt: new Date(now + 3 * day).toISOString() },
+      { id: "edge", startsAt: new Date(now + 60 * day).toISOString() },
+      { id: "far", startsAt: new Date(now + 61 * day).toISOString() },
+      { id: "over", startsAt: new Date(now - 8 * day).toISOString() },
+      { id: "last-week", startsAt: new Date(now - 6 * day).toISOString() },
+    ];
+    const check = (nightId: string) => validateInvite({ ...base, role: "host", nightId }, nights, now).nightId;
+    expect(check("soon")).toBeUndefined();
+    expect(check("edge")).toBeUndefined();
+    expect(check("last-week")).toBeUndefined();
+    expect(check("far")).toBe("host_night_too_far");
+    expect(check("over")).toBe("host_night_over");
+    expect(check("not-in-the-list")).toBe("missing_night");
+    expect(toGrantBody({ ...base, role: "host", nightId: "far" }, nights, now)).toBeNull();
+    expect(hostNightError(nights[2]!.startsAt, now)).toBe("host_night_too_far");
+    expect(hulcErrorMessage("host_night_too_far")).toBe("Hosts can only be added up to 60 days before the night.");
+  });
+
   it("builds HulcGrantBody: campus scope, lower-case email, no night unless a host", () => {
     expect(toGrantBody(base)).toEqual({
       email: "thabo@example.com",
@@ -154,8 +177,8 @@ describe("InviteForm", () => {
     { id: "c2", name: "Other Campus", colour: "" },
   ];
   const nights = [
-    { id: "n1", campusId: "c1", label: "Thu 4 Dec" },
-    { id: "n2", campusId: "c2", label: "Fri 5 Dec" },
+    { id: "n1", campusId: "c1", label: "Thu 4 Dec", startsAt: "2026-12-04T17:00:00.000Z" },
+    { id: "n2", campusId: "c2", label: "Fri 5 Dec", startsAt: "2026-12-05T17:00:00.000Z" },
   ];
 
   it("shows the night picker only for hosts, with only the chosen campus's nights; no WhatsApp field", () => {
@@ -186,6 +209,8 @@ describe("TeamFlow", () => {
   const C1 = "11111111-1111-4111-8111-111111111111";
   const NIGHT = { id: "n1", campusId: C1, campusName: "Example Campus", nightTypeName: "Jesus Night", title: null, location: null, startsAt: "2026-12-04T17:00:00.000Z", status: "open" as const };
   const GRANT = { id: "r1", userId: "u1", role: "core_team" as const, scopeType: "campus" as const, regionId: null, campusId: C1, expiresAt: null };
+  const NOW = Date.parse("2026-12-02T10:00:00.000Z");
+  const now = () => NOW;
 
   async function settle() {
     for (let i = 0; i < 10; i++) {
@@ -206,10 +231,7 @@ describe("TeamFlow", () => {
     return {
       listNights: vi.fn(async () => ({ ok: true, data: [NIGHT] })),
       listGrants: vi.fn(async () => ({ ok: true, data: [GRANT] })),
-      grantRole: vi.fn(async () => ({
-        ok: true,
-        data: { grant: { ...GRANT, id: "r2", role: "host", expiresAt: "2026-12-11T17:00:00.000Z" }, invite: { createdAccount: true, emailSent: true, suppressed: false } },
-      })),
+      grantRole: vi.fn(async () => ({ ok: true, data: { status: "invited" } })),
       revokeRole: vi.fn(async () => ({ ok: true, data: GRANT })),
       ...overrides,
     } as never as Parameters<typeof TeamFlow>[0]["api"] & Record<string, ReturnType<typeof vi.fn>>;
@@ -223,9 +245,9 @@ describe("TeamFlow", () => {
     expect(host.querySelector('[data-grant="r1"]')!.textContent).toContain("Core team");
   });
 
-  it("invites a host: POST roles with the night, then the sent view", async () => {
+  it("invites a host: POST roles with the night, a neutral 'Invite sent', and the list is read again", async () => {
     const api = teamApi();
-    const host = render(<TeamFlow api={api} startInviting />);
+    const host = render(<TeamFlow api={api} startInviting now={now} />);
     await settle();
     act(() => host.querySelector<HTMLInputElement>('input[value="host"]')!.click());
     const texts = host.querySelectorAll<HTMLInputElement>('input[type="text"]');
@@ -236,6 +258,8 @@ describe("TeamFlow", () => {
       Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(night, "n1");
       night.dispatchEvent(new Event("change", { bubbles: true }));
     });
+    const listGrants = vi.mocked(api!.listGrants);
+    const listsBefore = listGrants.mock.calls.length;
     await act(async () => {
       host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
@@ -249,12 +273,13 @@ describe("TeamFlow", () => {
       campusId: C1,
       nightId: "n1",
     });
-    expect(host.querySelector("h1")!.textContent).toBe(INVITE.sentTitle("Thabo"));
+    expect(host.querySelector("h1")!.textContent).toBe("Invite sent");
+    expect(host.textContent).toContain("Thabo, Host at Example Campus.");
+    expect(listGrants.mock.calls.length).toBeGreaterThan(listsBefore);
   });
 
-  it("409 already_granted keeps the form and shows our copy", async () => {
-    const api = teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "already_granted", retryable: false, status: 409 })) });
-    const host = render(<TeamFlow api={api} startInviting />);
+  async function inviteCoreTeam(api: ReturnType<typeof teamApi>) {
+    const host = render(<TeamFlow api={api} startInviting now={now} />);
     await settle();
     act(() => host.querySelector<HTMLInputElement>('input[value="core_team"]')!.click());
     setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Anri");
@@ -263,8 +288,60 @@ describe("TeamFlow", () => {
       host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
     await settle();
+    return host;
+  }
+
+  it("409 already_granted keeps the form and shows our copy", async () => {
+    const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "already_granted", retryable: false, status: 409 })) }));
     expect(host.querySelector("form")).not.toBeNull();
     expect(host.textContent).toContain("They already have this role here.");
+  });
+
+  it("403 cannot_grant_self: own copy, the form stays, and it is NOT treated as lost access", async () => {
+    const clear = vi.fn(async () => undefined);
+    const api = teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "cannot_grant_self", retryable: false, status: 403 })) });
+    const host = render(<TeamFlow api={api} startInviting now={now} clear={clear} />);
+    await settle();
+    act(() => host.querySelector<HTMLInputElement>('input[value="core_team"]')!.click());
+    setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Anri");
+    setValue(host.querySelector<HTMLInputElement>('input[type="email"]')!, "anri@example.com");
+    await act(async () => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+    expect(host.textContent).toContain("You can’t give a role to your own account.");
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(host.querySelector('[data-testid="access-lost"]')).toBeNull();
+    expect(clear).not.toHaveBeenCalled();
+  });
+
+  it("429 on invites: own copy (30 an hour)", async () => {
+    const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "rate_limited", retryable: true, status: 429 })) }));
+    expect(host.textContent).toContain("You’ve sent a lot of invites. Try again later.");
+    expect(host.querySelector("form")).not.toBeNull();
+  });
+
+  it("the night picker only offers nights inside the 60-day window", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const far = { ...NIGHT, id: "far", startsAt: new Date(NOW + 61 * day).toISOString() };
+    const over = { ...NIGHT, id: "over", startsAt: new Date(NOW - 8 * day).toISOString() };
+    const ok = { ...NIGHT, id: "ok", startsAt: new Date(NOW + 59 * day).toISOString() };
+    const api = teamApi({ listNights: vi.fn(async () => ({ ok: true, data: [NIGHT, far, over, ok] })) });
+    const host = render(<TeamFlow api={api} startInviting now={now} />);
+    await settle();
+    act(() => host.querySelector<HTMLInputElement>('input[value="host"]')!.click());
+    const options = Array.from(host.querySelectorAll("select")[1]!.querySelectorAll("option")).map((o) => o.value);
+    expect(options).toEqual(["", "n1", "ok"]);
+    expect(nightOptions([NIGHT, far, over, ok], NOW).map((n) => n.id)).toEqual(["n1", "ok"]);
+  });
+
+  it("403 forbidden on the list: the screen is replaced and HULC data is cleared (role lost)", async () => {
+    const clear = vi.fn(async () => undefined);
+    const api = teamApi({ listGrants: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403 })) });
+    const host = render(<TeamFlow api={api} now={now} clear={clear} />);
+    await settle();
+    expect(host.querySelector('[data-testid="access-lost"]')!.textContent).toContain("You don’t have access to HULC any more.");
+    expect(clear).toHaveBeenCalledWith({ reason: "role_lost" });
   });
 
   it("removing a role asks first, then POSTs roles/:id/revoke", async () => {
@@ -285,34 +362,12 @@ describe("TeamFlow", () => {
 });
 
 describe("InviteSentView", () => {
-  const grant = { role: "host" as const, expiresAt: "2026-12-11T17:00:00.000Z" };
-
-  it("says who was invited, as what and where, and when a host's access ends", () => {
-    const host = render(
-      <InviteSentView
-        firstName="Thabo"
-        campusName="Example Campus"
-        grant={grant}
-        invite={{ createdAccount: true, emailSent: true, suppressed: false }}
-        onAnother={vi.fn()}
-        onDone={vi.fn()}
-      />
-    );
-    expect(host.querySelector("h1")!.textContent).toBe(INVITE.sentTitle("Thabo"));
-    expect(host.textContent).toContain("Host at Example Campus.");
-    expect(host.textContent).toContain("We’ve emailed them a link to set up a login.");
-    expect(host.textContent).toContain("Their access ends Fri 11 Dec, 19:00.");
+  it("one neutral 'Invite sent': who, as what and where; nothing about accounts or emails", () => {
+    const host = render(<InviteSentView firstName="Thabo" campusName="Example Campus" role="host" onAnother={vi.fn()} onDone={vi.fn()} />);
+    expect(host.querySelector("h1")!.textContent).toBe("Invite sent");
+    expect(host.textContent).toContain("Thabo, Host at Example Campus.");
+    expect(host.querySelector('[data-testid="invite-result"]')!.textContent).toBe(INVITE.sentBody);
+    expect(host.textContent).not.toMatch(/already have a Hub login|didn’t go|can’t email/);
     expect(host.querySelector("a")).toBeNull();
-  });
-
-  it("each invite result has its own plain sentence", () => {
-    const results = [
-      { createdAccount: true, emailSent: true, suppressed: false },
-      { createdAccount: false, emailSent: true, suppressed: false },
-      { createdAccount: true, emailSent: false, suppressed: true },
-      { createdAccount: true, emailSent: false, suppressed: false },
-      { createdAccount: false, emailSent: false, suppressed: false },
-    ];
-    expect(new Set(results.map((r) => INVITE.sentBody(r))).size).toBe(results.length);
   });
 });

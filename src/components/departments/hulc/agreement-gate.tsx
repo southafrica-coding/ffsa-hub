@@ -1,0 +1,110 @@
+"use client";
+
+/**
+ * Wraps the signed-in follow-up flows (home, night, person, team). The public connect card
+ * never uses it.
+ *
+ * `required` (from the server page) is true only for HULC users who skip the staff profile
+ * gate (hulcSkipsStaffProfileGate): everyone else signed the Hub's own agreements there.
+ *
+ * When required, on mount it GETs the agreement and renders NOTHING from HULC until it is
+ * accepted: the children (and so every HULC data fetch) only mount once it is.
+ *   - accepted               -> children
+ *   - not accepted           -> the agreement screen; "I agree" POSTs, then children
+ *   - POST 409 outdated      -> GET again, and the screen shows the new version's wording
+ *   - GET 404                -> children. Waiting on Backend; remove when route exists.
+ *   - GET network / other    -> children: never blocked forever. The server still refuses
+ *                               data with 403 agreement_required, which lands below.
+ * Whatever `required` says, a 403 agreement_required from ANY HULC data call (through
+ * useHulcAccess) unmounts the children and shows the screen.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { HulcAgreementContext, createAgreementClient, type AgreementClient } from "./agreement";
+import { AgreementScreen } from "./agreement-screen";
+import { COMMON } from "./copy";
+import type { HulcUiCode } from "./errors";
+import styles from "./hulc.module.css";
+
+type GateState =
+  | { kind: "checking" }
+  | { kind: "open" }
+  | { kind: "needed"; version: string | null; saving: boolean; errorCode: HulcUiCode | null };
+
+export interface AgreementGateProps {
+  required: boolean;
+  children: ReactNode;
+  /** Injected in tests. */
+  client?: AgreementClient;
+}
+
+export function AgreementGate({ required, children, client: injected }: AgreementGateProps) {
+  const [client] = useState<AgreementClient>(() => injected ?? createAgreementClient());
+  const [state, setState] = useState<GateState>(required ? { kind: "checking" } : { kind: "open" });
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  /**
+   * GET the agreement. On mount a missing route or a failure opens the gate; after a data call
+   * said agreement_required (`demanded`), the screen shows whatever the server names (nothing
+   * known: the "ask your captain" state).
+   */
+  const check = useCallback(
+    async (demanded: boolean) => {
+      const status = await client.get();
+      if (!alive.current) return;
+      if (status.kind === "ok") {
+        if (status.accepted && !demanded) return setState({ kind: "open" });
+        return setState({ kind: "needed", version: status.version, saving: false, errorCode: null });
+      }
+      if (!demanded) return setState({ kind: "open" });
+      setState({ kind: "needed", version: null, saving: false, errorCode: null });
+    },
+    [client]
+  );
+
+  useEffect(() => {
+    if (required) void check(false);
+  }, [required, check]);
+
+  const demand = useCallback(() => {
+    setState((current) => (current.kind === "open" ? { kind: "checking" } : current));
+    void check(true);
+  }, [check]);
+
+  const context = useMemo(() => ({ required: demand }), [demand]);
+
+  async function agree(version: string) {
+    setState({ kind: "needed", version, saving: true, errorCode: null });
+    const result = await client.accept(version);
+    if (!alive.current) return;
+    if (result.kind === "ok") return setState({ kind: "open" });
+    if (result.kind === "outdated") return void check(true);
+    setState({ kind: "needed", version, saving: false, errorCode: result.code });
+  }
+
+  if (state.kind === "checking") {
+    return (
+      <main className={styles.screen} aria-busy="true" data-testid="agreement-checking">
+        <p className={styles.visuallyHidden} role="status">
+          {COMMON.loading}
+        </p>
+      </main>
+    );
+  }
+  if (state.kind === "needed") {
+    return (
+      <AgreementScreen
+        version={state.version}
+        saving={state.saving}
+        errorCode={state.errorCode ?? undefined}
+        onAgree={(version) => void agree(version)}
+      />
+    );
+  }
+  return <HulcAgreementContext.Provider value={context}>{children}</HulcAgreementContext.Provider>;
+}

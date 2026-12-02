@@ -8,12 +8,11 @@
  * A number needs the host's consent tick (sent as consentConfirmed: true); with no number
  * there is no tick and nothing is sent for it. Email is optional, beside a number.
  *
- * After saving: HulcAddGuestResult decides the screen.
- *   created / already_saved (an offline retry that had already landed): the normal saved
- *     state; noContact says they won't reach the inbox.
- *   already_connected: the neutral "Already connected. Thanks!": no name, no owner, no link
- *     (a host never learns who else holds a number).
- * "queued" is the outbox (no signal).
+ * After saving there is ONE neutral saved state: the server answers 201 { outcome: "saved",
+ * noContact } whether HULC knew the guest or not, so the host learns nothing about who else
+ * holds a number. noContact says they won't reach the inbox. "queued" is the outbox (no
+ * signal). Once saved or queued, the form's draft (surname, number, email) is wiped from
+ * this screen's state; only the first name is shown back.
  */
 import { useEffect, useId, useState, type FormEvent } from "react";
 import { HULC_RESPONSES, type HulcAddGuestBody, type HulcAddGuestResult, type HulcResponse } from "@/lib/hulc/contract";
@@ -40,7 +39,7 @@ export interface AddGuestProps {
   state: AddGuestState;
   /** One per guest; the parent makes a new one for "Add another". */
   idempotencyKey: string;
-  onSave: (body: HulcAddGuestBody) => void;
+  onSave: (body: HulcAddGuestBody & { idempotencyKey: string }) => void;
   onAddAnother: () => void;
   onBack: () => void;
   /** The server's answer, in the saved state. */
@@ -89,21 +88,23 @@ export function AddGuest({
     setFromServer(serverErrors(serverFieldKeys));
   }, [serverFieldKeys]);
 
-  if (state === "saved" || state === "queued") {
-    const connected = state === "saved" && result?.outcome === "already_connected";
-    // already_connected: one neutral line and nothing else (no name, owner or link).
-    const title = state === "queued" ? GUEST.queuedTitle(savedName) : connected ? GUEST.alreadyConnected : GUEST.savedTitle(savedName);
-    const body = state === "queued" ? GUEST.queuedBody : connected ? null : result?.noContact ? GUEST.savedNoContact : GUEST.savedBody;
+  // Nothing typed is kept once the guest is saved (or handed to the outbox).
+  const done = state === "saved" || state === "queued";
+  useEffect(() => {
+    if (done) setDraft(emptyGuestDraft());
+  }, [done]);
+
+  if (done) {
+    const title = state === "queued" ? GUEST.queuedTitle(savedName) : GUEST.savedTitle(savedName);
+    const body = state === "queued" ? GUEST.queuedBody : result?.noContact ? GUEST.savedNoContact : GUEST.savedBody;
     const tone = state === "queued" ? styles.bannerWarn : styles.bannerGood;
     return (
-      <main className={styles.screen} data-state={connected ? "already_connected" : state}>
+      <main className={styles.screen} data-state={state}>
         <div className={styles.stack}>
           <Masthead eyebrow={GUEST.eyebrow} title={title} />
-          {body ? (
-            <p className={cx(styles.banner, tone)} role="status">
-              {body}
-            </p>
-          ) : null}
+          <p className={cx(styles.banner, tone)} role="status">
+            {body}
+          </p>
           <button
             type="button"
             className={styles.primary}

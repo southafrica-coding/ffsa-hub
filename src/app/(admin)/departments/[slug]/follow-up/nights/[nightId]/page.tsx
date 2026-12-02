@@ -1,8 +1,11 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { isUuid, requireHulcFollowUp } from "@/components/departments/hulc/follow-up-gate";
+import { AgreementGate } from "@/components/departments/hulc/agreement-gate";
+import { isUuid, requireHulcFollowUpSession } from "@/components/departments/hulc/follow-up-gate";
 import { HostNightFlow } from "@/components/departments/hulc/host-night-flow";
+import { HulcNoAccess } from "@/components/departments/hulc/no-access";
 import { HulcServiceWorker } from "@/components/departments/hulc/service-worker";
+import { HulcSessionGuard } from "@/components/departments/hulc/session-guard";
 import { HULC_FOLLOW_UP_SW_SCOPE } from "@/components/departments/hulc/sw";
 
 // A host's night: counters, add a guest, gaps and close. Field-only chrome: no department
@@ -16,11 +19,18 @@ export const dynamic = "force-dynamic";
 
 export default async function HulcNightPage({ params }: { params: Promise<{ slug: string; nightId: string }> }) {
   const { slug, nightId } = await params;
-  await requireHulcFollowUp(slug, `/departments/${slug}/follow-up/nights/${encodeURIComponent(nightId)}`);
+  const { viewer, userId, agreementRequired } = await requireHulcFollowUpSession(
+    slug,
+    `/departments/${slug}/follow-up/nights/${encodeURIComponent(nightId)}`
+  );
+  if (!viewer.canUseHulcFollowUp) return <HulcNoAccess userId={userId} />;
   if (!isUuid(nightId)) notFound();
   return (
     <>
-      <HostNightFlow nightId={nightId} />
+      <HulcSessionGuard userId={userId} canUseHulcFollowUp />
+      <AgreementGate required={agreementRequired}>
+        <HostNightFlow nightId={nightId} userId={userId} />
+      </AgreementGate>
       <HulcServiceWorker scope={HULC_FOLLOW_UP_SW_SCOPE} />
     </>
   );

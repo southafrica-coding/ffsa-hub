@@ -17,11 +17,13 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { HULC_FOLLOW_UP_HREF, type HulcPersonDetail, type HulcPersonState } from "@/lib/hulc/contract";
+import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type ApiResult, type HulcApi } from "./api";
 import { COMMON, PERSON } from "./copy";
 import type { HulcUiCode } from "./errors";
 import { ErrorBanner, Masthead } from "./parts";
 import { PersonScreen } from "./person-screen";
+import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 
 type Api = Pick<HulcApi, "getPerson" | "setStage" | "setNextStep" | "logContact" | "reverseOptOut">;
@@ -32,6 +34,16 @@ export interface PersonFlowProps {
   isCaptain: boolean;
   /** Injected in tests and the harness. */
   api?: Api;
+  /** Injected in tests: what runs when access is lost (defaults to clearHulcData). */
+  clear?: ClearFn;
+}
+
+/**
+ * 404 on this person (loading it, or undoing an opt-out) means the viewer can't see them. One
+ * neutral sentence: nothing hints whether the person exists.
+ */
+export function personErrorCode(code: HulcUiCode): HulcUiCode {
+  return code === "not_found" ? "cannot_open_person" : code;
 }
 
 /** The new state on top of the detail. An opted-out person loses the WhatsApp link at once. */
@@ -49,8 +61,8 @@ export function mergePersonState(detail: HulcPersonDetail, state: HulcPersonStat
   };
 }
 
-export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowProps) {
-  const [api] = useState<Api>(() => injected ?? createHulcApi());
+export function PersonFlow({ personId, isCaptain, api: injected, clear }: PersonFlowProps) {
+  const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
   const [person, setPerson] = useState<HulcPersonDetail | null>(null);
   const [loadError, setLoadError] = useState<HulcUiCode | null>(null);
   const [errorCode, setErrorCode] = useState<HulcUiCode | null>(null);
@@ -60,19 +72,22 @@ export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowPro
     setLoadError(null);
     const result = await api.getPerson(personId);
     if (result.ok) setPerson(result.data);
-    else setLoadError(result.code);
+    else setLoadError(personErrorCode(result.code));
   }, [api, personId]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  async function act(run: () => Promise<ApiResult<HulcPersonState | null>>): Promise<boolean> {
+  async function act(
+    run: () => Promise<ApiResult<HulcPersonState | null>>,
+    mapCode: (code: HulcUiCode) => HulcUiCode = (code) => code
+  ): Promise<boolean> {
     setErrorCode(null);
     setNotice(null);
     const result = await run();
     if (!result.ok) {
-      setErrorCode(result.code);
+      setErrorCode(mapCode(result.code));
       return false;
     }
     const next = result.data;
@@ -81,6 +96,8 @@ export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowPro
     return true;
   }
 
+  if (accessLost) return <AccessLost />;
+
   if (!person) {
     return (
       <main className={styles.screen} aria-busy={!loadError || undefined}>
@@ -88,7 +105,7 @@ export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowPro
           <Masthead eyebrow={PERSON.eyebrow} title={COMMON.loading} />
           {loadError ? (
             <>
-              <ErrorBanner code={loadError} onRetry={loadError === "not_found" ? undefined : () => void load()} />
+              <ErrorBanner code={loadError} onRetry={loadError === "cannot_open_person" ? undefined : () => void load()} />
               <Link className={styles.secondary} href={HULC_FOLLOW_UP_HREF}>
                 {COMMON.back}
               </Link>
@@ -122,7 +139,8 @@ export function PersonFlow({ personId, isCaptain, api: injected }: PersonFlowPro
         })
       }
       onReverseOptOut={async (reason) => {
-        const done = await act(() => api.reverseOptOut(personId, { reason }));
+        // 409 opt_out_locked keeps its own copy; 404 is the neutral "can't open".
+        const done = await act(() => api.reverseOptOut(personId, { reason }), personErrorCode);
         if (done) await load();
         return done;
       }}

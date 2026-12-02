@@ -1,76 +1,97 @@
-/* HULC Follow-up — offline fallback.
+/* HULC Follow-up: app shell only. No personal data is ever cached.
  *
  * Registered with one of two scopes (src/components/departments/hulc/sw.ts):
  *   /connect/hulc/                 the public connect card
  *   /departments/hulk/follow-up    the signed-in service (host counter, inbox)
  * so it never controls the rest of the Hub.
  *
- * - Page loads (navigations) inside the scope are network-first. A good page is kept, and
- *   when there is no signal the last good copy of that page (or of the scope) is shown, so
- *   the counter and the card still open; their own outbox (IndexedDB) does the sending.
- * - Next's hashed build files (/_next/static/) are cached as they load, so that page works.
- * - /api/ responses are NEVER cached or answered from cache. Nothing else is touched.
+ * What it keeps:
+ *   - Next's hashed build files (/_next/static/: JS, CSS, fonts), cache-first.
+ *   - /hulc-offline.html, a static page with no personal data, fetched at install.
+ * What it NEVER keeps: HTML pages (they carry names) and any /api/ response.
+ *
+ * - Page loads (navigations) inside the scope are network-first and never cached. With no
+ *   signal they get /hulc-offline.html. A page already open keeps working from its own state
+ *   and the outbox (IndexedDB), which sends when signal returns.
+ * - A registration scope without a trailing slash ("/departments/hulk/follow-up") is a bare
+ *   prefix to the browser, so it would also catch "/departments/hulk/follow-up-anything". The
+ *   worker only treats the exact path, or paths under "<scope>/", as its own (inScope).
+ * - Cache names carry CACHE_VERSION. On activate, every "hulc-" cache not of this version is
+ *   deleted (including hulc-pages-v1, which held HTML in the first version).
+ * - Message { type: "hulc:clear" } (or the old string "hulc:clear"): every "hulc-" cache is
+ *   deleted and nothing is re-cached until the next install / activate.
  * - No push.
  */
-const PAGES = "hulc-pages-v1";
-const STATIC = "hulc-static-v1";
-const KEEP = [PAGES, STATIC];
+/** Bump to drop every cache the previous worker kept. */
+const CACHE_VERSION = "v3";
+const STATIC = "hulc-static-" + CACHE_VERSION;
+const SHELL = "hulc-shell-" + CACHE_VERSION;
+const KEEP = [STATIC, SHELL];
+const OFFLINE_URL = "/hulc-offline.html";
 
-self.addEventListener("install", () => self.skipWaiting());
+/** Keeps the offline page only if it really is that page (not, say, a redirect to /login). */
+async function cacheOfflinePage() {
+  const response = await fetch(OFFLINE_URL, { cache: "reload" });
+  const type = response.headers.get("content-type") || "";
+  if (!response.ok || response.redirected || response.type !== "basic" || !type.includes("text/html")) return;
+  const cache = await caches.open(SHELL);
+  await cache.put(OFFLINE_URL, response);
+}
 
-self.addEventListener("activate", (event) => {
+self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith("hulc-") && !KEEP.includes(k)).map((k) => caches.delete(k))))
-      .then(() => self.clients.claim())
+    cacheOfflinePage()
+      .catch(() => undefined)
+      .then(() => self.skipWaiting())
   );
 });
 
-// Signing out or switching people on a shared phone: the page can ask for a clean slate.
+function deleteHulcCaches(keep) {
+  return caches
+    .keys()
+    .then((keys) => Promise.all(keys.filter((k) => k.startsWith("hulc-") && !keep.includes(k)).map((k) => caches.delete(k))));
+}
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(deleteHulcCaches(KEEP).then(() => self.clients.claim()));
+});
+
+// Sign-out, another person on this phone, or HULC access lost: the page asks for a clean slate.
 self.addEventListener("message", (event) => {
-  if (event.data === "hulc:clear") event.waitUntil(Promise.all(KEEP.map((name) => caches.delete(name))));
+  const data = event.data;
+  const clear = data === "hulc:clear" || (data && typeof data === "object" && data.type === "hulc:clear");
+  if (clear) event.waitUntil(deleteHulcCaches([]));
 });
 
 function scopePath() {
   return new URL(self.registration.scope).pathname;
 }
 
+/** The exact scope path, or a path under "<scope>/". Never a sibling that only shares the prefix. */
 function inScope(url) {
-  const scope = scopePath();
-  return url.pathname === scope.replace(/\/$/, "") || url.pathname.startsWith(scope);
+  const base = scopePath().replace(/\/$/, "");
+  return url.pathname === base || url.pathname.startsWith(base + "/");
 }
 
-/** The "last good page" slot for this registration's scope. */
-function lastGoodKey() {
-  return new URL(`/__hulc-last-good${scopePath()}`, self.location.origin).toString();
+async function offlinePage() {
+  const hit = await caches.match(OFFLINE_URL, { cacheName: SHELL });
+  if (hit) return hit;
+  return new Response("You’re offline. Reload when you have signal.", {
+    status: 503,
+    headers: { "Content-Type": "text/plain; charset=utf-8" },
+  });
 }
 
-function pageKey(url) {
-  // The page itself, without the query (e.g. ?campusId=) so one copy per page.
-  return new URL(url.pathname, url.origin).toString();
-}
-
-async function networkFirst(request, url) {
-  const cache = await caches.open(PAGES);
+/** Network only for pages: the answer is passed through and never stored. */
+async function networkPage(request) {
   try {
-    const response = await fetch(request);
-    // Only keep a real page from this origin: not a redirect (e.g. to /login), not an error.
-    if (response.ok && response.type === "basic" && !response.redirected) {
-      const contentType = response.headers.get("content-type") || "";
-      if (contentType.includes("text/html")) {
-        await cache.put(pageKey(url), response.clone());
-        await cache.put(lastGoodKey(), response.clone());
-      }
-    }
-    return response;
-  } catch (error) {
-    const hit = (await cache.match(pageKey(url))) || (await cache.match(lastGoodKey()));
-    if (hit) return hit;
-    throw error;
+    return await fetch(request);
+  } catch {
+    return offlinePage();
   }
 }
 
+/** Only hashed build files: they hold code and styles, never anyone's data. */
 async function cacheFirst(request) {
   const cache = await caches.open(STATIC);
   const hit = await cache.match(request);
@@ -85,11 +106,11 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // Never cache, never answer from cache.
+  // Never cached, never answered from cache.
   if (url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {
-    if (inScope(url)) event.respondWith(networkFirst(request, url));
+    if (inScope(url)) event.respondWith(networkPage(request));
     return;
   }
 

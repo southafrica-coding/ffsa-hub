@@ -15,6 +15,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { HULC_FOLLOW_UP_HREF, type HulcInbox, type HulcInboxPerson, type HulcNightSummary, type HulcOwnerOption } from "@/lib/hulc/contract";
+import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type HulcApi } from "./api";
 import { CampusInbox, type AssignedBanner, type CampusInboxState } from "./campus-inbox";
 import { COMMON, HOME, INBOX } from "./copy";
@@ -22,6 +23,7 @@ import type { ErrorContext, HulcUiCode } from "./errors";
 import { nightLabel, shortTime } from "./format";
 import { nightHref, teamHref } from "./hrefs";
 import { ErrorBanner, Masthead, Pill } from "./parts";
+import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 
 export { nightHref };
@@ -33,10 +35,14 @@ export interface FollowUpHomeProps {
   showNights: boolean;
   /** Captains and above: the Team and invites link. */
   showTeam?: boolean;
+  /** Captains and national admins: "Asked to be contacted again" (canSeeReconnectRequests). */
+  showReconnect?: boolean;
   /** ?campusId= from the URL, for viewers whose inbox covers more than one campus. */
   campusId?: string | null;
   /** Injected in tests and the harness. */
   api?: Api;
+  /** Injected in tests: what runs when access is lost (defaults to clearHulcData). */
+  clear?: ClearFn;
 }
 
 /** Open first, then ended (needs closing), then scheduled; soonest first within each. */
@@ -47,8 +53,16 @@ export function activeNights(nights: readonly HulcNightSummary[]): HulcNightSumm
     .sort((a, b) => order[a.status] - order[b.status] || Date.parse(a.startsAt) - Date.parse(b.startsAt));
 }
 
-export function FollowUpHome({ showInbox, showNights, showTeam = false, campusId = null, api: injected }: FollowUpHomeProps) {
-  const [api] = useState<Api>(() => injected ?? createHulcApi());
+export function FollowUpHome({
+  showInbox,
+  showNights,
+  showTeam = false,
+  showReconnect = false,
+  campusId = null,
+  api: injected,
+  clear,
+}: FollowUpHomeProps) {
+  const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
   const [nights, setNights] = useState<HulcNightSummary[] | null>(null);
   const [nightsError, setNightsError] = useState<HulcUiCode | null>(null);
 
@@ -66,6 +80,8 @@ export function FollowUpHome({ showInbox, showNights, showTeam = false, campusId
   // Campuses the viewer can see a night for: the only campus names the contract gives us.
   const campusChoices = uniqueCampuses(nights ?? []);
 
+  if (accessLost) return <AccessLost />;
+
   return (
     <main className={styles.screen}>
       <div className={styles.stack}>
@@ -76,7 +92,9 @@ export function FollowUpHome({ showInbox, showNights, showTeam = false, campusId
             <p className={styles.muted}>{HOME.nothingBody}</p>
           </div>
         ) : null}
-        {showInbox ? <InboxSection api={api} campusId={campusId} campusChoices={campusChoices} /> : null}
+        {showInbox ? (
+          <InboxSection api={api} campusId={campusId} campusChoices={campusChoices} showReconnect={showReconnect} />
+        ) : null}
         {showNights ? (
           <NightsSection nights={nights} errorCode={nightsError} onRetry={() => void loadNights()} />
         ) : null}
@@ -104,10 +122,12 @@ function InboxSection({
   api,
   campusId,
   campusChoices,
+  showReconnect,
 }: {
   api: Api;
   campusId: string | null;
   campusChoices: { id: string; name: string }[];
+  showReconnect: boolean;
 }) {
   const [state, setState] = useState<CampusInboxState | "pick_campus">("loading");
   const [inbox, setInbox] = useState<HulcInbox | null>(null);
@@ -189,6 +209,7 @@ function InboxSection({
       errorContext={errorContext}
       onAssign={(person, owner) => void assign(person, owner)}
       onRetry={() => void load()}
+      showReconnect={showReconnect}
     />
   );
 }

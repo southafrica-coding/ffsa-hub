@@ -5,15 +5,15 @@
  *
  *   GET  nights/:id              the night, counts and gap lines
  *   GET  nights/:id/guests       tonight's added people, first names only
- *   POST nights/:id/counts       a live tap: {kind, delta}. With no signal, the shown number
- *                                goes in the outbox and is replayed as {kind, value} (tapCounter)
+ *   POST nights/:id/counts       a live tap: {kind, delta}, no key. With no signal the taps are
+ *                                saved on this phone, summed per counter, and sent as one
+ *                                {kind, delta, idempotencyKey} change (tapCounter, outbox)
  *   POST nights/:id/guests       straight away; on no signal, through the outbox
  *   POST nights/:id/gaps         explain a gap
  *   POST nights/:id/close        close; 409 gap_unresolved re-renders the gaps
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import type {
-  HulcAddGuestBody,
   HulcAddGuestResult,
   HulcCloseResult,
   HulcCountKind,
@@ -23,6 +23,7 @@ import type {
   HulcNightDetail,
   HulcNightGuest,
 } from "@/lib/hulc/contract";
+import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type HulcApi } from "./api";
 import { AddGuest, type AddGuestState } from "./add-guest";
 import { CloseNight, mergeGapLines, type CloseNightState } from "./close-night";
@@ -30,56 +31,66 @@ import { COMMON, HOST } from "./copy";
 import type { HulcUiCode } from "./errors";
 import { HostCounter } from "./host-counter";
 import {
-  counterItemId,
+  HULC_HOST_OUTBOX_DB,
   createIdbOutboxStore,
   createOutbox,
+  deleteLegacyConnectOutbox,
+  isQueuedCounterFor,
   newIdempotencyKey,
   sendWithApi,
   tapCounter,
+  type DroppedItem,
   type Outbox,
   type OutboxItem,
+  type QueuedGuestBody,
 } from "./outbox";
 import { ErrorBanner, Masthead } from "./parts";
+import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 import { useOutboxCount } from "./use-outbox";
 
-type Api = Pick<
-  HulcApi,
-  "getNight" | "listGuests" | "setCount" | "bumpCount" | "addGuest" | "explainGap" | "closeNight" | "connect"
->;
+type Api = Pick<HulcApi, "getNight" | "listGuests" | "bumpCount" | "addGuest" | "explainGap" | "closeNight">;
 
 export interface HostNightFlowProps {
   nightId: string;
+  /** The signed-in user (from the server page). The outbox only replays this user's items. */
+  userId: string;
   /** Injected in tests and the harness. */
   api?: Api;
   outbox?: Outbox;
+  /** Injected in tests: what runs when access is lost (defaults to clearHulcData). */
+  clear?: ClearFn;
 }
+
+/** No signal (or the server's own trouble): the guest waits in the outbox. 429 does not. */
+const QUEUE_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["offline", "network", "server_error", "busy"]);
 
 type Screen = "counter" | "guest" | "close";
 
-/** The server's counts with this night's newer, not-yet-sent taps on top. */
+/** The server's counts with this night's not-yet-sent taps (summed deltas) on top, floored at 0. */
 export function overlayCounts(counts: HulcCounts, items: readonly OutboxItem[], nightId: string): HulcCounts {
   const out = { ...counts };
   for (const item of items) {
-    if (item.kind === "counter" && item.payload.nightId === nightId && item.status === "pending") {
-      out[item.payload.kind] = item.payload.value;
+    if (item.kind === "counter" && item.payload.nightId === nightId) {
+      out[item.payload.kind] = Math.max(0, out[item.payload.kind] + item.payload.delta);
     }
   }
   return out;
 }
 
-function countFailures(items: readonly OutboxItem[], nightId: string): number {
-  return items.filter(
-    (item) => item.status === "failed" && (item.kind === "counter" || item.kind === "add_guest") && item.payload.nightId === nightId
-  ).length;
-}
-
-export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbox }: HostNightFlowProps) {
-  const [api] = useState<Api>(() => injectedApi ?? createHulcApi());
+export function HostNightFlow({ nightId, userId, api: injectedApi, outbox: injectedOutbox, clear }: HostNightFlowProps) {
+  const { api, accessLost } = useHulcAccess<Api>(injectedApi, () => createHulcApi(), { clear });
   const [outbox] = useState<Outbox>(
-    () => injectedOutbox ?? createOutbox({ store: createIdbOutboxStore("hulc-host-outbox"), send: sendWithApi(api) })
+    () =>
+      injectedOutbox ??
+      createOutbox({ store: createIdbOutboxStore(HULC_HOST_OUTBOX_DB), send: sendWithApi(api), ownerUserId: userId })
   );
   const { pending, online } = useOutboxCount(outbox, { retryEveryMs: 15_000 });
+
+  // The connect card's old queue may still hold a card typed on this phone: delete it.
+  useEffect(() => {
+    deleteLegacyConnectOutbox();
+  }, []);
 
   const [night, setNight] = useState<HulcNightDetail | null>(null);
   const [counts, setCountsState] = useState<HulcCounts | null>(null);
@@ -88,7 +99,8 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
   /** Live taps still waiting for an answer, per counter. */
   const inflight = useRef<Partial<Record<HulcCountKind, number>>>({});
   const [loadError, setLoadError] = useState<HulcUiCode | null>(null);
-  const [failed, setFailed] = useState(0);
+  /** Outbox items refused for good (or expired), every night, until the host dismisses them. */
+  const [failures, setFailures] = useState<DroppedItem[]>([]);
   /** Live taps the server refused for good (night_closed, forbidden). */
   const [tapFailed, setTapFailed] = useState(0);
   const [guests, setGuests] = useState<HulcNightGuest[] | null>(null);
@@ -130,29 +142,38 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
     if (!result.ok) return setLoadError(result.code);
     setNight(result.data);
     showCounts(overlayCounts(result.data.counts, items, nightId));
-    setFailed(countFailures(items, nightId));
+    setFailures(outbox.dropped());
   }, [api, outbox, nightId, loadGuests, showCounts]);
 
   useEffect(() => {
     void load();
   }, [load]);
 
-  // When everything has sent, take the server's numbers again (and spot anything that failed).
+  // Spot anything the outbox refused (any night) after each change. When everything has sent,
+  // take the server's numbers again.
+  const hadPending = useRef(false);
   useEffect(() => {
-    if (pending !== 0 || !night) return;
-    let active = true;
-    void outbox.list().then((items) => {
-      if (active) setFailed(countFailures(items, nightId));
-    });
-    return () => {
-      active = false;
-    };
-  }, [pending, night, outbox, nightId]);
+    setFailures(outbox.dropped());
+    if (pending > 0) {
+      hadPending.current = true;
+      return;
+    }
+    if (hadPending.current && night) {
+      hadPending.current = false;
+      void load();
+    }
+  }, [pending, night, outbox, load]);
+
+  function dismissFailure(id: string) {
+    outbox.dismissDropped(id);
+    setFailures(outbox.dropped());
+  }
 
   /**
-   * A tap shows the new number at once, then sends {kind, delta} live. With no signal the shown
-   * number is queued instead (as a value, never the delta). Once the last live tap on a counter
-   * lands and nothing is queued for it, the screen takes the server's number (other hosts' taps).
+   * A tap shows the new number at once, then sends {kind, delta} live. With no signal the delta
+   * joins this counter's batch on the phone (summed, sent later as one change with a key). Once
+   * the last live tap on a counter lands and nothing is waiting for it, the screen takes the
+   * server's number (other hosts' taps).
    */
   function tap(kind: HulcCountKind, step: 1 | -1) {
     const current = shown.current;
@@ -161,14 +182,7 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
     if (next === current[kind]) return;
     showCounts({ ...current, [kind]: next });
     inflight.current[kind] = (inflight.current[kind] ?? 0) + 1;
-    void tapCounter({
-      api,
-      outbox,
-      nightId,
-      kind,
-      delta: next - current[kind],
-      shownValue: () => shown.current?.[kind] ?? next,
-    }).then(async (result) => {
+    void tapCounter({ api, outbox, nightId, kind, delta: next - current[kind] }).then(async (result) => {
       const left = (inflight.current[kind] = Math.max(0, (inflight.current[kind] ?? 1) - 1));
       if (result.via === "outbox") return void outbox.flush();
       if (!result.ok) {
@@ -176,12 +190,17 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
         return void load();
       }
       if (left > 0) return;
-      const queued = (await outbox.list()).some((item) => item.id === counterItemId(nightId, kind) && item.status === "pending");
+      const queued = (await outbox.list()).some((item) => isQueuedCounterFor(item, nightId, kind));
       if (!queued && shown.current && (inflight.current[kind] ?? 0) === 0) showCounts({ ...shown.current, [kind]: result.value });
     });
   }
 
-  async function saveGuest(body: HulcAddGuestBody) {
+  /**
+   * Sends straight away. No signal (or the server's own trouble): the outbox keeps it, with its
+   * idempotency key, until it sends. 429 (60 an hour per host) is not queued: the host is told.
+   * Only the first name stays on screen afterwards; the body isn't kept here.
+   */
+  async function saveGuest(body: QueuedGuestBody) {
     setGuestState("saving");
     setGuestError(null);
     setGuestFields(undefined);
@@ -191,11 +210,11 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
       setGuestResult(result.data);
       return setGuestState("saved");
     }
-    if (result.retryable) {
+    if (QUEUE_CODES.has(result.code)) {
       await outbox.enqueueGuest(nightId, body);
       return setGuestState("queued");
     }
-    setGuestError(result.code);
+    setGuestError(result.code === "rate_limited" ? "guest_rate_limited" : result.code);
     setGuestFields(result.fieldKeys);
     setGuestState("editing");
   }
@@ -246,6 +265,8 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
       setNight((current) => (current ? { ...current, gaps: mergeGapLines(current.gaps, fresh), canClose: false } : current));
     }
   }
+
+  if (accessLost) return <AccessLost />;
 
   if (!night || !counts) {
     return (
@@ -317,7 +338,10 @@ export function HostNightFlow({ nightId, api: injectedApi, outbox: injectedOutbo
       night={night}
       counts={counts}
       pendingCount={pending}
-      failedCount={failed + tapFailed}
+      failedCount={tapFailed}
+      failures={failures}
+      nightId={nightId}
+      onDismissFailure={dismissFailure}
       online={online}
       guests={guests}
       guestsErrorCode={guestsError ?? undefined}

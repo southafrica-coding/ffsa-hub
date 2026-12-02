@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { HULC_CONNECT_SW_SCOPE, HULC_FOLLOW_UP_SW_SCOPE, HULC_SW_URL, registerHulcServiceWorker } from "./sw";
+import { HULC_CONNECT_SW_SCOPE, HULC_FOLLOW_UP_SW_SCOPE, HULC_SW_URL, isInFollowUpScope, registerHulcServiceWorker } from "./sw";
 
 describe("registerHulcServiceWorker", () => {
   it("skips (null) when service workers aren't supported", async () => {
@@ -27,7 +27,14 @@ describe("registerHulcServiceWorker", () => {
     expect("/connect/hulc/abc".startsWith(HULC_CONNECT_SW_SCOPE)).toBe(true);
     for (const path of ["/departments/hulk/follow-up", "/departments/hulk/follow-up/nights/n"]) {
       expect(path.startsWith(HULC_FOLLOW_UP_SW_SCOPE)).toBe(true);
+      expect(isInFollowUpScope(path)).toBe(true);
     }
     expect("/departments/hulk".startsWith(HULC_FOLLOW_UP_SW_SCOPE)).toBe(false);
+  });
+
+  it("isInFollowUpScope never matches a sibling path that only shares the prefix", () => {
+    expect(isInFollowUpScope("/departments/hulk/follow-up-anything")).toBe(false);
+    expect(isInFollowUpScope("/departments/hulk/follow-upx/team")).toBe(false);
+    expect(isInFollowUpScope("/departments/hulk")).toBe(false);
   });
 });

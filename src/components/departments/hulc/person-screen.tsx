@@ -140,7 +140,9 @@ export function PersonScreen({
   }
 
   const contact = person.contact;
-  const noNumber = full && !minor && !optedOut && !contact?.whatsapp;
+  // whatsappLink is left out for a no_contact person: no link means no WhatsApp action, and
+  // (with full access, an adult, not opted out) the no-contact state.
+  const noNumber = full && !minor && !optedOut && (!contact?.whatsapp || !person.whatsappLink);
   const canAct = full && !optedOut;
   const prayer = !minor && !optedOut ? (person.prayerNeeds ?? []) : [];
   const sideState = person.sideState && person.sideState !== "opted_out" ? person.sideState : null;

@@ -6,26 +6,25 @@
  *   GET  nights                 the campuses the viewer can see a night for, and the nights a
  *                               host can be invited to (there is no campus list endpoint)
  *   GET  roles?campusId=        who has a role on the campus (HulcGrant: no names yet)
- *   POST roles                  invite by email (HulcGrantBody) → 201 { grant, invite }
+ *   POST roles                  invite by email (HulcGrantBody) → { status: "invited" }, the
+ *                               same in every case: one neutral "Invite sent", then the list
+ *                               is read again with GET roles
  *   POST roles/:id/revoke       remove a role
  *
- * already_granted (409) and every other error is shown by code, never by the server's text.
+ * already_granted (409), cannot_grant_self (403) and every other error is shown by code, never
+ * by the server's text. 429 (30 invites an hour) has its own plain copy.
  */
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import {
-  HULC_FOLLOW_UP_HREF,
-  type HulcGrant,
-  type HulcGrantBody,
-  type HulcInviteResult,
-  type HulcNightSummary,
-} from "@/lib/hulc/contract";
+import { HULC_FOLLOW_UP_HREF, type HulcGrant, type HulcGrantBody, type HulcNightSummary, type HulcRole } from "@/lib/hulc/contract";
+import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type HulcApi } from "./api";
 import { COMMON, ROLE_LABEL, TEAM } from "./copy";
 import type { HulcUiCode } from "./errors";
 import { dayAndTime, nightLabel, shortTime } from "./format";
-import { InviteForm, InviteSentView } from "./invite-setup";
+import { InviteForm, InviteSentView, hostNightError } from "./invite-setup";
 import { ErrorBanner, Masthead, Sheet, cx } from "./parts";
+import type { ClearFn } from "./session-binding";
 import styles from "./hulc.module.css";
 import type { CampusOption, NightOption } from "./view-models";
 
@@ -38,6 +37,15 @@ export interface TeamFlowProps {
   api?: Api;
   /** Start on the invite form (the harness uses it). */
   startInviting?: boolean;
+  /** Injected in tests: what runs when access is lost (defaults to clearHulcData). */
+  clear?: ClearFn;
+  /** Injected in tests: "now" for the 60-day host rule. */
+  now?: () => number;
+}
+
+/** The invite's own words for a 429. */
+export function inviteErrorCode(code: HulcUiCode): HulcUiCode {
+  return code === "rate_limited" ? "invite_rate_limited" : code;
 }
 
 /** Campuses from the nights list, by name. Colour isn't in the contract: the default is used. */
@@ -47,18 +55,21 @@ export function campusesFromNights(nights: readonly HulcNightSummary[]): CampusO
   return [...seen].map(([id, name]) => ({ id, name, colour: "" })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** Nights a host can still be added to (not closed), soonest first. */
-export function nightOptions(nights: readonly HulcNightSummary[]): NightOption[] {
+/**
+ * Nights a host can be added to, soonest first: not closed, and inside Backend's window
+ * (hostNightProblem in @/lib/hulc/grants: at most 60 days ahead, not over).
+ */
+export function nightOptions(nights: readonly HulcNightSummary[], now: number = Date.now()): NightOption[] {
   return nights
-    .filter((n) => n.status !== "closed")
+    .filter((n) => n.status !== "closed" && !hostNightError(n.startsAt, now))
     .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt))
-    .map((n) => ({ id: n.id, campusId: n.campusId, label: `${nightLabel(n)}, ${shortTime(n.startsAt)}` }));
+    .map((n) => ({ id: n.id, campusId: n.campusId, startsAt: n.startsAt, label: `${nightLabel(n)}, ${shortTime(n.startsAt)}` }));
 }
 
 type Screen = "list" | "invite" | "sent";
 
-export function TeamFlow({ campusId: wanted = null, api: injected, startInviting = false }: TeamFlowProps) {
-  const [api] = useState<Api>(() => injected ?? createHulcApi());
+export function TeamFlow({ campusId: wanted = null, api: injected, startInviting = false, clear, now = Date.now }: TeamFlowProps) {
+  const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
   const [nights, setNights] = useState<HulcNightSummary[] | null>(null);
   const [campusId, setCampusId] = useState<string | null>(wanted);
   const [grants, setGrants] = useState<HulcGrant[] | null>(null);
@@ -67,14 +78,14 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
   const [sending, setSending] = useState(false);
   const [inviteError, setInviteError] = useState<HulcUiCode | null>(null);
   const [inviteFields, setInviteFields] = useState<string[] | undefined>(undefined);
-  const [sent, setSent] = useState<{ firstName: string; campusId: string; grant: HulcGrant; invite: HulcInviteResult } | null>(null);
+  const [sent, setSent] = useState<{ firstName: string; campusId: string; role: HulcRole } | null>(null);
   const [formKey, setFormKey] = useState(0);
   const [revoking, setRevoking] = useState<HulcGrant | null>(null);
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
   const campuses = useMemo(() => campusesFromNights(nights ?? []), [nights]);
-  const options = useMemo(() => nightOptions(nights ?? []), [nights]);
+  const options = useMemo(() => nightOptions(nights ?? [], now()), [nights, now]);
   const campus = campuses.find((c) => c.id === campusId) ?? null;
 
   useEffect(() => {
@@ -112,12 +123,14 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
     const result = await api.grantRole(body);
     setSending(false);
     if (!result.ok) {
-      setInviteError(result.code);
+      setInviteError(inviteErrorCode(result.code));
       setInviteFields(result.fieldKeys);
       return;
     }
-    setSent({ firstName: body.firstName, campusId: body.campusId ?? "", grant: result.data.grant, invite: result.data.invite });
+    // Nothing in the answer is used: the list is read again instead.
+    setSent({ firstName: body.firstName, campusId: body.campusId ?? "", role: body.role });
     setScreen("sent");
+    void loadGrants();
   }
 
   async function revoke(grant: HulcGrant) {
@@ -139,18 +152,16 @@ export function TeamFlow({ campusId: wanted = null, api: injected, startInviting
     setScreen("invite");
   }
 
+  if (accessLost) return <AccessLost />;
+
   if (screen === "sent" && sent) {
     return (
       <InviteSentView
         firstName={sent.firstName}
         campusName={campuses.find((c) => c.id === sent.campusId)?.name ?? ""}
-        grant={sent.grant}
-        invite={sent.invite}
+        role={sent.role}
         onAnother={startInvite}
-        onDone={() => {
-          setScreen("list");
-          void loadGrants();
-        }}
+        onDone={() => setScreen("list")}
       />
     );
   }

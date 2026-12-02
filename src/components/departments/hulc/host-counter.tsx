@@ -8,11 +8,79 @@
  *
  * There is no "Show QR" button: the contract gives the host no card token for the night.
  */
+import Link from "next/link";
 import { HULC_COUNT_KINDS, type HulcCountKind, type HulcCounts, type HulcNightDetail, type HulcNightGuest } from "@/lib/hulc/contract";
-import { COUNTER_LABEL, HOST, SOURCE_LABEL } from "./copy";
+import { COUNTER_LABEL, HOST, SOURCE_LABEL, STAGE_LABEL } from "./copy";
+import { hulcErrorMessage } from "./errors";
 import { nightLabel, shortTime } from "./format";
-import { ErrorBanner, Masthead, Tile, cx } from "./parts";
+import { personHref } from "./hrefs";
+import type { DroppedItem } from "./outbox";
+import { ErrorBanner, Masthead, Pill, Tile, cx } from "./parts";
 import styles from "./hulc.module.css";
+
+/**
+ * One row of tonight's people. First name only (contract HulcNightGuest). A row with no
+ * personId / stage is a match the host can't see: the typed first name only, with no link and
+ * no stage chip.
+ */
+export function GuestRow({ guest }: { guest: HulcNightGuest }) {
+  const meta = `${SOURCE_LABEL[guest.source] ?? ""} · ${shortTime(guest.capturedAt)}`;
+  const name = guest.personId ? (
+    <Link className={styles.rowName} href={personHref(guest.personId)}>
+      {guest.firstName}
+    </Link>
+  ) : (
+    <span className={styles.rowName}>{guest.firstName}</span>
+  );
+  return (
+    <li className={styles.row} data-guest={guest.personId ?? "typed"}>
+      <span className={styles.rowMain}>
+        {name}
+        <span className={styles.rowMeta}>{meta}</span>
+      </span>
+      {guest.personId && guest.stage ? (
+        <span className={styles.rowSide} data-testid="guest-stage">
+          <Pill tone="muted">{STAGE_LABEL[guest.stage]}</Pill>
+        </span>
+      ) : null}
+    </li>
+  );
+}
+
+/**
+ * One saved change that won't be sent: what it was (a counter and by how much, or "A guest":
+ * never a name or number), whether it was another night, and why, by code.
+ */
+export function FailureRow({
+  failure,
+  thisNight,
+  onDismiss,
+}: {
+  failure: DroppedItem;
+  thisNight: boolean;
+  onDismiss?: (id: string) => void;
+}) {
+  const what =
+    failure.kind === "counter" && failure.counterKind && typeof failure.delta === "number"
+      ? HOST.failureCounter(COUNTER_LABEL[failure.counterKind], failure.delta)
+      : HOST.failureGuest;
+  const meta = thisNight ? hulcErrorMessage(failure.code) : `${HOST.failureOtherNight} · ${hulcErrorMessage(failure.code)}`;
+  return (
+    <li className={styles.row} data-failure={failure.id}>
+      <span className={styles.rowMain}>
+        <span className={styles.rowName}>{what}</span>
+        <span className={styles.rowMeta}>{meta}</span>
+      </span>
+      {onDismiss ? (
+        <span className={styles.rowSide}>
+          <button type="button" className={styles.link} aria-label={HOST.dismissLabel(what)} onClick={() => onDismiss(failure.id)}>
+            {HOST.dismiss}
+          </button>
+        </span>
+      ) : null}
+    </li>
+  );
+}
 
 export interface HostCounterProps {
   night: Pick<HulcNightDetail, "title" | "nightTypeName" | "startsAt" | "campusName" | "status" | "added">;
@@ -20,8 +88,13 @@ export interface HostCounterProps {
   counts: HulcCounts;
   /** From useOutboxCount. */
   pendingCount: number;
-  /** Changes that failed for good (e.g. night_closed, forbidden). */
+  /** Live taps refused for good (e.g. night_closed). */
   failedCount?: number;
+  /** Saved changes the server refused for good, or that expired: every night, not only this one. */
+  failures?: readonly DroppedItem[];
+  /** This night, so a failure from another night can say so. */
+  nightId?: string;
+  onDismissFailure?: (id: string) => void;
   online: boolean;
   /** Tonight's added people (GET nights/:id/guests). Null while loading or when it failed. */
   guests?: HulcNightGuest[] | null;
@@ -37,6 +110,9 @@ export function HostCounter({
   counts,
   pendingCount,
   failedCount = 0,
+  failures = [],
+  nightId,
+  onDismissFailure,
   online,
   guests = null,
   guestsErrorCode,
@@ -65,10 +141,23 @@ export function HostCounter({
           </p>
         ) : null}
 
-        {failedCount > 0 ? (
+        {failedCount + failures.length > 0 ? (
           <p className={cx(styles.banner, styles.bannerDanger)} role="alert" data-testid="failed-banner">
-            {HOST.failedBanner(failedCount)}
+            {HOST.failedBanner(failedCount + failures.length)}
           </p>
+        ) : null}
+
+        {failures.length > 0 ? (
+          <section className={styles.stackTight} aria-labelledby="hulc-failures" data-testid="failures">
+            <h2 id="hulc-failures" className={styles.sectionTitle}>
+              {HOST.failuresTitle}
+            </h2>
+            <ul className={styles.list}>
+              {failures.map((failure) => (
+                <FailureRow key={failure.id} failure={failure} thisNight={failure.nightId === nightId} onDismiss={onDismissFailure} />
+              ))}
+            </ul>
+          </section>
         ) : null}
 
         {!closed ? (
@@ -140,16 +229,8 @@ export function HostCounter({
           {guests && guests.length > 0 ? (
             <>
               <ul className={styles.list}>
-                {guests.map((guest) => (
-                  <li key={guest.personId} className={styles.row} data-guest={guest.personId}>
-                    <span className={styles.rowMain}>
-                      {/* First name only: hosts never see more (contract HulcNightGuest). */}
-                      <span className={styles.rowName}>{guest.firstName}</span>
-                      <span className={styles.rowMeta}>
-                        {SOURCE_LABEL[guest.source] ?? ""} · {shortTime(guest.capturedAt)}
-                      </span>
-                    </span>
-                  </li>
+                {guests.map((guest, i) => (
+                  <GuestRow key={guest.personId ?? `typed-${guest.capturedAt}-${i}`} guest={guest} />
                 ))}
               </ul>
               <p className={styles.hint}>{HOST.guestsNote}</p>

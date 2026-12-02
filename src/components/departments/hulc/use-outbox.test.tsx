@@ -39,6 +39,7 @@ describe("useOutboxCount", () => {
     let sends = 0;
     const outbox = createOutbox({
       store: createMemoryOutboxStore(),
+      ownerUserId: "user-1",
       send: async () => {
         sends++;
         return reply;
@@ -74,6 +75,7 @@ describe("useOutboxCount", () => {
     let sends = 0;
     const outbox = createOutbox({
       store: createMemoryOutboxStore(),
+      ownerUserId: "user-1",
       send: async () => {
         sends++;
         return { ok: false, code: "network", retryable: true };

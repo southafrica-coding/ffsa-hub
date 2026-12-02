@@ -12,6 +12,7 @@ import {
   type HulcGuardianRelationship,
   type HulcResponse,
 } from "@/lib/hulc/contract";
+import { normalizePhoneE164 } from "@/lib/phone";
 import type { HulcUiCode } from "./errors";
 
 /** Contract limits. */
@@ -29,27 +30,23 @@ export function emailLooksOk(value: string): boolean {
 
 export type PhoneResult = { ok: true; e164: string } | { ok: false; code: HulcUiCode };
 
+/** Backend's limit on the raw number (src/lib/hulc/connect.ts phoneField: trimmed, 1–40 chars). */
+export const PHONE_MAX = 40;
+
 /**
- * A South African cellphone number as +27 and nine digits. Accepts "082 555 0100",
- * "82 555 0100", "+27 82 555 0100" and "0027825550100". Spaces, dashes and brackets are ignored.
+ * A WhatsApp number, checked with EXACTLY Backend's rule (src/lib/hulc/connect.ts: trimmed,
+ * 1–40 characters, and normalizePhoneE164 from src/lib/phone.ts, default region ZA, accepts
+ * it), for the adult's number and the guardian's alike. Any country: "082 555 0100" and
+ * "82 555 0100" are South African, "+44 7700 900123" is British. Never stricter than the
+ * server. The two failure codes only pick our wording.
  */
-export function normaliseZaMobile(input: string): PhoneResult {
+export function normaliseWhatsapp(input: string): PhoneResult {
   const trimmed = input.trim();
   if (!trimmed) return { ok: false, code: "missing_phone" };
-  if (!/^[+\d\s()-]+$/.test(trimmed)) return { ok: false, code: "invalid_phone" };
-  let digits = trimmed.replace(/\D/g, "");
-  const international = trimmed.startsWith("+") || digits.startsWith("00");
-  if (digits.startsWith("00")) digits = digits.slice(2);
-  if (international) {
-    if (!digits.startsWith("27")) return { ok: false, code: "invalid_phone" };
-    digits = digits.slice(2);
-  } else if (digits.startsWith("27") && digits.length === 11) {
-    digits = digits.slice(2);
-  }
-  if (digits.startsWith("0")) digits = digits.slice(1);
-  if (digits.length < 9) return { ok: false, code: "phone_too_short" };
-  if (digits.length > 9 || digits.startsWith("0")) return { ok: false, code: "invalid_phone" };
-  return { ok: true, e164: `+27${digits}` };
+  if (trimmed.length > PHONE_MAX) return { ok: false, code: "invalid_phone" };
+  const e164 = normalizePhoneE164(trimmed);
+  if (e164) return { ok: true, e164 };
+  return { ok: false, code: trimmed.replace(/\D/g, "").length < 9 ? "phone_too_short" : "invalid_phone" };
 }
 
 function clean(value: string): string {
@@ -104,7 +101,9 @@ export type ConnectField =
   | "guardianName"
   | "guardianWhatsapp"
   | "guardianRelationship"
-  | "consent";
+  | "consent"
+  /** The Turnstile check. Never set by validateConnect; the card checks it beside the widget. */
+  | "turnstileToken";
 
 /** Summary order, top of the form to the bottom. */
 export const CONNECT_FIELD_ORDER: readonly ConnectField[] = [
@@ -119,6 +118,7 @@ export const CONNECT_FIELD_ORDER: readonly ConnectField[] = [
   "guardianWhatsapp",
   "guardianRelationship",
   "consent",
+  "turnstileToken",
 ];
 
 export function emptyConnectDraft(): ConnectDraft {
@@ -157,14 +157,14 @@ export function validateConnect(draft: ConnectDraft): FieldErrors<ConnectField> 
       if (!clean(draft.guardianName)) errors.guardianName = "missing_guardian_name";
       if (!draft.guardianWhatsapp.trim()) errors.guardianWhatsapp = "missing_guardian_phone";
       else {
-        const phone = normaliseZaMobile(draft.guardianWhatsapp);
+        const phone = normaliseWhatsapp(draft.guardianWhatsapp);
         if (!phone.ok) errors.guardianWhatsapp = phone.code;
       }
     }
     return errors;
   }
 
-  const phone = normaliseZaMobile(draft.whatsapp);
+  const phone = normaliseWhatsapp(draft.whatsapp);
   if (!phone.ok) errors.whatsapp = phone.code;
   if (!draft.consent) errors.consent = "missing_consent";
   return errors;
@@ -173,22 +173,23 @@ export function validateConnect(draft: ConnectDraft): FieldErrors<ConnectField> 
 export interface CardKeys {
   /** The token from the QR link. */
   token: string;
-  /** One per card, reused on every retry. */
-  idempotencyKey: string;
+  /** The Turnstile widget's response for THIS send (one token per submit, never reused). */
+  turnstileToken: string;
 }
 
 /**
  * The request body for a valid draft, or null. An under-18 body never carries the young
  * person's own number, tonight's responses, a prayer need or consent, and carries guardian
  * fields only when they were filled in (the aware tick only when ticked). campusId is left
- * out: the server uses the token's campus.
+ * out: the server uses the token's campus. No idempotencyKey: the card is never replayed
+ * (a retry needs a fresh Turnstile token, so it is a new send).
  */
 export function toConnectBody(draft: ConnectDraft, keys: CardKeys): HulcConnectBody | null {
-  if (hasErrors(validateConnect(draft))) return null;
+  if (hasErrors(validateConnect(draft)) || !keys.turnstileToken) return null;
   if (draft.isAdult === "no") {
     const body: HulcConnectMinorBody = {
       token: keys.token,
-      idempotencyKey: keys.idempotencyKey,
+      turnstileToken: keys.turnstileToken,
       isAdult: false,
       firstName: clean(draft.firstName).slice(0, NAME_MAX),
       lastName: orNull(draft.lastName)?.slice(0, NAME_MAX) ?? null,
@@ -197,7 +198,7 @@ export function toConnectBody(draft: ConnectDraft, keys: CardKeys): HulcConnectB
     };
     if (hasGuardianDetail(draft)) {
       // Validation above guarantees both the name and a valid number here.
-      const phone = normaliseZaMobile(draft.guardianWhatsapp);
+      const phone = normaliseWhatsapp(draft.guardianWhatsapp);
       if (!phone.ok) return null;
       body.guardianName = clean(draft.guardianName).slice(0, NAME_MAX);
       body.guardianWhatsapp = phone.e164;
@@ -208,12 +209,12 @@ export function toConnectBody(draft: ConnectDraft, keys: CardKeys): HulcConnectB
     if (draft.guardianAware) body.guardianAware = true;
     return body;
   }
-  const phone = normaliseZaMobile(draft.whatsapp);
+  const phone = normaliseWhatsapp(draft.whatsapp);
   if (!phone.ok) return null;
   const responses = [...new Set(draft.responses)];
   const body: HulcConnectAdultBody = {
     token: keys.token,
-    idempotencyKey: keys.idempotencyKey,
+    turnstileToken: keys.turnstileToken,
     isAdult: true,
     firstName: clean(draft.firstName).slice(0, NAME_MAX),
     lastName: orNull(draft.lastName)?.slice(0, NAME_MAX) ?? null,
@@ -254,7 +255,7 @@ export function validateGuest(draft: GuestDraft): FieldErrors<GuestField> {
   const errors: FieldErrors<GuestField> = {};
   if (!clean(draft.firstName)) errors.firstName = "missing_first_name";
   if (!draft.noContact) {
-    const phone = normaliseZaMobile(draft.whatsapp);
+    const phone = normaliseWhatsapp(draft.whatsapp);
     if (!phone.ok) errors.whatsapp = phone.code;
     if (draft.email.trim() && !emailLooksOk(draft.email)) errors.email = "invalid_email";
     // A number needs the host's consent tick (contract: consentConfirmed).
@@ -267,9 +268,9 @@ export function validateGuest(draft: GuestDraft): FieldErrors<GuestField> {
  * HulcAddGuestBody for a valid draft, or null. With a number: consentConfirmed true (and the
  * email, if given). No contact: no number, no email, and no consentConfirmed at all.
  */
-export function toGuestBody(draft: GuestDraft, idempotencyKey: string): HulcAddGuestBody | null {
+export function toGuestBody(draft: GuestDraft, idempotencyKey: string): (HulcAddGuestBody & { idempotencyKey: string }) | null {
   if (hasErrors(validateGuest(draft))) return null;
-  const body: HulcAddGuestBody = {
+  const body: HulcAddGuestBody & { idempotencyKey: string } = {
     idempotencyKey,
     firstName: clean(draft.firstName).slice(0, NAME_MAX),
     lastName: orNull(draft.lastName)?.slice(0, NAME_MAX) ?? null,
@@ -277,7 +278,7 @@ export function toGuestBody(draft: GuestDraft, idempotencyKey: string): HulcAddG
     responses: [...new Set(draft.responses)],
   };
   if (!draft.noContact) {
-    const phone = normaliseZaMobile(draft.whatsapp);
+    const phone = normaliseWhatsapp(draft.whatsapp);
     if (!phone.ok) return null;
     body.whatsapp = phone.e164;
     const email = draft.email.trim().toLowerCase();

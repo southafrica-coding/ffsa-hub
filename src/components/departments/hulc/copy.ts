@@ -14,7 +14,6 @@ import type {
   HulcGapKind,
   HulcGapReason,
   HulcGuardianRelationship,
-  HulcInviteResult,
   HulcResponse,
   HulcRole,
   HulcSideState,
@@ -130,12 +129,12 @@ export const COMMON = {
 export const CONNECT = {
   /** No endpoint names the campus or night for a token yet, so the header is neutral. */
   eyebrow: "HULC · Groot Universities",
-  title: "Welcome!",
+  title: "Welcome.",
   lede: "Takes about a minute. Someone from HULC will WhatsApp you within 2 days.",
   firstName: "First name",
   surname: "Surname",
   whatsapp: "WhatsApp number",
-  whatsappHint: "9 digits after +27. We only use it to message you about HULC.",
+  whatsappHint: "Not a South African number? Start with + and the country code. We only use it to message you about HULC.",
   tonightTitle: "Tonight I…",
   tonightHint: "Pick any.",
   prayerLabel: "What can we pray for?",
@@ -159,22 +158,23 @@ export const CONNECT = {
   guardianAware: "My parent or guardian knows I’m filling this in",
   guardianAwareDraftNote: "Draft wording",
   honeypot: "Leave this empty",
+  /** Above the Cloudflare Turnstile widget. */
+  check: "Quick check that you’re a person",
 };
 
 export const SENT = {
   eyebrow: "Sent",
-  title: (firstName?: string | null) => (firstName ? `Thank you, ${firstName}!` : "Thank you!"),
+  title: (firstName?: string | null) => (firstName ? `Thank you, ${firstName}.` : "Thank you."),
   body: "Someone from HULC will WhatsApp you within 2 days.",
   bodyUnder18: "A leader will say hello at the next night.",
   saveHubTitle: "Save The Hub",
   saveHubBody: "See what’s on and stay in touch with your group. No account needed.",
   saveHub: "Add to home screen",
   thisWeek: "This week",
-  queuedTitle: (firstName?: string | null) => (firstName ? `Saved, ${firstName}` : "Saved"),
-  /** Not the mockup's "You can close this page": the outbox only sends while the page is open. */
-  queuedBody:
-    "1 card waiting to send. It’s stored safely on this phone and sends when you’re back online. Keep this page open until it sends.",
-  /** The one closed state: every card_closed, and any link that isn't a card. */
+  /**
+   * The one closed state: every card_closed, any link that isn't a card, and a deployment with
+   * no Turnstile site key (the card can't be sent, so it isn't shown).
+   */
   closedTitle: "This card isn’t open right now",
   closedBody: "The night may have ended, or the code was replaced. Ask someone on the team for tonight’s QR code.",
 };
@@ -185,9 +185,16 @@ export const HOST = {
   allSaved: "All saved",
   waiting: (n: number) => `${n} waiting to send`,
   offlineBanner: (n: number) =>
-    `No signal. ${n} waiting to send. Your counts and guests are saved on this phone. They send by themselves when signal returns.`,
+    `No signal. ${n} waiting to send. Your counts and guests are saved on this phone. Each counter’s taps send as one change when signal returns.`,
   failedBanner: (n: number) =>
     n === 1 ? "1 change couldn’t be saved. Check the numbers and tap again." : `${n} changes couldn’t be saved. Check the numbers and tap again.`,
+  /** The list of changes the server refused (or that waited too long), every night. */
+  failuresTitle: "Not saved",
+  failureGuest: "A guest",
+  failureCounter: (label: string, delta: number) => `${label} ${delta > 0 ? `+${delta}` : `−${Math.abs(delta)}`}`,
+  failureOtherNight: "Another night",
+  dismiss: "Dismiss",
+  dismissLabel: (what: string) => `Dismiss: ${what}`,
   minus: (label: string) => `One less ${label}`,
   plus: (label: string) => `One more ${label}`,
   addGuest: "+ Add a guest",
@@ -225,15 +232,14 @@ export const GUEST = {
   noContactBanner: "No number? That’s fine. They count toward tonight’s numbers, and you can add a number later.",
   save: (firstName: string) => (firstName ? `Add ${firstName}` : "Add guest"),
   saving: "Saving…",
-  savedTitle: (name: string) => `${name} added`,
-  savedBody: "They’re in your campus inbox. Someone will WhatsApp them within 2 days.",
+  /** One neutral saved state: the server answers the same whether HULC knew them or not. */
+  savedTitle: (name: string) => (name ? `${name} saved` : "Saved"),
+  savedBody: "Thanks. The team takes it from here.",
   savedNoContact: "They count toward tonight. Without a number they won’t go to the inbox.",
-  queuedTitle: (name: string) => `${name} saved on this phone`,
+  queuedTitle: (name: string) => (name ? `${name} saved on this phone` : "Saved on this phone"),
   queuedBody: "No signal right now. They send by themselves when signal returns.",
   addAnother: "+ Add another",
   backToNight: "Back to the counter",
-  /** outcome already_connected: neutral on purpose. No name, no owner, no link. */
-  alreadyConnected: "Already connected. Thanks!",
 };
 
 export const CLOSE = {
@@ -292,7 +298,7 @@ export const CORE = {
       ? "You’re full. Your captain won’t assign anyone new for now."
       : `You can look after up to ${cap} people at a time, so nobody gets a rushed message.`,
   addPerson: "+ Add a person",
-  emptyTitle: "You’re all caught up",
+  emptyTitle: "Nothing waiting for you.",
   emptyBody: "When your captain gives you someone, they show up here and we’ll let you know.",
   errorLastSaved: (when: string) => `Last saved on this phone · ${when}`,
 };
@@ -414,6 +420,10 @@ export const INBOX = {
   pickCampusTitle: "Choose a campus",
   pickCampusBody: "Your role covers more than one campus. Choose one to see its inbox.",
   pickCampusNone: "Your role covers more than one campus. Open the inbox from a campus link.",
+  reconnectTitle: "Asked to be contacted again",
+  reconnectBody:
+    "They opted out before, then sent a card again. They stay opted out until a captain undoes it on their page, with a reason.",
+  reconnectAsked: (when: string) => `Asked ${when}`,
 };
 
 export const CHOOSER = {
@@ -436,6 +446,8 @@ export const HOME = {
   nothingTitle: "Nothing here for your role yet",
   nothingBody: "The inbox is for captains and core team. Hosts see their nights here.",
   team: "Team and invites",
+  /** Under the "no access any more" line: a full reload, so the server decides again. */
+  reload: "Reload",
 };
 
 export const INVITE = {
@@ -453,20 +465,10 @@ export const INVITE = {
   nightsNone: "No open or upcoming nights on this campus. Set one up first.",
   send: "Send invite",
   sending: "Sending…",
-  sentTitle: (name: string) => `${name} is invited`,
-  sentRole: (role: string, campus: string) => `${role} at ${campus}.`,
-  expires: (when: string) => `Their access ends ${when}.`,
-  /** HulcInviteResult, in plain words. */
-  sentBody: (invite: HulcInviteResult) =>
-    invite.emailSent
-      ? invite.createdAccount
-        ? "We’ve emailed them a link to set up a login."
-        : "They already have a Hub login. We’ve emailed them to say so."
-      : invite.suppressed
-        ? "We can’t email that address, so let them know yourself. They sign in with that email."
-        : invite.createdAccount
-          ? "Their login is ready, but the email didn’t go. Let them know to sign in with that email."
-          : "They already have a Hub login. Let them know they can sign in now.",
+  /** POST roles answers { status: "invited" } every time, so this never says more than that. */
+  sentTitle: "Invite sent",
+  sentRole: (name: string, role: string, campus: string) => (campus ? `${name}, ${role} at ${campus}.` : `${name}, ${role}.`),
+  sentBody: "They sign in with the email address you gave. If nothing arrives, check the address with them.",
   another: "Invite someone else",
   done: "Done",
 };
@@ -509,18 +511,33 @@ export const SETUP = {
   expiredBody: "Ask a captain to extend your access or send a new link.",
 };
 
-export const CHROME = {
-  nav: "HULC",
-  desktopTitle: "HULC Follow-up",
+/**
+ * The HULC volunteer confidentiality step, keyed by the agreement VERSION the server names
+ * (GET agreement -> { version }). PLACEHOLDER: PROVISIONAL wording, pending Jack and POPIA
+ * sign-off. A version with no entry here shows AGREEMENT.unknownTitle / unknownBody (ask your
+ * captain): the screen never makes up wording for a version it doesn't know.
+ *
+ * TODO(contract gap): Backend hasn't named its version strings yet; "v1" is our guess.
+ */
+export const AGREEMENT_WORDING: Readonly<Record<string, { title: string; lines: readonly string[]; status: typeof PLACEHOLDER }>> = {
+  v1: {
+    status: PLACEHOLDER,
+    title: "Keeping people’s details private",
+    lines: [
+      "You’ll see the names, numbers and stories of people who came to a HULC night.",
+      "Use them only to follow people up for HULC. Don’t copy them, share them or keep them anywhere else.",
+      "Prayer needs and anything someone tells you stay between you, your captain and FFSA.",
+      "If you stop serving with HULC, delete any messages or notes you made about people.",
+      "If something goes wrong, tell your captain straight away.",
+    ],
+  },
 };
 
-export const FOLLOW_UP_CARD = {
-  eyebrow: "Service",
-  title: "HULC Follow-up",
-  waiting: "Waiting",
-  overdue: "Overdue",
-  active: "Active",
-  open: "Open Follow-up",
-  needsRole: "Needs a HULC role",
-  needsRoleBody: "Ask a HULC captain or an FFSA admin to give you one.",
+export const AGREEMENT = {
+  eyebrow: "HULC",
+  draftNote: "Draft wording · PROVISIONAL",
+  agree: "I agree",
+  agreeing: "Saving…",
+  unknownTitle: "This step isn’t ready yet",
+  unknownBody: "Ask your captain. They’ll let you know when you can carry on.",
 };

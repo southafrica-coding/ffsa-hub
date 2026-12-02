@@ -6,6 +6,7 @@
  * sentence. Field errors are reduced to their field KEYS; each key picks our own sentence.
  */
 import { HULC_CORE_TEAM_CAP, HULC_ERROR_CODES, type HulcErrorCode as HulcServerCode } from "@/lib/hulc/contract";
+import { HULC_HOST_NIGHT_MAX_DAYS_AHEAD } from "@/lib/hulc/grants";
 
 export type { HulcServerCode };
 
@@ -43,6 +44,26 @@ export const HULC_CLIENT_CODES = [
   "missing_password",
   "invite_expired",
   "invite_email_mismatch",
+  // The connect card's Turnstile check: no token yet, or fieldErrors.turnstileToken
+  "turnstile_retry",
+  // The check's script didn't load
+  "turnstile_unavailable",
+  // Per-screen wording for codes the server sends everywhere
+  "card_no_signal",
+  "card_rate_limited",
+  "guest_rate_limited",
+  "invite_rate_limited",
+  "cannot_open_person",
+  "host_night_too_far",
+  "host_night_over",
+  // 401, or 403 forbidden / not_authenticated, from a signed-in HULC call: the screen is replaced
+  "access_lost",
+  // An outbox item more than 24 hours old: dropped, never sent
+  "outbox_expired",
+  // Server codes Backend has confirmed but contract.ts doesn't list yet (the volunteer
+  // agreement). Kept here by code string so they map to our copy; do not edit contract.ts.
+  "agreement_required",
+  "agreement_outdated",
 ] as const;
 
 export type HulcClientCode = (typeof HULC_CLIENT_CODES)[number];
@@ -79,20 +100,22 @@ const MESSAGES: Record<HulcUiCode, Message> = {
       : ownerName
         ? `${ownerName} already has ${HULC_CORE_TEAM_CAP} people. Choose someone else.`
         : `They already have ${HULC_CORE_TEAM_CAP} people. Choose someone else.`,
-  owner_not_eligible: "That person can’t follow up people on this campus. Choose someone else.",
+  owner_not_eligible: ({ self }) =>
+    self ? "You can’t take people on this campus." : "That person can’t follow up people on this campus. Choose someone else.",
   already_owned: "Someone already took this person.",
   person_not_contactable: "This person asked us not to contact them, so they can’t be given to anyone.",
   already_granted: "They already have this role here.",
   consent_unavailable: "Sign-up isn’t open yet. Ask your captain.",
   opt_out_locked: "This person asked us not to contact them. Only a captain can undo that, with a reason.",
+  cannot_grant_self: "You can’t give a role to your own account.",
   busy: "Please try again.",
   server_error: "That didn’t go through. Please try again.",
   // Ours
   offline: "You’re offline. It’s saved on this phone and will send when you’re back online.",
   network: "That didn’t go through. Check your connection and try again.",
   unknown: "Something went wrong. Please try again.",
-  invalid_phone: "That number doesn’t look right. Use a South African cellphone number.",
-  phone_too_short: "That number is too short. South African numbers have 9 digits after +27.",
+  invalid_phone: "That number doesn’t look right. For a number outside South Africa, start with + and the country code.",
+  phone_too_short: "That number looks too short. Check it and try again.",
   missing_phone: "Add a WhatsApp number.",
   missing_first_name: "Add a first name.",
   check_last_name: "Check the surname.",
@@ -119,14 +142,29 @@ const MESSAGES: Record<HulcUiCode, Message> = {
   missing_password: "Add a password of at least 8 characters.",
   invite_expired: "This invite has expired. Ask your captain for a new one.",
   invite_email_mismatch: "Sign in with the email address the invite was sent to.",
+  turnstile_retry: "Please try the check again.",
+  turnstile_unavailable: "The check didn’t load. Check your connection, then reload the page.",
+  card_no_signal: "No signal. Check your connection and try again.",
+  card_rate_limited: "Lots of people are sending right now. Please try again in a minute.",
+  guest_rate_limited: "You’ve added a lot of guests this hour. Try again a bit later.",
+  invite_rate_limited: "You’ve sent a lot of invites. Try again later.",
+  cannot_open_person: "We can’t open this person.",
+  host_night_too_far: `Hosts can only be added up to ${HULC_HOST_NIGHT_MAX_DAYS_AHEAD} days before the night.`,
+  host_night_over: "That night is already over. Choose another night.",
+  access_lost: "You don’t have access to HULC any more.",
+  outbox_expired: "This waited on the phone for more than a day, so it wasn’t sent.",
+  agreement_required: "Please read and agree to the volunteer agreement first.",
+  agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
 };
 
-/** Codes that mean "try again later", never "this will always fail". */
+/**
+ * Codes that mean "try again later", however many times. server_error is not here: the outbox
+ * gives it 3 attempts in total, then drops it (outbox.ts failureVerdict).
+ */
 export const RETRYABLE_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>([
   "network",
   "offline",
   "rate_limited",
-  "server_error",
   // 409 after the server's own retry: nothing was saved, so trying again is safe.
   "busy",
 ]);
@@ -207,6 +245,7 @@ const FIELD_CODE: Record<string, HulcClientCode> = {
   nextStep: "check_next_step",
   channel: "missing_channel",
   stage: "missing_stage",
+  turnstileToken: "turnstile_retry",
 };
 
 export function fieldErrorCode(fieldKey: string): HulcUiCode {

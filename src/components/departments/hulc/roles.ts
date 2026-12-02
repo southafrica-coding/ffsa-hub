@@ -74,6 +74,14 @@ export function isCaptainOrAbove(viewer: HulcViewer, now?: Now): boolean {
   return viewer.isFfsaAdmin || hasLiveRole(viewer, ["captain", "national_admin"], now);
 }
 
+/**
+ * "Asked to be contacted again" (HulcInbox.reconnectRequests): captains and national admins
+ * (and FFSA admins). Core team never see the section, even if a list arrived.
+ */
+export function canSeeReconnectRequests(viewer: HulcViewer, now?: Now): boolean {
+  return isCaptainOrAbove(viewer, now);
+}
+
 /** Field-only viewers get the HULC tabs; everyone else keeps the Hub's own shell. */
 export function tabSet(viewer: Pick<HulcViewer, "fieldOnly">, isSchoolStudent = false): TabSet {
   if (!viewer.fieldOnly) return "staff";

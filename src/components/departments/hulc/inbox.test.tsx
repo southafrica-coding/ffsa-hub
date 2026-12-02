@@ -3,9 +3,17 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { HulcInbox, HulcInboxPerson, HulcNightSummary, HulcOwnerOption } from "@/lib/hulc/contract";
+import type {
+  HulcInbox,
+  HulcInboxPerson,
+  HulcNightSummary,
+  HulcOwnerOption,
+  HulcReconnectRequest,
+  HulcViewer,
+} from "@/lib/hulc/contract";
 import type { ApiResult } from "./api";
 import { CampusInbox, canQuickAssign } from "./campus-inbox";
+import { canSeeReconnectRequests } from "./roles";
 import { CHOOSER, HOME, INBOX } from "./copy";
 import { hulcErrorMessage } from "./errors";
 import { FollowUpHome, activeNights, nightHref } from "./follow-up-home";
@@ -40,13 +48,25 @@ const adult = person("p-1");
 const minor = person("p-2", { displayName: "Zola B.", isMinor: true, summary: "Jesus Night · scanned", waitingHours: 30 });
 const fullSuggested = person("p-3", { displayName: "Lindiwe M.", suggested: sipho });
 
-function inboxData(canAssignOthers: boolean, people = [adult, minor, fullSuggested]): HulcInbox {
+const reconnect: HulcReconnectRequest = {
+  id: "rr-1",
+  personId: "p-9",
+  displayName: "Thandi K.",
+  requestedAt: "2026-12-01T08:30:00.000Z",
+};
+
+function inboxData(
+  canAssignOthers: boolean,
+  people = [adult, minor, fullSuggested],
+  reconnectRequests: HulcReconnectRequest[] = []
+): HulcInbox {
   return {
     campusId: "c-1",
     campusName: "Campus One",
     people,
     owners: [anri, sipho, captainBusy, captainOdd],
     viewer: { userId: "u-capt", canAssignOthers },
+    reconnectRequests,
   };
 }
 
@@ -218,6 +238,58 @@ describe("CampusInbox", () => {
   });
 });
 
+describe("Asked to be contacted again (reconnect requests)", () => {
+  const withRequests = (canAssignOthers = true) => inboxData(canAssignOthers, [adult], [reconnect]);
+
+  it("captains / national admins see the section: name, when, a link to the person, and the 'still opted out' line", () => {
+    const host = render(<CampusInbox state="ready" inbox={withRequests()} onAssign={vi.fn()} showReconnect />);
+    const section = host.querySelector('[data-testid="reconnect-requests"]')!;
+    expect(section.querySelector("h3")!.textContent).toBe("Asked to be contacted again");
+    expect(section.textContent).toContain(INBOX.reconnectBody);
+    expect(section.textContent).toContain("stay opted out until a captain");
+    const row = section.querySelector<HTMLAnchorElement>('a[data-reconnect="rr-1"]')!;
+    expect(row.getAttribute("href")).toBe("/departments/hulk/follow-up/people/p-9");
+    expect(row.textContent).toContain("Thandi K.");
+    expect(row.textContent).toContain("Asked Tue 1 Dec, 10:30");
+  });
+
+  it("no section (and no empty heading) when the list is empty", () => {
+    const host = render(<CampusInbox state="ready" inbox={inboxData(true, [adult], [])} onAssign={vi.fn()} showReconnect />);
+    expect(host.querySelector('[data-testid="reconnect-requests"]')).toBeNull();
+    expect(host.textContent).not.toContain(INBOX.reconnectTitle);
+  });
+
+  it("core team never see it, even if a list arrived", () => {
+    const host = render(<CampusInbox state="ready" inbox={withRequests(false)} onAssign={vi.fn()} showReconnect={false} />);
+    expect(host.querySelector('[data-testid="reconnect-requests"]')).toBeNull();
+    expect(host.textContent).not.toContain("Thandi K.");
+  });
+
+  it("canSeeReconnectRequests: captains, national admins and FFSA admins; not core team or hosts", () => {
+    const viewer = (role: HulcViewer["grants"][number]["role"] | null, isFfsaAdmin = false): HulcViewer => ({
+      canUseHulcFollowUp: true,
+      fieldOnly: true,
+      isFfsaAdmin,
+      grants: role ? [{ role, scopeType: role === "national_admin" ? "national" : "campus", scopeId: "c-1", expiresAt: null }] : [],
+    });
+    expect(canSeeReconnectRequests(viewer("captain"))).toBe(true);
+    expect(canSeeReconnectRequests(viewer("national_admin"))).toBe(true);
+    expect(canSeeReconnectRequests(viewer(null, true))).toBe(true);
+    expect(canSeeReconnectRequests(viewer("core_team"))).toBe(false);
+    expect(canSeeReconnectRequests(viewer("host"))).toBe(false);
+  });
+
+  it("FollowUpHome passes showReconnect through; without it nothing shows", async () => {
+    const api = homeApi({ getInbox: vi.fn(async () => ({ ok: true, data: withRequests() })) });
+    const captain = render(<FollowUpHome showInbox showNights={false} showReconnect api={api} />);
+    await settle();
+    expect(captain.querySelector('[data-testid="reconnect-requests"]')).not.toBeNull();
+    const core = render(<FollowUpHome showInbox showNights={false} api={homeApi({ getInbox: vi.fn(async () => ({ ok: true, data: withRequests(false) })) })} />);
+    await settle();
+    expect(core.querySelector('[data-testid="reconnect-requests"]')).toBeNull();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // The follow-up home (container)
 // ---------------------------------------------------------------------------
@@ -284,6 +356,20 @@ describe("FollowUpHome", () => {
     await settle();
     expect(host.textContent).toContain("Anri K. already has 5 people. Choose someone else.");
     expect(host.querySelector('[data-person="p-1"]')).not.toBeNull();
+  });
+
+  it("owner_not_eligible on a self-take (Take <name>) uses self wording", async () => {
+    const api = homeApi({
+      getInbox: vi.fn(async () => ({ ok: true, data: inboxData(false) })),
+      assign: vi.fn(async () => ({ ok: false, code: "owner_not_eligible", retryable: false, status: 409 })),
+    });
+    const host = render(<FollowUpHome showInbox showNights={false} api={api} />);
+    await settle();
+    click(buttons(host.querySelector('[data-person="p-1"]')!, INBOX.take("Thabo"))[0]!);
+    await settle();
+    expect(api.assign).toHaveBeenCalledWith("p-1", { ownerUserId: "me" });
+    expect(host.textContent).toContain("You can’t take people on this campus.");
+    expect(host.textContent).not.toContain("That person can’t follow up");
   });
 
   it("a viewer covering several campuses picks one, from campuses the nights name", async () => {

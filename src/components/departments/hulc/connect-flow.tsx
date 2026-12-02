@@ -1,15 +1,23 @@
 "use client";
 
 /**
- * The public connect card page's client side: form → send → thank-you, with the outbox for
- * no signal and the one closed state for card_closed.
+ * The public connect card page's client side: form → send → thank-you, and the one closed
+ * state for card_closed.
  *
- * Sends straight away first. A retryable failure (offline, network, 429, 5xx) puts the card
- * in the outbox under its idempotency key and shows "waiting to send"; the outbox sends it
- * when signal returns (a repeat is answered 201 by the server, so it is never saved twice).
+ * There is NO offline queue for the card: each send needs a fresh Cloudflare Turnstile token,
+ * so a stored card could never be replayed. On no signal the form stays filled in (in memory
+ * only), the check resets, and the person is asked to try again.
+ *
+ * After EVERY send (sent, refused, failed) the widget is reset, so the next send carries a
+ * fresh token.
  *
  * card_closed, not_found and consent_unavailable (no active consent text yet) all show the
- * one friendly closed state.
+ * one friendly closed state. With no Turnstile site key the card can't be sent at all, so the
+ * same closed state shows (same copy) and no Turnstile script is loaded.
+ *
+ * Nothing typed on the card (name, number, prayer need) is ever stored: it lives in React
+ * state only. On load, the old connect queue's database (from before the queue was removed)
+ * is deleted, best effort.
  */
 import { useEffect, useState } from "react";
 import type { HulcConnectBody } from "@/lib/hulc/contract";
@@ -17,87 +25,75 @@ import { createHulcApi, type HulcApi } from "./api";
 import { ConnectCard } from "./connect-card";
 import { ConnectClosed, ConnectSent } from "./connect-sent";
 import type { HulcUiCode } from "./errors";
-import { createIdbOutboxStore, createOutbox, newIdempotencyKey, sendWithApi, type Outbox } from "./outbox";
-import { useOutboxCount } from "./use-outbox";
+import { deleteLegacyConnectOutbox } from "./outbox";
+import type { TurnstileLoader } from "./turnstile-widget";
 
-type Phase = "form" | "sending" | "sent" | "queued" | "closed";
+type Phase = "form" | "sending" | "sent" | "closed";
 
-const CLOSED_CODES: ReadonlySet<HulcUiCode | undefined> = new Set<HulcUiCode | undefined>([
-  "card_closed",
-  "not_found",
-  "consent_unavailable",
-]);
+const CLOSED_CODES: ReadonlySet<HulcUiCode> = new Set<HulcUiCode>(["card_closed", "not_found", "consent_unavailable"]);
+
+/** The card's own words for a failed send. Server text is never used. */
+export function connectErrorCode(code: HulcUiCode): HulcUiCode {
+  if (code === "offline" || code === "network") return "card_no_signal";
+  if (code === "rate_limited") return "card_rate_limited";
+  return code;
+}
 
 export interface ConnectFlowProps {
   /** Null when the link isn't a card link: the closed state shows. */
   token: string | null;
+  /** NEXT_PUBLIC_HULC_TURNSTILE_SITE_KEY, read on the server page. Null or blank: the closed state. */
+  siteKey: string | null;
   /** Injected in tests and the harness. */
-  api?: Pick<HulcApi, "connect" | "addGuest" | "setCount">;
-  outbox?: Outbox;
+  api?: Pick<HulcApi, "connect">;
+  /** Injected in tests and the harness (a fake window.turnstile, no network). */
+  turnstileLoader?: TurnstileLoader;
 }
 
-function defaultOutbox(api: Pick<HulcApi, "connect" | "addGuest" | "setCount">): Outbox {
-  return createOutbox({ store: createIdbOutboxStore("hulc-connect-outbox"), send: sendWithApi(api) });
-}
-
-export function ConnectFlow({ token, api: injectedApi, outbox: injectedOutbox }: ConnectFlowProps) {
+export function ConnectFlow({ token, siteKey, api: injectedApi, turnstileLoader }: ConnectFlowProps) {
   const [api] = useState(() => injectedApi ?? createHulcApi());
-  const [outbox] = useState(() => injectedOutbox ?? defaultOutbox(api));
-  const [idempotencyKey, setIdempotencyKey] = useState(newIdempotencyKey);
   const [phase, setPhase] = useState<Phase>(token ? "form" : "closed");
   const [errorCode, setErrorCode] = useState<HulcUiCode | null>(null);
   const [fieldKeys, setFieldKeys] = useState<string[] | undefined>(undefined);
   const [sentAs, setSentAs] = useState<{ firstName: string; under18: boolean } | null>(null);
-  const { pending } = useOutboxCount(outbox);
+  const [turnstileReset, setTurnstileReset] = useState(0);
+  const key = siteKey?.trim() ? siteKey.trim() : null;
 
-  // A queued card has left the outbox: either it was sent, or it failed for good.
   useEffect(() => {
-    if (phase !== "queued" || pending > 0) return;
-    let active = true;
-    void outbox.list().then((items) => {
-      if (!active) return;
-      const mine = items.find((item) => item.id === idempotencyKey);
-      if (!mine) return setPhase("sent");
-      if (mine.status !== "failed") return;
-      void outbox.discard(mine.id);
-      if (CLOSED_CODES.has(mine.lastErrorCode)) return setPhase("closed");
-      setErrorCode(mine.lastErrorCode ?? "unknown");
-      setIdempotencyKey(newIdempotencyKey());
-      setPhase("form");
-    });
-    return () => {
-      active = false;
-    };
-  }, [phase, pending, outbox, idempotencyKey]);
+    deleteLegacyConnectOutbox();
+  }, []);
 
   async function submit(body: HulcConnectBody) {
     if (phase === "sending") return;
     setPhase("sending");
     setErrorCode(null);
     setFieldKeys(undefined);
-    setSentAs({ firstName: body.firstName, under18: !body.isAdult });
     const result = await api.connect(body);
-    if (result.ok) return setPhase("sent");
-    if (CLOSED_CODES.has(result.code)) return setPhase("closed");
-    if (result.retryable) {
-      await outbox.enqueueConnect(body);
-      return setPhase("queued");
+    // One token per send, whatever happened.
+    setTurnstileReset((n) => n + 1);
+    if (result.ok) {
+      setSentAs({ firstName: body.firstName, under18: !body.isAdult });
+      return setPhase("sent");
     }
-    setErrorCode(result.code);
+    if (CLOSED_CODES.has(result.code)) return setPhase("closed");
+    // Only the check was refused: its own line beside the widget says it all.
+    const onlyCheck = result.code === "invalid_input" && result.fieldKeys?.length === 1 && result.fieldKeys[0] === "turnstileToken";
+    setErrorCode(onlyCheck ? null : connectErrorCode(result.code));
     setFieldKeys(result.fieldKeys);
     setPhase("form");
   }
 
-  if (!token || phase === "closed") return <ConnectClosed />;
-  if (phase === "sent" || phase === "queued") {
-    return <ConnectSent variant={phase} firstName={sentAs?.firstName} under18={sentAs?.under18} />;
-  }
+  // No site key: the card can't be sent, so it shows as closed (and loads no Turnstile script).
+  if (!token || !key || phase === "closed") return <ConnectClosed />;
+  if (phase === "sent") return <ConnectSent firstName={sentAs?.firstName} under18={sentAs?.under18} />;
   return (
     <ConnectCard
       token={token}
-      idempotencyKey={idempotencyKey}
-      onSubmit={submit}
+      siteKey={key}
+      onSubmit={(body) => void submit(body)}
       sending={phase === "sending"}
+      turnstileReset={turnstileReset}
+      turnstileLoader={turnstileLoader}
       submitErrorCode={errorCode ?? undefined}
       serverFieldKeys={fieldKeys}
     />

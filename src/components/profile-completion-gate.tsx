@@ -88,7 +88,10 @@ export async function ProfileCompletionGate({
   if (!profile) return <>{children}</>;
 
   // HULC-role-only people (hosts, core team) skip the staff profile block (Backend decides).
-  if (await hulcSkipsStaffProfileGate(supabase, user.id)) return <>{children}</>;
+  // Asked (once) only when a block below would otherwise render, so ordinary renders make no
+  // extra queries; every block return checks it first, so the semantics are unchanged.
+  let hulcSkip: Promise<boolean> | null = null;
+  const hulcSkips = () => (hulcSkip ??= hulcSkipsStaffProfileGate(supabase, user.id));
 
   // NOTE: we used to bail when `accepted_at` was null on the assumption
   // that the user was still being shepherded through /onboarding. But
@@ -105,6 +108,7 @@ export async function ProfileCompletionGate({
   //    staff) or a lapsed/invalid health-insurance policy → field form.
   const block = getProfileBlock(row);
   if (block) {
+    if (await hulcSkips()) return <>{children}</>;
     // For an expired/invalid policy, pre-fill the provider + policy number
     // (a renewal usually keeps them) but leave the expiry blank so they
     // must enter a fresh date. A legacy "none" provider is cleared so they
@@ -178,6 +182,7 @@ export async function ProfileCompletionGate({
   if (pendingHouseholdId && row.household_link_declined_at == null) {
     const linkState = await getHouseholdLinkState(pendingHouseholdId);
     if (linkState) {
+      if (await hulcSkips()) return <>{children}</>;
       const { data: ownMembers } = await getHouseholdMembers(supabase, user.id);
       return (
         <BlockingOverlay
@@ -227,6 +232,7 @@ export async function ProfileCompletionGate({
     // spouse steps only for married (or no status on record).
     const plan = familyGatePlan(row.marital_status, hasChildren);
     if (plan.askChildren && (unanswered || childrenBlock)) {
+      if (await hulcSkips()) return <>{children}</>;
       return (
         <BlockingOverlay
           panel={
@@ -261,6 +267,7 @@ export async function ProfileCompletionGate({
   //    Fail closed: a policy that is published but this user can't read
   //    blocks with a clear message instead of being skipped.
   const { outstanding, unreadable } = consentGate;
+  if ((unreadable.length > 0 || outstanding.length > 0) && (await hulcSkips())) return <>{children}</>;
   if (unreadable.length > 0) {
     return (
       <BlockingOverlay panel={<AgreementsUnavailablePanel />}>
@@ -291,6 +298,7 @@ export async function ProfileCompletionGate({
   //    day after this one lapses, so they won't lose access and don't need nudging.
   const insurance = getInsuranceStatus(row);
   if (insurance.state === "expiring" && !hasValidQueuedPolicy(row)) {
+    if (await hulcSkips()) return <>{children}</>;
     return (
       <>
         <InsuranceExpiryBanner
@@ -318,6 +326,7 @@ export async function ProfileCompletionGate({
   //     active. Blocking only much later, via getProfileBlock above.
   const confirmation = getInsuranceConfirmation(row);
   if (confirmation.level === "due_soon" || confirmation.level === "due") {
+    if (await hulcSkips()) return <>{children}</>;
     return (
       <>
         <InsuranceConfirmBanner

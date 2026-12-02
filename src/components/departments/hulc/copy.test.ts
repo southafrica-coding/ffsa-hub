@@ -24,6 +24,31 @@ describe("copy", () => {
     expect(all.filter((s) => s.includes("'"))).toEqual([]);
   });
 
+  it("never shouts: no exclamation mark and never “You’re all caught up”, in any copy or error sentence", () => {
+    const all = [
+      ...strings(COPY),
+      ...[...HULC_ERROR_CODES, ...HULC_CLIENT_CODES].flatMap((code) => [
+        hulcErrorMessage(code),
+        hulcErrorMessage(code, { ownerName: "Example" }),
+        hulcErrorMessage(code, { self: true }),
+      ]),
+      COPY.SENT.title("Lerato"),
+      COPY.SENT.title(null),
+    ];
+    expect(all.filter((s) => s.includes("!"))).toEqual([]);
+    expect(all.filter((s) => /all caught up/i.test(s))).toEqual([]);
+    expect(COPY.CORE.emptyTitle).toBe("Nothing waiting for you.");
+    expect(COPY.SENT.title("Lerato")).toBe("Thank you, Lerato.");
+  });
+
+  it("the agreement wording is keyed by version and marked PLACEHOLDER (provisional)", () => {
+    for (const wording of Object.values(COPY.AGREEMENT_WORDING)) {
+      expect(wording.status).toBe(COPY.PLACEHOLDER);
+      expect(wording.lines.length).toBeGreaterThan(0);
+    }
+    expect(COPY.AGREEMENT.draftNote).toMatch(/PROVISIONAL/);
+  });
+
   it("names the gap the way the mockup does", () => {
     expect(COPY.CLOSE.gapTitle("gave_life", 1)).toBe("1 person who gave their life isn’t added yet.");
     expect(COPY.CLOSE.gapTitle("need_prayer", 3)).toBe("3 people who need prayer aren’t added yet.");
@@ -31,7 +56,7 @@ describe("copy", () => {
 
   it("the connect card header is neutral (no endpoint names the campus for a token)", () => {
     expect(COPY.CONNECT.eyebrow).toBe("HULC · Groot Universities");
-    expect(COPY.CONNECT.title).toBe("Welcome!");
+    expect(COPY.CONNECT.title).toBe("Welcome.");
   });
 
   it("labels are keyed by the contract's enums", () => {

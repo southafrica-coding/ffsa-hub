@@ -2,6 +2,7 @@
 
 /** Small shared pieces for the HULC screens. Presentational only. */
 import { useEffect, useId, useRef, type CSSProperties, type ReactNode } from "react";
+import { PHONE_MAX } from "./connect-validate";
 import { COMMON } from "./copy";
 import { hulcErrorMessage, type ErrorContext, type HulcUiCode } from "./errors";
 import styles from "./hulc.module.css";
@@ -122,7 +123,11 @@ export function TextField({
   );
 }
 
-/** WhatsApp number with the fixed ZA +27 country button. */
+/**
+ * WhatsApp number. The country box shows +27 (the default: a number without a country code is
+ * read as South African, as Backend does); once the person types their own "+" or "00" the box
+ * steps aside, and any country's number is accepted (connect-validate normaliseWhatsapp).
+ */
 export function PhoneField({
   id,
   label,
@@ -144,6 +149,7 @@ export function PhoneField({
 }) {
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
+  const ownCountryCode = /^\s*(\+|00)/.test(value);
   return (
     <div className={styles.field}>
       <label htmlFor={id} className={styles.label}>
@@ -156,16 +162,24 @@ export function PhoneField({
         </p>
       ) : null}
       <div className={styles.phoneRow}>
-        {/* South Africa only for now; the button keeps the slot for a picker later. */}
-        <button type="button" className={styles.countryButton} aria-label={COMMON.countryButton} disabled={disabled}>
-          {COMMON.countryCode}
-        </button>
+        {/* The default country; it keeps the slot for a picker later. */}
+        {ownCountryCode ? null : (
+          <button
+            type="button"
+            className={styles.countryButton}
+            aria-label={COMMON.countryButton}
+            disabled={disabled}
+            data-testid="country-code"
+          >
+            {COMMON.countryCode}
+          </button>
+        )}
         <input
           id={id}
           type="tel"
           inputMode="tel"
-          autoComplete="tel-national"
-          maxLength={20}
+          autoComplete="tel"
+          maxLength={PHONE_MAX}
           value={value}
           disabled={disabled}
           aria-invalid={errorCode ? true : undefined}

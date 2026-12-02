@@ -11,7 +11,6 @@ import {
   CLOSE,
   CORE,
   COUNTER_LABEL,
-  FOLLOW_UP_CARD,
   GUEST,
   HOST,
   PERSON,
@@ -21,10 +20,8 @@ import {
 } from "./copy";
 import { CoreHome } from "./core-home";
 import { hulcErrorMessage } from "./errors";
-import { FollowUpCard } from "./follow-up-card";
 import { HostCounter } from "./host-counter";
 import { HostNightFlow, overlayCounts } from "./host-night-flow";
-import { HulcChrome } from "./hulc-chrome";
 import { createMemoryOutboxStore, createOutbox, sendWithApi } from "./outbox";
 import { PersonFlow } from "./person-flow";
 import { PersonScreen } from "./person-screen";
@@ -81,6 +78,14 @@ async function settle() {
 // ---------------------------------------------------------------------------
 
 const NIGHT_ID = "11111111-1111-4111-8111-111111111111";
+const OTHER_NIGHT_ID = "33333333-3333-4333-8333-333333333333";
+const USER_ID = "user-host-0001";
+
+/** Deterministic batch keys that fit Backend's key shape. */
+function batchKeys() {
+  let n = 0;
+  return () => `batch-key-${String(++n).padStart(8, "0")}`;
+}
 
 const gaps: HulcGapLine[] = [
   { kind: "gave_life", counted: 3, added: 3, explained: 0, missing: 0 },
@@ -160,7 +165,7 @@ describe("HostCounter", () => {
     ]);
   });
 
-  it("lists tonight's added people by first name and how they came in", () => {
+  it("lists tonight's added people by first name and how they came in, each linked with its stage", () => {
     const host = counter({
       guests: [
         { personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" },
@@ -168,12 +173,28 @@ describe("HostCounter", () => {
       ],
     });
     const list = host.querySelector('[data-testid="guests"]')!;
-    expect(Array.from(list.querySelectorAll("[data-guest]")).map((g) => g.querySelector("span span")!.textContent)).toEqual([
-      "Sipho",
-      "Lerato",
-    ]);
+    const rows = Array.from(list.querySelectorAll("[data-guest]"));
+    expect(rows.map((g) => g.querySelector("a")!.textContent)).toEqual(["Sipho", "Lerato"]);
+    expect(rows[0]!.querySelector("a")!.getAttribute("href")).toBe("/departments/hulk/follow-up/people/g1");
+    expect(rows.map((g) => g.querySelector('[data-testid="guest-stage"]')!.textContent)).toEqual(["New", "Assigned"]);
     expect(list.textContent).toContain("Added by a host · 20:05");
     expect(list.textContent).toContain(HOST.guestsNote);
+  });
+
+  it("a row with no personId / stage (a match the host can't see): first name only, no link, no stage chip", () => {
+    const host = counter({
+      guests: [
+        { personId: null, firstName: "Thandi", stage: null, source: "connect_card", capturedAt: "2026-12-04T18:10:00.000Z" },
+        { personId: null, firstName: "Thandi", stage: null, source: "host_added", capturedAt: "2026-12-04T18:10:00.000Z" },
+      ],
+    });
+    const rows = Array.from(host.querySelectorAll('[data-testid="guests"] [data-guest]'));
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.querySelector("a")).toBeNull();
+      expect(row.querySelector('[data-testid="guest-stage"]')).toBeNull();
+      expect(row.textContent).toContain("Thandi");
+    }
   });
 
   it("an empty guest list says so; a failed one shows the error by code", () => {
@@ -277,27 +298,48 @@ describe("AddGuest", () => {
     expect(guest().textContent).toContain("Gave their life to Jesus");
   });
 
-  it("already_connected: exactly the neutral line, with no name, owner or link", () => {
-    const connected: HulcAddGuestResult = { personId: null, outcome: "already_connected", noContact: false };
-    const host = guest({ state: "saved", result: connected, savedName: "Sipho" });
-    expect(host.querySelector("h1")!.textContent).toBe("Already connected. Thanks!");
-    expect(host.querySelector("main")!.getAttribute("data-state")).toBe("already_connected");
-    expect(host.textContent).not.toContain("Sipho");
+  it("one neutral saved state: no 'already connected', no owner, no link", () => {
+    const saved: HulcAddGuestResult = { outcome: "saved", noContact: false };
+    const host = guest({ state: "saved", result: saved, savedName: "Sipho" });
+    expect(host.querySelector("h1")!.textContent).toBe(GUEST.savedTitle("Sipho"));
+    expect(host.querySelector("main")!.getAttribute("data-state")).toBe("saved");
+    expect(host.textContent).toContain(GUEST.savedBody);
+    expect(host.textContent).not.toMatch(/Already connected|already/i);
     expect(host.querySelector("a")).toBeNull();
-    expect(host.querySelector('[role="status"]')).toBeNull();
+    expect(GUEST).not.toHaveProperty("alreadyConnected");
   });
 
-  it("created and already_saved: the normal saved state; with no contact, not in the inbox", () => {
-    const created: HulcAddGuestResult = { personId: "p", outcome: "created", noContact: false };
+  it("with no contact, says they won't reach the inbox; queued says it's on this phone", () => {
     const props = { idempotencyKey: KEY, savedName: "Sipho", onSave: vi.fn(), onAddAnother: vi.fn(), onBack: vi.fn() };
-    expect(renderToStaticMarkup(<AddGuest state="saved" result={created} {...props} />)).toContain(GUEST.savedBody);
-    const replay = renderToStaticMarkup(<AddGuest state="saved" result={{ personId: null, outcome: "already_saved", noContact: false }} {...props} />);
-    expect(replay).toContain(GUEST.savedTitle("Sipho"));
-    expect(replay).toContain(GUEST.savedBody);
-    expect(renderToStaticMarkup(<AddGuest state="saved" result={{ ...created, noContact: true }} {...props} />)).toContain(
+    expect(renderToStaticMarkup(<AddGuest state="saved" result={{ outcome: "saved", noContact: true }} {...props} />)).toContain(
       GUEST.savedNoContact
     );
     expect(renderToStaticMarkup(<AddGuest state="queued" {...props} />)).toContain(GUEST.queuedBody);
+  });
+
+  it("once saved, the surname and number typed are wiped from the form (only the first name is shown back)", () => {
+    const onSave = vi.fn();
+    const props = { idempotencyKey: KEY, onSave, onAddAnother: vi.fn(), onBack: vi.fn() };
+    const mount = document.createElement("div");
+    document.body.appendChild(mount);
+    const root = createRoot(mount);
+    roots.push(root);
+    act(() => root.render(<AddGuest state="editing" {...props} />));
+    const texts = mount.querySelectorAll<HTMLInputElement>('input[type="text"]');
+    setValue(texts[0]!, "Sipho");
+    setValue(texts[1]!, "Exampleson");
+    setValue(mount.querySelector<HTMLInputElement>('input[type="tel"]')!, "082 555 0100");
+    act(() => root.render(<AddGuest state="saved" result={{ outcome: "saved", noContact: false }} savedName="Sipho" {...props} />));
+    expect(mount.textContent).not.toContain("Exampleson");
+    act(() => root.render(<AddGuest state="editing" {...props} />));
+    expect(mount.querySelectorAll<HTMLInputElement>('input[type="text"]')[1]!.value).toBe("");
+    expect(mount.querySelector<HTMLInputElement>('input[type="tel"]')!.value).toBe("");
+  });
+
+  it("429 on guests has its own plain copy", () => {
+    expect(guest({ errorCode: "guest_rate_limited" }).textContent).toContain(
+      "You’ve added a lot of guests this hour. Try again a bit later."
+    );
   });
 
   it("server field errors show our sentence (consentConfirmed lands on the tick)", () => {
@@ -422,32 +464,32 @@ describe("HostNightFlow", () => {
     const mocks = {
       getNight: vi.fn(async () => ({ ok: true, data: night }) as ApiResult<HulcNightDetail>),
       listGuests: vi.fn(async () => ({ ok: true, data: [] }) as ApiResult<never>),
-      setCount: vi.fn(async () => ({ ok: true, data: night.counts }) as ApiResult<never>),
       bumpCount: vi.fn(async () => ({ ok: true, data: night.counts }) as ApiResult<never>),
-      addGuest: vi.fn(async () => ({ ok: true, data: { personId: "p", outcome: "created", noContact: false } }) as ApiResult<never>),
+      addGuest: vi.fn(async () => ({ ok: true, data: { outcome: "saved", noContact: false } }) as ApiResult<never>),
       explainGap: vi.fn(async () => ({ ok: true, data: resolvedNight }) as ApiResult<HulcNightDetail>),
       closeNight: vi.fn(async () => ({ ok: true, data: { night: { ...resolvedNight, status: "closed" }, closed: { peopleAdded: 16, withOwner: 3, waitingForOwner: 13 } } }) as ApiResult<never>),
-      connect: vi.fn(),
       ...overrides,
     } as Record<keyof FlowApi, ReturnType<typeof vi.fn>>;
     const api = mocks as unknown as FlowApi;
-    const outbox = createOutbox({ store: createMemoryOutboxStore(), send: sendWithApi(api) });
+    const outbox = createOutbox({ store: createMemoryOutboxStore(), send: sendWithApi(api), ownerUserId: USER_ID, newKey: batchKeys() });
     return { api, mocks, outbox };
   }
 
-  it("overlayCounts puts this night's pending taps over the server's numbers", () => {
+  it("overlayCounts adds this night's pending deltas to the server's numbers (floored at 0)", () => {
     const items = [
-      { id: "a", kind: "counter", payload: { nightId: NIGHT_ID, kind: "in_room", value: 50 }, createdAt: 1, rev: 0, attempts: 0, status: "pending" },
-      { id: "b", kind: "counter", payload: { nightId: "other", kind: "healed", value: 99 }, createdAt: 2, rev: 0, attempts: 0, status: "pending" },
+      { id: "a", kind: "counter", payload: { nightId: NIGHT_ID, kind: "in_room", delta: 8 }, createdAt: 1, rev: 0, attempts: 0 },
+      { id: "a2", kind: "counter", payload: { nightId: NIGHT_ID, kind: "in_room", delta: 2, idempotencyKey: "batch-key-00000001" }, createdAt: 1, rev: 0, attempts: 0 },
+      { id: "c", kind: "counter", payload: { nightId: NIGHT_ID, kind: "healed", delta: -50 }, createdAt: 1, rev: 0, attempts: 0 },
+      { id: "b", kind: "counter", payload: { nightId: "other", kind: "healed", delta: 99 }, createdAt: 2, rev: 0, attempts: 0 },
     ] as const;
-    expect(overlayCounts(night.counts, items as never, NIGHT_ID)).toEqual({ ...night.counts, in_room: 50 });
+    expect(overlayCounts(night.counts, items as never, NIGHT_ID)).toEqual({ ...night.counts, in_room: night.counts.in_room + 10, healed: 0 });
   });
 
-  it("online taps update the screen at once and send {kind, delta}, never a value", async () => {
+  it("online taps update the screen at once and send {kind, delta} with no key (unchanged)", async () => {
     const { api, mocks, outbox } = flowApi({
       bumpCount: vi.fn(async () => ({ ok: true, data: { ...night.counts, in_room: 44 } })),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     click(host.querySelector('[aria-label="One more In the room"]')!);
     click(host.querySelector('[aria-label="One more In the room"]')!);
@@ -457,43 +499,69 @@ describe("HostNightFlow", () => {
       { kind: "in_room", delta: 1 },
       { kind: "in_room", delta: 1 },
     ]);
-    expect(mocks.setCount).not.toHaveBeenCalled();
     expect(await outbox.list()).toEqual([]);
     expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("44");
   });
 
-  it("offline taps keep the shown number and replay it as one {kind, value} when signal returns", async () => {
+  it("offline taps are saved on the phone and sent as ONE summed change with a key when signal returns", async () => {
     let online = false;
     const { api, mocks, outbox } = flowApi({
-      bumpCount: vi.fn(async () => ({ ok: false, code: "offline", retryable: true })),
-      setCount: vi.fn(async () =>
-        online ? { ok: true, data: { ...night.counts, in_room: 45 } } : { ok: false, code: "offline", retryable: true }
+      bumpCount: vi.fn(async (_night: string, body: { delta: number }) =>
+        online ? { ok: true, data: { ...night.counts, in_room: night.counts.in_room + body.delta } } : { ok: false, code: "offline", retryable: true }
       ),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     for (let i = 0; i < 3; i++) click(host.querySelector('[aria-label="One more In the room"]')!);
     await settle();
     expect(host.querySelector('[data-counter="in_room"] output')!.textContent).toBe("45");
     const queued = await outbox.list();
-    expect(queued).toHaveLength(1);
-    expect(queued[0]!.payload).toEqual({ nightId: NIGHT_ID, kind: "in_room", value: 45 });
+    expect(queued.map((i) => i.payload)).toEqual([expect.objectContaining({ nightId: NIGHT_ID, kind: "in_room", delta: 3 })]);
+    expect(queued[0]!.ownerUserId).toBe(USER_ID);
 
     online = true;
     await act(async () => {
       await outbox.flush();
     });
-    const replays = mocks.setCount.mock.calls.map((call) => call[1]);
-    expect(replays.at(-1)).toEqual({ kind: "in_room", value: 45 });
-    for (const body of replays) expect(body).not.toHaveProperty("delta");
+    const calls = mocks.bumpCount.mock.calls.map((call) => call[1]);
+    expect(calls.at(-1)).toEqual({ kind: "in_room", delta: 3, idempotencyKey: "batch-key-00000001" });
+    for (const body of calls) expect(body).not.toHaveProperty("value");
+    // Earlier tries of that batch (while still offline) used the same key: one change.
+    const keyed = calls.filter((body) => "idempotencyKey" in (body as object)) as Array<{ idempotencyKey: string; delta: number }>;
+    expect(new Set(keyed.map((body) => body.idempotencyKey))).toEqual(new Set(["batch-key-00000001"]));
+    expect(keyed.every((body) => body.delta === 3)).toBe(true);
     expect(await outbox.list()).toEqual([]);
+  });
+
+  it("the failures list shows refused changes for EVERY night, and each can be dismissed", async () => {
+    const { api, outbox } = flowApi({
+      addGuest: vi.fn(async () => ({ ok: false, code: "night_closed", retryable: false, status: 409 })),
+      bumpCount: vi.fn(async () => ({ ok: false, code: "not_found", retryable: false, status: 404 })),
+    });
+    await outbox.enqueueGuest(OTHER_NIGHT_ID, { idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", firstName: "Sipho", responses: [] });
+    await outbox.enqueueCounter(NIGHT_ID, "healed", 2);
+    await outbox.flush();
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
+    await settle();
+    const rows = Array.from(host.querySelectorAll("[data-failure]"));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.textContent).toContain(HOST.failureGuest);
+    expect(rows[0]!.textContent).toContain(HOST.failureOtherNight);
+    expect(rows[0]!.textContent).not.toContain("Sipho");
+    expect(rows[1]!.textContent).toContain(HOST.failureCounter(COUNTER_LABEL.healed, 2));
+    expect(rows[1]!.textContent).not.toContain(HOST.failureOtherNight);
+    const dismiss = rows[0]!.querySelector("button")!;
+    expect(dismiss.className).toContain("link");
+    click(dismiss);
+    expect(host.querySelectorAll("[data-failure]")).toHaveLength(1);
+    expect(outbox.dropped()).toHaveLength(1);
   });
 
   it("a tap refused for good (night_closed) is counted as failed and the night reloads", async () => {
     const { api, mocks, outbox } = flowApi({
       bumpCount: vi.fn(async () => ({ ok: false, code: "night_closed", retryable: false, status: 409 })),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     click(host.querySelector('[aria-label="One more In the room"]')!);
     await settle();
@@ -510,14 +578,14 @@ describe("HostNightFlow", () => {
         data: [{ personId: "g1", firstName: "Sipho", stage: "new", source: "host_added", capturedAt: "2026-12-04T18:05:00.000Z" }],
       })),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     expect(host.querySelector('[data-guest="g1"]')!.textContent).toContain("Sipho");
   });
 
   it("a night that can't be loaded shows the error, never server text", async () => {
     const { api, outbox } = flowApi({ getNight: vi.fn(async () => ({ ok: false, code: "not_found", retryable: false, status: 404 })) });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     expect(host.textContent).toContain(hulcErrorMessage("not_found"));
   });
@@ -539,7 +607,7 @@ describe("HostNightFlow", () => {
           data: { night: { ...resolvedNight, status: "closed" }, closed: { peopleAdded: 16, withOwner: 3, waitingForOwner: 13 } },
         }),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
     click(button(host, HOST.finish));
     await settle();
@@ -561,36 +629,93 @@ describe("HostNightFlow", () => {
     expect(host.textContent).toContain("16 people are in follow-up");
   });
 
-  it("add guest: already_connected shows the neutral line; offline queues it", async () => {
+  async function addSipho(host: HTMLElement) {
+    setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Sipho");
+    click(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!); // no number
+    act(() => {
+      host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+    });
+    await settle();
+  }
+
+  it("add guest: one neutral saved state; offline queues it under a new key", async () => {
     const { api, mocks, outbox } = flowApi({
       addGuest: vi
         .fn()
-        .mockResolvedValueOnce({ ok: true, data: { personId: null, outcome: "already_connected", noContact: false } })
+        .mockResolvedValueOnce({ ok: true, data: { outcome: "saved", noContact: true } })
         .mockResolvedValueOnce({ ok: false, code: "offline", retryable: true }),
     });
-    const host = render(<HostNightFlow nightId={NIGHT_ID} api={api} outbox={outbox} />);
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
     await settle();
 
-    async function addSipho() {
-      setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Sipho");
-      click(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!); // no number
-      act(() => {
-        host.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
-      });
-      await settle();
-    }
-
     click(button(host, HOST.addGuest));
-    await addSipho();
-    expect(host.textContent).toContain(GUEST.alreadyConnected);
-    expect(host.textContent).not.toContain("Sipho");
+    await addSipho(host);
+    expect(host.querySelector("h1")!.textContent).toBe(GUEST.savedTitle("Sipho"));
+    expect(host.textContent).toContain(GUEST.savedNoContact);
 
     click(button(host, GUEST.addAnother));
-    await addSipho();
+    await addSipho(host);
     expect(host.textContent).toContain(GUEST.queuedTitle("Sipho"));
     expect((await outbox.list()).map((i) => i.kind)).toEqual(["add_guest"]);
     const [first, second] = mocks.addGuest.mock.calls.map((call) => (call[1] as { idempotencyKey: string }).idempotencyKey);
     expect(first).not.toBe(second);
+  });
+
+  it("add guest: 429 shows the plain 'a lot of guests' copy, keeps the form, and queues nothing", async () => {
+    const { api, outbox } = flowApi({ addGuest: vi.fn(async () => ({ ok: false, code: "rate_limited", retryable: true, status: 429 })) });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
+    await settle();
+    click(button(host, HOST.addGuest));
+    await addSipho(host);
+    expect(host.textContent).toContain("You’ve added a lot of guests this hour. Try again a bit later.");
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(await outbox.list()).toEqual([]);
+  });
+
+  it("a queued guest refused for good is deleted from the outbox and counted as failed", async () => {
+    const { api, outbox } = flowApi({
+      addGuest: vi
+        .fn()
+        .mockResolvedValueOnce({ ok: false, code: "network", retryable: true })
+        .mockResolvedValue({ ok: false, code: "night_closed", retryable: false, status: 409 }),
+    });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} />);
+    await settle();
+    click(button(host, HOST.addGuest));
+    await addSipho(host);
+    expect(await outbox.pendingCount()).toBe(1);
+    await act(async () => {
+      await outbox.flush();
+    });
+    expect(await outbox.list()).toEqual([]);
+    click(button(host, GUEST.backToNight));
+    await settle();
+    expect(host.querySelector('[data-testid="failed-banner"]')).not.toBeNull();
+  });
+
+  it("401 (or 403 forbidden) on any call: HULC data is cleared (role lost) and the screen says so", async () => {
+    for (const failure of [
+      { ok: false, code: "not_authenticated", retryable: false, status: 401 },
+      { ok: false, code: "forbidden", retryable: false, status: 403 },
+    ]) {
+      const clear = vi.fn(async () => undefined);
+      const { api, outbox } = flowApi({ getNight: vi.fn(async () => failure) });
+      const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} clear={clear} />);
+      await settle();
+      expect(clear, failure.code).toHaveBeenCalledTimes(1);
+      expect(clear).toHaveBeenCalledWith({ reason: "role_lost" });
+      expect(host.querySelector('[data-testid="access-lost"]')!.textContent).toContain("You don’t have access to HULC any more.");
+      expect(host.querySelector("[data-counter]")).toBeNull();
+    }
+  });
+
+  it("other refusals (404, 409) are not lost access", async () => {
+    const clear = vi.fn(async () => undefined);
+    const { api, outbox } = flowApi({ getNight: vi.fn(async () => ({ ok: false, code: "not_found", retryable: false, status: 404 })) });
+    const host = render(<HostNightFlow nightId={NIGHT_ID} userId={USER_ID} api={api} outbox={outbox} clear={clear} />);
+    await settle();
+    expect(clear).not.toHaveBeenCalled();
+    expect(host.querySelector('[data-testid="access-lost"]')).toBeNull();
   });
 });
 
@@ -756,6 +881,17 @@ describe("PersonScreen", () => {
     expect(host.querySelector('[data-testid="no-contact"]')!.textContent).toBe(PERSON.noContactBanner);
   });
 
+  it("whatsappLink absent (no_contact person): no WhatsApp action and the no-contact state, null or undefined alike", () => {
+    const { whatsappLink: _drop, ...withoutLink } = person;
+    void _drop;
+    for (const p of [withoutLink as HulcPersonDetail, { ...person, whatsappLink: null }]) {
+      const host = personScreen(p, false);
+      expect(host.querySelector('[data-testid="whatsapp"]')).toBeNull();
+      expect(host.querySelector('[data-testid="no-contact"]')!.textContent).toBe(PERSON.noContactBanner);
+      expect(host.textContent).not.toContain(PERSON.openWhatsapp);
+    }
+  });
+
   it("inbox access: no contact, prayer or story, and a note instead", () => {
     const host = personScreen({ ...person, access: "inbox", lastName: "M.", contact: null, whatsappLink: null, prayerNeeds: null, timeline: null }, false);
     expect(host.querySelector('[data-testid="inbox-only"]')).not.toBeNull();
@@ -858,11 +994,59 @@ describe("PersonFlow", () => {
     expect(host.querySelector("h1")!.textContent).toBe("Lerato Mokoena");
   });
 
-  it("a person that can't be seen shows not_found copy, never server text", async () => {
+  it("a person that can't be seen: the neutral 'We can’t open this person.', never server text", async () => {
     const api = personApi({ getPerson: vi.fn(async () => ({ ok: false, code: "not_found", retryable: false, status: 404 })) });
     const host = render(<PersonFlow personId={PERSON_ID} isCaptain={false} api={api} />);
     await settle();
-    expect(host.textContent).toContain(hulcErrorMessage("not_found"));
+    expect(host.textContent).toContain("We can’t open this person.");
+    expect(host.textContent).not.toContain(hulcErrorMessage("not_found"));
+  });
+
+  it("undo opt-out answered 404: the same neutral copy; 409 opt_out_locked keeps its own", async () => {
+    for (const [failure, text] of [
+      [{ ok: false, code: "not_found", retryable: false, status: 404 }, "We can’t open this person."],
+      [{ ok: false, code: "opt_out_locked", retryable: false, status: 409 }, hulcErrorMessage("opt_out_locked")],
+    ] as const) {
+      const api = personApi({
+        getPerson: vi.fn(async () => ({ ok: true, data: optedOutPerson })),
+        reverseOptOut: vi.fn(async () => failure),
+      });
+      const host = render(<PersonFlow personId={PERSON_ID} isCaptain api={api} />);
+      await settle();
+      click(button(host, PERSON.reverse));
+      const dialog = document.querySelector('[role="dialog"]')!;
+      const textarea = dialog.querySelector("textarea")!;
+      act(() => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "They asked again");
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await submitIn(dialog);
+      await settle();
+      expect(document.querySelector('[role="dialog"]')!.textContent, failure.code).toContain(text);
+      act(() => roots.pop()!.unmount());
+      document.body.innerHTML = "";
+    }
+  });
+
+  it("403 forbidden on a captain-only action counts as lost access (documented behaviour)", async () => {
+    const clear = vi.fn(async () => undefined);
+    const api = personApi({
+      getPerson: vi.fn(async () => ({ ok: true, data: optedOutPerson })),
+      reverseOptOut: vi.fn(async () => ({ ok: false, code: "forbidden", retryable: false, status: 403 })),
+    });
+    const host = render(<PersonFlow personId={PERSON_ID} isCaptain api={api} clear={clear} />);
+    await settle();
+    click(button(host, PERSON.reverse));
+    const dialog = document.querySelector('[role="dialog"]')!;
+    const textarea = dialog.querySelector("textarea")!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, "They asked again");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await submitIn(dialog);
+    await settle();
+    expect(clear).toHaveBeenCalledWith({ reason: "role_lost" });
+    expect(host.querySelector('[data-testid="access-lost"]')).not.toBeNull();
   });
 
   it("a saved stage merges the new state; 409 opt_out_locked shows plain copy", async () => {
@@ -925,44 +1109,3 @@ describe("PersonFlow", () => {
   });
 });
 
-describe("HulcChrome (not wired)", () => {
-  it("field-only viewers get HULC + Me with HULC active and no department strip", () => {
-    const host = render(
-      <HulcChrome viewer={{ fieldOnly: true }} onNavigate={vi.fn()}>
-        <p>content</p>
-      </HulcChrome>
-    );
-    expect(Array.from(host.querySelectorAll("[data-tab]")).map((t) => t.getAttribute("data-tab"))).toEqual(["hulc", "me"]);
-    expect(host.querySelector('[data-tab="hulc"]')!.getAttribute("aria-current")).toBe("page");
-    expect(host.textContent?.toLowerCase()).not.toContain("department");
-  });
-
-  it("students get School, Finance, Prayer, HULC, Me", () => {
-    const host = render(
-      <HulcChrome viewer={{ fieldOnly: true }} isSchoolStudent onNavigate={vi.fn()}>
-        <p>content</p>
-      </HulcChrome>
-    );
-    expect(Array.from(host.querySelectorAll("[data-tab]")).map((t) => t.textContent)).toEqual(["School", "Finance", "Prayer", "HULC", "Me"]);
-  });
-
-  it("staff keep the Hub shell: only the children render", () => {
-    const html = renderToStaticMarkup(
-      <HulcChrome viewer={{ fieldOnly: false }} onNavigate={vi.fn()}>
-        <p>content</p>
-      </HulcChrome>
-    );
-    expect(html).toBe("<p>content</p>");
-  });
-});
-
-describe("FollowUpCard (not wired)", () => {
-  it("shows counts only; the needs-a-role variant has no action", () => {
-    expect(renderToStaticMarkup(<FollowUpCard variant="counts" counts={{ waiting: 3, overdue: 1, active: 12 }} onOpen={vi.fn()} />)).toContain(
-      FOLLOW_UP_CARD.open
-    );
-    const html = renderToStaticMarkup(<FollowUpCard variant="needs_role" />);
-    expect(html).toContain(FOLLOW_UP_CARD.needsRole);
-    expect(html).not.toContain("<button");
-  });
-});

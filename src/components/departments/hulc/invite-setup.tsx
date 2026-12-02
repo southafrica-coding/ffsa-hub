@@ -7,11 +7,11 @@
  * The Google button is off by default and renders nothing until showGoogle is true.
  */
 import { useEffect, useId, useState, type FormEvent } from "react";
-import type { HulcGrant, HulcGrantBody, HulcInviteResult } from "@/lib/hulc/contract";
+import type { HulcGrantBody, HulcRole } from "@/lib/hulc/contract";
+import { hostNightProblem } from "@/lib/hulc/grants";
 import { EMAIL_MAX, NAME_MAX, emailLooksOk, type FieldErrors } from "./connect-validate";
 import { INVITE, ROLE_HINT, ROLE_LABEL, SETUP } from "./copy";
 import { fieldErrorCode, type HulcUiCode as HulcErrorCode } from "./errors";
-import { dayAndTime } from "./format";
 import { ErrorBanner, ErrorSummary, FieldError, Masthead, TextField, cx } from "./parts";
 import styles from "./hulc.module.css";
 import type { CampusOption, InviteRole, NightOption, SetupInfo } from "./view-models";
@@ -36,19 +36,50 @@ export interface InviteFormDraft {
 /** Field keys are the contract's (HulcGrantBody), so server field errors map onto them. */
 export type InviteField = "role" | "firstName" | "lastName" | "email" | "campusId" | "nightId";
 
-export function validateInvite(draft: InviteFormDraft): FieldErrors<InviteField> {
+/**
+ * Why a night can't take a host, as an error code, or undefined. Backend's rule
+ * (hostNightProblem in @/lib/hulc/grants): no more than 60 days ahead, and not over (the night
+ * started more than 7 days ago).
+ */
+export function hostNightError(startsAt: string, now: number = Date.now()): HulcErrorCode | undefined {
+  const problem = hostNightProblem(startsAt, now);
+  if (problem === "too_far") return "host_night_too_far";
+  if (problem === "ended") return "host_night_over";
+  return undefined;
+}
+
+/**
+ * `nights` (the picker's options) lets the host's night be checked against the 60-day rule;
+ * without it only "a night is chosen" is checked.
+ */
+export function validateInvite(
+  draft: InviteFormDraft,
+  nights?: readonly Pick<NightOption, "id" | "startsAt">[],
+  now: number = Date.now()
+): FieldErrors<InviteField> {
   const errors: FieldErrors<InviteField> = {};
   if (!draft.role) errors.role = "missing_role";
   if (!draft.firstName.trim()) errors.firstName = "missing_name";
   if (!emailLooksOk(draft.email)) errors.email = "invalid_email";
   if (!draft.campusId) errors.campusId = "missing_campus";
-  if (draft.role === "host" && !draft.nightId) errors.nightId = "missing_night";
+  if (draft.role === "host") {
+    if (!draft.nightId) errors.nightId = "missing_night";
+    else if (nights) {
+      const night = nights.find((n) => n.id === draft.nightId);
+      const problem = night ? hostNightError(night.startsAt, now) : "missing_night";
+      if (problem) errors.nightId = problem;
+    }
+  }
   return errors;
 }
 
 /** HulcGrantBody for a valid draft, or null. Campus scope; hosts carry their night. */
-export function toGrantBody(draft: InviteFormDraft): HulcGrantBody | null {
-  if (Object.keys(validateInvite(draft)).length > 0 || !draft.role) return null;
+export function toGrantBody(
+  draft: InviteFormDraft,
+  nights?: readonly Pick<NightOption, "id" | "startsAt">[],
+  now: number = Date.now()
+): HulcGrantBody | null {
+  if (Object.keys(validateInvite(draft, nights, now)).length > 0 || !draft.role) return null;
   const lastName = draft.lastName.trim().replace(/\s+/g, " ");
   const body: HulcGrantBody = {
     email: draft.email.trim().toLowerCase().slice(0, EMAIL_MAX),
@@ -68,7 +99,7 @@ export function toGrantBody(draft: InviteFormDraft): HulcGrantBody | null {
 
 export interface InviteFormProps {
   campuses: CampusOption[];
-  /** Open and upcoming nights; the picker shows those on the chosen campus. */
+  /** Nights a host can be added to (see hostNightOptions); the picker shows those on the chosen campus. */
   nights: NightOption[];
   defaultCampusId: string;
   onSubmit: (body: HulcGrantBody) => void;
@@ -126,7 +157,7 @@ export function InviteForm({
     // A night belongs to one campus: changing campus clears it.
     if (patch.campusId !== undefined && patch.campusId !== draft.campusId) next.nightId = "";
     setDraft(next);
-    if (attempted) setErrors(validateInvite(next));
+    if (attempted) setErrors(validateInvite(next, nights));
     const touched = Object.keys(patch).filter((key) => key in fromServer);
     if (touched.length > 0) {
       const rest = { ...fromServer };
@@ -139,9 +170,10 @@ export function InviteForm({
     event.preventDefault();
     if (sending) return;
     setAttempted(true);
-    const found = validateInvite(draft);
+    const now = Date.now();
+    const found = validateInvite(draft, nights, now);
     setErrors(found);
-    const body = toGrantBody(draft);
+    const body = toGrantBody(draft, nights, now);
     if (body) onSubmit(body);
   }
 
@@ -287,33 +319,28 @@ function SelectField({
 }
 
 // ---------------------------------------------------------------------------
-// Invite sent (201 { grant, invite })
+// Invite sent (POST roles → { status: "invited" }, the same in every case)
 // ---------------------------------------------------------------------------
 
 export interface InviteSentViewProps {
   /** The first name the captain typed (the server sends back no name). */
   firstName: string;
   campusName: string;
-  grant: Pick<HulcGrant, "role" | "expiresAt">;
-  invite: HulcInviteResult;
+  /** The role the captain picked (from the form, not the response). */
+  role: HulcRole;
   onAnother: () => void;
   onDone: () => void;
 }
 
-export function InviteSentView({ firstName, campusName, grant, invite, onAnother, onDone }: InviteSentViewProps) {
-  const ends = grant.expiresAt ? dayAndTime(grant.expiresAt) : "";
+/** One neutral "Invite sent": nothing says whether an account existed or an email went out. */
+export function InviteSentView({ firstName, campusName, role, onAnother, onDone }: InviteSentViewProps) {
   return (
     <main className={styles.screen}>
       <div className={styles.stack}>
-        <Masthead eyebrow={INVITE.eyebrow} title={INVITE.sentTitle(firstName)} lede={INVITE.sentRole(ROLE_LABEL[grant.role], campusName)} />
-        <p
-          className={cx(styles.banner, invite.emailSent ? styles.bannerGood : styles.bannerWarn)}
-          role="status"
-          data-testid="invite-result"
-        >
-          {INVITE.sentBody(invite)}
+        <Masthead eyebrow={INVITE.eyebrow} title={INVITE.sentTitle} lede={INVITE.sentRole(firstName, ROLE_LABEL[role], campusName)} />
+        <p className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="invite-result">
+          {INVITE.sentBody}
         </p>
-        {ends ? <p className={styles.hint}>{INVITE.expires(ends)}</p> : null}
         <button type="button" className={styles.primary} onClick={onAnother}>
           {INVITE.another}
         </button>

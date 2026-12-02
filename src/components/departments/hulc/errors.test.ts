@@ -39,6 +39,27 @@ describe("hulcErrorMessage", () => {
     expect(hulcErrorMessage("owner_at_cap", { self: true })).toMatch(/^You already have 5 people/);
   });
 
+  it("owner_not_eligible on a self-take uses self wording, like owner_at_cap", () => {
+    expect(hulcErrorMessage("owner_not_eligible", { self: true })).toBe("You can’t take people on this campus.");
+    expect(hulcErrorMessage("owner_not_eligible", { ownerName: "Anri" })).toBe(
+      "That person can’t follow up people on this campus. Choose someone else."
+    );
+    expect(hulcErrorMessage("owner_not_eligible")).toBe("That person can’t follow up people on this campus. Choose someone else.");
+  });
+
+  it("the agreement codes (local, by code string) and outbox expiry have their own copy", () => {
+    expect(errorCodeFromResponse({ code: "agreement_required" })).toBe("agreement_required");
+    expect(errorCodeFromResponse({ code: "agreement_outdated" })).toBe("agreement_outdated");
+    for (const code of ["agreement_required", "agreement_outdated", "outbox_expired"]) {
+      expect(hulcErrorMessage(code)).not.toBe(GENERIC);
+    }
+  });
+
+  it("phone wording isn't South Africa only any more", () => {
+    expect(hulcErrorMessage("invalid_phone")).toMatch(/country code/);
+    expect(hulcErrorMessage("phone_too_short")).not.toMatch(/\+27/);
+  });
+
   it("person_not_contactable has plain copy", () => {
     expect(hulcErrorMessage("person_not_contactable")).toBe(
       "This person asked us not to contact them, so they can’t be given to anyone."
@@ -153,6 +174,7 @@ describe("codes", () => {
   });
 
   it("only no-signal, 429, 5xx and busy codes are retryable", () => {
-    expect([...RETRYABLE_CODES].sort()).toEqual(["busy", "network", "offline", "rate_limited", "server_error"]);
+    // server_error is not here: the outbox gives it 3 attempts, then drops it.
+    expect([...RETRYABLE_CODES].sort()).toEqual(["busy", "network", "offline", "rate_limited"]);
   });
 });

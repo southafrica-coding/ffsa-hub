@@ -12,6 +12,11 @@
  *
  * There is no campus picker: nothing returns the campuses for a token yet, so campusId is
  * left out and the server uses the token's campus.
+ *
+ * Cloudflare Turnstile sits above the send button. Every send carries the widget's current
+ * token as turnstileToken; with no token yet the card shows "Please try the check again"
+ * beside the widget and sends nothing. The parent bumps turnstileReset after each send, so
+ * the next one needs a fresh token. Everything typed stays in this component's state.
  */
 import { useEffect, useId, useState, type FormEvent } from "react";
 import {
@@ -34,17 +39,22 @@ import {
   type FieldErrors,
 } from "./connect-validate";
 import { COMMON, CONNECT, RELATIONSHIP_LABEL, TONIGHT_LABEL } from "./copy";
-import { fieldErrorCode } from "./errors";
+import { fieldErrorCode, type HulcUiCode } from "./errors";
 import { ErrorBanner, ErrorSummary, FieldError, Masthead, PhoneField, TextField, Toggles, YesNoField, cx } from "./parts";
+import { TurnstileWidget, type TurnstileLoader } from "./turnstile-widget";
 import styles from "./hulc.module.css";
 
 export interface ConnectCardProps {
   token: string;
-  /** One per card; the parent keeps it so every retry of this card reuses it. */
-  idempotencyKey: string;
+  /** Turnstile's public site key (from the server page). */
+  siteKey: string;
   onSubmit: (body: HulcConnectBody) => void;
-  /** True while the parent is sending (or saving to the outbox). */
+  /** True while the parent is sending. */
   sending?: boolean;
+  /** Bumped by the parent after every send: resets the widget and clears the token. */
+  turnstileReset?: number;
+  /** Injected in tests and the harness (a fake window.turnstile, no network). */
+  turnstileLoader?: TurnstileLoader;
   /** A code from the last failed send. Mapped to fixed copy; server text is never shown. */
   submitErrorCode?: unknown;
   /** Keys of the fields the server refused. Each gets our own sentence, never the server's. */
@@ -60,16 +70,40 @@ function serverErrors(keys: readonly string[] | undefined): FieldErrors<ConnectF
   return out;
 }
 
-export function ConnectCard({ token, idempotencyKey, onSubmit, sending = false, submitErrorCode, serverFieldKeys }: ConnectCardProps) {
+export function ConnectCard({
+  token,
+  siteKey,
+  onSubmit,
+  sending = false,
+  turnstileReset = 0,
+  turnstileLoader,
+  submitErrorCode,
+  serverFieldKeys,
+}: ConnectCardProps) {
   const uid = useId();
   const [draft, setDraft] = useState<ConnectDraft>(emptyConnectDraft);
   const [errors, setErrors] = useState<FieldErrors<ConnectField>>({});
   const [fromServer, setFromServer] = useState<FieldErrors<ConnectField>>(() => serverErrors(serverFieldKeys));
   const [attempted, setAttempted] = useState(false);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [checkError, setCheckError] = useState<HulcUiCode | undefined>(undefined);
 
   useEffect(() => {
     setFromServer(serverErrors(serverFieldKeys));
   }, [serverFieldKeys]);
+
+  function onToken(next: string | null) {
+    setTurnstileToken(next);
+    if (!next) return;
+    // A fresh token answers both our own and the server's "try the check again".
+    setCheckError(undefined);
+    setFromServer((current) => {
+      if (!current.turnstileToken) return current;
+      const rest = { ...current };
+      delete rest.turnstileToken;
+      return rest;
+    });
+  }
 
   const ids: Record<ConnectField, string> = {
     firstName: `${uid}-first`,
@@ -83,6 +117,7 @@ export function ConnectCard({ token, idempotencyKey, onSubmit, sending = false, 
     guardianName: `${uid}-guardian-name`,
     guardianWhatsapp: `${uid}-guardian-phone`,
     guardianRelationship: `${uid}-guardian-rel`,
+    turnstileToken: `${uid}-check`,
   };
 
   function update(patch: Partial<ConnectDraft>) {
@@ -110,13 +145,16 @@ export function ConnectCard({ token, idempotencyKey, onSubmit, sending = false, 
     setAttempted(true);
     const found = validateConnect(draft);
     setErrors(found);
-    if (hasErrors(found)) return;
-    const body = toConnectBody(draft, { token, idempotencyKey });
+    const check: HulcUiCode | undefined = turnstileToken ? undefined : "turnstile_retry";
+    setCheckError(check);
+    if (hasErrors(found) || !turnstileToken) return;
+    const body = toConnectBody(draft, { token, turnstileToken });
     if (body) onSubmit(body);
   }
 
   const under18 = draft.isAdult === "no";
   const shown: FieldErrors<ConnectField> = { ...fromServer, ...errors };
+  if (checkError) shown.turnstileToken = checkError;
   const summary = CONNECT_FIELD_ORDER.filter((field) => shown[field]).map((field) => ({
     fieldId: ids[field],
     code: shown[field]!,
@@ -296,6 +334,15 @@ export function ConnectCard({ token, idempotencyKey, onSubmit, sending = false, 
             onChange={(e) => setDraft({ ...draft, website: e.target.value })}
           />
         </div>
+
+        <TurnstileWidget
+          id={ids.turnstileToken}
+          siteKey={siteKey}
+          onToken={onToken}
+          resetSignal={turnstileReset}
+          errorCode={shown.turnstileToken}
+          loader={turnstileLoader}
+        />
 
         {submitErrorCode ? <ErrorBanner code={submitErrorCode} /> : null}
 

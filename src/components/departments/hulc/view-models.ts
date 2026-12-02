@@ -69,6 +69,8 @@ export interface NightOption {
   id: string;
   campusId: string;
   label: string;
+  /** ISO. A host can only be added to a night within the window in @/lib/hulc/grants. */
+  startsAt: string;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { normalizePhoneE164 } from "@/lib/phone";
 import {
   emptyConnectDraft,
   emptyGuestDraft,
-  normaliseZaMobile,
+  normaliseWhatsapp,
   PRAYER_MAX,
   toConnectBody,
   toGuestBody,
@@ -12,35 +13,59 @@ import {
   type GuestDraft,
 } from "./connect-validate";
 
-const KEYS = { token: "T".repeat(40), idempotencyKey: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa" };
+const KEYS = { token: "T".repeat(40), turnstileToken: "turnstile-test-token" };
+const GUEST_KEY = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
-describe("normaliseZaMobile", () => {
+describe("normaliseWhatsapp (Backend's rule: src/lib/hulc/connect.ts + normalizePhoneE164)", () => {
   it.each([
     ["082 555 0100", "+27825550100"],
     ["0825550100", "+27825550100"],
     ["82 555 0100", "+27825550100"],
     ["825550100", "+27825550100"],
     ["+27 82 555 0100", "+27825550100"],
-    ["+27 (0)82 555 0100", "+27825550100"],
-    ["0027825550100", "+27825550100"],
     ["27825550100", "+27825550100"],
     ["082-555-0100", "+27825550100"],
+    // Any country, typed with +
+    ["+44 7911 123456", "+447911123456"],
+    ["+254 712 345678", "+254712345678"],
+    ["+1 202 555 0143", "+12025550143"],
   ])("%s → %s", (input, e164) => {
-    expect(normaliseZaMobile(input)).toEqual({ ok: true, e164 });
+    expect(normaliseWhatsapp(input)).toEqual({ ok: true, e164 });
   });
 
   it("asks for a number when empty", () => {
-    expect(normaliseZaMobile("   ")).toEqual({ ok: false, code: "missing_phone" });
+    expect(normaliseWhatsapp("   ")).toEqual({ ok: false, code: "missing_phone" });
   });
 
-  it("says too short under 9 digits", () => {
-    expect(normaliseZaMobile("082 555 010")).toEqual({ ok: false, code: "phone_too_short" });
+  it("says too short for a few digits", () => {
+    expect(normaliseWhatsapp("12")).toEqual({ ok: false, code: "phone_too_short" });
   });
 
-  it("refuses too long, letters and other countries", () => {
-    expect(normaliseZaMobile("082 555 01000")).toEqual({ ok: false, code: "invalid_phone" });
-    expect(normaliseZaMobile("082 555 O100")).toEqual({ ok: false, code: "invalid_phone" });
-    expect(normaliseZaMobile("+44 7700 900123")).toEqual({ ok: false, code: "invalid_phone" });
+  it("refuses what the server refuses: over 40 characters, or not a real number", () => {
+    expect(normaliseWhatsapp(`+27 82 555 0100${" ".repeat(30)}1`)).toEqual({ ok: false, code: "invalid_phone" });
+    expect(normaliseWhatsapp("+999 123 456 789")).toEqual({ ok: false, code: "invalid_phone" });
+  });
+
+  it("agrees with Backend's normalizePhoneE164 on every input, never stricter", () => {
+    const inputs = [
+      "082 555 0100",
+      "+27 (0)82 555 0100",
+      "0027825550100",
+      "+44 7911 123456",
+      "+44 7700 900123",
+      "07911 123456",
+      "+61 412 345 678",
+      "082 555 010",
+      "082 555 01000",
+      "abc",
+      "+999 123 456 789",
+      "270825550100",
+    ];
+    for (const input of inputs) {
+      const server = normalizePhoneE164(input.trim());
+      const client = normaliseWhatsapp(input);
+      expect(client.ok ? client.e164 : null, input).toBe(server);
+    }
   });
 });
 
@@ -87,6 +112,13 @@ describe("validateConnect", () => {
     expect(validateConnect(minor({ guardianName: "Mrs N.", guardianWhatsapp: "083 555 0101" }))).toEqual({});
   });
 
+  it("the guardian's and the adult's numbers may be from any country (as the server allows)", () => {
+    expect(validateConnect(minor({ guardianName: "Mrs N.", guardianWhatsapp: "+44 7911 123456" }))).toEqual({});
+    expect(validateConnect(adult({ whatsapp: "+254 712 345678" }))).toEqual({});
+    const body = toConnectBody(minor({ guardianName: "Mrs N.", guardianWhatsapp: "+44 7911 123456" }), KEYS);
+    expect(body).toMatchObject({ guardianWhatsapp: "+447911123456" });
+  });
+
   it("under 18: the aware tick is never required, and on its own needs no guardian", () => {
     expect(validateConnect(minor({ guardianAware: false }))).toEqual({});
     expect(validateConnect(minor({ guardianAware: true }))).toEqual({});
@@ -96,6 +128,14 @@ describe("validateConnect", () => {
 describe("toConnectBody", () => {
   it("returns null while there are errors", () => {
     expect(toConnectBody(emptyConnectDraft(), KEYS)).toBeNull();
+  });
+
+  it("returns null with no Turnstile token, and never carries an idempotencyKey", () => {
+    expect(toConnectBody(adult(), { ...KEYS, turnstileToken: "" })).toBeNull();
+    const body = toConnectBody(adult(), KEYS);
+    expect(body).toMatchObject({ turnstileToken: "turnstile-test-token" });
+    expect(body).not.toHaveProperty("idempotencyKey");
+    expect(toConnectBody(minor(), KEYS)).not.toHaveProperty("idempotencyKey");
   });
 
   it("builds HulcConnectAdultBody, with no campusId", () => {
@@ -194,7 +234,7 @@ describe("guest", () => {
   it("no-contact needs neither number nor consent, drops any typed number and email, and sends no consentConfirmed", () => {
     const draft = guest({ noContact: true, consent: false, email: "sipho@example.com" });
     expect(validateGuest(draft)).toEqual({});
-    const body = toGuestBody(draft, KEYS.idempotencyKey);
+    const body = toGuestBody(draft, GUEST_KEY);
     expect(body).toMatchObject({ whatsapp: null });
     expect(body).not.toHaveProperty("consentConfirmed");
     expect(body).not.toHaveProperty("email");
@@ -202,9 +242,9 @@ describe("guest", () => {
 
   it("with a number, the consent tick is required and is sent as consentConfirmed: true", () => {
     expect(validateGuest(guest({ consent: false }))).toEqual({ consent: "missing_consent" });
-    expect(toGuestBody(guest({ consent: false }), KEYS.idempotencyKey)).toBeNull();
-    expect(toGuestBody(guest({ lastName: "D", responses: ["healed", "healed"] }), KEYS.idempotencyKey)).toEqual({
-      idempotencyKey: KEYS.idempotencyKey,
+    expect(toGuestBody(guest({ consent: false }), GUEST_KEY)).toBeNull();
+    expect(toGuestBody(guest({ lastName: "D", responses: ["healed", "healed"] }), GUEST_KEY)).toEqual({
+      idempotencyKey: GUEST_KEY,
       firstName: "Sipho",
       lastName: "D",
       whatsapp: "+27825550100",
@@ -215,7 +255,7 @@ describe("guest", () => {
 
   it("email is optional, checked when given, and sent lower-case", () => {
     expect(validateGuest(guest({ email: "nope" }))).toEqual({ email: "invalid_email" });
-    expect(toGuestBody(guest({ email: " Sipho@Example.com " }), KEYS.idempotencyKey)).toMatchObject({ email: "sipho@example.com" });
-    expect(toGuestBody(guest(), KEYS.idempotencyKey)).not.toHaveProperty("email");
+    expect(toGuestBody(guest({ email: " Sipho@Example.com " }), GUEST_KEY)).toMatchObject({ email: "sipho@example.com" });
+    expect(toGuestBody(guest(), GUEST_KEY)).not.toHaveProperty("email");
   });
 });

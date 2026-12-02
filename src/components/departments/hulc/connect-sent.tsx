@@ -1,20 +1,18 @@
 "use client";
 
 /**
- * After the connect card: thank-you, the offline "waiting to send" variant, and the one
- * closed state (every 404 card_closed, and any link that isn't a card). There is deliberately
- * no Instagram button or slot.
+ * After the connect card: the thank-you, and the one closed state (every 404 card_closed, any
+ * link that isn't a card, and a deployment with no Turnstile site key). There is
+ * deliberately no Instagram button or slot, and no "waiting to send" state: the card has no
+ * offline queue.
  */
 import { CONNECT, SENT } from "./copy";
 import { Masthead } from "./parts";
 import styles from "./hulc.module.css";
 import type { ThisWeekItem } from "./view-models";
 
-export type ConnectSentVariant = "sent" | "queued" | "closed";
-
 export interface ConnectSentProps {
-  variant: ConnectSentVariant;
-  /** The first name they typed on the card, for "Thank you, Lerato!". */
+  /** The first name they typed on the card, for "Thank you, Lerato." */
   firstName?: string | null;
   /** They said they're under 18: no WhatsApp promise. */
   under18?: boolean;
@@ -24,21 +22,12 @@ export interface ConnectSentProps {
   thisWeek?: ThisWeekItem[];
 }
 
-export function ConnectSent({ variant, firstName, under18, onSaveHub, thisWeek }: ConnectSentProps) {
-  if (variant === "closed") return <ConnectClosed />;
-
-  const queued = variant === "queued";
+export function ConnectSent({ firstName, under18, onSaveHub, thisWeek }: ConnectSentProps) {
   return (
-    <main className={styles.screen} data-variant={variant}>
+    <main className={styles.screen} data-variant="sent">
       <div className={styles.stack}>
-        <Masthead eyebrow={SENT.eyebrow} title={queued ? SENT.queuedTitle(firstName) : SENT.title(firstName)} />
-        {queued ? (
-          <p className={`${styles.banner} ${styles.bannerWarn}`} role="status">
-            {SENT.queuedBody}
-          </p>
-        ) : (
-          <p className={styles.lede}>{under18 ? SENT.bodyUnder18 : SENT.body}</p>
-        )}
+        <Masthead eyebrow={SENT.eyebrow} title={SENT.title(firstName)} />
+        <p className={styles.lede}>{under18 ? SENT.bodyUnder18 : SENT.body}</p>
         {onSaveHub ? (
           <section className={styles.panel}>
             <h2 className={styles.sectionTitle}>{SENT.saveHubTitle}</h2>
@@ -66,7 +55,7 @@ export function ConnectSent({ variant, firstName, under18, onSaveHub, thisWeek }
   );
 }
 
-/** The one friendly closed state. */
+/** The one friendly closed state (also when this deployment has no Turnstile site key). */
 export function ConnectClosed() {
   return (
     <main className={styles.screen} data-variant="closed">
