@@ -49,7 +49,7 @@ describe("NumberInput (outreach amount and rate fields)", () => {
     expect(NUMBER_INPUT_SPINNER_CLASS).toContain("appearance-none");
   });
 
-  it("blurs on wheel so a trackpad or mouse wheel cannot change the focused value", () => {
+  it("cancels a wheel on a focused field (native non-passive listener) and blurs so the value cannot change", () => {
     const host = mount(createElement(TypedNumberInput));
     const input = host.querySelector("input") as HTMLInputElement;
     act(() => input.focus());
@@ -62,6 +62,19 @@ describe("NumberInput (outreach amount and rate fields)", () => {
     });
     expect(ev.defaultPrevented).toBe(true);
     expect(document.activeElement).not.toBe(input);
+    expect(input.value).toBe("729.19");
+  });
+
+  it("does not preventDefault on a wheel when the field is not focused", () => {
+    const host = mount(createElement(TypedNumberInput));
+    const input = host.querySelector("input") as HTMLInputElement;
+    expect(document.activeElement).not.toBe(input);
+    let ev!: WheelEvent;
+    act(() => {
+      ev = new WheelEvent("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+      input.dispatchEvent(ev);
+    });
+    expect(ev.defaultPrevented).toBe(false);
     expect(input.value).toBe("729.19");
   });
 

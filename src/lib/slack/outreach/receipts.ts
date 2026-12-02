@@ -19,9 +19,10 @@
  *   Change        ─► Slack form ─► then Log it
  *   Cancel        ─► draft cancelled, stored photo removed
  *
- * Bookkeeping guarantee: the original bytes are saved before anything else
- * happens and are never re-encoded; Claude reads a copy. If reading fails
- * the photo is still kept and the card says so.
+ * Bookkeeping guarantee: a copy is saved before Claude runs. Images are
+ * re-encoded just enough to strip EXIF/GPS (HEIC is stored as JPEG);
+ * PDFs are kept as sent. If reading fails the photo is still kept and
+ * the card says so.
  *
  * Everything runs with the service-role client (RLS is not in this path),
  * so every write re-checks who may do it: logging is for a member of
@@ -38,7 +39,7 @@ import { checkCashAlert } from "@/lib/outreach/cash-alerts";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BudgetCategory } from "@/lib/finance/outreach-budget";
 import { OUTREACH_LEADER_ROLES, OUTREACH_LOG_ROLES, isOutreachLogRole } from "@/lib/finance/outreach-roles";
-import { prepareClaudeImage } from "./receipt-image";
+import { prepareClaudeImage, stripReceiptLocationMetadata } from "./receipt-image";
 import { cannotLogClickText, cannotLogForTeamText, noLoggableTeamsText } from "./receipt-copy";
 import { currencyForCountry } from "@/lib/currencies";
 import {
@@ -57,7 +58,7 @@ import {
   pullLine,
   type PullProposal,
 } from "./pull-logic";
-import { isFinanceStaff, pickTeam, sastDate, summarise, type OutreachScope, type OutreachTeamRef } from "@/lib/slack/assistant/outreach";
+import { isFinanceStaff, isOpenSlackTeam, pickTeam, sastDate, summarise, type OutreachScope, type OutreachTeamRef } from "@/lib/slack/assistant/outreach";
 import {
   ACTION_CANCEL,
   buildProposal,
@@ -66,6 +67,7 @@ import {
   decidedBlocks,
   duplicateWarning,
   fileKind,
+  shouldSniffUnknownSlackFile,
   fmtNum,
   MAX_RECEIPT_BYTES,
   missingForLog,
@@ -122,6 +124,13 @@ async function displayName(admin: Admin, hubUserId: string | null): Promise<stri
 /** May this person log expenses for this team? */
 export async function canLog(admin: Admin, teamId: string, hubUserId: string | null): Promise<boolean> {
   if (!hubUserId) return false;
+  const { data: team } = await admin
+    .from("outreach_teams")
+    .select("archived_at, slack_enabled, status")
+    .eq("id", teamId)
+    .maybeSingle();
+  // Same bar as loggableTeams / channel scope: no archived, closed, or Slack-off teams.
+  if (!isOpenSlackTeam(team ?? {})) return false;
   const { data } = await admin
     .from("outreach_team_members")
     .select("role")
@@ -142,6 +151,8 @@ export async function loggableTeams(admin: Admin, hubUserId: string | null): Pro
       .from("outreach_teams")
       .select("id, team_name")
       .is("archived_at", null) // archived teams leave the pickers (migration 272)
+      .eq("slack_enabled", true)
+      .neq("status", "closed")
       .order("team_name");
     return ((data ?? []) as { id: string; team_name: string }[]).map((t) => ({ id: t.id, name: t.team_name }));
   }
@@ -152,7 +163,8 @@ export async function loggableTeams(admin: Admin, hubUserId: string | null): Pro
     .in("role", OUTREACH_LOG_ROLES)
     // Same teams resolveOutreachScope includes for receipt logging.
     .eq("outreach_teams.slack_enabled", true)
-    .is("outreach_teams.archived_at", null);
+    .is("outreach_teams.archived_at", null)
+    .neq("outreach_teams.status", "closed");
   return ((data ?? []) as { outreach_teams: { id: string; team_name: string } }[])
     .map((r) => ({ id: r.outreach_teams.id, name: r.outreach_teams.team_name }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -202,7 +214,7 @@ async function readableCopy(file: SlackFile, original: Buffer): Promise<ClaudeBl
     // Last resort if we can't decode the original (rare once HEIC is converted).
     const thumb = file.thumb_1024 || file.thumb_720 || file.thumb_480;
     if (!thumb) throw new Error("Can't open this image type");
-    return slack.downloadFile(thumb, "outreach");
+    return slack.downloadFile(thumb, "outreach", { maxBytes: MAX_RECEIPT_BYTES });
   });
 }
 
@@ -410,12 +422,39 @@ async function ingestFile(
   m: IncomingReceipts,
   ctx: IntakeContext
 ): Promise<Ingested | null> {
-  if (fileKind(file) === "unsupported") {
+  const kind = fileKind(file);
+  if (kind === "unsupported" && !shouldSniffUnknownSlackFile(file)) {
     await post(m.channelId, `*${file.name ?? "That file"}* isn't a photo or PDF, so I can't read it as a receipt.`, m.threadTs);
     return null;
   }
   if ((file.size ?? 0) > MAX_RECEIPT_BYTES) {
     await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+    return null;
+  }
+
+  // Download before the "reading" card so an oversized or non-image
+  // octet-stream can be turned away without a flash of "Got it".
+  const url = file.url_private_download || file.url_private;
+  if (!url) throw new Error("Slack gave no download link");
+  let original: Buffer;
+  try {
+    original = await slack.downloadFile(url, "outreach", { maxBytes: MAX_RECEIPT_BYTES });
+  } catch (err) {
+    const message = String(err instanceof Error ? err.message : err);
+    if (/exceeds .* bytes/i.test(message) || /over 20 MB/i.test(message)) {
+      await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+      return null;
+    }
+    throw err;
+  }
+  if (original.length > MAX_RECEIPT_BYTES) {
+    await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+    return null;
+  }
+
+  const sniffed = sniffReceiptBytes(original);
+  if (kind === "unsupported" && !sniffed) {
+    await post(m.channelId, `*${file.name ?? "That file"}* isn't a photo or PDF, so I can't read it as a receipt.`, m.threadTs);
     return null;
   }
 
@@ -425,19 +464,21 @@ async function ingestFile(
   const say: Say = (text, blocks) =>
     cardTs ? update(m.channelId, cardTs, text, blocks ?? decidedBlocks(text)) : post(m.channelId, text, m.threadTs, blocks);
 
-  // 1. Keep the original, before anything else can go wrong.
-  const url = file.url_private_download || file.url_private;
-  if (!url) throw new Error("Slack gave no download link");
-  const original = await slack.downloadFile(url, "outreach");
-  const sha = crypto.createHash("sha256").update(original).digest("hex");
+  // 1. Keep a location-stripped copy, before Claude runs.
+  const stored = await stripReceiptLocationMetadata(original, sniffed);
+  let name = safeFileName(file);
+  if (sniffed === "image/heic") {
+    name = name.replace(/\.hei[cf]$/i, ".jpg");
+    if (!name.toLowerCase().endsWith(".jpg")) name = `${name}.jpg`;
+  }
+  const sha = crypto.createHash("sha256").update(stored.buffer).digest("hex");
   const draftId = crypto.randomUUID();
-  const name = safeFileName(file);
   // Moved under the expense once logged, so a team-less draft can wait here.
   const storagePath = `${team?.id ?? "unassigned"}/slack/${draftId}/${name}`;
 
   const { error: upErr } = await admin.storage
     .from(BUCKET)
-    .upload(storagePath, original, { contentType: file.mimetype || "application/octet-stream", upsert: false });
+    .upload(storagePath, stored.buffer, { contentType: stored.contentType, upsert: false });
   if (upErr) throw new Error(`Storage upload failed: ${upErr.message}`);
 
   const { error: insErr } = await admin.from("outreach_receipt_drafts").insert({
@@ -451,8 +492,8 @@ async function ingestFile(
     user_note: m.userNote,
     slack_file_id: file.id,
     file_name: name,
-    mime_type: file.mimetype ?? null,
-    file_size: original.length,
+    mime_type: stored.contentType,
+    file_size: stored.buffer.length,
     file_sha256: sha,
     storage_path: storagePath,
     status: "reading",
@@ -471,7 +512,7 @@ async function ingestFile(
         userNote: m.userNote,
       })
     );
-    return { file, draftId, sha, storagePath, name, mime: file.mimetype ?? null, size: original.length, reading, say };
+    return { file, draftId, sha, storagePath, name, mime: file.mimetype ?? null, size: stored.buffer.length, reading, say };
   } catch (err) {
     await admin
       .from("outreach_receipt_drafts")
