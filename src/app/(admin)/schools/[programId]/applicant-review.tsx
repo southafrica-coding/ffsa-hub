@@ -116,6 +116,7 @@ export function ApplicantReview({
   sendBackLabel,
   sendBackBusy,
   canDecide = true,
+  resendAcceptance,
 }: {
   name: string;
   email: string;
@@ -165,6 +166,8 @@ export function ApplicantReview({
   sendBackBusy?: boolean;
   /** False for assigned staff on their own board — they can send back, not decide. */
   canDecide?: boolean;
+  /** The "Resend acceptance email" action. Passed only for an accepted applicant. */
+  resendAcceptance?: React.ReactNode;
 }) {
   // The admin shell animates its content wrapper, and a transformed ancestor
   // becomes the containing block for `position: fixed` — which trapped this
@@ -458,6 +461,18 @@ export function ApplicantReview({
                 Request history
               </p>
               <ChangeRequestHistoryList items={requestHistory} />
+            </div>
+          )}
+
+          {resendAcceptance && (
+            <div className="border-t border-rule px-5 py-4">
+              <p className="mb-1 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+                Acceptance email
+              </p>
+              <p className="mb-3 text-[13px] text-[color:var(--text-secondary)]">
+                Lost it, or it went to Junk? Send the acceptance email again. It never includes an account setup link.
+              </p>
+              {resendAcceptance}
             </div>
           )}
 

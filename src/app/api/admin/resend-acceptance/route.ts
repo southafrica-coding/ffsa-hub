@@ -2,60 +2,51 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { userCanManageProgram } from "@/lib/auth/check-schools-access";
-import { sendAcceptanceToLinkedAccount } from "@/lib/schools/acceptance-email";
+import { resendAcceptanceEmail } from "@/lib/schools/resend-acceptance";
+import { RESEND_ACCEPTANCE_STATUS, type ResendAcceptanceErrorCode } from "@/lib/schools/resend-acceptance-codes";
 
-// Re-send the acceptance email itself — no setup link. For when the first one
-// went to Junk or was deleted. (Resend Invite mints a setup link and refuses
-// anyone who already has a password, so it can't do this.)
+// Re-send the acceptance email itself, once per student, from applicant review.
+// Never mints or sends a setup / invite link (Resend Invite does that). Only
+// accepted applications; the same permission as the rest of applicant review
+// (userCanManageProgram); a 10-minute double-send guard; one audit row.
+// Errors are `{ error: code }` only (plus retryAfterSeconds on recently_sent).
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const refuse = (code: ResendAcceptanceErrorCode, extra?: Record<string, unknown>) =>
+  NextResponse.json({ error: code, ...extra }, { status: RESEND_ACCEPTANCE_STATUS[code] });
+
 export async function POST(request: Request) {
   const supabase = await createClient();
   const {
     data: { user: authUser },
   } = await supabase.auth.getUser();
-  if (!authUser) {
-    return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
+  if (!authUser) return refuse("unauthenticated");
+
+  const body = await request.json().catch(() => null);
+  const responseId = body && typeof body === "object" ? (body as { response_id?: unknown }).response_id : undefined;
+  if (typeof responseId !== "string" || !UUID.test(responseId)) return refuse("invalid_request");
+
+  let admin: ReturnType<typeof createAdminClient>;
+  try {
+    admin = createAdminClient();
+  } catch {
+    return refuse("server_error");
   }
 
-  const body = await request.json().catch(() => ({}));
-  const responseId: string | undefined = body?.response_id;
-  if (!responseId) {
-    return NextResponse.json({ error: "response_id is required" }, { status: 400 });
-  }
-
-  const admin = createAdminClient();
-  const { data: resp } = await admin
+  const { data: resp, error } = await admin
     .from("application_responses")
     .select("id, status, program_id")
     .eq("id", responseId)
     .maybeSingle();
-  if (!resp) {
-    return NextResponse.json({ error: "Application not found" }, { status: 404 });
-  }
-  if (!(await userCanManageProgram(supabase, authUser.id, resp.program_id))) {
-    return NextResponse.json({ error: "Not authorized" }, { status: 403 });
-  }
-  if (resp.status !== "accepted") {
-    return NextResponse.json(
-      { error: "Only accepted applications can be sent an acceptance email" },
-      { status: 400 }
-    );
-  }
+  if (error) return refuse("server_error");
+  if (!resp) return refuse("not_found");
+  if (!(await userCanManageProgram(supabase, authUser.id, resp.program_id))) return refuse("forbidden");
+  if (resp.status !== "accepted") return refuse("not_accepted");
 
-  const sent = await sendAcceptanceToLinkedAccount(admin, responseId);
-  if (!sent.sent) {
-    return NextResponse.json(
-      { error: sent.warning ?? "Failed to resend the acceptance email" },
-      { status: 500 }
-    );
+  const result = await resendAcceptanceEmail(admin, { responseId, actorId: authUser.id });
+  if (!result.ok) {
+    return refuse(result.code, result.retryAfterSeconds === undefined ? undefined : { retryAfterSeconds: result.retryAfterSeconds });
   }
-
-  await admin.from("audit_logs").insert({
-    user_id: authUser.id,
-    action: "resend_acceptance",
-    resource_type: "application_responses",
-    resource_id: responseId,
-    changes: { applicant_email: sent.email },
-  });
-
-  return NextResponse.json({ success: true, email: sent.email });
+  return NextResponse.json({ success: true, email: result.email });
 }
