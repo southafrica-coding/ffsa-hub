@@ -3,6 +3,9 @@ import { createFakeSupabase, filterValue, type FakeQuery, type FakeResult } from
 import {
   addNightHost,
   assignOwner,
+  attachHeldCapture,
+  confirmReconnect,
+  listNightHeldCaptures,
   bumpNightCount,
   capturePerson,
   findLiveGrant,
@@ -331,5 +334,28 @@ describe("delta 3 store reads and writes", () => {
     expect((await recordAcceptance(rec.client, "me", "v1")).error).toBeNull();
     const q = rec.queries.find((x) => x.table === "hulc_confidentiality_acceptances")!;
     expect(JSON.stringify(q)).toContain('"user_id":"me"');
+  });
+});
+
+describe("Data efef1b18 RPCs", () => {
+  it("confirmReconnect and attachHeldCapture send the right args, retry once on 40001 and surface errors", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: { id: "p1" } }) });
+    expect(await confirmReconnect(fake.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_confirm_reconnect", rpc: { args: { p_request_id: "req-1", p_reason: "why" } } });
+    expect(await attachHeldCapture(fake.client, "cap-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[1]).toMatchObject({ table: "rpc:hulc_attach_held_capture", rpc: { args: { p_capture_id: "cap-1", p_reason: "why" } } });
+    let first = true;
+    const busy = createFakeSupabase({ resolve: () => { if (first) { first = false; return { error: { code: "40001", message: "x" } }; } return { data: null }; } });
+    expect(await confirmReconnect(busy.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(busy.queries).toHaveLength(2);
+    const bad = createFakeSupabase({ resolve: () => ({ error: { code: "42501", message: "no" } }) });
+    expect(await confirmReconnect(bad.client, "r", "w")).toMatchObject({ error: { code: "42501" } });
+    expect(await attachHeldCapture(bad.client, "c", "w")).toMatchObject({ error: { code: "42501" } });
+  });
+
+  it("listNightHeldCaptures is hulc_night_held_captures with the night id", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ capture_id: "c1" }] }) });
+    expect(await listNightHeldCaptures(fake.client, "n1")).toMatchObject({ data: [{ capture_id: "c1" }] });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_night_held_captures", rpc: { args: { p_night_id: "n1" } } });
   });
 });

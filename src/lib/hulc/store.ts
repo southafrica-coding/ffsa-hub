@@ -22,6 +22,7 @@ import type {
   HulcGapReason,
   HulcGuardianRelationship,
   HulcHostPerson,
+  HulcNightHeldCapture,
   HulcNightStatus,
   HulcNightTypeRow,
   HulcPersonRow,
@@ -996,4 +997,31 @@ export async function recordAcceptance(admin: Client, userId: string, version: s
   const { error } = await admin.from(HULC_AGREEMENT_TABLE).upsert({ user_id: userId, version }, { onConflict: "user_id,version", ignoreDuplicates: true });
   if (error) return fail(error);
   return ok(true);
+}
+
+/* ----------------- reconnect and held answers (Data, efef1b18) ----------------- */
+
+/** hulc_confirm_reconnect (by request id), with the caller's session. One retry on 40001. */
+export async function confirmReconnect(user: Client, requestId: string, reason: string): Promise<Result<true>> {
+  const args: HulcRpcs["hulc_confirm_reconnect"]["args"] = { p_request_id: requestId, p_reason: reason };
+  let { error } = await user.rpc("hulc_confirm_reconnect", args);
+  if (error?.code === "40001") ({ error } = await user.rpc("hulc_confirm_reconnect", args));
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/** hulc_attach_held_capture, with the caller's session. One retry on 40001. */
+export async function attachHeldCapture(user: Client, captureId: string, reason: string): Promise<Result<true>> {
+  const args: HulcRpcs["hulc_attach_held_capture"]["args"] = { p_capture_id: captureId, p_reason: reason };
+  let { error } = await user.rpc("hulc_attach_held_capture", args);
+  if (error?.code === "40001") ({ error } = await user.rpc("hulc_attach_held_capture", args));
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/** hulc_night_held_captures (D4b): captain / national admin / FFSA admin of the night's campus. */
+export async function listNightHeldCaptures(user: Client, nightId: string): Promise<Result<HulcNightHeldCapture[]>> {
+  const { data, error } = await user.rpc("hulc_night_held_captures", { p_night_id: nightId } satisfies HulcRpcs["hulc_night_held_captures"]["args"]);
+  if (error) return fail(error);
+  return ok((data ?? []) as HulcNightHeldCapture[]);
 }

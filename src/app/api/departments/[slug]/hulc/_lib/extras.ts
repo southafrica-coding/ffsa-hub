@@ -14,6 +14,7 @@ import {
   type HulcAgreementResult,
   type HulcAgreementStatus,
   type HulcAssignResult,
+  type HulcHeldCapture,
   type HulcCampusOption,
   type HulcConnectLink,
   type HulcMyPerson,
@@ -27,11 +28,14 @@ import { displayName, reasonLine } from "@/lib/hulc/inbox";
 import {
   agreementStorageMissing,
   assignOwner,
+  attachHeldCapture,
   canRunNight,
+  confirmReconnect,
   getLiveNightLink,
   getPersonForAssign,
   insertNightLink,
   listActiveCampuses,
+  listNightHeldCaptures,
   listMyPeople,
   listNightTypes,
   readAcceptance,
@@ -41,6 +45,7 @@ import {
   unassignAsOwner,
   type NightLinkRow,
 } from "@/lib/hulc/store";
+import { requiredText } from "@/lib/hulc/text";
 import { grantsCoverCampus } from "@/lib/hulc/viewer";
 import { body, campusFor, covers, isUuid, openHulc } from "./handlers";
 
@@ -264,3 +269,58 @@ export async function postAgreementRoute(request: Request, slug: string) {
   const result: HulcAgreementResult = { accepted: true };
   return hulcJson(result, 201);
 }
+
+/* ------------- reconnect and held answers (Data efef1b18) -------------- */
+
+const reasonSchema = z.object({ reason: requiredText(500) });
+
+/**
+ * Confirm one reconnect request (by request id) with a reason. Data's
+ * hulc_confirm_reconnect decides who may (captain / national admin in scope /
+ * FFSA admin) and does everything in one transaction. The session client is
+ * used, so RLS and the RPC are the authority. PROVISIONAL, pending Jack.
+ */
+export async function confirmReconnectRoute(request: Request, slug: string, requestId: string) {
+  const opened = await openHulc(slug);
+  if ("response" in opened) return opened.response;
+  if (!isUuid(requestId)) return hulcError("not_found");
+  const parsed = await body(request, reasonSchema);
+  if ("response" in parsed) return parsed.response;
+  const done = await confirmReconnect(opened.ctx.supabase, requestId, parsed.value.reason);
+  if (done.error) return hulcError(mapHulcDbError(done.error, "confirm reconnect"));
+  return hulcJson({ confirmed: true });
+}
+
+/** D4b: the night's held out-of-scope captures, for the campus's captain / national admin / FFSA admin. */
+export async function listHeldCapturesRoute(_request: Request, slug: string, nightId: string) {
+  const opened = await openHulc(slug);
+  if ("response" in opened) return opened.response;
+  if (!isUuid(nightId)) return hulcError("not_found");
+  const rows = await listNightHeldCaptures(opened.ctx.supabase, nightId);
+  if (rows.error) return hulcError(mapHulcDbError(rows.error, "held captures"));
+  const held: HulcHeldCapture[] = rows.data.map((r) => ({
+    captureId: r.capture_id,
+    source: r.source,
+    capturedAt: r.captured_at,
+    firstName: r.first_name,
+    lastName: r.last_name ?? null,
+    email: r.email ?? null,
+    responses: r.responses ?? [],
+    prayerNeed: r.prayer_need ?? null,
+    appliedAt: r.applied_at ?? null,
+  }));
+  return hulcJson({ held });
+}
+
+/** Attach one held capture's answers (Data's hulc_attach_held_capture). Never says which person. */
+export async function attachHeldRoute(request: Request, slug: string, nightId: string, captureId: string) {
+  const opened = await openHulc(slug);
+  if ("response" in opened) return opened.response;
+  if (!isUuid(nightId) || !isUuid(captureId)) return hulcError("not_found");
+  const parsed = await body(request, reasonSchema);
+  if ("response" in parsed) return parsed.response;
+  const done = await attachHeldCapture(opened.ctx.supabase, captureId, parsed.value.reason);
+  if (done.error) return hulcError(mapHulcDbError(done.error, "attach held"));
+  return hulcJson({ attached: true });
+}
+

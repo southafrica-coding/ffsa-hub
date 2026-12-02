@@ -233,8 +233,9 @@ const reverseSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 /**
  * Captain / national admin: reverse an opt-out with a reason (Data's
  * hulc_reverse_opt_out, PROVISIONAL pending Jack D1). Writes an
- * opt_out_reversed timeline row. The public card's self-consent reopen is
- * a separate interim service-role path (store.reopenOptedOut).
+ * opt_out_reversed timeline row. To act on a specific reconnect request use
+ * POST /reconnect-requests/:requestId/confirm (hulc_confirm_reconnect, which also
+ * attaches that request's held answers). Nothing reopens anyone from the public card.
  */
 export async function reverseOptOutRoute(request: Request, slug: string, personId: string) {
   const opened = await openHulc(slug);

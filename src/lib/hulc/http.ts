@@ -25,6 +25,8 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   agreement_required: "Please read and accept the HULC volunteer agreement first.",
   agreement_outdated: "The agreement has been updated. Please read it again.",
   existing_login_needs_admin_link: "That email already has a Hub or Store login. An FFSA admin has to link it before it can be given a HULC role.",
+  already_resolved: "That request has already been dealt with.",
+  use_confirm_reconnect: "This person asked to reconnect: confirm that request instead.",
   server_error: "Something went wrong.",
 };
 
@@ -49,6 +51,8 @@ const STATUS: Record<HulcErrorCode, number> = {
   agreement_required: 403,
   agreement_outdated: 409,
   existing_login_needs_admin_link: 409,
+  already_resolved: 409,
+  use_confirm_reconnect: 409,
   server_error: 500,
 };
 
@@ -97,6 +101,8 @@ export function mapHulcDbError(error: DbError, scope: string): HulcErrorCode {
     case "22023":
       // opt_out_locked: a captain reverses an opt-out with a reason (hulc_reverse_opt_out).
       if ((error.message ?? "").startsWith("opt_out_locked")) return "opt_out_locked";
+      if ((error.message ?? "").startsWith("already_resolved")) return "already_resolved";
+      if ((error.message ?? "").startsWith("use_confirm_reconnect")) return "use_confirm_reconnect";
       return "invalid_input";
     case "HU005":
     case "HU006":

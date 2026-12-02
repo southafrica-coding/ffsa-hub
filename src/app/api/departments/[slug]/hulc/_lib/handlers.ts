@@ -381,11 +381,10 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     actorUserId: ctx.userId,
   });
   if (captured.error) {
-    // Data lets only a live host of the night or a covering captain attest a guest's consent
-    // (42501): say so, instead of a bare "forbidden". National / FFSA admins who are neither
-    // can still add a guest without a number. (Data may widen this; see NOTES.)
+    // Data lets a live host of the night, a captain, a covering national admin or an FFSA admin
+    // attest a guest's consent (efef1b18); anyone else gets 42501: say so, not a bare "forbidden".
     if (captured.error.code === "42501" && hostAttested) {
-      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night or a captain can add a guest with a number." } });
+      return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number." } });
     }
     return hulcError(mapHulcDbError(captured.error, "guest capture"));
   }

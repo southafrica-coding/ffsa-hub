@@ -23,6 +23,9 @@ vi.mock("@/lib/hulc/count-keys", () => keys);
 
 const store = vi.hoisted(() => ({
   assignOwner: vi.fn(),
+  attachHeldCapture: vi.fn(),
+  confirmReconnect: vi.fn(),
+  listNightHeldCaptures: vi.fn(),
   bumpNightCount: vi.fn(),
   setNightCount: vi.fn(),
   canRunNight: vi.fn(),
@@ -56,6 +59,9 @@ import { GET as nightTypesGET } from "./night-types/route";
 import { GET as myPeopleGET } from "./my-people/route";
 import { POST as unassignPOST } from "./people/[personId]/unassign/route";
 import { GET as linkGET, POST as linkPOST } from "./nights/[nightId]/connect-link/route";
+import { POST as confirmPOST } from "./reconnect-requests/[requestId]/confirm/route";
+import { GET as heldGET } from "./nights/[nightId]/held-captures/route";
+import { POST as attachPOST } from "./nights/[nightId]/held-captures/[captureId]/attach/route";
 import { HULC_AGREEMENT_VERSION, type HulcRoleGrant, type HulcViewer } from "@/lib/hulc/contract";
 
 const ME = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -436,5 +442,70 @@ describe("host QR (item 4)", () => {
     store.getLiveNightLink.mockResolvedValueOnce(ok(null)).mockResolvedValueOnce(ok(link()));
     store.insertNightLink.mockResolvedValue(fail("23505"));
     expect(await json(await send("POST"))).toMatchObject({ status: 201, body: { link: { token: "T".repeat(32) } } });
+  });
+});
+
+describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attach held answers", () => {
+  const REQ = "99999999-9999-4999-8999-999999999999";
+  const CAP = "88888888-8888-4888-8888-888888888888";
+  const confirm = (body: unknown, requestId = REQ) => confirmPOST(post(`/reconnect-requests/${requestId}/confirm`, body), params({ requestId }));
+  const attach = (body: unknown, captureId = CAP) => attachPOST(post(`/nights/${NIGHT}/held-captures/${captureId}/attach`, body), params({ nightId: NIGHT, captureId }));
+
+  it("confirm: session client, request id, reason; 200 { confirmed: true }", async () => {
+    store.confirmReconnect.mockResolvedValue(ok(true));
+    expect(await json(await confirm({ reason: "  Spoke to her on the phone  " }))).toEqual({ status: 200, body: { confirmed: true } });
+    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "Spoke to her on the phone");
+  });
+
+  it("confirm: a blank or zero-width reason, a bad id and no reason are refused before Data is called", async () => {
+    for (const body of [{ reason: "" }, { reason: "\u200B\u200B" }, {}, { reason: "x".repeat(501) }]) expect((await confirm(body)).status).toBe(400);
+    expect((await confirm({ reason: "ok" }, "not-a-uuid")).status).toBe(404);
+    expect(store.confirmReconnect).not.toHaveBeenCalled();
+  });
+
+  it("confirm: Data's refusals map: 42501 403, P0002 404, already resolved 409, under-18 (HU005) 400", async () => {
+    const err = (code: string, message = code) => ({ data: null, error: { code, message } });
+    const cases: [ReturnType<typeof err>, number, string?][] = [
+      [err("42501"), 403],
+      [err("P0002"), 404],
+      [err("22023", "already_resolved: this reconnect request has already been resolved"), 409, "already_resolved"],
+      [err("HU005"), 400],
+    ];
+    for (const [result, status, code] of cases) {
+      store.confirmReconnect.mockResolvedValueOnce(result);
+      const res = await json(await confirm({ reason: "ok" }));
+      expect(res.status).toBe(status);
+      if (code) expect(res.body.code).toBe(code);
+    }
+  });
+
+  it("held captures (D4b): typed fields and held answers keyed by capture id; no person id", async () => {
+    store.listNightHeldCaptures.mockResolvedValue(
+      ok([{ capture_id: CAP, night_id: NIGHT, source: "connect_card", captured_at: "2026-12-05T18:00:00Z", first_name: "Typed", last_name: null, email: "t@example.com", responses: ["need_prayer"], prayer_need: "healing", applied_at: null }])
+    );
+    const res = await json(await heldGET(get(`/nights/${NIGHT}/held-captures`), params({ nightId: NIGHT })));
+    expect(res).toEqual({
+      status: 200,
+      body: { held: [{ captureId: CAP, source: "connect_card", capturedAt: "2026-12-05T18:00:00Z", firstName: "Typed", lastName: null, email: "t@example.com", responses: ["need_prayer"], prayerNeed: "healing", appliedAt: null }] },
+    });
+    expect(store.listNightHeldCaptures).toHaveBeenCalledWith(USER, NIGHT);
+    expect(JSON.stringify(res.body)).not.toMatch(/person/i);
+    store.listNightHeldCaptures.mockResolvedValueOnce(fail("42501"));
+    expect((await heldGET(get(`/nights/${NIGHT}/held-captures`), params({ nightId: NIGHT }))).status).toBe(403);
+    expect((await heldGET(get("/nights/x/held-captures"), params({ nightId: "x" }))).status).toBe(404);
+  });
+
+  it("attach: reason required; 200 { attached: true } with no person in the answer; Data's refusals map", async () => {
+    store.attachHeldCapture.mockResolvedValue(ok(true));
+    expect(await json(await attach({ reason: "Checked with captain" }))).toEqual({ status: 200, body: { attached: true } });
+    expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "Checked with captain");
+    expect((await attach({})).status).toBe(400);
+    store.attachHeldCapture.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "use_confirm_reconnect: this capture has an open reconnect request" } });
+    expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "use_confirm_reconnect" } });
+    store.attachHeldCapture.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "opt_out_locked: reverse or confirm" } });
+    expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "opt_out_locked" } });
+    store.attachHeldCapture.mockResolvedValueOnce(fail("42501"));
+    expect((await attach({ reason: "ok" })).status).toBe(403);
+    expect((await attach({ reason: "ok" }, "bad")).status).toBe(404);
   });
 });

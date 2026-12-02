@@ -312,7 +312,7 @@ describe("HULC routes: nights", () => {
   it("nit 4: Data refusing the attestation (42501: not a host of the night / covering captain) is a forbidden with a clear message on the number field", async () => {
     store.capturePerson.mockResolvedValueOnce(sqlstate("42501"));
     const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
-    expect(res).toMatchObject({ status: 403, body: { code: "forbidden", fieldErrors: { whatsapp: expect.stringContaining("host of this night or a captain") } } });
+    expect(res).toMatchObject({ status: 403, body: { code: "forbidden", fieldErrors: { whatsapp: expect.stringContaining("host of this night, a captain or an admin") } } });
     expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
   });
 
