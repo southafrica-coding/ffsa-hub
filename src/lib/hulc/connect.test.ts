@@ -182,7 +182,7 @@ describe("submitHulcConnect: honeypot and validation", () => {
   });
 
   it("the guardian-aware error copy fits an optional tick", () => {
-    const res = parseConnectBody(minorBody({ guardianAware: "yes" })) as { body: { fieldErrors: { guardianAware: string } } };
+    const res = parseConnectBody(minorBody({ guardianAware: "yes" })) as unknown as { body: { fieldErrors: { guardianAware: string } } };
     expect(res.body.fieldErrors.guardianAware).toBe("Please tick this box, or leave it unticked.");
   });
 
