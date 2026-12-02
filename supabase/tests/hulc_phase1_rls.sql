@@ -1,6 +1,6 @@
--- Disposable RLS / RPC check for HULC phase 1 (migrations 479–483).
+-- Disposable RLS / RPC check for HULC phase 1 (migrations 479–484).
 -- Not a migration. Stubs the FFSA tables and helpers the HULC
--- migrations call, applies 479–483 (twice, to prove re-apply is
+-- migrations call, applies 479–484 (twice, to prove re-apply is
 -- safe), then reads and writes as: FFSA admin, super_admin, HULC
 -- national admin, region captain, campus captain, two core team
 -- members, a core team member who is also captain, a core team
@@ -35,6 +35,14 @@ $$;
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
 
+-- Stub of the hosted auth.users columns this test needs. The
+-- 484 lookup reads only id, email and raw_app_meta_data.
+CREATE TABLE auth.users (
+  id uuid PRIMARY KEY,
+  email text,
+  raw_app_meta_data jsonb DEFAULT '{}'::jsonb
+);
+
 -- Hosted defaults before 456 (tables open to anon) and after 452
 -- (new functions executable by postgres and service_role only), so
 -- the migrations' own REVOKE / GRANT lines are what is tested.
@@ -46,7 +54,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO service_
 CREATE TABLE public.users (
   id uuid PRIMARY KEY,
   email text,
-  is_active boolean DEFAULT true
+  is_active boolean DEFAULT true,
+  display_name text
 );
 CREATE TABLE public.contacts (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -102,12 +111,14 @@ GRANT EXECUTE ON FUNCTION public.is_active_hub_user() TO authenticated, service_
 \ir ../migrations/481_hulc_people_timeline.sql
 \ir ../migrations/482_hulc_follow_up_rpcs.sql
 \ir ../migrations/483_hulc_capture_host_reads.sql
+\ir ../migrations/484_hulc_backend_support.sql
 -- Re-apply: must be idempotent.
 \ir ../migrations/479_hulc_structure_roles.sql
 \ir ../migrations/480_hulc_nights.sql
 \ir ../migrations/481_hulc_people_timeline.sql
 \ir ../migrations/482_hulc_follow_up_rpcs.sql
 \ir ../migrations/483_hulc_capture_host_reads.sql
+\ir ../migrations/484_hulc_backend_support.sql
 
 -- ── Fixtures ──────────────────────────────────────────────
 -- Regions: R1 (two campuses C1, C2), R2 (campus C3).
@@ -121,23 +132,23 @@ INSERT INTO public.hulc_campuses (id, region_id, slug, name) VALUES
 
 INSERT INTO public.roles (name) VALUES ('admin'), ('super_admin'), ('staff');
 
-INSERT INTO public.users (id, email, is_active) VALUES
-  ('a0000000-0000-4000-8000-000000000001', 'admin@test',     true),
-  ('a0000000-0000-4000-8000-000000000002', 'super@test',     true),
-  ('a0000000-0000-4000-8000-000000000003', 'national@test',  true),
-  ('a0000000-0000-4000-8000-000000000004', 'regioncap@test', true),
-  ('a0000000-0000-4000-8000-000000000005', 'campuscap@test', true),
-  ('a0000000-0000-4000-8000-000000000006', 'core1@test',     true),
-  ('a0000000-0000-4000-8000-000000000007', 'core2@test',     true),
-  ('a0000000-0000-4000-8000-000000000008', 'corecap@test',   true),
-  ('a0000000-0000-4000-8000-000000000009', 'corewits@test',  true),
-  ('a0000000-0000-4000-8000-00000000000a', 'host@test',      true),
-  ('a0000000-0000-4000-8000-00000000000b', 'hostexp@test',   true),
-  ('a0000000-0000-4000-8000-00000000000c', 'helper@test',    true),
-  ('a0000000-0000-4000-8000-00000000000d', 'revoked@test',   true),
-  ('a0000000-0000-4000-8000-00000000000e', 'inactive@test',  false),
-  ('a0000000-0000-4000-8000-00000000000f', 'deptmember@test', true),
-  ('a0000000-0000-4000-8000-000000000010', 'scopedadmin@test', true);
+INSERT INTO public.users (id, email, is_active, display_name) VALUES
+  ('a0000000-0000-4000-8000-000000000001', 'admin@test',     true,  'Admin'),
+  ('a0000000-0000-4000-8000-000000000002', 'super@test',     true,  'Super'),
+  ('a0000000-0000-4000-8000-000000000003', 'national@test',  true,  'National'),
+  ('a0000000-0000-4000-8000-000000000004', 'regioncap@test', true,  'Region Cap'),
+  ('a0000000-0000-4000-8000-000000000005', 'campuscap@test', true,  'Campus Cap'),
+  ('a0000000-0000-4000-8000-000000000006', 'core1@test',     true,  'Core One'),
+  ('a0000000-0000-4000-8000-000000000007', 'core2@test',     true,  'Core Two'),
+  ('a0000000-0000-4000-8000-000000000008', 'corecap@test',   true,  'Core Cap'),
+  ('a0000000-0000-4000-8000-000000000009', 'corewits@test',  true,  'Core Wits'),
+  ('a0000000-0000-4000-8000-00000000000a', 'host@test',      true,  'Host'),
+  ('a0000000-0000-4000-8000-00000000000b', 'hostexp@test',   true,  'Host Expired'),
+  ('a0000000-0000-4000-8000-00000000000c', 'helper@test',    true,  'Helper'),
+  ('a0000000-0000-4000-8000-00000000000d', 'revoked@test',   true,  'Revoked'),
+  ('a0000000-0000-4000-8000-00000000000e', 'inactive@test',  false, 'Inactive'),
+  ('a0000000-0000-4000-8000-00000000000f', 'deptmember@test', true, 'Dept Member'),
+  ('a0000000-0000-4000-8000-000000000010', 'scopedadmin@test', true, 'Scoped Admin');
 
 \set admin      '''a0000000-0000-4000-8000-000000000001'''
 \set super      '''a0000000-0000-4000-8000-000000000002'''
@@ -588,7 +599,7 @@ SELECT pg_temp.expect('counted by mistake lowers the counter',
 SELECT pg_temp.expect('gap status now resolved',
   pg_temp.scalar(:host, format($q$SELECT sum(missing)::text FROM public.hulc_night_gap_status(%L)$q$, :n1)), '0');
 SELECT pg_temp.expect('host closes the night',
-  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, :n1)), '2/2/0');
+  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, :n1)), '2/0/2');
 SELECT pg_temp.expect('night is closed, closer stamped',
   (SELECT status || '/' || closed_by FROM public.hulc_nights WHERE id = '30000000-0000-4000-8000-000000000001'), 'closed/a0000000-0000-4000-8000-00000000000a');
 SELECT pg_temp.expect('closing again is safe (offline retry)', pg_temp.exec(:host, format('SELECT * FROM public.hulc_close_night(%L)', :n1)), 'rows=1');
@@ -1055,14 +1066,14 @@ SELECT pg_temp.expect('D2 host reads zero captures, responses, prayer needs, tim
   pg_temp.scalar(:host, 'SELECT (SELECT count(*) FROM public.hulc_captures) || ''/'' || (SELECT count(*) FROM public.hulc_person_responses) || ''/'' || (SELECT count(*) FROM public.hulc_person_private) || ''/'' || (SELECT count(*) FROM public.hulc_timeline)'), '0/0/0/0');
 SELECT pg_temp.expect('D2 host cannot read next_step directly',
   pg_temp.scalar(:host, 'SELECT count(next_step)::text FROM public.hulc_people'), '0');
-SELECT pg_temp.expect('D2 host list is one row per capture, typed names, Guest for a self-submitted minor (MF1)',
-  pg_temp.scalar(:host, format($q$SELECT string_agg(first_name, ',' ORDER BY first_name) FROM public.hulc_host_night_people(%L)$q$, :n5)), 'Guest,Owned,Rooted,Someone,Zola,Zola Again');
+SELECT pg_temp.expect('D2 host list is one row per capture; self-submitted cards are Card guest; host_added shows the typed name',
+  pg_temp.scalar(:host, format($q$SELECT string_agg(first_name, ',' ORDER BY first_name) FROM public.hulc_host_night_people(%L)$q$, :n5)), 'Card guest,Card guest,Card guest,Card guest,Owned,Zola Again');
 SELECT pg_temp.expect('D2 host list has exactly the host-level columns',
   (SELECT string_agg(a, ',' ORDER BY ord) FROM pg_proc p, unnest(p.proargnames, p.proargmodes) WITH ORDINALITY AS t(a, m, ord)
     WHERE p.oid = 'public.hulc_host_night_people(uuid)'::regprocedure AND m = 't'),
   'person_id,capture_id,first_name,campus_id,night_id,stage,source,captured_at');
-SELECT pg_temp.expect('D2 a connect_card minor is listed as Guest, never the typed name',
-  pg_temp.scalar(:host, format($q$SELECT count(*) FILTER (WHERE first_name = 'Kid') || '/' || count(*) FILTER (WHERE first_name = 'Guest') FROM public.hulc_host_night_people(%L)$q$, :n5)), '0/1');
+SELECT pg_temp.expect('D2 a connect_card minor is listed as Card guest, never the typed name or Guest',
+  pg_temp.scalar(:host, format($q$SELECT count(*) FILTER (WHERE first_name = 'Kid') || '/' || count(*) FILTER (WHERE first_name = 'Guest') || '/' || count(*) FILTER (WHERE first_name = 'Card guest') FROM public.hulc_host_night_people(%L)$q$, :n5)), '0/0/4');
 SELECT pg_temp.expect('D2 host list leaves out opted-out people who were not captured at this night',
   pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_host_night_people(%L) WHERE first_name = 'Optout'$q$, :n5)), '0');
 SELECT pg_temp.expect('D2 every row has null person_id and stage; source is kept',
@@ -1236,9 +1247,9 @@ SELECT pg_temp.expect('D4 timeline on the matched person references the held cap
   (SELECT kind || '/' || from_value || '/' || to_value FROM public.hulc_timeline
     WHERE person_id = '40000000-0000-4000-8000-000000000301' AND kind = 'out_of_scope_capture'),
   'out_of_scope_capture/' || pg_temp.capval('d4a', 'capture_id') || '/held_answers');
-SELECT pg_temp.expect('D4 host list shows the typed name, not the person, with null person_id and stage',
+SELECT pg_temp.expect('D4 host list shows Card guest for a self-submitted card, not the person, with null person_id and stage',
   pg_temp.scalar(:host, format($q$SELECT coalesce(person_id::text, 'null') || '/' || first_name || '/' || coalesce(stage, 'null') || '/' || campus_id::text FROM public.hulc_host_night_people(%L) WHERE capture_id = %L$q$, :n5, pg_temp.capval('d4a', 'capture_id'))),
-  'null/TypedName/null/20000000-0000-4000-8000-000000000001');
+  'null/Card guest/null/20000000-0000-4000-8000-000000000001');
 SELECT pg_temp.expect('D4 host list does not include the matched person real name or home campus',
   pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_host_night_people(%L) WHERE first_name = 'HomeName' OR campus_id = '20000000-0000-4000-8000-000000000002'$q$, :n5)), '0');
 SELECT pg_temp.expect('D4 host cannot read held answers',
@@ -1337,19 +1348,19 @@ SELECT pg_temp.expect('REC1 already_saved keeps the flag and the opt-out',
   || '/' || (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302'),
   'already_saved/true/opted_out');
 
--- Without consent, no reconnect request and no held answers (in-scope).
+-- Without consent, no reconnect request; answers are still held (MF-B).
 SELECT pg_temp.expect('REC1b no consent does not file a reconnect request',
   pg_temp.cap('rec1c', format($j$
     {"idempotency_key":"capture-key-0000043","source":"connect_card","night_id":%s,"first_name":"ReopenMe",
      "whatsapp_e164":"+27710000302","responses":["healed"],"consent_given":false}
   $j$, to_json(:n5::text))), 'rows=1');
-SELECT pg_temp.expect('REC1b no consent: still opted out, no held answers for this capture, flag false',
+SELECT pg_temp.expect('REC1b no consent: still opted out, answers held, no request, flag false',
   pg_temp.capval('rec1c', 'reconnect_requested')
   || '/' || (SELECT side_state FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000302')
   || '/' || (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('rec1c', 'capture_id')::uuid)
   || '/' || (SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec1c', 'capture_id')::uuid)
   || '/' || (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000302' AND response = 'healed'),
-  'false/opted_out/0/0/0');
+  'false/opted_out/1/0/0');
 
 -- Out of scope: same reconnect rule, no details to the host.
 UPDATE public.hulc_people SET side_state = 'opted_out' WHERE id = '40000000-0000-4000-8000-000000000301';
@@ -1379,7 +1390,7 @@ SELECT pg_temp.expect('REC2 region captain can see the out-of-scope reconnect re
   pg_temp.scalar(:regioncap, format($q$SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE capture_id = %L$q$, pg_temp.capval('rec2', 'capture_id'))), '1');
 SELECT pg_temp.expect('REC2 host list still shows only the typed name',
   pg_temp.scalar(:host, format($q$SELECT coalesce(person_id::text, 'null') || '/' || first_name FROM public.hulc_host_night_people(%L) WHERE capture_id = %L$q$, :n5, pg_temp.capval('rec2', 'capture_id'))),
-  'null/TypedAgain');
+  'null/Card guest');
 
 -- Only hulc_reverse_opt_out clears the opt-out, and it resolves the request.
 SELECT pg_temp.expect('REC3 service role still cannot call hulc_reverse_opt_out',
@@ -1396,6 +1407,12 @@ SELECT pg_temp.expect('REC3 person is no longer opted out, request resolved by t
 SELECT pg_temp.expect('REC3 a second open request on the same person would also resolve — none left open',
   (SELECT count(*)::text FROM public.hulc_reconnect_requests
     WHERE person_id = '40000000-0000-4000-8000-000000000302' AND resolved_at IS NULL), '0');
+SELECT pg_temp.expect('REC3 same-campus reverse attaches the in-scope held answers',
+  (SELECT count(*)::text FROM public.hulc_person_responses
+    WHERE person_id = '40000000-0000-4000-8000-000000000302' AND response = 'recommitted')
+  || '/' || (SELECT count(*)::text FROM public.hulc_held_answers
+              WHERE capture_id = pg_temp.capval('rec1', 'capture_id')::uuid AND applied_at IS NOT NULL),
+  '1/1');
 
 -- Region captain resolves the out-of-scope person's request.
 SELECT pg_temp.expect('REC3 region captain resolves the out-of-scope reconnect',
@@ -1404,6 +1421,11 @@ SELECT pg_temp.expect('REC3 out-of-scope request is resolved, person no longer o
   (SELECT side_state IS NULL FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000301')::text
   || '/' || (SELECT (resolved_at IS NOT NULL)::text FROM public.hulc_reconnect_requests WHERE capture_id = pg_temp.capval('rec2', 'capture_id')::uuid),
   'true/true');
+SELECT pg_temp.expect('REC3 out-of-scope held answers stay held after reverse',
+  (SELECT (applied_at IS NULL)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('rec2', 'capture_id')::uuid)
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses
+              WHERE person_id = '40000000-0000-4000-8000-000000000301' AND response = 'healed'),
+  'true/0');
 
 
 DO $$ BEGIN CREATE EXTENSION IF NOT EXISTS dblink; EXCEPTION WHEN OTHERS THEN RAISE NOTICE 'dblink unavailable'; END $$;
@@ -1640,7 +1662,7 @@ SELECT id AS cnf1_req FROM public.hulc_reconnect_requests
 SELECT pg_temp.expect('CNF1 service role cannot confirm (needs a user session)',
   pg_temp.exec('service', format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf1_req', 'yes')), 'err 42501');
 SELECT pg_temp.expect('CNF1 the core-team owner cannot confirm',
-  pg_temp.exec(:core1, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf1_req', 'yes')), 'err 42501');
+  pg_temp.exec(:core1, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf1_req', 'yes')), 'err P0002');
 SELECT pg_temp.expect('CNF1 a blank reason is refused',
   pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf1_req', '   ')), 'err 22023');
 SELECT pg_temp.expect('CNF1 the campus captain confirms the request',
@@ -1678,14 +1700,14 @@ SELECT pg_temp.expect('CNF2 campus-one captain cannot confirm a campus-two reque
   pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf2_req', 'yes')), 'err P0002');
 SELECT pg_temp.expect('CNF2 the region captain confirms the out-of-scope request',
   pg_temp.exec(:regioncap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'cnf2_req', 'Card from another campus')), 'rows=1');
-SELECT pg_temp.expect('CNF2 answers landed on the person; capture stays redacted; host still sees the typed name',
+SELECT pg_temp.expect('CNF2 answers landed on the person; capture stays redacted; host sees Card guest',
   (SELECT (side_state IS NULL)::text FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000502')
   || '/' || (SELECT count(*)::text FROM public.hulc_person_responses
               WHERE person_id = '40000000-0000-4000-8000-000000000502' AND response = 'gave_life')
   || '/' || (SELECT (person_id IS NULL AND submitted_first_name = 'TypedCNF')::text
                FROM public.hulc_captures WHERE id = pg_temp.capval('cnf2', 'capture_id')::uuid)
   || '/' || pg_temp.scalar(:host, format($q$SELECT first_name FROM public.hulc_host_night_people(%L) WHERE capture_id = %L$q$, :n5, pg_temp.capval('cnf2', 'capture_id'))),
-  'true/1/true/TypedCNF');
+  'true/1/true/Card guest');
 
 -- CNF3: clearing the opt-out still raises HU001 when the owner is at cap.
 INSERT INTO public.users (id, email, is_active) VALUES
@@ -1771,8 +1793,8 @@ SELECT pg_temp.expect('CLO1 out-of-scope capture on the new night',
   pg_temp.cap('clo1b', format($j$ {"idempotency_key":"capture-key-0000321","source":"connect_card","night_id":%s,"first_name":"CloseTyped","whatsapp_e164":"+27710000530"} $j$, to_json('30000000-0000-4000-8000-000000000008'::text))), 'rows=1');
 SELECT pg_temp.expect('CLO1 counts include the out-of-scope capture',
   pg_temp.scalar(:host, format($q$SELECT people_added::text FROM public.hulc_night_capture_counts(%L)$q$, '30000000-0000-4000-8000-000000000008')), '2');
-SELECT pg_temp.expect('CLO1 close_night.people_added matches the counts; with_owner/waiting stay on attached people',
-  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, '30000000-0000-4000-8000-000000000008')), '2/0/1');
+SELECT pg_temp.expect('CLO1 close_night.people_added matches the counts; host-level callers see waiting=added and with_owner=0',
+  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, '30000000-0000-4000-8000-000000000008')), '2/0/2');
 
 
 -- ATT7 / D7 (provisional): attestation itself is refused for under-18s,
@@ -1835,7 +1857,8 @@ SELECT pg_temp.expect('D4b anon cannot call the RPC',
 -- MF1 addendum (provisional, Data's call for Review and Jack): the
 -- host list includes every capture, including opted-out, minor,
 -- merged and out-of-scope. Length equals the counts RPC. host_added
--- minors show the typed name; self-submitted minors show 'Guest'.
+-- people show the typed name; every self-submitted card shows
+-- 'Card guest', whatever the age (Lead default, pending Jack).
 INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
 SELECT '30000000-0000-4000-8000-000000000018'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
   FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
@@ -1870,9 +1893,9 @@ UPDATE public.hulc_people SET merged_into = '40000000-0000-4000-8000-00000000056
  WHERE id = '40000000-0000-4000-8000-000000000564';
 INSERT INTO public.hulc_captures (id, person_id, night_id, campus_id, source, submitted_first_name, idempotency_key)
   VALUES ('50000000-0000-4000-8000-000000000564', '40000000-0000-4000-8000-000000000564', '30000000-0000-4000-8000-000000000018', '20000000-0000-4000-8000-000000000001', 'host_added', 'TypedMerge', 'capture-key-0000347');
-SELECT pg_temp.expect('MF1 list names cover every case; self-submitted minors are Guest; person_id always null',
+SELECT pg_temp.expect('MF1 list names: self-submitted cards are Card guest; host_added shows the typed name; person_id always null',
   pg_temp.scalar(:host, format($q$SELECT string_agg(first_name, ',' ORDER BY first_name) || '/' || bool_and(person_id IS NULL AND stage IS NULL)::text FROM public.hulc_host_night_people(%L)$q$, '30000000-0000-4000-8000-000000000018')),
-  'AdultAgain,AdultIn,Guest,Guest,TypedKid,TypedMerge,TypedOO,TypedOut/true');
+  'AdultIn,Card guest,Card guest,Card guest,Card guest,Card guest,TypedKid,TypedMerge/true');
 SELECT pg_temp.expect('MF1 self-submitted minor typed names are not shown',
   pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_host_night_people(%L) WHERE first_name IN ('SecretKid', 'SecretKid2')$q$, '30000000-0000-4000-8000-000000000018')), '0');
 SELECT pg_temp.expect('MF1 list length equals the counts RPC across every case',
@@ -1965,6 +1988,325 @@ SELECT pg_temp.expect('DED1 all three answers landed, no held left, request reso
   || '/' || (SELECT (resolved_at IS NOT NULL)::text FROM public.hulc_reconnect_requests WHERE id = :'ded1_req'::uuid)
   || '/' || (SELECT (side_state IS NULL)::text FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000572'),
   'healed,need_prayer,recommitted/0/true/true');
+
+
+-- ── MF-A–D / Lead 1–4 / 484 backend support ───────────────
+CREATE FUNCTION pg_temp.capture_as(uid text, label text, payload text)
+RETURNS text LANGUAGE plpgsql AS $$
+BEGIN
+  PERFORM set_config('request.jwt.claim.sub', uid, true);
+  EXECUTE 'SET LOCAL ROLE service_role';
+  EXECUTE format('INSERT INTO caps SELECT %L, f.* FROM public.hulc_capture(%L::jsonb) f', label, payload);
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  RETURN 'rows=1';
+EXCEPTION WHEN OTHERS THEN
+  RESET ROLE;
+  PERFORM set_config('request.jwt.claim.sub', '', true);
+  RETURN 'err ' || SQLSTATE;
+END;
+$$;
+
+-- Lead 1: self-submitted cards are Card guest; host_added keeps the typed name.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001b'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001b', 'a0000000-0000-4000-8000-00000000000a');
+SELECT pg_temp.expect('Lead1 host_added adult keeps the typed name',
+  (pg_temp.cap('l1a', format($j$ {"idempotency_key":"capture-key-0000360","source":"host_added","night_id":%s,"first_name":"TypedHost","whatsapp_e164":"+27710000580","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text))) || '/' ||
+   pg_temp.scalar(:host, format($q$SELECT first_name FROM public.hulc_host_night_people(%L) WHERE first_name = 'TypedHost'$q$, '30000000-0000-4000-8000-00000000001b'))),
+  'rows=1/TypedHost');
+SELECT pg_temp.expect('Lead1 self-submitted adult and minor both show Card guest, never the typed name',
+  (pg_temp.cap('l1b', format($j$ {"idempotency_key":"capture-key-0000361","source":"connect_card","night_id":%s,"first_name":"TypedAdult","whatsapp_e164":"+27710000581"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text))) || '/' ||
+   pg_temp.cap('l1c', format($j$ {"idempotency_key":"capture-key-0000362","source":"after_the_night","night_id":%s,"first_name":"TypedMinor","is_minor":true,"guardian_name":"G"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text))) || '/' ||
+   pg_temp.scalar(:host, format($q$SELECT count(*) FILTER (WHERE first_name = 'Card guest') || '/' || count(*) FILTER (WHERE first_name IN ('TypedAdult','TypedMinor','Guest')) FROM public.hulc_host_night_people(%L)$q$, '30000000-0000-4000-8000-00000000001b'))),
+  'rows=1/rows=1/2/0');
+
+-- MF-B: host_added of an in-scope opted-out adult keeps faith answers as held; gap 1/1/0; close works.
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state, opted_out_at)
+  VALUES ('40000000-0000-4000-8000-000000000580', '20000000-0000-4000-8000-000000000001', 'OptHost', 'host_added', 'opted_out', now());
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000580', '+27710000582');
+SELECT pg_temp.expect('MF-B host_added in-scope opted-out capture is accepted',
+  pg_temp.cap('mfb', format($j$ {"idempotency_key":"capture-key-0000363","source":"host_added","night_id":%s,"first_name":"OptHost","whatsapp_e164":"+27710000582","responses":["gave_life"],"captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-B answers are held, not written on the person, and not shown to the host',
+  (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('mfb', 'capture_id')::uuid AND applied_at IS NULL AND responses = ARRAY['gave_life']::text[])
+  || '/' || (SELECT count(*)::text FROM public.hulc_person_responses WHERE person_id = '40000000-0000-4000-8000-000000000580')
+  || '/' || pg_temp.scalar(:host, format($q$SELECT count(*)::text FROM public.hulc_host_night_people(%L) WHERE first_name = 'OptHost'$q$, '30000000-0000-4000-8000-00000000001b')),
+  '1/0/1');
+SELECT pg_temp.expect('MF-B no-consent connect_card of an opted-out in-scope person also holds answers',
+  pg_temp.cap('mfbn', format($j$ {"idempotency_key":"capture-key-0000364","source":"connect_card","night_id":%s,"first_name":"OptCard","whatsapp_e164":"+27710000582","responses":["recommitted"],"consent_given":false} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-B no-consent card holds answers and files no reconnect request',
+  (SELECT count(*)::text FROM public.hulc_held_answers WHERE capture_id = pg_temp.capval('mfbn', 'capture_id')::uuid AND applied_at IS NULL)
+  || '/' || (SELECT count(*)::text FROM public.hulc_reconnect_requests WHERE person_id = '40000000-0000-4000-8000-000000000580'),
+  '1/0');
+SELECT pg_temp.expect('MF-B set counted gave_life and the gap is 1/1/0',
+  (pg_temp.exec(:host, format('SELECT public.hulc_set_count(%L, %L, 1)', '30000000-0000-4000-8000-00000000001b', 'gave_life'))
+   || '/' || pg_temp.scalar(:host, format($q$SELECT counted || '/' || added || '/' || explained || '/' || missing FROM public.hulc_night_gap_status(%L) WHERE kind = 'gave_life'$q$, '30000000-0000-4000-8000-00000000001b'))),
+  'rows=1/1/1/0/0');
+
+-- MF-C: same number twice, including other-campus, people_added is 1; host close hides owners.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001c'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001c', 'a0000000-0000-4000-8000-00000000000a');
+-- Other-campus opted-in adult, owned, captured twice by number at C1.
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, owner_user_id)
+  VALUES ('40000000-0000-4000-8000-000000000581', '20000000-0000-4000-8000-000000000002', 'OosOwned', 'connect_card', 'a0000000-0000-4000-8000-000000000009');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000581', '+27710000583');
+SELECT pg_temp.expect('MF-C first other-campus capture',
+  pg_temp.cap('mfc1', format($j$ {"idempotency_key":"capture-key-0000365","source":"connect_card","night_id":%s,"first_name":"OosOne","whatsapp_e164":"+27710000583","consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001c'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-C second other-campus capture of the same number',
+  pg_temp.cap('mfc2', format($j$ {"idempotency_key":"capture-key-0000366","source":"connect_card","night_id":%s,"first_name":"OosTwo","whatsapp_e164":"+27710000583","consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001c'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-C people_added is 1 for two captures of the same other-campus person',
+  pg_temp.scalar(:host, format($q$SELECT people_added::text FROM public.hulc_night_capture_counts(%L)$q$, '30000000-0000-4000-8000-00000000001c')), '1');
+SELECT pg_temp.expect('MF-C host close is added/0/added (owners hidden)',
+  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, '30000000-0000-4000-8000-00000000001c')), '1/0/1');
+-- Re-open to let the captain close? Already closed. Use a second night 01e for captain split, or check via a query function...
+-- close_night on a closed night may fail. Read the captain view from a fresh open night 01e.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001e'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001e', 'a0000000-0000-4000-8000-00000000000a');
+SELECT pg_temp.expect('MF-C captain-night first in-scope capture (inbox, then assigned)',
+  pg_temp.cap('mfc3', format($j$ {"idempotency_key":"capture-key-0000367","source":"host_added","night_id":%s,"first_name":"OwnedC","whatsapp_e164":"+27710000584","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001e'::text))), 'rows=1');
+UPDATE public.hulc_people SET owner_user_id = 'a0000000-0000-4000-8000-00000000000c'
+ WHERE id = pg_temp.capval('mfc3', 'person_id')::uuid;
+SELECT pg_temp.expect('MF-C second in-scope capture of the same number',
+  pg_temp.cap('mfc4', format($j$ {"idempotency_key":"capture-key-0000368","source":"host_added","night_id":%s,"first_name":"OwnedC2","whatsapp_e164":"+27710000584","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001e'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-C host close of an owned matched person is 1/0/1',
+  pg_temp.scalar(:host, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, '30000000-0000-4000-8000-00000000001e')), '1/0/1');
+-- Night is closed; captain can still... no, already closed by host. Need captain close on a different open night.
+-- Recreate 01f for captain-visible split (do not close as host first).
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001f'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001f', 'a0000000-0000-4000-8000-00000000000a');
+SELECT pg_temp.expect('MF-C captain-split first capture',
+  pg_temp.cap('mfc5', format($j$ {"idempotency_key":"capture-key-0000369","source":"host_added","night_id":%s,"first_name":"CapSplit","whatsapp_e164":"+27710000585","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001f'::text))), 'rows=1');
+UPDATE public.hulc_people SET owner_user_id = 'a0000000-0000-4000-8000-00000000000c'
+ WHERE id = pg_temp.capval('mfc5', 'person_id')::uuid;
+SELECT pg_temp.expect('MF-C captain-split second capture of the same number',
+  pg_temp.cap('mfc6', format($j$ {"idempotency_key":"capture-key-0000370","source":"host_added","night_id":%s,"first_name":"CapSplit2","whatsapp_e164":"+27710000585","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001f'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-C captain close shows the real owner split 1/1/0',
+  pg_temp.scalar(:campuscap, format($q$SELECT people_added || '/' || with_owner || '/' || waiting_for_owner FROM public.hulc_close_night(%L)$q$, '30000000-0000-4000-8000-00000000001f')), '1/1/0');
+
+-- MF-D: host-session capture (service + host jwt) is uniform: created, ids and flags redacted.
+SELECT pg_temp.expect('MF-D host-session capture of a new person is uniform created/nulls',
+  (pg_temp.capture_as('a0000000-0000-4000-8000-00000000000a', 'mfd1', format($j$ {"idempotency_key":"capture-key-0000371","source":"host_added","night_id":%s,"first_name":"RedactMe","whatsapp_e164":"+27710000586","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text)))
+   || '/' || pg_temp.capval('mfd1', 'outcome')
+   || '/' || coalesce(pg_temp.capval('mfd1', 'person_id'), 'none')
+   || '/' || coalesce(pg_temp.capval('mfd1', 'owner_user_id'), 'none')
+   || '/' || coalesce(pg_temp.capval('mfd1', 'contact_id'), 'none')
+   || '/' || pg_temp.capval('mfd1', 'out_of_scope_match')
+   || '/' || pg_temp.capval('mfd1', 'reconnect_requested')
+   || '/' || (pg_temp.capval('mfd1', 'capture_id') IS NOT NULL)::text),
+  'rows=1/created/none/none/none/false/false/true');
+SELECT pg_temp.expect('MF-D host-session capture of a matched in-scope person is still uniform created/nulls',
+  (pg_temp.capture_as('a0000000-0000-4000-8000-00000000000a', 'mfd2', format($j$ {"idempotency_key":"capture-key-0000372","source":"host_added","night_id":%s,"first_name":"RedactMatch","whatsapp_e164":"+27710000586","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text)))
+   || '/' || pg_temp.capval('mfd2', 'outcome')
+   || '/' || coalesce(pg_temp.capval('mfd2', 'person_id'), 'none')
+   || '/' || pg_temp.capval('mfd2', 'out_of_scope_match')),
+  'rows=1/created/none/false');
+SELECT pg_temp.expect('MF-D service-role capture (no uid) still returns the full row',
+  (pg_temp.cap('mfd3', format($j$ {"idempotency_key":"capture-key-0000373","source":"host_added","night_id":%s,"first_name":"SvcFull","whatsapp_e164":"+27710000587","captured_by":"a0000000-0000-4000-8000-00000000000a"} $j$, to_json('30000000-0000-4000-8000-00000000001b'::text)))
+   || '/' || pg_temp.capval('mfd3', 'outcome')
+   || '/' || (pg_temp.capval('mfd3', 'person_id') IS NOT NULL)::text),
+  'rows=1/created/true');
+
+-- MF-A / Lead 2: hosts and core-team owners always get P0002 on attach and confirm.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000001d'::uuid, '20000000-0000-4000-8000-000000000001', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000001d', 'a0000000-0000-4000-8000-00000000000a');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state, opted_out_at, owner_user_id)
+  VALUES ('40000000-0000-4000-8000-000000000582', '20000000-0000-4000-8000-000000000001', 'OwnedHeld', 'host_added', 'opted_out', now(), 'a0000000-0000-4000-8000-000000000006');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000582', '+27710000588');
+SELECT pg_temp.expect('MF-A opted-out owned person captured with answers and a request',
+  pg_temp.cap('mfa1', format($j$ {"idempotency_key":"capture-key-0000374","source":"connect_card","night_id":%s,"first_name":"OwnedHeld","whatsapp_e164":"+27710000588","responses":["healed"],"consent_given":true,"consent_text_id":"c1000000-0000-4000-8000-000000000001"} $j$, to_json('30000000-0000-4000-8000-00000000001d'::text))), 'rows=1');
+SELECT id AS mfa_req FROM public.hulc_reconnect_requests
+ WHERE person_id = '40000000-0000-4000-8000-000000000582' AND resolved_at IS NULL;
+\gset
+SELECT pg_temp.expect('MF-A host confirm with a reason is P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'please')), 'err P0002');
+SELECT pg_temp.expect('MF-A host confirm with a blank reason is the same P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', '')), 'err P0002');
+SELECT pg_temp.expect('MF-A core-team owner confirm is P0002',
+  pg_temp.exec(:core1, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'I own them')), 'err P0002');
+SELECT pg_temp.expect('MF-A host attach of the in-scope capture (blank or with a reason) is P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('mfa1', 'capture_id'), ''))
+  || '/' || pg_temp.exec(:host, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('mfa1', 'capture_id'), 'please')),
+  'err P0002/err P0002');
+SELECT pg_temp.expect('Lead2 core-team owner attach of the in-scope capture is P0002',
+  pg_temp.exec(:core1, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('mfa1', 'capture_id'), 'I own them')), 'err P0002');
+SELECT pg_temp.expect('MF-A captain can confirm the open request',
+  pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'Captain confirming')), 'rows=1');
+SELECT pg_temp.expect('MF-A host confirm of an already-resolved request is still P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'late')), 'err P0002');
+SELECT pg_temp.expect('MF-A captain confirm of an already-resolved request is 22023',
+  pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'again')), 'err 22023');
+SELECT pg_temp.expect('MF-A service-role confirm (no uid) stays 42501',
+  pg_temp.exec('service', format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'mfa_req', 'svc')), 'err 42501');
+
+
+-- Lead 4: seed an other-campus person, capture at C1, attach, captain sees applied_at.
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source)
+  VALUES ('40000000-0000-4000-8000-000000000583', '20000000-0000-4000-8000-000000000002', 'HeldSeen', 'connect_card');
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-000000000583', '+27710000589');
+SELECT pg_temp.expect('Lead4 OOS capture is held (no reconnect request, so attach is the path)',
+  pg_temp.cap('l4a', format($j$ {"idempotency_key":"capture-key-0000375","source":"connect_card","night_id":%s,"first_name":"HeldSeen","whatsapp_e164":"+27710000589","responses":["healed"],"consent_given":false} $j$, to_json('30000000-0000-4000-8000-00000000001d'::text))), 'rows=1');
+SELECT pg_temp.expect('MF-A host attach of an OOS capture (blank or with a reason) is P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), ''))
+  || '/' || pg_temp.exec(:host, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'please')),
+  'err P0002/err P0002');
+SELECT pg_temp.expect('Lead2 core-team attach of an OOS capture is P0002',
+  pg_temp.exec(:core1, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'I own them')), 'err P0002');
+SELECT pg_temp.expect('Lead4 night captain sees the unapplied held capture (applied_at is null)',
+  pg_temp.scalar(:campuscap, format($q$SELECT (applied_at IS NULL)::text FROM public.hulc_night_held_captures(%L) WHERE capture_id = %L$q$, '30000000-0000-4000-8000-00000000001d', pg_temp.capval('l4a', 'capture_id'))), 'true');
+SELECT pg_temp.expect('Lead4 a captain covering the matched person attaches the OOS held capture',
+  pg_temp.exec(:regioncap, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'Applying held')), 'rows=1');
+SELECT pg_temp.expect('Lead4 night captain can see applied_at after attach',
+  pg_temp.scalar(:campuscap, format($q$SELECT (applied_at IS NOT NULL)::text FROM public.hulc_night_held_captures(%L) WHERE capture_id = %L$q$, '30000000-0000-4000-8000-00000000001d', pg_temp.capval('l4a', 'capture_id'))), 'true');
+SELECT pg_temp.expect('MF-A host attach after it is applied is still P0002',
+  pg_temp.exec(:host, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'late')), 'err P0002');
+SELECT pg_temp.expect('MF-A core-team attach after it is applied is still P0002',
+  pg_temp.exec(:core1, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'late')), 'err P0002');
+SELECT pg_temp.expect('MF-A captain attach of an already-applied capture is 22023',
+  pg_temp.exec(:regioncap, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('l4a', 'capture_id'), 'again')), 'err 22023');
+
+-- Q5 / item 5: an owner can SELECT their own hulc_people row through the session.
+SELECT pg_temp.expect('Q5 core1 person_access on P2 is full and the session SELECT returns P2',
+  pg_temp.scalar(:core1, $$SELECT public.hulc_person_access('40000000-0000-4000-8000-000000000002')$$)
+  || '/' || pg_temp.scalar(:core1, $$SELECT first_name FROM public.hulc_people WHERE id = '40000000-0000-4000-8000-000000000002'$$),
+  'full/P2');
+
+-- 484 hulc_add_count
+SELECT pg_temp.expect('484 add_count first bump stores the result',
+  pg_temp.scalar(:host, format($q$SELECT public.hulc_add_count(%L, 'in_room', 3, 'add-count-key-0001')$q$, '30000000-0000-4000-8000-00000000001b')), '3');
+SELECT pg_temp.expect('484 add_count repeat key returns the stored result and does not bump again',
+  pg_temp.scalar(:host, format($q$SELECT public.hulc_add_count(%L, 'in_room', 5, 'add-count-key-0001')$q$, '30000000-0000-4000-8000-00000000001b'))
+  || '/' || (SELECT value::text FROM public.hulc_night_counts WHERE night_id = '30000000-0000-4000-8000-00000000001b' AND kind = 'in_room'),
+  '3/3');
+SELECT pg_temp.expect('484 add_count rejects a short key',
+  pg_temp.exec(:host, format('SELECT public.hulc_add_count(%L, %L, 1, %L)', '30000000-0000-4000-8000-00000000001b', 'in_room', 'short')), 'err 22023');
+SELECT pg_temp.expect('484 add_count a stranger cannot see the night',
+  pg_temp.exec(:member, format('SELECT public.hulc_add_count(%L, %L, 1, %L)', '30000000-0000-4000-8000-00000000001b', 'in_room', 'add-count-key-0002')), 'err P0002');
+SELECT pg_temp.expect('484 close 01b (MF-B gap already 1/1/0) after the in_room bump',
+  pg_temp.exec(:host, format('SELECT * FROM public.hulc_close_night(%L)', '30000000-0000-4000-8000-00000000001b')), 'rows=1');
+SELECT pg_temp.expect('484 add_count repeat of a stored key still works on a closed night',
+  pg_temp.scalar(:host, format($q$SELECT public.hulc_add_count(%L, 'in_room', 9, 'add-count-key-0001')$q$, '30000000-0000-4000-8000-00000000001b')), '3');
+SELECT pg_temp.expect('484 add_count a new key on a closed night is rejected',
+  pg_temp.exec(:host, format('SELECT public.hulc_add_count(%L, %L, 1, %L)', '30000000-0000-4000-8000-00000000001b', 'in_room', 'add-count-key-0003')), 'err HU004');
+SELECT pg_temp.expect('484 authenticated has no SELECT on count_changes and cannot insert',
+  pg_temp.exec(:host, 'SELECT count(*) FROM public.hulc_count_changes')
+  || '/' || pg_temp.exec(:host, $$INSERT INTO public.hulc_count_changes (night_id, kind, idempotency_key, delta, result) VALUES ('30000000-0000-4000-8000-00000000001b', 'in_room', 'add-count-key-xxxx', 1, 1)$$),
+  'err 42501/err 42501');
+
+-- 484 accept_agreement / acceptances RLS
+SELECT pg_temp.expect('484 core1 can accept the agreement',
+  pg_temp.exec(:core1, $$SELECT version FROM public.hulc_accept_agreement('v1')$$), 'rows=1');
+SELECT pg_temp.expect('484 core1 re-accept keeps the original timestamp',
+  pg_temp.scalar(:core1, $$SELECT (accepted_at = (SELECT accepted_at FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006' AND version = 'v1'))::text FROM public.hulc_accept_agreement('v1')$$), 'true');
+SELECT pg_temp.expect('484 core1 can SELECT their own acceptance; a captain cannot read it',
+  pg_temp.scalar(:core1, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006'$$)
+  || '/' || pg_temp.scalar(:campuscap, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006'$$),
+  '1/0');
+SELECT pg_temp.expect('484 national admin and FFSA admin can read acceptances; a captain can read their own after they accept',
+  pg_temp.scalar(:national, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006'$$)
+  || '/' || pg_temp.scalar(:admin, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006'$$)
+  || '/' || pg_temp.exec(:campuscap, $$SELECT version FROM public.hulc_accept_agreement('v1')$$)
+  || '/' || pg_temp.scalar(:campuscap, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000005'$$)
+  || '/' || pg_temp.scalar(:campuscap, $$SELECT count(*)::text FROM public.hulc_confidentiality_acceptances WHERE user_id = 'a0000000-0000-4000-8000-000000000006'$$),
+  '1/1/rows=1/1/0');
+SELECT pg_temp.expect('484 no direct INSERT on acceptances and a blank version is rejected',
+  pg_temp.exec(:core1, $$INSERT INTO public.hulc_confidentiality_acceptances (user_id, version) VALUES ('a0000000-0000-4000-8000-000000000006', 'v2')$$)
+  || '/' || pg_temp.exec(:core1, $$SELECT public.hulc_accept_agreement('')$$),
+  'err 42501/err 22023');
+
+-- 484 display_names
+SELECT pg_temp.expect('484 display_names: a host sees themselves, not a dept member or scoped admin',
+  pg_temp.scalar(:host, $$SELECT coalesce(string_agg(display_name, ',' ORDER BY display_name), '') FROM public.hulc_display_names(ARRAY['a0000000-0000-4000-8000-00000000000f','a0000000-0000-4000-8000-000000000010','a0000000-0000-4000-8000-00000000000a']::uuid[])$$),
+  'Host');
+SELECT pg_temp.expect('484 display_names: FFSA admin sees every requested id',
+  pg_temp.scalar(:admin, $$SELECT string_agg(display_name, ',' ORDER BY display_name) FROM public.hulc_display_names(ARRAY['a0000000-0000-4000-8000-000000000001','a0000000-0000-4000-8000-000000000006','a0000000-0000-4000-8000-00000000000a']::uuid[])$$),
+  'Admin,Core One,Host');
+SELECT pg_temp.expect('484 display_names: core1 sees themselves and a host in their area, not a dept member',
+  pg_temp.scalar(:core1, $$SELECT string_agg(display_name, ',' ORDER BY display_name) FROM public.hulc_display_names(ARRAY['a0000000-0000-4000-8000-00000000000f','a0000000-0000-4000-8000-000000000006','a0000000-0000-4000-8000-00000000000a']::uuid[])$$),
+  'Core One,Host');
+SELECT pg_temp.expect('484 display_names of NULL is zero rows',
+  pg_temp.scalar(:admin, $$SELECT count(*)::text FROM public.hulc_display_names(NULL)$$), '0');
+
+-- 484 ensure_night_link (use open 01d)
+SELECT pg_temp.expect('484 ensure_night_link creates a 32-char token for the host',
+  pg_temp.scalar(:host, format($q$SELECT length(token)::text || '/' || (revoked_at IS NULL)::text FROM public.hulc_ensure_night_link(%L, false)$q$, '30000000-0000-4000-8000-00000000001d')),
+  '32/true');
+SELECT pg_temp.scalar(:host, format($q$SELECT token FROM public.hulc_ensure_night_link(%L, false)$q$, '30000000-0000-4000-8000-00000000001d')) AS lnk_tok;
+\gset
+SELECT pg_temp.expect('484 ensure_night_link is idempotent when rotate is false',
+  pg_temp.scalar(:host, format($q$SELECT token FROM public.hulc_ensure_night_link(%L, false)$q$, '30000000-0000-4000-8000-00000000001d')),
+  :'lnk_tok');
+SELECT pg_temp.expect('484 ensure_night_link rotate issues a new token',
+  pg_temp.scalar(:host, format($q$SELECT (token <> %L)::text FROM public.hulc_ensure_night_link(%L, true)$q$, :'lnk_tok', '30000000-0000-4000-8000-00000000001d')),
+  'true');
+SELECT pg_temp.expect('484 ensure_night_link revoke leaves the old token revoked',
+  (SELECT count(*)::text FROM public.hulc_connect_links WHERE night_id = '30000000-0000-4000-8000-00000000001d' AND revoked_at IS NOT NULL AND token = :'lnk_tok'),
+  '1');
+SELECT pg_temp.expect('484 ensure_night_link: a stranger gets P0002; a core-team member cannot run the night',
+  pg_temp.exec(:member, format('SELECT * FROM public.hulc_ensure_night_link(%L, false)', '30000000-0000-4000-8000-00000000001d'))
+  || '/' || pg_temp.exec(:core1, format('SELECT * FROM public.hulc_ensure_night_link(%L, false)', '30000000-0000-4000-8000-00000000001d')),
+  'err P0002/err 42501');
+SELECT pg_temp.expect('484 authenticated has no direct SELECT on connect_links',
+  pg_temp.exec(:host, 'SELECT count(*) FROM public.hulc_connect_links'), 'err 42501');
+
+-- 484 lock_invite
+INSERT INTO auth.users (id, email, raw_app_meta_data) VALUES
+  ('b0000000-0000-4000-8000-000000000001', 'Invite.User@Test.example', '{"hulc_invite": true}'::jsonb),
+  ('b0000000-0000-4000-8000-000000000002', 'plain.user@test.example', '{}'::jsonb);
+SELECT pg_temp.expect('484 find_auth_user_by_email is service-role only',
+  has_function_privilege('anon', 'public.hulc_find_auth_user_by_email(text)', 'EXECUTE')::text
+  || has_function_privilege('authenticated', 'public.hulc_find_auth_user_by_email(text)', 'EXECUTE')::text
+  || has_function_privilege('service_role', 'public.hulc_find_auth_user_by_email(text)', 'EXECUTE')::text
+  || pg_temp.exec('anon', $$SELECT * FROM public.hulc_find_auth_user_by_email('invite.user@test.example')$$)
+  || '/' || pg_temp.exec(:host, $$SELECT * FROM public.hulc_find_auth_user_by_email('invite.user@test.example')$$),
+  'falsefalsetrueerr 42501/err 42501');
+
+SELECT pg_temp.expect('484 find_auth_user_by_email mixed-case email matches and returns only the hulc_invite marker',
+  pg_temp.scalar('service', $$SELECT id::text || '/' || hulc_invite::text FROM public.hulc_find_auth_user_by_email('INVITE.user@test.example')$$),
+  'b0000000-0000-4000-8000-000000000001/true');
+SELECT pg_temp.expect('484 find_auth_user_by_email with no marker returns hulc_invite false, unknown email is zero rows',
+  pg_temp.scalar('service', $$SELECT coalesce(hulc_invite::text, 'null') FROM public.hulc_find_auth_user_by_email('plain.user@test.example')$$)
+  || '/' || pg_temp.scalar('service', $$SELECT count(*)::text FROM public.hulc_find_auth_user_by_email('nobody@test.example')$$),
+  'false/0');
+
+SELECT pg_temp.expect('484 lock_invite is service-role only; a blank email is 22023',
+  pg_temp.exec(:host, $$SELECT public.hulc_lock_invite('new.person@test.example')$$)
+  || '/' || pg_temp.exec('service', $$SELECT public.hulc_lock_invite('')$$)
+  || '/' || pg_temp.exec('service', $$SELECT public.hulc_lock_invite('new.person@test.example')$$),
+  'err 42501/err 22023/rows=1');
+SELECT pg_temp.expect('484 live grant unique index still rejects a second unrevoked grant (23505)',
+  pg_temp.exec('service', $$INSERT INTO public.hulc_roles (user_id, role, scope_type, campus_id) VALUES ('a0000000-0000-4000-8000-000000000006', 'core_team', 'campus', '20000000-0000-4000-8000-000000000001')$$),
+  'err 23505');
+
+-- 484 assign_owner: current owner may pass NULL; trigger writes the timeline; other core cannot.
+SELECT count(*)::int AS p2_own_n FROM public.hulc_timeline
+ WHERE person_id = '40000000-0000-4000-8000-000000000002' AND kind = 'owner_changed';
+\gset
+SELECT pg_temp.expect('484 core2 cannot unassign a person they do not own',
+  pg_temp.exec(:core2, $$SELECT public.hulc_assign_owner('40000000-0000-4000-8000-000000000002', NULL)$$), 'err P0002');
+SELECT pg_temp.expect('484 current owner can unassign with NULL',
+  pg_temp.scalar(:core1, $$SELECT coalesce(owner_user_id::text, 'none') FROM public.hulc_assign_owner('40000000-0000-4000-8000-000000000002', NULL)$$), 'none');
+SELECT pg_temp.expect('484 unassign wrote exactly one owner_changed timeline row via the trigger',
+  (SELECT (count(*) = :p2_own_n + 1)::text FROM public.hulc_timeline
+    WHERE person_id = '40000000-0000-4000-8000-000000000002' AND kind = 'owner_changed'),
+  'true');
 
 -- ── Report ────────────────────────────────────────────────
 DO $$

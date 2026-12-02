@@ -8,7 +8,13 @@
 -- 483 was never applied. Run on prod only with Jack's explicit OK.
 -- This rollback DELETES out-of-scope captures (person_id NULL, so
 -- person_id can be NOT NULL again) and DROPS held answers
--- (hulc_held_answers).
+-- (hulc_held_answers). It also DROPS hulc_reconnect_requests.
+-- It DELETES hulc_timeline rows of four kinds: out_of_scope_capture,
+-- reconnect_requested, reconnect_confirmed, held_answers_attached.
+-- Deleting out-of-scope captures CASCADES to hulc_person_responses
+-- attached to those captures (ON DELETE CASCADE). Attached prayer
+-- rows (hulc_person_private) survive with capture_id set to NULL
+-- (ON DELETE SET NULL).
 
 BEGIN;
 

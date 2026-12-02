@@ -12,7 +12,6 @@ const ORPHAN_ID = "22222222-2222-4222-8222-222222222222";
 
 type Auth = {
   createUser: ReturnType<typeof vi.fn>;
-  listUsers: ReturnType<typeof vi.fn>;
   generateLink: ReturnType<typeof vi.fn>;
   deleteUser: ReturnType<typeof vi.fn>;
 };
@@ -21,7 +20,6 @@ function admin(resolve: (q: FakeQuery) => FakeResult | undefined = () => undefin
   const fake = createFakeSupabase({ resolve: (q) => resolve(q) ?? { data: null } });
   const full: Auth = {
     createUser: vi.fn(async () => ({ data: { user: { id: NEW_ID } }, error: null })),
-    listUsers: vi.fn(async () => ({ data: { users: [] }, error: null })),
     generateLink: vi.fn(async () => ({ data: { user: { id: ORPHAN_ID } }, error: null })),
     deleteUser: vi.fn(async () => ({ error: null })),
     ...auth,
@@ -105,53 +103,49 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
 
   const exists = () => vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
 
-  it("an orphan auth user THIS FLOW made (app_metadata.hulc_invite) is reused, found by listing, never by generateLink; kept if the users row fails again", async () => {
-    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "x", email: "other@example.com" }, { id: ORPHAN_ID, email: "Thandi@Example.com", app_metadata: { hulc_invite: true } }] }, error: null }));
-    const ok = admin(undefined, { createUser: exists(), listUsers });
+  // Data's hulc_find_auth_user_by_email (484): service-role RPC, returns (id, hulc_invite). The marker is
+  // true only for app_metadata.hulc_invite === true (decided in SQL), user_metadata is never read.
+  const RPC = "rpc:hulc_find_auth_user_by_email";
+  const lookup = (data: unknown, error?: { code: string; message: string }, also?: (q: FakeQuery) => FakeResult | undefined) => (q: FakeQuery) =>
+    q.table === RPC ? (error ? { data: null, error } : { data }) : also?.(q);
+
+  it("an orphan auth user THIS FLOW made (hulc_invite true from the RPC) is reused, found by the RPC (no listUsers), never by generateLink; kept if the users row fails again", async () => {
+    const ok = admin(lookup([{ id: ORPHAN_ID, hulc_invite: true }]), { createUser: exists() });
     expect(await prepareInvitee(ok.client, args)).toEqual({ ok: true, invitee: { userId: ORPHAN_ID, createdAuth: false, createdRow: true, needsSetup: true } });
     expect(ok.generateLink).not.toHaveBeenCalled();
-    const fails = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined), { createUser: exists(), listUsers });
+    const call = ok.queries.find((q) => q.table === RPC)!;
+    expect(call.rpc).toEqual({ name: "hulc_find_auth_user_by_email", args: { p_email: "thandi@example.com" } });
+    const fails = admin(lookup([{ id: ORPHAN_ID, hulc_invite: true }], undefined, (q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined)), { createUser: exists() });
     expect(await prepareInvitee(fails.client, args)).toEqual({ ok: false, reason: "failed" });
     expect(fails.deleteUser).not.toHaveBeenCalled();
   });
 
   it("an existing login the invite flow did NOT make (a Store buyer) is never converted: needs_admin_link, no users row, no link, no delete", async () => {
-    const listUsers = vi.fn(async () => ({ data: { users: [{ id: "buyer-1", email: "thandi@example.com", user_metadata: { first_name: "T" } }] }, error: null }));
-    const fake = admin(undefined, { createUser: exists(), listUsers });
+    const fake = admin(lookup([{ id: "buyer-1", hulc_invite: false }]), { createUser: exists() });
     expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
     expect(fake.generateLink).not.toHaveBeenCalled();
     expect(fake.deleteUser).not.toHaveBeenCalled();
     expect(fake.queries.some((q) => q.table === "users" && q.action !== "select")).toBe(false);
-    // app_metadata is not trusted as a boolean-ish: only the literal true counts
-    const stringy = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "b", email: "thandi@example.com", app_metadata: { hulc_invite: "true" } }] }, error: null })) });
-    expect(await prepareInvitee(stringy.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
-    // MF4 probe: user_metadata is user-writable (signUp / updateUser with the public key), so a self-set marker there never counts
-    const selfSet = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: { users: [{ id: "c", email: "thandi@example.com", user_metadata: { hulc_invite: true } }] }, error: null })) });
+    // only the literal boolean true counts (a string or a missing field is a buyer)
+    for (const mark of ["true", 1, null, undefined]) {
+      const odd = admin(lookup([{ id: "b", hulc_invite: mark }]), { createUser: exists() });
+      expect(await prepareInvitee(odd.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
+    }
+    // MF4: the app never reads user_metadata at all: even if a self-set marker were handed back it is not a marker
+    const selfSet = admin(lookup([{ id: "c", hulc_invite: false, user_metadata: { hulc_invite: true } }]), { createUser: exists() });
     expect(await prepareInvitee(selfSet.client, args)).toEqual({ ok: false, reason: "needs_admin_link" });
     expect(selfSet.queries.some((q) => q.table === "users" && q.action !== "select")).toBe(false);
   });
 
-  it("an 'already registered' login that can't be found (list failed or empty) is a failure, not a conversion", async () => {
-    const gone = admin(undefined, { createUser: exists() });
+  it("an 'already registered' login that can't be found (nothing, an error, or a thrown call) is a failure, not a conversion; there is no 10,000-user bound any more", async () => {
+    const gone = admin(lookup([]), { createUser: exists() });
     expect(await prepareInvitee(gone.client, args)).toEqual({ ok: false, reason: "failed" });
-    const broken = admin(undefined, { createUser: exists(), listUsers: vi.fn(async () => ({ data: null, error: { message: "x" } })) });
+    const broken = admin(lookup(null, { code: "42501", message: "x" }), { createUser: exists() });
     expect(await prepareInvitee(broken.client, args)).toEqual({ ok: false, reason: "failed" });
     expect(broken.queries.some((q) => q.table === "users" && q.action === "insert")).toBe(false);
-  });
-
-  it("the auth list is paged (found on page 2) and bounded", async () => {
-    const full = Array.from({ length: 1000 }, (_, i) => ({ id: `n${i}`, email: `n${i}@example.com` }));
-    const listUsers = vi.fn(async ({ page }: { page: number }) => ({
-      data: { users: page === 1 ? full : [{ id: ORPHAN_ID, email: "thandi@example.com", app_metadata: { hulc_invite: true } }] },
-      error: null,
-    }));
-    const fake = admin(undefined, { createUser: exists(), listUsers });
+    const fake = admin(lookup([{ id: ORPHAN_ID, hulc_invite: true }]), { createUser: exists() });
     expect(await prepareInvitee(fake.client, args)).toMatchObject({ ok: true, invitee: { userId: ORPHAN_ID } });
-    expect(listUsers).toHaveBeenCalledTimes(2);
-    const endless = vi.fn(async () => ({ data: { users: full }, error: null }));
-    const bounded = admin(undefined, { createUser: exists(), listUsers: endless });
-    expect(await prepareInvitee(bounded.client, args)).toEqual({ ok: false, reason: "failed" });
-    expect(endless).toHaveBeenCalledTimes(10);
+    expect(fake.queries.filter((q) => q.table === RPC)).toHaveLength(1);
   });
 
   it("any other auth failure is a failure with no users row", async () => {
