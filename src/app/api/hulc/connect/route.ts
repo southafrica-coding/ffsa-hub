@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { connectClientIp, readCappedBody, submitHulcConnect } from "@/lib/hulc/connect";
+import { connectClientIp, padToFloor, readCappedBody, submitHulcConnect } from "@/lib/hulc/connect";
 import { hulcConnectCardOpen } from "@/lib/hulc/flags";
 import { hulcErrorBody } from "@/lib/hulc/http";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -8,7 +8,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 //
 // Public. No session. 404 card_closed while HULC_CONNECT_CARD_LIVE is not
 // "true" or HULC_TURNSTILE_SECRET_KEY is missing (checked first, before the body is read). Success is exactly
-// 201 { ok: true }. See src/lib/hulc/connect.ts.
+// 201 { ok: true }. Every answer is held to a 400 ms floor (timing, S2). See src/lib/hulc/connect.ts.
 
 export const dynamic = "force-dynamic";
 
@@ -16,12 +16,22 @@ const NO_STORE = { "Cache-Control": "no-store" };
 
 export async function POST(request: Request) {
   if (!hulcConnectCardOpen()) return NextResponse.json(hulcErrorBody("card_closed"), { status: 404, headers: NO_STORE });
+  // S2: every answer (success, refusal, honeypot) takes at least the floor, so
+  // the response time can't tell a new number from a known one.
+  const startedAt = Date.now();
   const read = await readCappedBody(request);
   if (!("value" in read)) {
     const failed = read as Extract<typeof read, { ok: false }>;
+    await padToFloor(startedAt);
     return NextResponse.json(failed.body, { status: failed.status, headers: NO_STORE });
   }
-  const result = await submitHulcConnect({ body: read.value, ip: connectClientIp(request), adminClient: createAdminClient });
+  const result = await submitHulcConnect({
+    body: read.value,
+    ip: connectClientIp(request),
+    hostname: new URL(request.url).hostname,
+    adminClient: createAdminClient,
+  });
+  await padToFloor(startedAt);
   if (!result.ok) return NextResponse.json(result.body, { status: result.status, headers: { ...NO_STORE, ...result.headers } });
   return NextResponse.json({ ok: true }, { status: 201, headers: NO_STORE });
 }

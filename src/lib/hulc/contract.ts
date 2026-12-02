@@ -88,6 +88,10 @@ export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
  */
 export const HULC_TURNSTILE_SECRET_ENV = "HULC_TURNSTILE_SECRET_KEY" as const;
 export const HULC_TURNSTILE_SITE_KEY_ENV = "NEXT_PUBLIC_HULC_TURNSTILE_SITE_KEY" as const;
+/** The card's widget MUST be rendered with this action; the server rejects any other (defence in depth). */
+export const HULC_TURNSTILE_ACTION = "hulc-connect" as const;
+/** Optional comma-separated allow-list of widget hostnames; default is the hostname the request came in on. Read by name, never set here. */
+export const HULC_TURNSTILE_HOSTNAMES_ENV = "HULC_TURNSTILE_HOSTNAMES" as const;
 
 /* ------------------------------------------------------------------ */
 /* Role groups (Backend's pre-checks; Data's RLS and RPCs are the wall) */
@@ -139,16 +143,25 @@ export type HulcErrorBody = {
  * offline retries never create a second capture.
  *
  * Success is always 201 { ok: true } (also for a tripped honeypot, a repeat
- * idempotency key, and the same number on the same campus within 10
- * minutes). No ids and no contact fields are ever returned.
+ * idempotency key, and every capture outcome: new, matched, already saved,
+ * opted out, out of scope, reconnect). No ids, outcome flags or contact fields
+ * are ever returned. Every answer, success or refusal, takes at least 400 ms
+ * (HULC_CONNECT_RESPONSE_FLOOR_MS) so timing can't tell a new number from a
+ * known one.
  *
  * 404 { code: "card_closed" } while HULC_CONNECT_CARD_LIVE is not "true",
  * while HULC_TURNSTILE_SECRET_KEY is not set (fail closed), and while there
  * is no active consent text (wording pending POPIA).
  *
  * `turnstileToken` (required): the Cloudflare Turnstile widget's response
- * token (the widget's `cf-turnstile-response`). One token per submit: a
- * retry (offline replay, same idempotencyKey) needs a fresh widget token.
+ * token (the widget's `cf-turnstile-response`). The widget MUST be rendered
+ * with action HULC_TURNSTILE_ACTION ("hulc-connect"); a token for another
+ * action, or for a hostname other than the one the card is served on (or
+ * HULC_TURNSTILE_HOSTNAMES), is refused like any bad token. One token per
+ * submit, BUT a replay of an idempotencyKey we already saved answers the same
+ * 201 no-op before the token is checked, so a double tap or offline retry of a
+ * saved card never shows an error. A retry of a card that was NOT saved needs a
+ * fresh widget token.
  * Missing or empty: 400 invalid_input with fieldErrors.turnstileToken. A
  * token Cloudflare rejects: 400 invalid_input with fieldErrors.turnstileToken
  * ("Please try the check again"). Cloudflare unreachable: 500 server_error.
@@ -308,13 +321,21 @@ export type HulcAddGuestResult = {
   noContact: boolean;
 };
 
-/** Host-level fields only (Data's hulc_host_night_people). No last name, phone, responses or owner. */
+/**
+ * One row per capture on the night, and NOTHING that says who the person is or
+ * whether they already existed (#844 review F1b): no personId, no stage, no
+ * campus. The row is keyed by Data's capture id. Every row has the same shape
+ * whether the number was new, known at this campus, known at another campus
+ * or opted out, so a host cannot use the list to probe numbers.
+ *
+ * Until Data's D5 change lands (typed name for every row, opted-out / minor /
+ * merged captures included), firstName for a known in-scope person is still
+ * Data's stored name and an opted-out capture can be missing from this list.
+ * That part can only be closed in the database (see NOTES / the Data ask).
+ */
 export type HulcNightGuest = {
-  /** Null on an out-of-scope match (D4): the host sees only the name that was typed. */
-  personId: string | null;
+  captureId: string;
   firstName: string;
-  /** Null on an out-of-scope match. */
-  stage: HulcStage | null;
   source: HulcCaptureSource;
   capturedAt: string;
 };
@@ -370,7 +391,8 @@ export type HulcInbox = {
    * Opted-out people who sent the card again and said yes (provisional, pending
    * Jack): they STAY opted out; only a captain or national admin clears it with
    * POST /people/:id/reverse-opt-out (reason required), which resolves the
-   * request. Captains and national admins only; [] for everyone else.
+   * request. (That route is in #845, not in this PR; it uses Data's
+   * hulc_reverse_opt_out until Data's hulc_confirm_reconnect lands.) Captains and national admins only; [] for everyone else.
    * "Name L." only, no contact details.
    */
   reconnectRequests: HulcReconnectRequest[];

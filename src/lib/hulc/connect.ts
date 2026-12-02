@@ -64,8 +64,9 @@ import {
 // counted against a later bucket (one IP can't burn a link's budget):
 //   unknown / closed token   per IP               20 / 10 min  (slows enumeration;
 //                                                               only bad-token requests count)
-//   valid link               1. per IP + link     60 / 10 min  (loose backstop: campus
-//                                                               Wi-Fi / carrier NAT share one IP)
+//   valid link               1. per IP + link     200 / 10 min (= the link cap, a loose backstop: campus
+//                                                               Wi-Fi / carrier NAT share one IP; Turnstile is
+//                                                               the abuse control, Lead 2 Dec)
 //                            2. Turnstile         verified before the shared buckets, so a
 //                                                 bot can't spend them
 //                            3. per link token    200 / 10 min (a full room)
@@ -76,7 +77,9 @@ import {
 export const HULC_CONNECT_WINDOW_SECONDS = 10 * 60;
 export const HULC_CONNECT_BAD_TOKEN_IP_LIMIT = 20;
 export const HULC_CONNECT_LINK_LIMIT = 200;
-export const HULC_CONNECT_IP_LIMIT = 60;
+export const HULC_CONNECT_IP_LIMIT = 200;
+/** Every public card answer takes at least this long, so a new number and a known one can't be told apart by timing (S2). */
+export const HULC_CONNECT_RESPONSE_FLOOR_MS = 400;
 export const HULC_CONNECT_GLOBAL_LIMIT = 1000;
 export const HULC_CONNECT_MAX_BODY_BYTES = 16 * 1024;
 
@@ -266,6 +269,8 @@ async function crmContactId(admin: Client, value: Extract<Parsed, { kind: "adult
 export async function submitHulcConnect(args: {
   body: unknown;
   ip: string;
+  /** The hostname the request came in on, for the Turnstile hostname check. */
+  hostname?: string | null;
   adminClient: () => Client;
   now?: number;
 }): Promise<ConnectResult> {
@@ -300,8 +305,17 @@ export async function submitHulcConnect(args: {
   const ipLimited = await limit([[`hulc:connect:ip:${rateKey}:${tokenKey}`, HULC_CONNECT_IP_LIMIT]]);
   if (ipLimited) return ipLimited;
 
+  // A replay of a key we already saved (double tap, offline retry) is the same
+  // 201 no-op: it must come BEFORE Turnstile, because the first try spent the
+  // token. It writes nothing and reveals nothing (the key is a client-made UUID).
+  if (value.data.idempotencyKey) {
+    const seen = await captureKeySeen(admin, value.data.idempotencyKey);
+    if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
+    if (seen.data) return { ok: true };
+  }
+
   // 2. Bot check before the shared buckets and before any write.
-  const human = await verifyTurnstile(value.data.turnstileToken, args.ip);
+  const human = await verifyTurnstile(value.data.turnstileToken, args.ip, args.hostname ?? null);
   if (human === "rejected") return invalid({ turnstileToken: MESSAGES.turnstileToken! });
   if (human !== "ok") return refuse("server_error");
 
@@ -333,11 +347,6 @@ export async function submitHulcConnect(args: {
   // Always send a key, so Data can require one: the client's, else one made
   // here (no offline-replay dedupe in that case, but no failure either).
   const idempotencyKey = value.data.idempotencyKey ?? crypto.randomUUID();
-  if (value.data.idempotencyKey) {
-    const seen = await captureKeySeen(admin, idempotencyKey);
-    if (seen.error) return refuse(mapHulcDbError(seen.error, "connect idempotency"));
-    if (seen.data) return { ok: true };
-  }
 
   // No lookup before the capture (Data b7b4446b, Lead's F1/F2): hulc_capture
   // matches the number nationally, decides scope, holds the answers of an
@@ -386,6 +395,16 @@ export async function submitHulcConnect(args: {
   // card never reopens anyone. Only a captain or national admin clears it,
   // through hulc_reverse_opt_out with a reason. Same 201 { ok: true } always.
   return { ok: true };
+}
+
+/**
+ * Wait until `floorMs` has passed since `startedAt`, so every outcome of the
+ * public card takes at least that long (S2). It only hides differences smaller
+ * than the floor; a slower real answer is not shortened or padded further.
+ */
+export async function padToFloor(startedAt: number, floorMs: number = HULC_CONNECT_RESPONSE_FLOOR_MS): Promise<void> {
+  const remaining = floorMs - (Date.now() - startedAt);
+  if (remaining > 0) await new Promise<void>((resolve) => setTimeout(resolve, remaining));
 }
 
 export function connectClientIp(request: Request): string {

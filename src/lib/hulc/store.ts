@@ -268,6 +268,10 @@ export async function linkPersonContact(admin: Client, personId: string, contact
 
 /* ----------------------- reconnect requests (D-reconnect) ----------------------- */
 
+// Read more rows than are shown, so repeated resubmits for one person can't push others out.
+const RECONNECT_FETCH_LIMIT = 1000;
+const RECONNECT_SHOW_LIMIT = 100;
+
 export type ReconnectRequestRow = {
   id: string;
   person_id: string;
@@ -287,9 +291,18 @@ export async function listReconnectRequests(user: Client, campusId: string): Pro
     .eq("person.campus_id", campusId)
     .is("resolved_at", null)
     .order("created_at", { ascending: true })
-    .limit(100);
+    .limit(RECONNECT_FETCH_LIMIT);
   if (error) return fail(error);
-  return ok((data ?? []) as unknown as ReconnectRequestRow[]);
+  // One row per person while a request is open (resubmits stack in the table):
+  // keep the oldest unresolved one, oldest first, then cap what the inbox shows.
+  const seen = new Set<string>();
+  const unique: ReconnectRequestRow[] = [];
+  for (const row of (data ?? []) as unknown as ReconnectRequestRow[]) {
+    if (seen.has(row.person_id)) continue;
+    seen.add(row.person_id);
+    unique.push(row);
+  }
+  return ok(unique.slice(0, RECONNECT_SHOW_LIMIT));
 }
 
 /* -------------------------------- nights ------------------------------- */
