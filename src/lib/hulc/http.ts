@@ -24,7 +24,7 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   already_owned: "Someone already has this person.",
   agreement_required: "Please read and accept the HULC volunteer agreement first.",
   agreement_outdated: "The agreement has been updated. Please read it again.",
-  existing_login_needs_admin_link: "That email already has a Hub or Store login. An FFSA admin has to link it before it can be given a HULC role.",
+  existing_login_needs_admin_link: "That email already has a Hub or Store login. Ask an FFSA admin to link it before it can be given a HULC role.",
   minor_not_allowed: "Under-18s can't be reconnected or have answers attached.",
   already_resolved: "That request has already been dealt with.",
   use_confirm_reconnect: "This person asked to reconnect: confirm that request instead.",

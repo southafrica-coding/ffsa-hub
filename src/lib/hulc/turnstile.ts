@@ -22,10 +22,11 @@ export function hulcTurnstileSecret(): string | null {
  * attacker-influenced, so a missing list closes the card (#844 review D3).
  */
 export function allowedTurnstileHostnames(): string[] {
+  // '*', empty and whitespace are treated as unset: the card stays closed (404 card_closed).
   return (process.env[HULC_TURNSTILE_HOSTNAMES_ENV] ?? "")
     .split(",")
     .map((h) => h.trim().toLowerCase())
-    .filter(Boolean);
+    .filter((h) => h !== "" && h !== "*");
 }
 
 export type TurnstileResult = "ok" | "rejected" | "unavailable";

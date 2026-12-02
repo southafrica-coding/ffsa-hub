@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 const setup = vi.hoisted(() => ({ sendSetupLink: vi.fn() }));
 vi.mock("@/lib/auth/send-setup-link", () => setup);
 
-import { HULC_INVITE_SUBJECT, hulcInviteHtml, lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail } from "./invite";
+import { HULC_INVITE_SUBJECT, hulcInviteHtml, lookupInvitee, prepareInvitee, rollbackInvitee, sendInviteEmail, writeInviteGrant } from "./invite";
 
 const NEW_ID = "11111111-1111-4111-8111-111111111111";
 const ORPHAN_ID = "22222222-2222-4222-8222-222222222222";
@@ -63,7 +63,7 @@ describe("lookupInvitee (read only, case-insensitive)", () => {
 describe("prepareInvitee (create or reuse; never emails)", () => {
   it("an existing account is reused: no auth user, no users row; needsSetup follows onboarding_invites.used_at", async () => {
     const fresh = admin((q) => (q.table === "onboarding_invites" ? { data: [] } : undefined));
-    expect(await prepareInvitee(fresh.client, { ...args, existing: row() })).toEqual({ ok: true, invitee: { userId: "u-1", createdAuth: false, createdRow: false, needsSetup: true } });
+    expect(await prepareInvitee(fresh.client, { ...args, existing: row() })).toEqual({ ok: true, invitee: { userId: "u-1", createdAuth: false, needsSetup: true } });
     const done = admin((q) => (q.table === "onboarding_invites" ? { data: [{ id: "i1" }] } : undefined));
     expect(await prepareInvitee(done.client, { ...args, existing: row() })).toMatchObject({ ok: true, invitee: { needsSetup: false } });
     expect(fresh.createUser).not.toHaveBeenCalled();
@@ -71,34 +71,12 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
     expect(setup.sendSetupLink).not.toHaveBeenCalled();
   });
 
-  it("a new address: auth user (confirmed, no password) then users row; NO email is sent here", async () => {
+  it("a new address: auth user (confirmed, no password) only; the users row is left to hulc_invite_grant; NO email is sent here", async () => {
     const fake = admin();
-    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true } });
+    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: NEW_ID, createdAuth: true, needsSetup: true } });
     expect(fake.createUser).toHaveBeenCalledWith({ email: "thandi@example.com", email_confirm: true, app_metadata: { hulc_invite: true }, user_metadata: { first_name: "Thandi", last_name: null } });
-    expect(fake.queries.find((q) => q.table === "users" && q.action === "insert")?.payload).toMatchObject({ id: NEW_ID, email: "thandi@example.com", status: "active" });
+    expect(fake.queries.some((q) => q.table === "users")).toBe(false);
     expect(setup.sendSetupLink).not.toHaveBeenCalled();
-  });
-
-  it("MF2: a users-row failure (not a duplicate) deletes the auth user made here, so nothing is left behind", async () => {
-    const fake = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined));
-    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: false, reason: "failed" });
-    expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
-  });
-
-  it("N1: a users-row 23505 deletes NOTHING and carries on as the existing account that won the race", async () => {
-    const fake = admin((q) => {
-      if (q.table === "users" && q.action === "insert") return { error: { code: "23505", message: "dup" } };
-      if (q.table === "users" && q.action === "select") return { data: [row({ id: "u-winner" })] };
-      if (q.table === "onboarding_invites") return { data: [] };
-      return undefined;
-    });
-    expect(await prepareInvitee(fake.client, args)).toEqual({ ok: true, invitee: { userId: "u-winner", createdAuth: false, createdRow: false, needsSetup: true } });
-    expect(fake.deleteUser).not.toHaveBeenCalled();
-    expect(fake.queries.some((q) => q.action === "delete")).toBe(false);
-    // and if the winner can't be re-read either: a failure, still nothing deleted
-    const lost = admin((q) => (q.table === "users" && q.action === "insert" ? { error: { code: "23505", message: "dup" } } : undefined));
-    expect(await prepareInvitee(lost.client, args)).toEqual({ ok: false, reason: "failed" });
-    expect(lost.deleteUser).not.toHaveBeenCalled();
   });
 
   const exists = () => vi.fn(async () => ({ data: { user: null }, error: { status: 422, code: "email_exists", message: "A user with this email address has already been registered" } }));
@@ -109,15 +87,13 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   const lookup = (data: unknown, error?: { code: string; message: string }, also?: (q: FakeQuery) => FakeResult | undefined) => (q: FakeQuery) =>
     q.table === RPC ? (error ? { data: null, error } : { data }) : also?.(q);
 
-  it("an orphan auth user THIS FLOW made (hulc_invite true from the RPC) is reused, found by the RPC (no listUsers), never by generateLink; kept if the users row fails again", async () => {
+  it("an orphan auth user THIS FLOW made (hulc_invite true from the RPC) is reused, found by the RPC (no listUsers), never by generateLink; no users row is written here", async () => {
     const ok = admin(lookup([{ id: ORPHAN_ID, hulc_invite: true }]), { createUser: exists() });
-    expect(await prepareInvitee(ok.client, args)).toEqual({ ok: true, invitee: { userId: ORPHAN_ID, createdAuth: false, createdRow: true, needsSetup: true } });
+    expect(await prepareInvitee(ok.client, args)).toEqual({ ok: true, invitee: { userId: ORPHAN_ID, createdAuth: false, needsSetup: true } });
     expect(ok.generateLink).not.toHaveBeenCalled();
     const call = ok.queries.find((q) => q.table === RPC)!;
     expect(call.rpc).toEqual({ name: "hulc_find_auth_user_by_email", args: { p_email: "thandi@example.com" } });
-    const fails = admin(lookup([{ id: ORPHAN_ID, hulc_invite: true }], undefined, (q) => (q.table === "users" && q.action === "insert" ? { error: { code: "XX000", message: "x" } } : undefined)), { createUser: exists() });
-    expect(await prepareInvitee(fails.client, args)).toEqual({ ok: false, reason: "failed" });
-    expect(fails.deleteUser).not.toHaveBeenCalled();
+    expect(ok.queries.some((q) => q.table === "users")).toBe(false);
   });
 
   it("an existing login the invite flow did NOT make (a Store buyer) is never converted: needs_admin_link, no users row, no link, no delete", async () => {
@@ -155,39 +131,66 @@ describe("prepareInvitee (create or reuse; never emails)", () => {
   });
 });
 
-describe("rollbackInvitee (only what this request created)", () => {
-  it("deletes the users row and the auth user made here", async () => {
-    const fake = admin();
-    await rollbackInvitee(fake.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
-    expect(fake.queries.find((q) => q.table === "users" && q.action === "delete")).toBeTruthy();
+describe("rollbackInvitee (hulc_invite_rollback, then auth delete only when allowed)", () => {
+  const argsRb = { userId: NEW_ID, email: "thandi@example.com" };
+  const rpc = (row: object | None = None, error: object | None = None): object => (  # type: ignore
+      {"error": error} if error else {"data": [row]}
+  )
+
+  it("users_row_deleted and no roles: the auth user is deleted", async () => {
+    const fake = admin((q) => (q.table === "rpc:hulc_invite_rollback" ? { data: [{ users_row_deleted: true, has_roles: false }] } : undefined));
+    await rollbackInvitee(fake.client, argsRb);
+    expect(fake.queries[0]).toMatchObject({ rpc: { name: "hulc_invite_rollback", args: { p_user_id: NEW_ID, p_email: "thandi@example.com" } } });
     expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
   });
 
-  it("a reused orphan keeps its auth user; an existing account is never touched", async () => {
-    const orphan = admin();
-    await rollbackInvitee(orphan.client, { userId: ORPHAN_ID, createdAuth: false, createdRow: true, needsSetup: true });
-    expect(orphan.deleteUser).not.toHaveBeenCalled();
-    const existing = admin();
-    await rollbackInvitee(existing.client, { userId: "u-1", createdAuth: false, createdRow: false, needsSetup: false });
-    expect(existing.queries).toHaveLength(0);
-    expect(existing.deleteUser).not.toHaveBeenCalled();
-  });
-
-  it("N1: an account that already holds a hulc_roles row (a concurrent invite granted it) is NOT rolled back; neither is one when the check fails", async () => {
-    const held = admin((q) => (q.table === "hulc_roles" ? { data: [{ id: "r1" }] } : undefined));
-    await rollbackInvitee(held.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
-    expect(held.queries.some((q) => q.action === "delete")).toBe(false);
-    expect(held.deleteUser).not.toHaveBeenCalled();
-    const unsure = admin((q) => (q.table === "hulc_roles" ? { error: { code: "XX000", message: "x" } } : undefined));
-    await rollbackInvitee(unsure.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
-    expect(unsure.queries.some((q) => q.action === "delete")).toBe(false);
-    expect(unsure.deleteUser).not.toHaveBeenCalled();
-  });
-
-  it("if the users row can't be deleted the auth user stays (a re-invite reuses both)", async () => {
-    const fake = admin((q) => (q.table === "users" && q.action === "delete" ? { error: { code: "23503", message: "fk" } } : undefined));
-    await rollbackInvitee(fake.client, { userId: NEW_ID, createdAuth: true, createdRow: true, needsSetup: true });
+  it("has_roles true: the auth user stays, even if the users row was removed", async () => {
+    const fake = admin((q) => (q.table === "rpc:hulc_invite_rollback" ? { data: [{ users_row_deleted: true, has_roles: true }] } : undefined));
+    await rollbackInvitee(fake.client, argsRb);
     expect(fake.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it("users row still exists (not deleted): the auth user stays", async () => {
+    const fake = admin((q) => {
+      if (q.table === "rpc:hulc_invite_rollback") return { data: [{ users_row_deleted: false, has_roles: false }] };
+      if (q.table === "users") return { data: [{ id: NEW_ID }] };
+      return undefined;
+    });
+    await rollbackInvitee(fake.client, argsRb);
+    expect(fake.deleteUser).not.toHaveBeenCalled();
+  });
+
+  it("no users row existed: the auth user is deleted", async () => {
+    const fake = admin((q) => {
+      if (q.table === "rpc:hulc_invite_rollback") return { data: [{ users_row_deleted: false, has_roles: false }] };
+      if (q.table === "users") return { data: [] };
+      return undefined;
+    });
+    await rollbackInvitee(fake.client, argsRb);
+    expect(fake.deleteUser).toHaveBeenCalledWith(NEW_ID);
+  });
+
+  it("an RPC error is unsure: nothing is deleted", async () => {
+    const fake = admin((q) => (q.table === "rpc:hulc_invite_rollback" ? { error: { code: "XX000", message: "x" } } : undefined));
+    await rollbackInvitee(fake.client, argsRb);
+    expect(fake.deleteUser).not.toHaveBeenCalled();
+    expect(fake.queries.some((q) => q.action === "delete")).toBe(false);
+  });
+});
+
+describe("writeInviteGrant (hulc_invite_grant)", () => {
+  const input = { email: "thandi@example.com", userId: NEW_ID, role: "core_team" as const, campusId: "c1", regionId: null, nightId: null, expiresAt: null, grantedBy: "me", note: null };
+  it("returns the grant and created flag; 22023 is surfaced", async () => {
+    const row = { id: "g1", user_id: NEW_ID, role: "core_team", scope_type: "campus", region_id: null, campus_id: "c1", granted_by: "me", granted_at: "t", expires_at: null, revoked_at: null, revoked_by: null, note: null, created_at: "t", updated_at: "t", created: true };
+    const fake = admin((q) => (q.table === "rpc:hulc_invite_grant" ? { data: [row] } : undefined));
+    const res = await writeInviteGrant(fake.client, input);
+    expect(res.error).toBeNull();
+    expect(res.data?.created).toBe(true);
+    expect(res.data?.grant.id).toBe("g1");
+    expect(res.data?.grant).not.toHaveProperty("created");
+    expect(fake.queries[0]).toMatchObject({ rpc: { name: "hulc_invite_grant", args: { p_email: "thandi@example.com", p_user_id: NEW_ID, p_role: "core_team", p_campus_id: "c1", p_night_id: null } } });
+    const bad = admin((q) => (q.table === "rpc:hulc_invite_grant" ? { error: { code: "22023", message: "x" } } : undefined));
+    expect((await writeInviteGrant(bad.client, input)).error?.code).toBe("22023");
   });
 });
 

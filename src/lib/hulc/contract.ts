@@ -114,7 +114,7 @@ export const HULC_TURNSTILE_HOSTNAMES_ENV = "HULC_TURNSTILE_HOSTNAMES" as const;
 export const HULC_INBOX_ROLES = ["national_admin", "captain", "core_team"] as const satisfies readonly HulcRole[];
 /** Assign anyone eligible (core team may only take a person themselves, from the inbox). */
 export const HULC_ASSIGNER_ROLES = ["national_admin", "captain"] as const satisfies readonly HulcRole[];
-/** Schedule / open a night on a campus. Running a night is hulc_can_run_night (admin, national admin, captain, its hosts). */
+/** Schedule / open a night on a campus. Running a night is hulc_can_run_night (admin, national admin, captain, its hosts). Hosts are limited to 3 creates per caller per 24h epoch window (429); captains and admins are not. */
 export const HULC_NIGHT_CREATE_ROLES = ["national_admin", "captain", "host"] as const satisfies readonly HulcRole[];
 
 /* ------------------------------------------------------------------ */
@@ -282,7 +282,7 @@ export type HulcCounts = Record<HulcCountKind, number>;
 export type HulcGapLine = {
   kind: HulcGapKind;
   counted: number;
-  /** Captains, national admins and FFSA admins only. Left out for hosts (#844 review F1c): it differs by match type. */
+  /** Captains, national admins and FFSA admins only. Left out for hosts (#844 F1c, kept as defence in depth: Data r8 makes gap `added` uniform). */
   added?: number;
   explained: number;
   missing: number;
@@ -297,10 +297,14 @@ export type HulcNightDetail = HulcNightSummary & {
   canClose: boolean;
 };
 
-/** peopleAdded matches hulc_night_capture_counts (Data 4b04b319): distinct people, including the matched person on an out-of-scope capture. withOwner / waitingForOwner stay on attached, unmerged people only. */
+/**
+ * Close summary. Captains, covering national admins and FFSA admins get
+ * `peopleAdded` (distinct people, Data r8) plus the owner split. Hosts get only
+ * `capturesAdded` (distinct typed numbers; SQL `people_added` at host level).
+ */
 export type HulcCloseResult = {
-  peopleAdded: number;
-  /** withOwner / waitingForOwner: captains, national admins and FFSA admins only. For a host `peopleAdded` is the capture total and these are left out (#844 review F1c; contract §8 item 1 is not followed for hosts on purpose). */
+  peopleAdded?: number;
+  capturesAdded?: number;
   withOwner?: number;
   waitingForOwner?: number;
 };
