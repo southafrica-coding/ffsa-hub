@@ -22,7 +22,9 @@
 // calls hulc_lock_invite (dropped). R11 is closed by this wiring. Bad input
 // is 22023 (400). On a failure after createUser, rollbackInvitee calls
 // hulc_invite_rollback(p_user_id, p_email) for the users row (has_roles
-// guards kept). The auth user is left as a marked orphan for a retry to reuse.
+// guards kept). The RPC now also returns status (deleted, none,
+// kept_not_invite, kept_referenced, has_roles); we log it and never
+// delete the auth user (Lead: keep it as a marked orphan for a retry).
 //
 // ORDER: (1) every check, creating nothing; (2) prepareInvitee: create or
 // reuse the auth user only; (3) hulc_invite_grant; (4) the setup email last.
@@ -164,11 +166,12 @@ export async function prepareInvitee(
 /**
  * After a failure following createUser / invite_grant: Data's
  * hulc_invite_rollback (same lock) deletes the users row only if this flow
- * created it and the user has no hulc_roles row. The auth user is left in
- * place with its app_metadata invite marker so a retry finds it through
- * hulc_find_auth_user_by_email and reuses it. has_roles true: the users row
- * is kept (the RPC already refused to drop it); we still never delete auth.
- * Unsure (RPC error) leaves everything.
+ * created it and the user has no hulc_roles row. Data only allows deleting
+ * the auth user on status `deleted` or `none`; we keep the auth user in
+ * every case (Lead, 3 Dec), with its app_metadata invite marker, so a retry
+ * finds it through hulc_find_auth_user_by_email and reuses it. has_roles
+ * true: the users row is kept (the RPC already refused to drop it). Unsure
+ * (RPC error) leaves everything. The status is logged (no PII).
  */
 export async function rollbackInvitee(admin: Client, args: { userId: string; email: string }): Promise<void> {
   try {
@@ -178,9 +181,10 @@ export async function rollbackInvitee(admin: Client, args: { userId: string; ema
       console.error("[hulc] invite rollback failed", error.code ?? "error");
       return;
     }
-    const row = (Array.isArray(data) ? data[0] : data) as { users_row_deleted?: boolean; has_roles?: boolean } | undefined;
+    const row = (Array.isArray(data) ? data[0] : data) as HulcRpcs["hulc_invite_rollback"]["returns"][number] | undefined;
+    if (row?.status) console.info("[hulc] invite rollback", row.status);
     // Keep the has_roles guard: if they already have a role, do nothing more.
-    // Never delete the auth user (Lead, 3 Dec): a retry reuses the marked orphan.
+    // Never delete the auth user: a retry reuses the marked orphan.
     if (row?.has_roles === true) return;
   } catch {
     console.error("[hulc] invite rollback threw");
