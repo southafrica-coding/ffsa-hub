@@ -179,19 +179,27 @@ CREATE INDEX IF NOT EXISTS hulc_captures_matched_person_id_idx
   ON public.hulc_captures (matched_person_id) WHERE matched_person_id IS NOT NULL;
 
 -- MF-3 (R5): host-level people_added counts distinct TYPED numbers,
--- not people, so merges can never show through. number_key is
--- md5(typed whatsapp_e164) set by hulc_capture; NULL for minors,
--- shared phones and cards with no number (those count once per
--- capture). It is a grouping key only: no RPC returns it, and the
--- number itself is not stored on the capture.
-ALTER TABLE public.hulc_captures
-  ADD COLUMN IF NOT EXISTS number_key text;
+-- not people, so merges can never show through. The grouping key
+-- lives on a PRIVATE side table (not a column on hulc_captures),
+-- so a SELECT * on captures can never return it. number_key is
+-- md5(typed whatsapp_e164) set by hulc_capture; no row is written
+-- for minors, shared phones or cards with no number (those count
+-- once per capture). No RPC returns it, and the number itself is
+-- not stored on the capture.
+--
+-- RLS on, no policy, no grants to PUBLIC / anon / authenticated /
+-- service_role. Only SECURITY DEFINER RPCs (running as the table
+-- owner) can read or write it.
+-- TODO: replace md5(number) with HMAC using a server-side secret
+-- (optional per-night salt). Do not put the secret in a migration
+-- or in this repo.
+CREATE TABLE IF NOT EXISTS public.hulc_capture_number_keys (
+  capture_id uuid PRIMARY KEY REFERENCES public.hulc_captures (id) ON DELETE CASCADE,
+  number_key text NOT NULL
+);
+ALTER TABLE public.hulc_capture_number_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.hulc_capture_number_keys FROM PUBLIC, anon, authenticated, service_role;
 
--- Typed last name / email on a match: stored on the capture, never
--- written over the existing person. Host attestation (provisional,
--- pending Jack): host_added only, not after_the_night — that source
--- can be filed with no night, or against a closed night, so there is
--- no live host to attest.
 ALTER TABLE public.hulc_captures
   ADD COLUMN IF NOT EXISTS submitted_last_name text,
   ADD COLUMN IF NOT EXISTS submitted_email text,
@@ -822,13 +830,17 @@ BEGIN
           person_id, matched_person_id, submitted_first_name, submitted_last_name, submitted_email,
           night_id, campus_id, source, idempotency_key,
           consent_given, consent_text_id, consent_wording, captured_by,
-          consent_attested_by_host, attested_by, number_key
+          consent_attested_by_host, attested_by
         ) VALUES (
           NULL, v_person, v_first, v_last, v_email,
           v_night_id, v_campus_id, v_source, v_key,
           v_consent, v_consent_id, v_wording, v_captured_by,
-          v_attest, v_attested_by, v_number_key
+          v_attest, v_attested_by
         ) RETURNING id INTO v_capture;
+        IF v_number_key IS NOT NULL THEN
+          INSERT INTO public.hulc_capture_number_keys (capture_id, number_key)
+          VALUES (v_capture, v_number_key);
+        END IF;
 
         INSERT INTO public.hulc_held_answers (
           capture_id, person_id, responses, prayer_need, submitted_first_name
@@ -882,13 +894,17 @@ BEGIN
         person_id, night_id, campus_id, source, idempotency_key,
         consent_given, consent_text_id, consent_wording, captured_by,
         submitted_first_name, submitted_last_name, submitted_email,
-        consent_attested_by_host, attested_by, number_key
+        consent_attested_by_host, attested_by
       ) VALUES (
         v_person, v_night_id, v_campus_id, v_source, v_key,
         v_consent, v_consent_id, v_wording, v_captured_by,
         v_first, v_last, v_email,
-        v_attest, v_attested_by, v_number_key
+        v_attest, v_attested_by
       ) RETURNING id INTO v_capture;
+      IF v_number_key IS NOT NULL THEN
+        INSERT INTO public.hulc_capture_number_keys (capture_id, number_key)
+        VALUES (v_capture, v_number_key);
+      END IF;
 
       -- 5b. Opted-out match (MF-B, provisional): always hold the
       -- answers so the gap can close, including host_added and a
@@ -1028,12 +1044,13 @@ BEGIN
   RETURN QUERY
   SELECT (CASE WHEN v_leader
                THEN count(DISTINCT public.hulc_follow_merged(COALESCE(c.person_id, c.matched_person_id)))
-               ELSE count(DISTINCT COALESCE(c.number_key, 'capture:' || c.id::text))
+               ELSE count(DISTINCT COALESCE(k.number_key, 'capture:' || c.id::text))
           END)::integer,
          (count(*) FILTER (WHERE c.source = 'connect_card'))::integer,
          (count(*) FILTER (WHERE c.source = 'host_added'))::integer,
          (count(*) FILTER (WHERE c.source = 'after_the_night'))::integer
   FROM public.hulc_captures c
+  LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = c.id
   WHERE c.night_id = p_night_id;
 END;
 $$;
@@ -1605,7 +1622,7 @@ BEGIN
   LEFT JOIN public.hulc_night_counts c
          ON c.night_id = p_night_id AND c.kind = k.kind
   LEFT JOIN LATERAL (
-         SELECT count(DISTINCT COALESCE(cap.number_key, 'capture:' || cap.id::text))::integer AS n
+         SELECT count(DISTINCT COALESCE(k.number_key, 'capture:' || cap.id::text))::integer AS n
          FROM (
            SELECT r.capture_id
            FROM public.hulc_person_responses r
@@ -1619,6 +1636,7 @@ BEGIN
              AND k.kind = ANY (h.responses)
          ) x
          JOIN public.hulc_captures cap ON cap.id = x.capture_id
+         LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = cap.id
        ) a ON true
   LEFT JOIN LATERAL (
          SELECT COALESCE(sum(gp.quantity), 0)::integer AS n
@@ -1702,8 +1720,9 @@ BEGIN
   -- so the close triple cannot reveal a match, a merge or an existing
   -- owner (MF-C / MF-3). Captains and admins see distinct people.
   typed AS (
-    SELECT count(DISTINCT COALESCE(c.number_key, 'capture:' || c.id::text))::integer AS n
+    SELECT count(DISTINCT COALESCE(k.number_key, 'capture:' || c.id::text))::integer AS n
     FROM public.hulc_captures c
+    LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = c.id
     WHERE c.night_id = p_night_id
   )
   SELECT v_night.id,

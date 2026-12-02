@@ -2631,9 +2631,17 @@ INSERT INTO public.users (id, email, is_active) VALUES (:r5u3, 'pre.existing@tes
 SELECT pg_temp.expect('N3 rollback never deletes a pre-existing users row (no ledger row)',
   pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
   || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u3), 'false/false/1');
-SELECT pg_temp.expect('N3 an invite for an existing users row does not claim it (no ledger row), and rollback still refuses to delete it',
+SELECT pg_temp.expect('N3 an invite for an existing users row does not claim it (no ledger row)',
   pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('pre.existing@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u3, :r5c1))
   || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u3), 'true/0');
+-- Even after the grant is removed, rollback must still refuse: the
+-- users row is older and the ledger never recorded it (Rev 9).
+DELETE FROM public.hulc_roles WHERE user_id = :r5u3;
+SELECT pg_temp.expect('N3 rollback never deletes an older non-invite users row, even after an invite grant is removed (no ledger row)',
+  pg_temp.scalar('service', format($q$SELECT users_row_deleted::text || '/' || has_roles::text FROM public.hulc_invite_rollback(%L, 'pre.existing@test.example')$q$, :r5u3))
+  || '/' || (SELECT count(*)::text FROM public.users WHERE id = :r5u3)
+  || '/' || (SELECT count(*)::text FROM public.hulc_invite_users WHERE user_id = :r5u3),
+  'false/false/1/0');
 -- email mismatch
 SELECT pg_temp.scalar('service', format($q$SELECT created::text FROM public.hulc_invite_grant('fourth.invite@test.example', %L, 'member', %L, NULL, NULL, NULL, NULL, NULL)$q$, :r5u4, :r5c1)) AS r5_g4;
 DELETE FROM public.hulc_roles WHERE user_id = :r5u4;
@@ -2675,6 +2683,27 @@ SELECT pg_temp.expect('Agr a rejected version leaves no acceptance row; the curr
   '0/rows=1');
 SELECT pg_temp.expect('Agr a user with no HULC role still gets 42501 first (not the version error)',
   pg_temp.exec(:deptmember, $$SELECT public.hulc_accept_agreement('v9')$$), 'err 42501');
+
+-- ── Revision 9: number_key is unreadable by every client role ──
+SELECT pg_temp.expect('R9 number_key is not a column on hulc_captures (anon / host / captain / service all see 42703)',
+  pg_temp.exec('anon', $$SELECT number_key FROM public.hulc_captures$$)
+  || '/' || pg_temp.exec(:host, $$SELECT number_key FROM public.hulc_captures$$)
+  || '/' || pg_temp.exec(:campuscap, $$SELECT number_key FROM public.hulc_captures$$)
+  || '/' || pg_temp.exec('service', $$SELECT number_key FROM public.hulc_captures$$),
+  'err 42703/err 42703/err 42703/err 42703');
+SELECT pg_temp.expect('R9 the private side table has no grants for anon, authenticated or service_role',
+  has_table_privilege('anon', 'public.hulc_capture_number_keys', 'SELECT')::text
+  || '/' || has_table_privilege('authenticated', 'public.hulc_capture_number_keys', 'SELECT')::text
+  || '/' || has_table_privilege('service_role', 'public.hulc_capture_number_keys', 'SELECT')::text,
+  'false/false/false');
+SELECT pg_temp.expect('R9 anon, a host, a campus captain and the service role all get 42501 on the side table',
+  pg_temp.exec('anon', $$SELECT number_key FROM public.hulc_capture_number_keys$$)
+  || '/' || pg_temp.exec(:host, $$SELECT number_key FROM public.hulc_capture_number_keys$$)
+  || '/' || pg_temp.exec(:campuscap, $$SELECT number_key FROM public.hulc_capture_number_keys$$)
+  || '/' || pg_temp.exec('service', $$SELECT number_key FROM public.hulc_capture_number_keys$$),
+  'err 42501/err 42501/err 42501/err 42501');
+SELECT pg_temp.expect('R9 a campus captain can still SELECT capture rows (no number_key column to leak)',
+  pg_temp.scalar(:campuscap, $$SELECT (count(*) >= 1)::text FROM public.hulc_captures$$), 'true');
 
 -- ── Report ────────────────────────────────────────────────
 DO $$

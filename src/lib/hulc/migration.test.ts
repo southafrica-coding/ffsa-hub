@@ -82,7 +82,7 @@ describe("HULC phase 1 migrations 479–483", () => {
 
   it("enables RLS on every table, revokes anon, grants authenticated SELECT only", () => {
     const tables = [...all.matchAll(/CREATE TABLE IF NOT EXISTS (public\.hulc_\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(21);
+    expect(tables.length).toBe(22);
     for (const t of tables) {
       expect(all).toMatch(new RegExp(`ALTER TABLE ${t.replace(".", "\\.")}\\s+ENABLE ROW LEVEL SECURITY;`));
       expect(all).toMatch(new RegExp(`REVOKE ALL ON TABLE ${t.replace(".", "\\.")}\\s+FROM PUBLIC, anon, authenticated;`));
@@ -160,6 +160,15 @@ describe("HULC phase 1 migrations 479–483", () => {
     expect(f).not.toMatch(/hulc_caller_hosts_night\(p_night_id\)\s+AND/);
     expect(f).toMatch(/REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public\.hulc_access_log FROM service_role/);
     expect(f).toMatch(/REVOKE UPDATE, DELETE, TRUNCATE ON TABLE public\.hulc_timeline\s+FROM service_role/);
+  });
+
+  it("number_key lives on a private side table with no client (or service_role) grants", () => {
+    const f = code["483_hulc_capture_host_reads.sql"];
+    expect(f).toMatch(/CREATE TABLE IF NOT EXISTS public\.hulc_capture_number_keys/);
+    expect(f).toMatch(/REVOKE ALL ON TABLE public\.hulc_capture_number_keys FROM PUBLIC, anon, authenticated, service_role;/);
+    expect(f).not.toMatch(/GRANT .+ ON TABLE public\.hulc_capture_number_keys/);
+    expect(f).toMatch(/TODO: replace md5\(number\) with HMAC using a server-side secret/);
+    expect(f).not.toMatch(/ADD COLUMN IF NOT EXISTS number_key/);
   });
 
   it("hulc_capture is service-role only and never writes contacts / CRM", () => {

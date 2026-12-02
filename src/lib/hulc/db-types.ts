@@ -366,10 +366,10 @@ export type HulcCaptureRow = {
   attested_by: string | null;
   /** Internal link to the matched person on an out-of-scope capture. Never returned to a host. */
   matched_person_id: string | null;
-  /** Internal (483, R8). md5 of the typed number; groups host-level counts. NULL for minors, shared phones, no number. No RPC returns it. */
-  number_key: string | null;
   created_at: string;
 };
+
+/** Internal (483, R9). Private side table hulc_capture_number_keys holds md5(typed number) for host-level counts. No RPC returns it; client roles have no access. TODO: switch to HMAC with a server-side secret later. Not part of HulcCaptureRow. */
 
 /** Held "wants to reconnect" row. Captains / national admins in scope, or FFSA admin, only. Provisional, pending Jack. */
 export type HulcReconnectRequestRow = {
