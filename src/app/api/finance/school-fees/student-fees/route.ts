@@ -12,6 +12,7 @@ import {
   voidInvoice,
   getXeroRegionForStudent,
 } from "@/services/xero";
+import { legacyFeeInvoiceBlockedReason } from "@/lib/finance/legacy-fee-invoice";
 
 export async function POST(request: Request) {
   const supabase = await createClient();
@@ -158,7 +159,18 @@ export async function POST(request: Request) {
   console.log("Xero tokens found:", !!xeroTokens);
   console.log("Student fee data ID:", data?.id);
 
-  if (xeroTokens && data?.id) {
+  // The billing schedule is the only thing that invoices a school now; this
+  // old path would create AND email a Xero invoice whatever the school's
+  // billing settings or holds say (src/lib/finance/legacy-fee-invoice.ts).
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: schoolBilling } = await (supabase as any)
+    .from("programs")
+    .select("billing_mode")
+    .eq("id", program_id)
+    .maybeSingle();
+  const legacyBlocked = legacyFeeInvoiceBlockedReason(schoolBilling);
+
+  if (!legacyBlocked && xeroTokens && data?.id) {
     const { data: programData } = await supabase
       .from("programs")
       .select("name")
@@ -200,7 +212,7 @@ export async function POST(request: Request) {
   return NextResponse.json({
     success: true,
     data,
-    xero: xeroResult ?? undefined,
+    xero: xeroResult ?? (legacyBlocked ? { skipped: legacyBlocked } : undefined),
   });
 }
 
@@ -258,7 +270,19 @@ export async function PUT(request: Request) {
   console.log("Tier changed:", tierChanged, `(${existingFee?.tier} → ${updateData.tier})`);
   console.log("Old Xero invoice:", existingFee?.xero_invoice_id);
 
-  if (xeroTokens && tierChanged && data) {
+  // Same rule as POST: no void-and-recreate, no Xero email, from the fee record.
+  let legacyBlocked: string | null = null;
+  if (tierChanged) {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data: schoolBilling } = await (supabase as any)
+      .from("programs")
+      .select("billing_mode")
+      .eq("id", existingFee.program_id)
+      .maybeSingle();
+    legacyBlocked = legacyFeeInvoiceBlockedReason(schoolBilling);
+  }
+
+  if (!legacyBlocked && xeroTokens && tierChanged && data) {
     // 1. Void the old invoice if one exists
     let voidedOld = false;
     if (existingFee?.xero_invoice_id) {
@@ -339,5 +363,9 @@ export async function PUT(request: Request) {
     }
   }
 
-  return NextResponse.json({ success: true, data, xero: xeroResult ?? undefined });
+  return NextResponse.json({
+    success: true,
+    data,
+    xero: xeroResult ?? (legacyBlocked ? { skipped: legacyBlocked } : undefined),
+  });
 }
