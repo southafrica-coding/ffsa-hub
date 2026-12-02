@@ -39,6 +39,10 @@ function makeClient(opts: {
   token?: string | null; // access token in the cookie session
   validUserId?: string | null; // who the Auth server says the token belongs to
   inactive?: string[]; // user ids with is_active = false
+  buyers?: string[]; // user ids with no users row (Store buyers)
+  userRoles?: Record<string, string[]>; // user id -> user_roles names
+  missioRoles?: Record<string, string[]>; // user id -> org_staff_roles (Missio org)
+  failRead?: "user_roles" | "org_staff_roles"; // that read returns an error
   latencyMs?: number;
 }) {
   const fake = createFakeSupabase({
@@ -46,7 +50,18 @@ function makeClient(opts: {
     resolve: (q) => {
       if (q.table === "users") {
         const id = filterValue(q, "eq", "id") as string;
+        if ((opts.buyers ?? []).includes(id)) return { data: null };
         return { data: { is_active: !(opts.inactive ?? []).includes(id) } };
+      }
+      if (q.table === "user_roles" || q.table === "org_staff_roles") {
+        if (opts.failRead === q.table) return { error: { message: "read failed" } };
+        const id = filterValue(q, "eq", "user_id") as string;
+        if (q.table === "user_roles") {
+          return { data: (opts.userRoles?.[id] ?? []).map((name) => ({ roles: { name } })) };
+        }
+        // Only the Missio org's rows: the query must say so.
+        if (filterValue(q, "eq", "organisations.slug") !== "missio") return { data: [] };
+        return { data: (opts.missioRoles?.[id] ?? []).map((role) => ({ role, organisations: { slug: "missio" } })) };
       }
       return { data: [] };
     },
@@ -158,6 +173,85 @@ describe("middleware", () => {
   it("signed-in users leave /login for the dashboard", async () => {
     current = makeClient({ token: jwtFor("u1"), validUserId: "u1" });
     expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+  });
+
+  describe("signed-in /login goes where the post-login rule says", () => {
+    const signedIn = (extra: Parameters<typeof makeClient>[0] = {}) =>
+      (current = makeClient({ token: jwtFor("u1"), validUserId: "u1", ...extra }));
+
+    it("a non-staff pastor goes to /missio with no query", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const res = await middleware(req("/login?redirect=/finance&x=1"));
+      expect(res.status).toBe(307);
+      const loc = location(res)!;
+      expect(loc.pathname).toBe("/missio");
+      expect(loc.search).toBe("");
+    });
+
+    it.each(["coach", "house_church_leader", "team_leader"])("a non-staff %s goes to /missio", async (role) => {
+      signedIn({ userRoles: { u1: ["student"] }, missioRoles: { u1: [role] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/missio");
+    });
+
+    it("staff stay on /dashboard, even with a Missio role", async () => {
+      signedIn({ userRoles: { u1: ["super_admin"] }, missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("someone with no Missio roles keeps /dashboard, query and all, as before", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      const loc = location(await middleware(req("/login?redirect=/finance")))!;
+      expect(loc.pathname).toBe("/dashboard");
+      expect(loc.searchParams.get("redirect")).toBe("/finance");
+    });
+
+    it("admin-only or finance-only Missio people are not sent to Missio", async () => {
+      signedIn({ missioRoles: { u1: ["admin", "finance"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("a Store buyer still goes to the library, with no Missio read", async () => {
+      signedIn({ buyers: ["u1"], missioRoles: { u1: ["pastor"] } });
+      const loc = location(await middleware(req("/login?redirect=/x")))!;
+      expect(loc.pathname).toBe("/store/library");
+      expect(loc.search).toBe("");
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it("error=signout passes through, with no role reads", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const res = await middleware(req("/login?error=signout"));
+      expect(location(res)).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles" || q.table === "user_roles")).toBe(false);
+    });
+
+    it("a deactivated user still reaches /login, with no role reads", async () => {
+      signedIn({ inactive: ["u1"], missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it.each(["user_roles", "org_staff_roles"] as const)("a failed %s read falls back to /dashboard", async (failRead) => {
+      signedIn({ failRead, missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("reads only the signed-in user's own rows, both at once", async () => {
+      signedIn({ latencyMs: 25, missioRoles: { u1: ["pastor"] } });
+      const { roundTrips } = await measure(25, () => middleware(req("/login")));
+      // token + is_active in one trip, then the two role reads in a second.
+      expect(roundTrips).toBe(2);
+      const reads = current.queries.filter((q) => q.table === "user_roles" || q.table === "org_staff_roles");
+      expect(reads).toHaveLength(2);
+      for (const q of reads) expect(filterValue(q, "eq", "user_id")).toBe("u1");
+    });
+
+    it("a signed-out visit to /login is unchanged", async () => {
+      current = makeClient({});
+      const res = await middleware(req("/login"));
+      expect(location(res)).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
   });
 
   it("a signed-out visit to /login stays on /login", async () => {

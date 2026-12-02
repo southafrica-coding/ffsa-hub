@@ -15,10 +15,39 @@ import {
   type ActivityClient,
 } from "@/lib/user-activity";
 import { missioSundayFeedbackEnabled } from "@/lib/missio/sunday-feedback/flags";
+import { readMissioRoleNames, resolvePostLoginPath } from "@/lib/auth/post-login";
 
 /** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
 const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
 const SUNDAY_FEEDBACK_FORM_PATH = /^\/missio\/sunday-feedback\/[A-Za-z0-9_-]+\/?$/;
+
+type RoleNameRow = { roles: { name: string } | { name: string }[] | null };
+
+/**
+ * Signed-in visit to /login: does the shared post-login rule send this person
+ * to Missio? Two indexed reads, own rows only. Any read error or throw answers
+ * "no", so /login falls back to /dashboard and never blocks.
+ */
+async function landsInMissio(
+  supabase: ReturnType<typeof createServerClient>,
+  userId: string
+): Promise<boolean> {
+  try {
+    const [roles, missioRoles] = await Promise.all([
+      supabase.from("user_roles").select("roles!inner(name)").eq("user_id", userId),
+      readMissioRoleNames(supabase, userId),
+    ]);
+    // A failed user_roles read must not send a staff person to /missio. A
+    // failed Missio read comes back as null and the helper will not say /missio.
+    if (roles.error) return false;
+    const roleNames = ((roles.data ?? []) as unknown as RoleNameRow[]).flatMap((row) =>
+      Array.isArray(row.roles) ? row.roles.map((r) => r.name) : row.roles ? [row.roles.name] : []
+    );
+    return resolvePostLoginPath({ roleNames, missioRoles }) === "/missio";
+  } catch {
+    return false;
+  }
+}
 
 export async function middleware(request: NextRequest, event?: NextFetchEvent) {
   const { pathname } = request.nextUrl;
@@ -292,10 +321,18 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
       return supabaseResponse;
     }
     // Redirect authenticated (active) users away from login. A Store buyer
-    // has no dashboard: send them to their library instead.
+    // has no dashboard: send them to their library instead. A Missio person
+    // with no FFSA staff role lands in Missio; everyone else keeps /dashboard.
     const url = request.nextUrl.clone();
-    url.pathname = isStoreBuyerOnly ? "/store/library" : "/dashboard";
-    if (isStoreBuyerOnly) url.search = "";
+    if (isStoreBuyerOnly) {
+      url.pathname = "/store/library";
+      url.search = "";
+    } else if (await landsInMissio(supabase, user.id)) {
+      url.pathname = "/missio";
+      url.search = "";
+    } else {
+      url.pathname = "/dashboard";
+    }
     return NextResponse.redirect(url);
   }
 
