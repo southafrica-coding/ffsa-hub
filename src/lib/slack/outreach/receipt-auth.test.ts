@@ -1,4 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+// lib/supabase/admin.ts is server-only (main #789); vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
+
 import { canLog, loggableTeams } from "./receipts";
 import { isOutreachLogRole, OUTREACH_LOG_ROLES } from "@/lib/finance/outreach-roles";
 
