@@ -116,6 +116,7 @@ export const HULC_ERROR_CODES = [
   "owner_at_cap", // 409 HU001: a core team owner already has HULC_CORE_TEAM_CAP active people
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
+  "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
   "person_not_contactable", // 409 HU009: opted out or merged
   "cannot_grant_self", // 403 a caller can never grant any role to their own account
   "already_granted", // 409 the person already holds that live role there (hosts: expiry is extended instead)
@@ -503,7 +504,7 @@ export type HulcContactLogBody = {
 /* ------------------------------------------------------------------ */
 
 // GET  /roles?campusId=                  -> { grants: HulcGrant[] }   (captain / national admin / FFSA admin covering the campus)
-// POST /roles                            HulcGrantBody -> 201 { grant: HulcGrant, invite: HulcInviteResult }
+// POST /roles                            HulcGrantBody -> 201 (new grant) | 200 (already held) { grant: HulcGrant, invite: HulcInviteResult }
 // POST /roles/:roleId/revoke             {}            -> { grant: HulcGrant }
 
 export type HulcGrant = {
@@ -535,9 +536,18 @@ export type HulcGrantBody = {
 };
 
 /**
- * The same for a new address and an existing account (no enumeration): the
- * route never says whether an account existed or an email went out. A re-invite
- * resends the setup email to anyone who has not finished setup. Invites are
- * limited to 30 per caller per hour (429 rate_limited).
+ * POST /roles answers { grant, invite: { status: "invited" } } and the invite
+ * is the same for a new address and an existing account: the route never says
+ * whether an account existed or an email went out.
+ *   201  a NEW grant was written.
+ *   200  the person already held that live role (idempotent re-invite; a host
+ *        for another night gets the later expiry and the night added). The
+ *        setup email is resent to anyone who has not finished setup.
+ * Exceptions (all visible only to a caller who manages the grant):
+ *   400  invalid email, or a deactivated account (one neutral message);
+ *   409  existing_login_needs_admin_link: the email has a Hub or Store login
+ *        the invite flow did not create, which only an FFSA admin may link;
+ *   403  cannot_grant_self; 409 owner_at_cap and the other HU codes; 429 after
+ *        30 invites per caller per hour.
  */
 export type HulcInviteResult = { status: "invited" };

@@ -295,8 +295,8 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.rollbackInvitee).toHaveBeenCalledWith(ADMIN, { userId: NEWBIE, createdAuth: true, createdRow: true, needsSetup: true });
   });
 
-  it("MF2: any grant failure (CHECK, FK, already granted) rolls back and sends no email", async () => {
-    for (const code of ["23514", "23503", "23505"]) {
+  it("MF2: a grant failure (CHECK, FK) rolls back and sends no email", async () => {
+    for (const code of ["23514", "23503"]) {
       invite.sendInviteEmail.mockClear();
       invite.rollbackInvitee.mockClear();
       store.insertGrant.mockResolvedValueOnce(sqlstate(code));
@@ -307,7 +307,7 @@ describe("roles: invite and grant (email only), list, revoke", () => {
   });
 
   it("MF2: account preparation failing (users insert) is a 500 with no grant and no email", async () => {
-    invite.prepareInvitee.mockResolvedValueOnce({ ok: false });
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "failed" });
     expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
     expect(store.insertGrant).not.toHaveBeenCalled();
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
@@ -328,12 +328,36 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.rollbackInvitee).not.toHaveBeenCalled();
   });
 
-  it("an existing account that already holds the role is refused before anything is created", async () => {
+  it("MF3: an existing account that already holds the role: 200 (not 201), no new grant, setup email resent if setup isn't finished", async () => {
     invite.lookupInvitee.mockResolvedValue({ ok: true, email: "new@example.com", existing: EXISTING });
-    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow()));
-    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "already_granted" } });
-    expect(invite.prepareInvitee).not.toHaveBeenCalled();
+    store.findLiveGrant.mockResolvedValue(ok(roleRow()));
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: true } });
+    const resent = await json(await rolesPOST(post("/roles", body()), params({})));
+    expect(resent).toMatchObject({ status: 200, body: { grant: { id: ROLE, role: "core_team" }, invite: { status: "invited" } } });
+    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).toHaveBeenCalledTimes(1);
+    expect(invite.sendInviteEmail).toHaveBeenCalledWith(ADMIN, expect.objectContaining({ userId: NEWBIE, roleLabel: "core team" }));
+    invite.sendInviteEmail.mockClear();
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: true, invitee: { userId: NEWBIE, createdAuth: false, createdRow: false, needsSetup: false } });
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(200);
     expect(invite.sendInviteEmail).not.toHaveBeenCalled();
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+  });
+
+  it("existing login the flow did not make (e.g. a Store buyer): 409 existing_login_needs_admin_link; no grant, no email, no rollback", async () => {
+    invite.prepareInvitee.mockResolvedValueOnce({ ok: false, reason: "needs_admin_link" });
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "existing_login_needs_admin_link" } });
+    expect(store.insertGrant).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).not.toHaveBeenCalled();
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+  });
+
+  it("nit 3: a first name made only of zero-width characters is a 400, nothing created", async () => {
+    for (const firstName of ["\u200B\u200B", "\uFEFF \u2060"]) {
+      expect(await json(await rolesPOST(post("/roles", body({ firstName })), params({})))).toMatchObject({ status: 400 });
+    }
+    expect(invite.lookupInvitee).not.toHaveBeenCalled();
+    expect(invite.prepareInvitee).not.toHaveBeenCalled();
   });
 
   it("a host whose night add fails keeps the grant, creates nothing more and sends no email (a re-invite completes it)", async () => {
@@ -385,16 +409,26 @@ describe("roles: invite and grant (email only), list, revoke", () => {
     expect(invite.prepareInvitee).toHaveBeenCalledTimes(1);
   });
 
-  it("already live (race): 409 already_granted; a host for another night keeps the later expiry", async () => {
+  it("N1: a 23505 on insert (concurrent invite) NEVER rolls back: it re-reads the live grant and answers 200; a host for another night keeps the later expiry", async () => {
     store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
-    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 409, body: { code: "already_granted" } });
+    store.findLiveGrant.mockResolvedValueOnce(ok(roleRow()));
+    expect(await json(await rolesPOST(post("/roles", body()), params({})))).toMatchObject({ status: 200, body: { grant: { id: ROLE } } });
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
 
     store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
     store.findLiveGrant.mockResolvedValueOnce(ok(roleRow({ role: "host", expires_at: "2026-12-01T00:00:00Z" })));
     store.extendGrant.mockImplementationOnce(async (_c: unknown, id: string, expiresAt: string | null) => ok(roleRow({ id, role: "host", expires_at: expiresAt })));
     const res = await json(await rolesPOST(post("/roles", body({ role: "host", nightId: NIGHT })), params({})));
-    expect(res).toMatchObject({ status: 201, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
+    expect(res).toMatchObject({ status: 200, body: { grant: { expiresAt: "2026-12-09T17:00:00.000Z" } } });
     expect(store.extendGrant).toHaveBeenCalledWith(ADMIN, ROLE, "2026-12-09T17:00:00.000Z");
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+
+    // the winner can't be re-read: an error, still no rollback
+    store.insertGrant.mockResolvedValueOnce(sqlstate("23505"));
+    store.findLiveGrant.mockResolvedValueOnce(ok(null));
+    expect((await rolesPOST(post("/roles", body()), params({}))).status).toBe(500);
+    expect(invite.rollbackInvitee).not.toHaveBeenCalled();
+    expect(invite.sendInviteEmail).toHaveBeenCalledTimes(2);
   });
 
   it("invite failures: bad email 400, deactivated 400 (neutral text), other 500; nothing created", async () => {

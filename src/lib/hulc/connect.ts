@@ -44,6 +44,7 @@ import {
 import { hulcConnectCardOpen } from "./flags";
 import { hulcCrmContactId } from "./crm";
 import { ipBucketIdentity } from "./ip";
+import { requiredText, ZERO_WIDTH } from "./text";
 import { verifyTurnstile } from "./turnstile";
 import { hulcRateKeyHash } from "./rate-key";
 import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
@@ -116,10 +117,8 @@ export function honeypotTripped(body: unknown): boolean {
   return typeof website === "string" ? website.trim().length > 0 : true;
 }
 
-// Zero-width characters (U+200B-U+200D, U+2060, U+FEFF) are not trimmed by JS
-// trim() but Data's btrim strips them, so a name of only those would pass here
-// and arrive empty: strip them first.
-const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+// Zero-width characters: see ./text.ts. Optional fields drop to "absent",
+// required ones (first name, school) fail with their field message.
 const blank = (value: unknown) => {
   if (value == null) return undefined;
   if (typeof value !== "string") return value;
@@ -133,7 +132,7 @@ const common = {
   token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
   turnstileToken: z.string().trim().min(1).max(2048),
   idempotencyKey: z.string().uuid().optional(),
-  firstName: z.string().trim().min(1).max(60),
+  firstName: requiredText(60),
   lastName: optionalText(80),
 };
 
@@ -157,7 +156,7 @@ const adultSchema = z.object({
 const minorSchema = z.object({
   ...common,
   isAdult: z.literal(false),
-  school: z.string().trim().min(1).max(120),
+  school: requiredText(120),
   guardianName: optionalText(80),
   guardianWhatsapp: z.preprocess(blank, z.string().trim().max(40).optional()),
   guardianRelationship: z.preprocess(blank, z.enum(HULC_GUARDIAN_RELATIONSHIPS).optional()),

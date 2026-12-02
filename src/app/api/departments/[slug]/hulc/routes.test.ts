@@ -309,6 +309,19 @@ describe("HULC routes: nights", () => {
     expect(store.linkPersonContact).not.toHaveBeenCalled();
   });
 
+  it("nit 4: Data refusing the attestation (42501: not a host of the night / covering captain) is a forbidden with a clear message on the number field", async () => {
+    store.capturePerson.mockResolvedValueOnce(sqlstate("42501"));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
+    expect(res).toMatchObject({ status: 403, body: { code: "forbidden", fieldErrors: { whatsapp: expect.stringContaining("host of this night or a captain") } } });
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+  });
+
+  it("nit 3: a first name of only zero-width characters is a 400 before anything is captured", async () => {
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "\u200B\u200D\uFEFF" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(400);
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
   it("a guest with no number needs no consent and gets no CRM row", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo" }), params({ nightId: NIGHT }));

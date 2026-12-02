@@ -792,7 +792,7 @@ export type HubUser = { id: string; email: string | null; first_name: string | n
 export async function findUserByEmailPattern(admin: Client, ilikePattern: string): Promise<Result<HubUser | null>> {
   // ilike is case-insensitive. Two accounts that differ only in case must not
   // error the invite: prefer the all-lower-case row, else the oldest active one.
-  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).limit(5);
+  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).order("created_at", { ascending: true }).limit(5);
   if (error) return fail(error);
   const rows = (data ?? []) as HubUser[];
   const pick = rows.find((r) => r.email != null && r.email === r.email.toLowerCase() && r.is_active) ?? rows.find((r) => r.is_active) ?? rows[0] ?? null;

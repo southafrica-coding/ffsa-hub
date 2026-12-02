@@ -22,6 +22,7 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   opt_out_locked: "This person opted out. A captain can reverse that, with a reason.",
   busy: "Someone else changed this just now. Please try again.",
   already_owned: "Someone already has this person.",
+  existing_login_needs_admin_link: "That email already has a Hub or Store login. An FFSA admin has to link it before it can be given a HULC role.",
   server_error: "Something went wrong.",
 };
 
@@ -43,6 +44,7 @@ const STATUS: Record<HulcErrorCode, number> = {
   opt_out_locked: 409,
   busy: 409,
   already_owned: 409,
+  existing_login_needs_admin_link: 409,
   server_error: 500,
 };
 

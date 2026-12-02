@@ -6,6 +6,7 @@ import {
   bumpNightCount,
   capturePerson,
   findLiveGrant,
+  findUserByEmailPattern,
   linkPersonContact,
   listReconnectRequests,
   listHostNightPeople,
@@ -254,6 +255,13 @@ describe("grants and access log (service role / session)", () => {
   it("findLiveGrant matches the live area exactly (nulls as IS NULL)", async () => {
     const fake = createFakeSupabase({ resolve: () => ({ data: [{ id: "r1" }] }) });
     expect(await findLiveGrant(fake.client, { user_id: "u1", role: "host", scope_type: "campus", region_id: null, campus_id: "c1" })).toMatchObject({ data: { id: "r1" } });
+  });
+
+  it("nit 6: findUserByEmailPattern is deterministic: oldest account first", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
+    await findUserByEmailPattern(fake.client, "thandi@example.com");
+    const q = fake.queries.find((x) => x.table === "users");
+    expect(q?.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
   });
 
   it("logAccess is an rpc with the caller's session and surfaces errors", async () => {

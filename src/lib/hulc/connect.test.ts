@@ -154,6 +154,15 @@ describe("submitHulcConnect: honeypot and validation", () => {
     expect(Object.keys(fieldErrors).sort()).toEqual(["consent", "firstName", "whatsapp"]);
   });
 
+  it("nit 3: a first name (or an under-18's school) made only of zero-width characters is refused; real text around them is kept clean", () => {
+    for (const blank of ["\u200B", "\u200B\u200C\u200D\u2060\uFEFF", " \u200B "]) {
+      expect(parseConnectBody(adultBody({ firstName: blank }))).toMatchObject({ ok: false, body: { fieldErrors: { firstName: expect.any(String) } } });
+      expect(parseConnectBody(minorBody({ firstName: blank }))).toMatchObject({ ok: false, body: { fieldErrors: { firstName: expect.any(String) } } });
+      expect(parseConnectBody(minorBody({ school: blank }))).toMatchObject({ ok: false, body: { fieldErrors: { school: expect.any(String) } } });
+    }
+    expect(parseConnectBody(adultBody({ firstName: "\u200BThandi\u200B" }))).toMatchObject({ ok: true, value: { data: { firstName: "Thandi" } } });
+  });
+
   it("rejects an unknown response and a bad email", () => {
     expect(parseConnectBody(adultBody({ responses: ["joined_cult"] }))).toMatchObject({ body: { fieldErrors: { responses: expect.any(String) } } });
     expect(parseConnectBody(adultBody({ email: "nope@nodot" }))).toMatchObject({ body: { fieldErrors: { email: expect.any(String) } } });
