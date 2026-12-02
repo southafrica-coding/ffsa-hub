@@ -14,6 +14,7 @@ BEGIN;
 
 DROP FUNCTION IF EXISTS public.hulc_add_count(uuid, text, integer, text);
 DROP FUNCTION IF EXISTS public.hulc_accept_agreement(text);
+DROP FUNCTION IF EXISTS public.hulc_current_agreement_version();
 DROP FUNCTION IF EXISTS public.hulc_display_names(uuid[]);
 DROP FUNCTION IF EXISTS public.hulc_ensure_night_link(uuid, boolean);
 DROP FUNCTION IF EXISTS public.hulc_lock_invite(text);

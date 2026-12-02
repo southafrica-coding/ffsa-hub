@@ -205,25 +205,38 @@ describe("HULC phase 1 migration 484 (backend support)", () => {
     expect(sql).not.toMatch(/GRANT INSERT|GRANT UPDATE|GRANT ALL ON TABLE public\.hulc_count_changes TO authenticated/);
   });
 
-  it("functions are SECURITY DEFINER with an empty search_path; lock_invite is service-role only", () => {
+  it("functions are SECURITY DEFINER with an empty search_path; invite RPCs are service-role only", () => {
     for (const name of [
       "hulc_add_count",
       "hulc_accept_agreement",
       "hulc_display_names",
       "hulc_ensure_night_link",
-      "hulc_lock_invite",
+      "hulc_invite_grant",
+      "hulc_invite_rollback",
       "hulc_find_auth_user_by_email",
       "hulc_assign_owner",
     ]) {
       expect(sql).toMatch(new RegExp(`CREATE OR REPLACE FUNCTION public\\.${name}\\([\\s\\S]*?SECURITY DEFINER[\\s\\S]*?SET search_path = ''`));
     }
-    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_lock_invite\(text\)\s+FROM PUBLIC, anon, authenticated;/);
-    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_lock_invite\(text\)\s+TO service_role;/);
+    expect(sql).toMatch(/DROP FUNCTION IF EXISTS public\.hulc_lock_invite\(text\);/);
+    expect(sql).not.toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_lock_invite/);
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
+    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_grant\(text, uuid, text, uuid, uuid, uuid, timestamptz, uuid, text\)\s+TO service_role;/);
+    expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+FROM PUBLIC, anon, authenticated;/);
+    expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_invite_rollback\(uuid, text\)\s+TO service_role;/);
+    expect(sql).toMatch(/REVOKE ALL ON TABLE public\.hulc_invite_users FROM PUBLIC, anon, authenticated;/);
+    expect(sql).toMatch(/ALTER TABLE public\.hulc_invite_users ENABLE ROW LEVEL SECURITY;/);
     expect(sql).toMatch(/REVOKE ALL ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+FROM PUBLIC, anon, authenticated;/);
     expect(sql).toMatch(/GRANT EXECUTE ON FUNCTION public\.hulc_find_auth_user_by_email\(text\)\s+TO service_role;/);
     expect(sql).toMatch(/raw_app_meta_data -> 'hulc_invite'/);
     expect(sql).toMatch(/pg_advisory_xact_lock\(hashtext\('hulc_invite:'/);
     expect(sql).toMatch(/v_self_unassign/);
+    // pgcrypto lives in schema "extensions" on prod: never an unqualified or public. call.
+    expect(sql).toMatch(/extensions\.gen_random_bytes\(24\)/);
+    expect(sql).not.toMatch(/public\.gen_random_bytes/);
+    // Only the current agreement version is accepted; one place holds it.
+    expect(sql).toMatch(/CREATE OR REPLACE FUNCTION public\.hulc_current_agreement_version\(\)/);
+    expect(sql).toMatch(/v_version <> public\.hulc_current_agreement_version\(\)/);
     expect(sql).toMatch(/u\.display_name/);
     expect(sql).not.toMatch(/SELECT u\.\*/);
   });

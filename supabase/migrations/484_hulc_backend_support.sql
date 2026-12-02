@@ -9,7 +9,8 @@
 --
 -- 1. hulc_add_count: idempotent counter bump, same rights / lock
 --    / floor / cap as hulc_bump_count, keyed in hulc_count_changes.
--- 2. hulc_confidentiality_acceptances + hulc_accept_agreement.
+-- 2. hulc_confidentiality_acceptances + hulc_accept_agreement
+--    (current version only: hulc_current_agreement_version()).
 --    SELECT: the user themselves, FFSA admin / super_admin
 --    (is_admin), and live national admins. Captains do not read
 --    other users' rows (Lead default). No direct writes.
@@ -212,6 +213,21 @@ END;
 $$;
 
 -- ── hulc_accept_agreement ────────────────────────────────────
+-- The ONE place the current agreement version lives. To bump it,
+-- ship a new migration that CREATE OR REPLACEs this function with the
+-- new string (and nothing else). Old acceptances stay (primary key is
+-- user + version), so everyone has to accept the new version again.
+-- '2026-12-draft-1' is the placeholder Backend pins today (wording
+-- pending POPIA sign-off); the final wording ships by bumping it.
+-- Readable by signed-in users and the service role so Backend can
+-- show which version to accept.
+CREATE OR REPLACE FUNCTION public.hulc_current_agreement_version()
+RETURNS text
+LANGUAGE sql
+STABLE
+SET search_path = ''
+AS $$ SELECT '2026-12-draft-1'::text $$;
+
 CREATE OR REPLACE FUNCTION public.hulc_accept_agreement(p_version text)
 RETURNS public.hulc_confidentiality_acceptances
 LANGUAGE plpgsql
@@ -231,6 +247,10 @@ BEGIN
      ]::text[])) THEN
     RAISE EXCEPTION 'forbidden: a live HULC role is required to accept the agreement'
       USING ERRCODE = '42501';
+  END IF;
+  -- Only the current version can be accepted (22023 for anything else).
+  IF v_version <> public.hulc_current_agreement_version() THEN
+    RAISE EXCEPTION 'invalid_input: not the current agreement version' USING ERRCODE = '22023';
   END IF;
 
   INSERT INTO public.hulc_confidentiality_acceptances (user_id, version)
@@ -649,6 +669,7 @@ END;
 $$;
 
 REVOKE ALL ON FUNCTION public.hulc_add_count(uuid, text, integer, text)              FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.hulc_current_agreement_version()                      FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_accept_agreement(text)                           FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_display_names(uuid[])                            FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.hulc_ensure_night_link(uuid, boolean)                 FROM PUBLIC, anon;
@@ -657,6 +678,7 @@ REVOKE ALL ON FUNCTION public.hulc_invite_rollback(uuid, text)                  
 REVOKE ALL ON FUNCTION public.hulc_find_auth_user_by_email(text)                    FROM PUBLIC, anon, authenticated;
 
 GRANT EXECUTE ON FUNCTION public.hulc_add_count(uuid, text, integer, text)           TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.hulc_current_agreement_version()                    TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_accept_agreement(text)                         TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_display_names(uuid[])                          TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.hulc_ensure_night_link(uuid, boolean)               TO authenticated, service_role;
