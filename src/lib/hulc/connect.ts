@@ -455,11 +455,12 @@ export type ConnectCardResult = { ok: true; card: HulcConnectCardInfo } | Extrac
  * name and date. Nothing else: no ids, counts or people. The card_closed
  * rules are the submit's (flag, Turnstile secret, unknown / revoked token,
  * closed night, inactive campus, no active consent text), all answering the
- * same 404. Like the submit, the token is resolved FIRST: an unknown or
- * closed token only counts against the per-IP "bad token" bucket the submit
- * uses (so the header can't enumerate tokens faster than a submit, and junk
- * tokens never mint rate-limit rows). A valid token is then limited per IP +
- * token (600 / 10 min).
+ * same 404. Like the submit, the token is resolved FIRST (a service-role
+ * readConnectCard lookup) before any limiter for an unknown or closed token:
+ * the per-IP "bad token" bucket only changes the answer to 429, it does not
+ * skip the lookup. Cheap, no data is exposed, and junk tokens never mint
+ * rate-limit rows. Left as-is (review nit, 3 Dec). A valid token is then
+ * limited per IP + token (600 / 10 min).
  */
 export async function readHulcConnectCard(args: { token: unknown; ip: string; adminClient: () => Client }): Promise<ConnectCardResult> {
   if (!hulcConnectCardOpen()) return refuse("card_closed");

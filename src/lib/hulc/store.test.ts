@@ -325,7 +325,7 @@ describe("delta 3 store reads and writes", () => {
       return n === 1 ? { error: { code: "23505", message: "dup" } } : { data: link };
     });
     expect((await ensureNightLink(rot.client, "n1", true)).data).toEqual(link);
-    expect(rot.queries.map((q) => q.rpc?.args?.p_rotate)).toEqual([true, false]);
+    expect(rot.queries.map((q) => (q.rpc?.args as { p_rotate?: boolean } | undefined)?.p_rotate)).toEqual([true, false]);
 
     const twice = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "23505", message: "dup" } } : undefined));
     expect((await ensureNightLink(twice.client, "n1", false)).error?.code).toBe("23505");

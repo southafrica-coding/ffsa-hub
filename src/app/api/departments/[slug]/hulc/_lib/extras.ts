@@ -272,6 +272,9 @@ export async function confirmReconnectRoute(request: Request, slug: string, requ
   if (!isUuid(requestId)) return hulcError("not_found");
   const parsed = await body(request, reasonSchema);
   if ("response" in parsed) return parsed.response;
+  // Data r10: a caller outside the person's campus (not fully in scope) is P0002 → 404.
+  // Empty reason is 22023 only after full scope (this route still 400s a blank reason first).
+  // Service role with no uid is 42501 → 403. mapHulcDbError covers P0002 / 42501 / 22023.
   const done = await confirmReconnect(opened.ctx.supabase, requestId, parsed.value.reason);
   if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "confirm reconnect"));
   return hulcJson({ confirmed: true });
@@ -305,6 +308,7 @@ export async function attachHeldRoute(request: Request, slug: string, nightId: s
   if (!isUuid(nightId) || !isUuid(captureId)) return hulcError("not_found");
   const parsed = await body(request, reasonSchema);
   if ("response" in parsed) return parsed.response;
+  // Same mapping as confirm (Data r10: out-of-campus is P0002 → 404; 42501 still 403).
   const done = await attachHeldCapture(opened.ctx.supabase, captureId, parsed.value.reason);
   if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "attach held"));
   return hulcJson({ attached: true });

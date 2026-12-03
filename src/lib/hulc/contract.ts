@@ -135,7 +135,7 @@ export const HULC_ERROR_CODES = [
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
   "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; on by default; HULC_AGREEMENT_REQUIRED="false" turns it off)
-  "agreement_outdated", // 409 reserved; POST /agreement with a version that is not the current one is 400 invalid_input
+  "agreement_outdated", // 409 reserved, never returned: a wrong/stale POST /agreement version is 400 invalid_input; a bumped version for someone who already accepted is 403 agreement_required. Kept so clients that already handle this code stay safe.
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
   "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
   "already_resolved", // 409 reconnect request already confirmed / resolved

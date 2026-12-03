@@ -179,19 +179,27 @@ CREATE INDEX IF NOT EXISTS hulc_captures_matched_person_id_idx
   ON public.hulc_captures (matched_person_id) WHERE matched_person_id IS NOT NULL;
 
 -- MF-3 (R5): host-level people_added counts distinct TYPED numbers,
--- not people, so merges can never show through. number_key is
--- md5(typed whatsapp_e164) set by hulc_capture; NULL for minors,
--- shared phones and cards with no number (those count once per
--- capture). It is a grouping key only: no RPC returns it, and the
--- number itself is not stored on the capture.
-ALTER TABLE public.hulc_captures
-  ADD COLUMN IF NOT EXISTS number_key text;
+-- not people, so merges can never show through. The grouping key
+-- lives on a PRIVATE side table (not a column on hulc_captures),
+-- so a SELECT * on captures can never return it. number_key is
+-- md5(typed whatsapp_e164) set by hulc_capture; no row is written
+-- for minors, shared phones or cards with no number (those count
+-- once per capture). No RPC returns it, and the number itself is
+-- not stored on the capture.
+--
+-- RLS on, no policy, no grants to PUBLIC / anon / authenticated /
+-- service_role. Only SECURITY DEFINER RPCs (running as the table
+-- owner) can read or write it.
+-- TODO: replace md5(number) with HMAC using a server-side secret
+-- (optional per-night salt). Do not put the secret in a migration
+-- or in this repo.
+CREATE TABLE IF NOT EXISTS public.hulc_capture_number_keys (
+  capture_id uuid PRIMARY KEY REFERENCES public.hulc_captures (id) ON DELETE CASCADE,
+  number_key text NOT NULL
+);
+ALTER TABLE public.hulc_capture_number_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON TABLE public.hulc_capture_number_keys FROM PUBLIC, anon, authenticated, service_role;
 
--- Typed last name / email on a match: stored on the capture, never
--- written over the existing person. Host attestation (provisional,
--- pending Jack): host_added only, not after_the_night — that source
--- can be filed with no night, or against a closed night, so there is
--- no live host to attest.
 ALTER TABLE public.hulc_captures
   ADD COLUMN IF NOT EXISTS submitted_last_name text,
   ADD COLUMN IF NOT EXISTS submitted_email text,
@@ -822,13 +830,17 @@ BEGIN
           person_id, matched_person_id, submitted_first_name, submitted_last_name, submitted_email,
           night_id, campus_id, source, idempotency_key,
           consent_given, consent_text_id, consent_wording, captured_by,
-          consent_attested_by_host, attested_by, number_key
+          consent_attested_by_host, attested_by
         ) VALUES (
           NULL, v_person, v_first, v_last, v_email,
           v_night_id, v_campus_id, v_source, v_key,
           v_consent, v_consent_id, v_wording, v_captured_by,
-          v_attest, v_attested_by, v_number_key
+          v_attest, v_attested_by
         ) RETURNING id INTO v_capture;
+        IF v_number_key IS NOT NULL THEN
+          INSERT INTO public.hulc_capture_number_keys (capture_id, number_key)
+          VALUES (v_capture, v_number_key);
+        END IF;
 
         INSERT INTO public.hulc_held_answers (
           capture_id, person_id, responses, prayer_need, submitted_first_name
@@ -882,13 +894,17 @@ BEGIN
         person_id, night_id, campus_id, source, idempotency_key,
         consent_given, consent_text_id, consent_wording, captured_by,
         submitted_first_name, submitted_last_name, submitted_email,
-        consent_attested_by_host, attested_by, number_key
+        consent_attested_by_host, attested_by
       ) VALUES (
         v_person, v_night_id, v_campus_id, v_source, v_key,
         v_consent, v_consent_id, v_wording, v_captured_by,
         v_first, v_last, v_email,
-        v_attest, v_attested_by, v_number_key
+        v_attest, v_attested_by
       ) RETURNING id INTO v_capture;
+      IF v_number_key IS NOT NULL THEN
+        INSERT INTO public.hulc_capture_number_keys (capture_id, number_key)
+        VALUES (v_capture, v_number_key);
+      END IF;
 
       -- 5b. Opted-out match (MF-B, provisional): always hold the
       -- answers so the gap can close, including host_added and a
@@ -1028,12 +1044,13 @@ BEGIN
   RETURN QUERY
   SELECT (CASE WHEN v_leader
                THEN count(DISTINCT public.hulc_follow_merged(COALESCE(c.person_id, c.matched_person_id)))
-               ELSE count(DISTINCT COALESCE(c.number_key, 'capture:' || c.id::text))
+               ELSE count(DISTINCT COALESCE(k.number_key, 'capture:' || c.id::text))
           END)::integer,
          (count(*) FILTER (WHERE c.source = 'connect_card'))::integer,
          (count(*) FILTER (WHERE c.source = 'host_added'))::integer,
          (count(*) FILTER (WHERE c.source = 'after_the_night'))::integer
   FROM public.hulc_captures c
+  LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = c.id
   WHERE c.night_id = p_night_id;
 END;
 $$;
@@ -1427,10 +1444,6 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
-  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
-    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
-  END IF;
-
   SELECT * INTO v_req FROM public.hulc_reconnect_requests WHERE id = p_request_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
@@ -1446,8 +1459,21 @@ BEGIN
   SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
   IF NOT (public.is_admin()
           OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
-    RAISE EXCEPTION 'forbidden: only a captain or national admin can confirm a reconnect' USING ERRCODE = '42501';
+    -- Same constant P0002 as the first gate and as attach (MF-A): a
+    -- captain who covers the night but not the person must not get a
+    -- different error for an empty reason vs a real one.
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
+
+  -- Rev 10: reason (22023) is the last check before state branches,
+  -- after the full scope check (night-or-person gate, person_access,
+  -- and the person-campus test). A C2 captain on a C2 night whose
+  -- capture matches a C1 person gets P0002 for an empty or a real
+  -- reason; a C1 captain with an empty reason still gets 22023.
+  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
+    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
+  END IF;
+
   IF v_req.resolved_at IS NOT NULL THEN
     RAISE EXCEPTION 'already_resolved: this reconnect request has already been resolved' USING ERRCODE = '22023';
   END IF;
@@ -1528,14 +1554,32 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
-  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
-    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
-  END IF;
-
   SELECT * INTO v_capture FROM public.hulc_captures WHERE id = p_capture_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
+
+  -- Full scope, including the person-campus / person_access check,
+  -- before any state branch and before the reason. Use person_id or
+  -- matched_person_id so an already-attached row is still scoped.
+  v_live_id := public.hulc_follow_merged(COALESCE(v_capture.person_id, v_capture.matched_person_id));
+  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
+  IF NOT FOUND
+     OR (public.hulc_person_access(v_live_id) IS NULL
+         AND public.hulc_person_access(COALESCE(v_capture.person_id, v_capture.matched_person_id)) IS NULL)
+     OR NOT (public.is_admin()
+             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Rev 10: reason (22023) is the last check before state branches.
+  -- A C2 captain who covers a C2 night but not a C1 person gets P0002
+  -- for an empty or a real reason; a C1 captain with an empty reason
+  -- still gets 22023.
+  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
+    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
+  END IF;
+
   IF v_capture.person_id IS NOT NULL THEN
     RAISE EXCEPTION 'invalid_input: this capture is already attached to a person' USING ERRCODE = '22023';
   END IF;
@@ -1546,13 +1590,6 @@ BEGIN
     RAISE EXCEPTION 'use_confirm_reconnect: this capture has an open reconnect request' USING ERRCODE = '22023';
   END IF;
 
-  v_live_id := public.hulc_follow_merged(v_capture.matched_person_id);
-  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
-  IF NOT FOUND
-     OR NOT (public.is_admin()
-             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
-    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
-  END IF;
   IF v_person.is_minor THEN
     RAISE EXCEPTION 'minor_field_not_allowed: no faith responses or prayer needs are kept for under-18s'
       USING ERRCODE = 'HU005';
@@ -1605,7 +1642,7 @@ BEGIN
   LEFT JOIN public.hulc_night_counts c
          ON c.night_id = p_night_id AND c.kind = k.kind
   LEFT JOIN LATERAL (
-         SELECT count(DISTINCT COALESCE(cap.number_key, 'capture:' || cap.id::text))::integer AS n
+         SELECT count(DISTINCT COALESCE(k.number_key, 'capture:' || cap.id::text))::integer AS n
          FROM (
            SELECT r.capture_id
            FROM public.hulc_person_responses r
@@ -1619,6 +1656,7 @@ BEGIN
              AND k.kind = ANY (h.responses)
          ) x
          JOIN public.hulc_captures cap ON cap.id = x.capture_id
+         LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = cap.id
        ) a ON true
   LEFT JOIN LATERAL (
          SELECT COALESCE(sum(gp.quantity), 0)::integer AS n
@@ -1702,8 +1740,9 @@ BEGIN
   -- so the close triple cannot reveal a match, a merge or an existing
   -- owner (MF-C / MF-3). Captains and admins see distinct people.
   typed AS (
-    SELECT count(DISTINCT COALESCE(c.number_key, 'capture:' || c.id::text))::integer AS n
+    SELECT count(DISTINCT COALESCE(k.number_key, 'capture:' || c.id::text))::integer AS n
     FROM public.hulc_captures c
+    LEFT JOIN public.hulc_capture_number_keys k ON k.capture_id = c.id
     WHERE c.night_id = p_night_id
   )
   SELECT v_night.id,

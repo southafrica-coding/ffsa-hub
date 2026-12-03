@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextResponse } from "next/server";
+import { InMemoryRateLimiter } from "@/lib/rate-limit";
 
 // Mocks only: the department opener, the HULC viewer read and Data's store
 // functions. The real wall is Data's RLS; these tests cover the route's gate,
@@ -242,6 +243,29 @@ describe("HULC routes: nights", () => {
     expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(201);
     expect(limiter.hit).not.toHaveBeenCalled();
     expect(store.createNight).toHaveBeenCalledTimes(1);
+  });
+
+  it("a host's first 3 night creates pass through the real limiter; the 4th is 429 and nothing is created", async () => {
+    const real = new InMemoryRateLimiter();
+    limiter.hit.mockImplementation((key: string, opts: { limit: number; windowSeconds: number }) => real.hit(key, opts));
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+    store.createNight.mockResolvedValue(ok(nightRow()));
+    for (let i = 0; i < 3; i++) {
+      expect((await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}))).status).toBe(201);
+    }
+    expect(store.createNight).toHaveBeenCalledTimes(3);
+    const fourth = await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({}));
+    expect(fourth.status).toBe(429);
+    expect(fourth.headers.get("Retry-After")).toBeTruthy();
+    expect(store.createNight).toHaveBeenCalledTimes(3);
+  });
+
+  it("a limiter throw on night create is 500 and nothing is created", async () => {
+    viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("host")]));
+    limiter.hit.mockRejectedValueOnce(new Error("unavailable"));
+    const res = await json(await nightsPOST(post("/nights", { campusId: CAMPUS, nightTypeId: NIGHT_TYPE }), params({})));
+    expect(res).toMatchObject({ status: 500, body: { code: "server_error" } });
+    expect(store.createNight).not.toHaveBeenCalled();
   });
 
   it("a night the caller cannot see is 404", async () => {
