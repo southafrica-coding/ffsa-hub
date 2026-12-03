@@ -54,6 +54,8 @@ const adminImportAllowlist = [
   "src/app/\\(admin\\)/ministry/staff/\\[userId\\]/page.tsx",
   // Operations: names and ids of who a task can go to, read after the team check.
   "src/app/\\(admin\\)/operations/context.ts",
+  // Operations → Slack settings: who has Slack linked, read after the settings check.
+  "src/app/\\(admin\\)/operations/settings/page.tsx",
   "src/app/\\(admin\\)/org-chart/import/page.tsx",
   "src/app/\\(admin\\)/org-chart/page.tsx",
   "src/app/\\(admin\\)/prayer-room/\\(index\\)/page.tsx",

@@ -61,4 +61,16 @@ export type OpsItem = {
   created_at: string;
   last_activity_at: string;
   closed_at: string | null;
+  slack_channel?: string | null;
+  slack_ts?: string | null;
+  /** Maintenance requests from the Hub form (migration 442). */
+  urgency?: string | null;
+  photo_count?: number | null;
+  out_of_hours?: boolean | null;
+  /** Why it got its urgency, and who decided: rule, ai (Claude), default, lead (migration 463). */
+  urgency_reason?: string | null;
+  urgency_source?: string | null;
+  /** The requester's confirmation DM, edited in place with the status (migration 463). */
+  requester_dm_channel?: string | null;
+  requester_dm_ts?: string | null;
 };

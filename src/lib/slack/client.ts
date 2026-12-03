@@ -46,6 +46,9 @@ const FORM_ENCODED_METHODS = new Set([
   "users.info",
   "users.list",
   "conversations.history",
+  "files.getUploadURLExternal",
+  "files.completeUploadExternal",
+  "files.info",
 ]);
 
 async function callSlack<T = Record<string, unknown>>(
@@ -142,11 +145,23 @@ export function postMessage(args: {
 // content type is checked rather than trusting the status.
 // ────────────────────────────────────────────────────────────
 
+/** Only Slack's own file host gets the bot token: a url_private from an
+ *  event payload must never send it anywhere else. */
+export function isSlackFileUrl(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" && u.hostname === "files.slack.com" && !u.username && !u.password && !u.port;
+  } catch {
+    return false;
+  }
+}
+
 export async function downloadFile(
   url: string,
   bot: SlackBotId = "hub",
   opts?: { maxBytes?: number }
 ): Promise<Buffer> {
+  if (!isSlackFileUrl(url)) throw new Error("Not a Slack file address");
   const token = botToken(bot);
   if (!token) throw new Error(`Slack bot token for "${bot}" not configured`);
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -187,6 +202,48 @@ export async function readResponseBody(res: Response, maxBytes?: number): Promis
     chunks.push(value);
   }
   return Buffer.concat(chunks, total);
+}
+
+// ────────────────────────────────────────────────────────────
+// File upload (files.getUploadURLExternal → POST the bytes →
+// files.completeUploadExternal). Shares the file into a channel,
+// optionally inside a thread. Needs the files:write scope.
+// ────────────────────────────────────────────────────────────
+
+export async function uploadFile(args: {
+  channel: string;
+  thread_ts?: string;
+  filename: string;
+  data: Buffer;
+  title?: string;
+  bot?: SlackBotId;
+}): Promise<SlackResponse> {
+  const ticket = await callSlack<{ upload_url?: string; file_id?: string }>(
+    "files.getUploadURLExternal",
+    { filename: args.filename, length: args.data.length },
+    args.bot
+  );
+  if (!ticket.ok || !ticket.upload_url || !ticket.file_id) return ticket;
+  const put = await fetch(ticket.upload_url, { method: "POST", body: new Uint8Array(args.data) });
+  if (!put.ok) return { ok: false, error: `upload HTTP ${put.status}` };
+  return callSlack(
+    "files.completeUploadExternal",
+    {
+      files: JSON.stringify([{ id: ticket.file_id, title: args.title ?? args.filename }]),
+      channel_id: args.channel,
+      thread_ts: args.thread_ts,
+    },
+    args.bot
+  );
+}
+
+/** A file's details (download URL) by id. Needs files:read. */
+export function fileInfo(fileId: string, bot?: SlackBotId) {
+  return callSlack<{ file?: { id: string; name?: string; url_private_download?: string; url_private?: string } }>(
+    "files.info",
+    { file: fileId },
+    bot
+  );
 }
 
 // ────────────────────────────────────────────────────────────

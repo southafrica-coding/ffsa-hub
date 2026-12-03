@@ -42,6 +42,8 @@ import {
 import { isVehicleAction } from "@/lib/vehicles/slack-alerts";
 import { isOpsAction } from "@/lib/operations/messages";
 import { handleOpsInteraction, isOpsView, type OpsInteraction } from "@/lib/operations/slack";
+import { isMaintAction } from "@/lib/operations/maintenance";
+import { handleMaintenanceInteraction, isMaintView, type MaintInteraction } from "@/lib/operations/maintenance-slack";
 import { handleVehicleInteraction, isVehicleView, type VehicleInteraction } from "@/lib/vehicles/slack-interactions";
 import { handleLeaveInteraction, isLeaveInteraction, type LeaveInteraction } from "@/lib/people-manager/slack-interactions";
 
@@ -144,6 +146,14 @@ export async function POST(request: Request) {
   // ── People Manager leave approvals (lib/slack/leave-approval) ──
   if (isLeaveInteraction(payload)) {
     return handleLeaveInteraction(admin, payload as unknown as LeaveInteraction);
+  }
+
+  // ── Operations → Maintenance: the request button, form and statuses ──
+  if (
+    isMaintView(payload.view?.callback_id) ||
+    (payload.type === "block_actions" && payload.actions?.[0] && isMaintAction(payload.actions[0].action_id))
+  ) {
+    return handleMaintenanceInteraction(admin, payload as unknown as MaintInteraction);
   }
 
   // ── Operations: the ⋯ menu on items and its modal (lib/operations/slack) ──

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { hasUnscopedPermission, isOpsTeam } from "./access";
+import { hasUnscopedPermission, isMaintenanceLead, isOpsTeam } from "./access";
 
 // A tiny stand-in for the Supabase query builder: enough of select / eq /
 // is / in / limit / maybeSingle to run the access checks against rows.
@@ -86,5 +86,30 @@ describe("isOpsTeam", () => {
     const admin = { user_roles: [{ user_id: "u", role_id: "a", scope_type: null, roles: { name: "admin" } }] };
     expect(await isOpsTeam(fakeClient(base(admin)), "u")).toBe(true);
     expect(await isOpsTeam(fakeClient(base({ ...admin, users: [{ id: "u", is_active: false }] })), "u")).toBe(false);
+  });
+});
+
+describe("isMaintenanceLead", () => {
+  const MAINT = { key: "operations.maintenance.lead" };
+
+  it("passes an unscoped Maintenance lead, even off the Ops team", async () => {
+    const c = fakeClient(base({ user_permissions: [{ id: "p", user_id: "u", scope_type: null, permissions: MAINT }] }));
+    expect(await isMaintenanceLead(c, "u")).toBe(true);
+  });
+
+  it("passes an admin", async () => {
+    const c = fakeClient(base({ user_roles: [{ user_id: "u", role_id: "r", scope_type: null, roles: { name: "admin" } }] }));
+    expect(await isMaintenanceLead(c, "u")).toBe(true);
+  });
+
+  it("refuses a lead key scoped to one program, another area's lead, the team, and inactive accounts", async () => {
+    const scoped = { user_permissions: [{ id: "p", user_id: "u", scope_type: "program", scope_id: "x", permissions: MAINT }] };
+    expect(await isMaintenanceLead(fakeClient(base(scoped)), "u")).toBe(false);
+    const other = { user_permissions: [{ id: "p", user_id: "u", scope_type: null, permissions: LEAD }] };
+    expect(await isMaintenanceLead(fakeClient(base(other)), "u")).toBe(false);
+    const team = { user_permissions: [{ id: "p", user_id: "u", scope_type: null, permissions: TEAM }] };
+    expect(await isMaintenanceLead(fakeClient(base(team)), "u")).toBe(false);
+    const gone = { users: [{ id: "u", is_active: false }], user_permissions: [{ id: "p", user_id: "u", scope_type: null, permissions: MAINT }] };
+    expect(await isMaintenanceLead(fakeClient(base(gone)), "u")).toBe(false);
   });
 });

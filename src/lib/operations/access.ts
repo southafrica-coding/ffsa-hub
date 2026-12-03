@@ -63,6 +63,28 @@ export async function hasUnscopedPermission(client: Client, userId: string, key:
   return !error && (data?.length ?? 0) > 0;
 }
 
+/** Has the admin or super_admin role (at any scope, like is_admin()). */
+export async function hasAdminRole(client: Client, userId: string): Promise<boolean> {
+  const { data, error } = await client.from("user_roles").select("roles(name)").eq("user_id", userId);
+  if (error) return false;
+  return ((data ?? []) as { roles: { name?: string } | { name?: string }[] | null }[]).some((r) =>
+    nameOf(r.roles).some((n) => ADMIN_ROLES.includes(n))
+  );
+}
+
+/**
+ * The Maintenance lead runs maintenance requests: Slack settings for
+ * maintenance, the request button and the follow-up. Admin, or an unscoped
+ * operations.maintenance.lead. Mirrors public.is_ops_area_lead('maintenance')
+ * (migrations 441, 443). Inactive accounts never pass.
+ */
+export async function isMaintenanceLead(client: Client, userId: string): Promise<boolean> {
+  const { data: user } = await client.from("users").select("is_active").eq("id", userId).maybeSingle();
+  if (!user || user.is_active === false) return false;
+  if (await hasAdminRole(client, userId)) return true;
+  return hasUnscopedPermission(client, userId, "operations.maintenance.lead");
+}
+
 /** Admin, unscoped operations.team holder, or Operations department member. Inactive accounts never pass. */
 export async function isOpsTeam(client: Client, userId: string): Promise<boolean> {
   const [{ data: user }, { data: roles, error: rolesError }] = await Promise.all([

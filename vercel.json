@@ -81,6 +81,10 @@
       "schedule": "0 5 * * 1-5"
     },
     {
+      "path": "/api/cron/ops-rules-post",
+      "schedule": "0 10 * * 1"
+    },
+    {
       "path": "/api/cron/ops-weekly",
       "schedule": "0 15 * * 2"
     },

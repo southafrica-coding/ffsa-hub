@@ -7,6 +7,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { addUpdates, claimReminder, getItem, getUserBrief, updateItem, type UpdateRow } from "@/services/operations";
 import { isClosed, isStatus, type ItemStatus, type OpsItem } from "./areas";
 import { sastDate } from "./dates";
+import { confirmationMessage, requestPost } from "./maintenance";
 import { reminderMessage, requesterMessage, type Message } from "./messages";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -88,9 +89,24 @@ export async function applyChange(client: Client, input: ChangeInput): Promise<C
   // Tell people — never fails the change.
   try {
     const admin = createAdminClient();
-    if (statusChanged && before.requested_by_slack_id) {
+    // Maintenance (Gideon, 30 Nov): the person who asked gets a new message
+    // only at In progress and Finished, not at Submitted or Noted.
+    const quietForRequester = after.area === "maintenance" && (after.status === "new" || after.status === "seen");
+    if (statusChanged && before.requested_by_slack_id && !quietForRequester) {
       const msg = requesterMessage(after, after.status, note, input.actor.name);
       if (msg) await dm(before.requested_by_slack_id, msg);
+    }
+    // …and their confirmation message always shows the current status
+    // (edited in place: no alert).
+    if (statusChanged && after.area === "maintenance" && after.requester_dm_channel && after.requester_dm_ts) {
+      await slack
+        .updateMessage({ channel: after.requester_dm_channel, ts: after.requester_dm_ts, ...confirmationMessage(after, null) })
+        .catch(() => {});
+    }
+    // A maintenance request the Hub posted shows its status: keep it true.
+    // (Posts from the old Slack form aren't ours to edit; Slack refuses.)
+    if (statusChanged && after.area === "maintenance" && after.slack_channel && after.slack_ts) {
+      await slack.updateMessage({ channel: after.slack_channel, ts: after.slack_ts, ...requestPost(after) }).catch(() => {});
     }
     if ((ownerChanged || dueChanged) && after.owner_user_id && after.owner_user_id !== input.actor.userId && !isClosed(after.status)) {
       await sendAssigned(admin, after, input.actor.name);
@@ -104,14 +120,19 @@ export async function applyChange(client: Client, input: ChangeInput): Promise<C
 
 /** DM a Slack user. Best-effort: returns false when it couldn't. */
 export async function dm(slackUserId: string, message: Message): Promise<boolean> {
+  return (await dmRef(slackUserId, message)) !== null;
+}
+
+/** DM a Slack user and return where the message is, so it can be edited later. */
+export async function dmRef(slackUserId: string, message: Message): Promise<{ channel: string; ts: string } | null> {
   try {
     const open = await slack.openConversation(slackUserId);
-    if (!open.ok || !open.channel?.id) return false;
+    if (!open.ok || !open.channel?.id) return null;
     const res = await slack.postMessage({ channel: open.channel.id, ...message });
-    return res.ok;
+    return res.ok && res.ts ? { channel: open.channel.id, ts: res.ts } : null;
   } catch (err) {
     console.error("[operations] dm failed", err);
-    return false;
+    return null;
   }
 }
 

@@ -56,6 +56,39 @@ Plan:
 - **The person who asked hears back** when it's marked done or needs more time. (In `#maintenance-requests` people are already asking "any update on my water pressure?" — this answers them without anyone having to.)
 - Repeat locations show up: "A6 — 3 requests this month" (hot water, toilet, power) so it can become a Buildings project instead of three patch-ups.
 
+### Changed 26 Nov 2026 (Gideon): the Hub owns the form (migration 442)
+
+The Slack Workflow is replaced. Slack stays the front door; the Hub owns the button, the form and every reply.
+
+- A pinned **New maintenance request** button (posted by the Hub bot) opens, **every time**, the guidelines and rules on their own screen (Mache's text), with "I agree" under the last rule. Only after that does the form open: what's wrong, where, how urgent (Urgent / This week / When you can) and up to 3 photos.
+- **Outside the crew's hours** (Mon–Thu 08:00–16:00, Fri 08:00–15:00, from Mache's base orientation; evenings and weekends included) the form and the confirmation show the working-hours message, saying it will be handled later today, tomorrow or on Monday.
+- The person gets a confirmation straight away, then a message at In progress and Finished.
+- The post in `#maintenance-request-submissions` is simpler: what's wrong → where and urgency → who asked and when, with status buttons. Its thread holds the photos and a **plain-text copy for WhatsApp** — the crew aren't on Slack.
+- Maintenance uses **three statuses**: Not started (new/seen), In progress (in_progress/more_time), Finished (done). Won't do stays on the Hub.
+- **07:00 Mon–Fri follow-up** in `#maintenance-followup` (private channel; Gideon, HE Steyn, Dylan RDJ, Michelle Strydom): active requests with their age, a status dropdown on each, what finished since yesterday, and the crew's WhatsApp list in the thread. It replaces Maintenance's area morning message. The people listed in settings (plus the operations team) can change statuses.
+- **Monthly report** in the Hub only (Operations → Maintenance → Monthly report), for the operations meeting.
+- Rules, the crew's hours, the message and who can set statuses are all in Operations → Slack settings. The rules start from Mache's base orientation document.
+
+Go-live: apply 438–443 in order (415–419 are already on the live database under their old numbers, and 438–442 are safe to run on top of them); give the Hub bot `files:read` and `files:write`; add it to `#maintenance-followup`; set the channels and people in settings; post and pin the button; then unpublish the old Slack workflow.
+
+### Changed 30 Nov 2026 (Gideon): request flow v2 (migration 463)
+
+Built to make the button easier than typing in the channel, and to stop duplicates.
+
+- **Rules only when needed:** on their own screen with "I agree", for anyone who hasn't used the button for 10+ days (first-timers included), and for everyone once after the rules change. The 10 days is a setting.
+- **The form:** what's wrong, **where from a list** (grouped, editable in Slack settings; "Somewhere else" with a box), urgency, photos. The list is a simple one for now and moves to the rooms register (Buildings & spaces) later.
+- **Duplicate check:** if anything was logged for the same place in the last 10 days, "Has this problem already been reported?" lists those requests with date and status, then **Cancel request** or **Submit new request**. Nothing else (no "follow"). Same place only; "Room A7", "a7" and "A 7" count as one.
+- **Four statuses:** Submitted → **Noted** (sent to the crew's WhatsApp; set with **✓ Sent to WhatsApp** under the copy in the thread) → In progress → Finished. Same database values as before (new / seen / in_progress / done).
+- **The person who asked:** no message at Noted, but their confirmation message is edited in place to show the current status. New messages at In progress and Finished, as before.
+- **General messages:** `#maintenance-requests` stays open; the Hub never reads it.
+- **Monthly rules post:** first Monday of the month at 12:00 SAST (after the Monday staff meeting), no @channel. Can be turned off in settings.
+
+### Changed 1 Dec 2026 (Gideon): the Hub rates urgency (migration 463)
+
+- People no longer choose how urgent it is. Four levels, each with what to expect: **Urgent** (next 1–2 days), **ASAP** (2–4 days), **This week** (5 days), **When you can** (as soon as the crew has availability), shown after sending and in the confirmation with Gideon's note that the timeline is an estimate.
+- **Fixed rules first** (from Gideon rating real requests; the general rules only are in `src/lib/operations/maintenance-urgency.ts`). **No rule fits:** Claude (Haiku) rates it with a one-line reason, looking only at the problem and place, only when `MAINT_AI_RATING_ENABLED=1`; otherwise **This week**.
+- **The Maintenance lead can change any rating with one tap** on the post; logged with who changed it, and the requester's confirmation updates.
+
 ## Transportation and equipment
 
 - Fleet inspections done today → tomorrow's morning message carries a short report per vehicle: what was found, any damage, what's now out of action.
@@ -131,6 +164,8 @@ People move between roles. The know-how of an area must not live only in someone
 - **Taking over** — someone hands a role to someone else. The person leaving writes a handover note on each open thing (each team, each open item: where it stands, what was promised, who to call), the two overlap for an agreed time, and on the handover date everything open moves to the new person in one step. The person leaving can still read it for a while, and the guide's "who does this" is updated.
 
 Like everything here, it's not for checking up on anyone: only the person and their lead see their onboarding.
+
+**Where it lives (built 25 Nov 2026, migration 441).** Operations → any area → **Guide** (`/operations/guide?area=…`). *How we do it* is pages the area's lead writes in the Hub (plain text: `##` heading, `-` list, `1.` numbered, links pasted as they are), each save kept as an earlier version, plus *Resources* (a link per form, template or doc, with when and why it's used). *How the Hub does it* is `src/lib/operations/content/guide-hub.json`: **every change to an Operations area updates it and adds a dated line to its What's new**, the same rule as the Fleet Guide. Lead roles so far: `operations.maintenance.lead`, `operations.hospitality.lead`, `operations.visiting_teams.lead`; others are added with their area. Onboarding and handover come next, on top of the guide.
 
 **Each area has a lead role.** Who leads an area is a role given on the Hub, not a name written into the code: the lead edits the guide, approves anything the Hub sends on the area's behalf, and runs handovers. When someone steps out and someone else steps in, the role moves and the area follows it. (First: *Visiting teams lead*, Mache and Michelle.)
 
