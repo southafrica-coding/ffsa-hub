@@ -28,6 +28,9 @@ import {
   parseLocationsText,
   sameLocation,
   whatsappMessage,
+  pickedRoom,
+  roomsToLocations,
+  SOMEWHERE_ELSE,
 } from "./maintenance";
 
 let n = 0;
@@ -289,5 +292,45 @@ describe("request flow v2", () => {
     const ids = (form.blocks as { block_id?: string }[]).map((b) => b.block_id).filter(Boolean);
     expect(ids).toEqual(["issue", "where", "where_other", "photo"]);
     expect(JSON.stringify(form)).toContain("Somewhere else");
+  });
+});
+
+describe("the room picker (base map)", () => {
+  const buildings = [
+    { id: "bA", name: "Building A", sort_order: 1 },
+    { id: "bB", name: "Building B", sort_order: 2 },
+  ];
+  const rooms = [
+    { id: "r2", code: "B1", building_id: "bB", kind: "room", sort_order: 1 },
+    { id: "r1", code: "A7", building_id: "bA", kind: "room", sort_order: 7 },
+    { id: "r3", code: "OG Kitchen", building_id: null, kind: "kitchen", sort_order: 1 },
+    { id: "r4", code: "Pedestrian gate", building_id: null, kind: "outside", sort_order: 1 },
+  ];
+
+  it("groups rooms under their building, then shared spaces by kind", () => {
+    expect(roomsToLocations(rooms, buildings)).toEqual([
+      { group: "Building A", name: "A7", id: "r1" },
+      { group: "Building B", name: "B1", id: "r2" },
+      { group: "Kitchens", name: "OG Kitchen", id: "r3" },
+      { group: "Outside", name: "Pedestrian gate", id: "r4" },
+    ]);
+  });
+
+  it("carries the room id and code in the picked value", () => {
+    const form = JSON.stringify(requestForm({ outOfHours: false, notice: "", locations: roomsToLocations(rooms, buildings) }));
+    expect(form).toContain('"value":"r:r1:A7"');
+    expect(pickedRoom("r:r1:A7")).toEqual({ id: "r1", code: "A7" });
+    expect(pickedRoom("A7")).toBeNull();
+    expect(pickedRoom(SOMEWHERE_ELSE)).toBeNull();
+  });
+
+  it("matches duplicates by room first, then by the place as written", () => {
+    const NOW = new Date("2026-12-01T08:00:00Z");
+    const items = [
+      item({ title: "Linked", location: "Room A seven", room_id: "r1", created_at: "2026-11-30T08:00:00Z" }),
+      item({ title: "Typed", location: "a7", room_id: null, created_at: "2026-11-29T08:00:00Z" }),
+      item({ title: "Other", location: "B1", room_id: "r2", created_at: "2026-11-29T08:00:00Z" }),
+    ];
+    expect(sameLocation(items, "A7", NOW, 10, "r1").map((i) => i.title)).toEqual(["Linked", "Typed"]);
   });
 });

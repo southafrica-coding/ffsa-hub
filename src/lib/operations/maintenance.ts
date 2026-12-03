@@ -269,8 +269,49 @@ export function rulesView(rules: string): Record<string, unknown> {
 // A simple list from Slack settings (migration 463), grouped, until the rooms
 // register replaces it. "Somewhere else" lets people type a place.
 
-export type MaintLocation = { group: string; name: string };
+/** A place on the form. `id` is the room on the base map (migration 464) when the list comes from there. */
+export type MaintLocation = { group: string; name: string; id?: string };
 export const SOMEWHERE_ELSE = "__other__";
+const ROOM_VALUE = "r:";
+
+/** A picked value → the room id and code it stands for (null for the simple list or "Somewhere else"). */
+export function pickedRoom(value: string | null | undefined): { id: string; code: string } | null {
+  if (!value?.startsWith(ROOM_VALUE)) return null;
+  const rest = value.slice(ROOM_VALUE.length);
+  const cut = rest.indexOf(":");
+  return cut > 0 ? { id: rest.slice(0, cut), code: rest.slice(cut + 1) } : null;
+}
+
+const SHARED_GROUP: Record<string, string> = {
+  kitchen: "Kitchens",
+  laundry: "Laundries",
+  classroom: "Classrooms",
+  office: "Offices",
+  hall: "Halls",
+  storage: "Storage",
+  outside: "Outside",
+  other: "Other spaces",
+  room: "Other rooms",
+};
+
+/**
+ * The base map's rooms as form locations: rooms grouped under their building
+ * (in building order), shared spaces grouped by kind after them.
+ */
+export function roomsToLocations(
+  rooms: { id: string; code: string; building_id: string | null; kind: string; sort_order: number }[],
+  buildings: { id: string; name: string; sort_order: number }[]
+): MaintLocation[] {
+  const byId = new Map(buildings.map((b) => [b.id, b]));
+  const keyed = rooms.map((r) => {
+    const b = r.building_id ? byId.get(r.building_id) : undefined;
+    const group = b ? b.name : (SHARED_GROUP[r.kind] ?? "Other spaces");
+    const order = b ? b.sort_order : 10_000 + Object.keys(SHARED_GROUP).indexOf(r.kind);
+    return { group, order, sort: r.sort_order, loc: { group, name: r.code, id: r.id } };
+  });
+  keyed.sort((a, b) => a.order - b.order || a.sort - b.sort || a.loc.name.localeCompare(b.loc.name));
+  return keyed.map((k) => k.loc);
+}
 
 /** The list from a settings value; anything malformed is dropped. */
 export function locationsFrom(v: unknown): MaintLocation[] {
@@ -338,7 +379,7 @@ function locationSelect(list: MaintLocation[]): Block {
   const opt = (text: string, value: string) => ({ text: plain(text.slice(0, 75)), value: value.slice(0, 150) });
   const option_groups = [...groups.entries()].slice(0, 99).map(([label, ls]) => ({
     label: plain(label.slice(0, 75)),
-    options: ls.slice(0, 100).map((l) => opt(l.name, l.name)),
+    options: ls.slice(0, 100).map((l) => opt(l.name, l.id ? `${ROOM_VALUE}${l.id}:${l.name}` : l.name)),
   }));
   option_groups.push({ label: plain("Not listed"), options: [opt("Somewhere else", SOMEWHERE_ELSE)] });
   return { type: "static_select", action_id: "v", placeholder: plain("Choose or type, e.g. A7"), option_groups };
@@ -408,17 +449,22 @@ export function requestForm(opts: { outOfHours: boolean; notice: string; locatio
 // Only when requests for the same location came in during the last 10 days.
 
 /** The request waiting on the duplicate check, carried in the view. */
-export type MaintDraft = { issue: string; where: string; fileIds: string[] };
+export type MaintDraft = { issue: string; where: string; roomId?: string | null; fileIds: string[] };
 
 export const DUPLICATE_DAYS = 10;
 
-/** Requests for the same place from the last `days` days, newest first, at most 10. */
-export function sameLocation(items: OpsItem[], where: string, now: Date = new Date(), days = DUPLICATE_DAYS): OpsItem[] {
+/**
+ * Requests for the same place from the last `days` days, newest first, at
+ * most 10. The same room on the base map counts first; otherwise the place
+ * as written ("Room A7" = "a7").
+ */
+export function sameLocation(items: OpsItem[], where: string, now: Date = new Date(), days = DUPLICATE_DAYS, roomId: string | null = null): OpsItem[] {
   const key = normLocation(where);
-  if (!key) return [];
+  if (!key && !roomId) return [];
   const since = now.getTime() - days * 86_400_000;
+  const samePlace = (i: OpsItem) => (roomId && i.room_id === roomId) || (!!key && normLocation(i.location) === key);
   return items
-    .filter((i) => i.area === "maintenance" && normLocation(i.location) === key && new Date(i.created_at).getTime() >= since)
+    .filter((i) => i.area === "maintenance" && samePlace(i) && new Date(i.created_at).getTime() >= since)
     .sort((a, b) => b.created_at.localeCompare(a.created_at))
     .slice(0, 10);
 }

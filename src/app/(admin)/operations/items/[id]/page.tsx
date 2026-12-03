@@ -4,7 +4,9 @@ import { Masthead, SectionBar, StatusPill } from "@/components/ffsa";
 import { STATUS_LABEL, STATUS_TONE, areaLabel, isStatus } from "@/lib/operations/areas";
 import { toItem } from "@/lib/operations/change";
 import { dayLabel, dueWords, sastDate } from "@/lib/operations/dates";
-import { getItem, getItemUpdates } from "@/services/operations";
+import { getItem, getItemUpdates, listBuildings, listRooms } from "@/services/operations";
+import type { Building, Room } from "@/lib/operations/rooms";
+import { RoomPicker, type RoomOption } from "../../buildings/buildings-forms";
 import { opsContext } from "../../context";
 import { MAINT_LABEL, maintStatus, urgencyLabel, whatsappText } from "@/lib/operations/maintenance";
 import { CopyButton, ItemUpdateForm } from "../../ops-forms";
@@ -48,13 +50,27 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
   const { id } = await params;
   // Not team-only: the person a task was given to can open it (RLS decides).
   const { supabase, isTeam, people } = await opsContext({ teamOnly: false });
-  const [{ data: row }, { data: updates }] = await Promise.all([getItem(supabase, id), getItemUpdates(supabase, id)]);
+  const [{ data: row }, { data: updates }, { data: roomRows }, { data: buildingRows }] = await Promise.all([
+    getItem(supabase, id),
+    getItemUpdates(supabase, id),
+    // The base map (464) is the operations team's; RLS gives others nothing.
+    isTeam ? listRooms(supabase) : Promise.resolve({ data: [] }),
+    isTeam ? listBuildings(supabase) : Promise.resolve({ data: [] }),
+  ]);
   if (!row) notFound();
+  const rooms = (roomRows ?? []) as Room[];
+  const buildingName = new Map(((buildingRows ?? []) as Building[]).map((b) => [b.id, b.name]));
+  const roomOptions: RoomOption[] = rooms.map((r) => ({
+    id: r.id,
+    code: r.code,
+    group: (r.building_id && buildingName.get(r.building_id)) || "Shared spaces",
+  }));
   const item = toItem(row);
   const today = sastDate();
   const isMaint = item.area === "maintenance";
   const ms = isMaint ? maintStatus(item.status) : null;
   const urgency = urgencyLabel(item.urgency);
+  const room = item.room_id ? rooms.find((r) => r.id === item.room_id) ?? null : null;
 
   return (
     <div className="ffsa-screen">
@@ -67,6 +83,7 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
             <dd><StatusPill tone={STATUS_TONE[item.status]}>{ms ? MAINT_LABEL[ms] : STATUS_LABEL[item.status]}</StatusPill></dd>
             {urgency && (<><dt className="mono-label pt-0.5">Urgency</dt><dd className={item.urgency === "urgent" ? "font-semibold text-ink" : "text-ink"}>{urgency}{item.urgency_reason && <span className="font-normal text-[color:var(--text-tertiary)]"> · {item.urgency_reason}</span>}</dd></>)}
             {item.location && (<><dt className="mono-label pt-0.5">Where</dt><dd className="text-ink">{item.location}</dd></>)}
+            {room && (<><dt className="mono-label pt-0.5">Room</dt><dd><Link href={`/operations/buildings/rooms/${room.id}`} className="font-semibold text-ink underline">{room.code} on the base map</Link></dd></>)}
             <dt className="mono-label pt-0.5">Given to</dt>
             <dd className="text-ink">{item.owner_name ?? "Nobody yet"}</dd>
             {item.due_on && (<><dt className="mono-label pt-0.5">By</dt><dd className="text-ink">{dayLabel(item.due_on)}{!item.closed_at && ` · ${dueWords(item.due_on, today)}`}</dd></>)}
@@ -116,6 +133,11 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
             <p className="mt-4 text-[13px] text-[color:var(--text-tertiary)]">
               {item.requested_by_name ?? "The person who asked"} gets a Slack message when this {isMaint ? "is being worked on or is finished" : "is seen, needs more time, or is done"}.
             </p>
+          )}
+          {isTeam && rooms.length > 0 && (
+            <div className="mt-6 border-t border-rule pt-5">
+              <RoomPicker itemId={item.id} roomId={item.room_id ?? null} rooms={roomOptions} />
+            </div>
           )}
           {isTeam && (
             <Link href={`/operations?area=${item.area}`} className="mt-6 inline-block font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ink underline">

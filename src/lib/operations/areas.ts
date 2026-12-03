@@ -4,7 +4,7 @@
 export const AREAS = [
   { key: "maintenance", label: "Maintenance", live: true },
   { key: "transport", label: "Transportation", live: false },
-  { key: "buildings", label: "Buildings & spaces", live: false },
+  { key: "buildings", label: "Buildings & spaces", live: true },
   { key: "hospitality", label: "Hospitality", live: false },
   { key: "teams", label: "Visiting teams", live: true },
   { key: "events", label: "Events", live: false },
@@ -73,4 +73,6 @@ export type OpsItem = {
   /** The requester's confirmation DM, edited in place with the status (migration 463). */
   requester_dm_channel?: string | null;
   requester_dm_ts?: string | null;
+  /** The room or space it's in (migration 464); null = somewhere else. */
+  room_id?: string | null;
 };

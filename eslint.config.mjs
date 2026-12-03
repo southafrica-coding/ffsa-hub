@@ -107,6 +107,8 @@ const adminImportAllowlist = [
   "src/lib/google/calendar.ts",
   // Operations: Slack button presses change an item with the service role.
   "src/lib/operations/change.ts",
+  // Operations → a room message: Slack ids and team hosts, read after the Hospitality check.
+  "src/lib/operations/room-send.ts",
   "src/lib/outreach/cash-alerts.ts",
   "src/lib/prayer-room/booking-alerts.ts",
   "src/lib/push/notify.ts",

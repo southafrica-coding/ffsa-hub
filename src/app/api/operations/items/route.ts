@@ -3,7 +3,10 @@ import { createClient } from "@/lib/supabase/server";
 import { isOpsTeam } from "@/lib/operations/access";
 import { isAreaKey } from "@/lib/operations/areas";
 import { applyChange, displayName } from "@/lib/operations/change";
-import { addUpdates, createItem, getUserBrief } from "@/services/operations";
+import { rateRequest } from "@/lib/operations/maintenance-urgency";
+import { addUpdates, createItem, getRoom, getUserBrief } from "@/services/operations";
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 // POST /api/operations/items — add an item (operations team only).
 // From the meeting page `via: "meeting"`; it can carry an owner and a date,
@@ -27,11 +30,31 @@ export async function POST(request: Request) {
   const ownerUserId = typeof body.owner_user_id === "string" && body.owner_user_id ? body.owner_user_id : null;
   const str = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : null);
 
+  // A room from the base map (a "needs fixing" note on a room's page). Its
+  // code fills in "where" when nothing else was written.
+  let roomId: string | null = null;
+  let roomCode: string | null = null;
+  if (body.room_id !== undefined && body.room_id !== null && body.room_id !== "") {
+    if (typeof body.room_id !== "string" || !UUID.test(body.room_id)) return NextResponse.json({ error: "Bad room" }, { status: 400 });
+    const { data: room } = await getRoom(supabase, body.room_id);
+    if (!room) return NextResponse.json({ error: "That room isn't on the base map" }, { status: 400 });
+    roomId = room.id;
+    roomCode = room.code;
+  }
+
+  const details = str(body.details, 4000);
+  const location = str(body.location, 120) ?? roomCode;
+  // The Hub rates every maintenance request (Gideon, 1 Dec), the ones typed
+  // in here too: his rules, then Claude when that's on, then This week.
+  const rating = body.area === "maintenance" ? await rateRequest([title, details].filter(Boolean).join("\n"), location) : null;
+
   const { data, error } = await createItem(supabase, {
     area: body.area,
     title,
-    details: str(body.details, 4000),
-    location: str(body.location, 120),
+    details,
+    location,
+    room_id: roomId,
+    ...(rating ? { urgency: rating.urgency, urgency_reason: rating.reason, urgency_source: rating.source } : {}),
     source: via,
     created_by: user.id,
   });

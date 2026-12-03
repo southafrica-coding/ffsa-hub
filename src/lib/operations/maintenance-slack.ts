@@ -15,7 +15,9 @@ import {
   lastDigest,
   listClosedSince,
   listMaintenanceSince,
+  listBuildings,
   listOpenItems,
+  listRooms,
   logDigest,
   touchMaintenancePerson,
   updateItem,
@@ -55,11 +57,14 @@ import {
   sameLocation,
   sentView,
   SOMEWHERE_ELSE,
+  pickedRoom,
+  roomsToLocations,
   whatsappMessage,
   type MaintDraft,
 } from "./maintenance";
 import { esc } from "./messages";
 import { isMaintenanceLead } from "./access";
+import { matchRoom } from "./rooms";
 import { rateByRules, rateRequest, type Rating } from "./maintenance-urgency";
 import { titleFromIssue } from "./parse-request";
 import { actorFor, noteModal, whoIs } from "./slack";
@@ -118,13 +123,26 @@ export async function postRequestButton(admin: Client): Promise<{ ok: boolean; e
 
 // ── Interactions ────────────────────────────────────────────
 
-/** The form, with the location list and the out-of-hours notice if the crew is off now. */
-function formFor(settings: Record<string, unknown> | null, now = new Date()) {
+type RoomRow = { id: string; code: string; aliases: string[]; building_id: string | null; kind: string; sort_order: number };
+
+/** The base map's rooms (migration 464), or [] when it isn't there yet. */
+async function loadRooms(admin: Client): Promise<{ rooms: RoomRow[]; buildings: { id: string; name: string; sort_order: number }[] }> {
+  const [r, b] = await Promise.all([listRooms(admin), listBuildings(admin)]);
+  if (r.error || b.error) return { rooms: [], buildings: [] };
+  return { rooms: (r.data ?? []) as RoomRow[], buildings: (b.data ?? []) as { id: string; name: string; sort_order: number }[] };
+}
+
+/**
+ * The form: the base map's rooms when there are any, else the simple list
+ * from Slack settings; with the out-of-hours notice if the crew is off now.
+ */
+async function formFor(admin: Client, settings: Record<string, unknown> | null, now = new Date()) {
   const hours = hoursFrom(settings?.maintenance_hours);
+  const { rooms, buildings } = await loadRooms(admin);
   return requestForm({
     outOfHours: isOutOfHours(now, hours),
     notice: hoursNotice(settings?.maintenance_hours_notice as string | null, now, hours),
-    locations: locationsFrom(settings?.maintenance_locations),
+    locations: rooms.length ? roomsToLocations(rooms, buildings) : locationsFrom(settings?.maintenance_locations),
   });
 }
 
@@ -138,7 +156,7 @@ function parseDraft(raw: string | undefined): MaintDraft | null {
   try {
     const d = JSON.parse(raw ?? "") as Partial<MaintDraft>;
     if (typeof d.issue !== "string" || typeof d.where !== "string") return null;
-    return { issue: d.issue, where: d.where, fileIds: Array.isArray(d.fileIds) ? d.fileIds.filter((x) => typeof x === "string").slice(0, 3) : [] };
+    return { issue: d.issue, where: d.where, roomId: typeof d.roomId === "string" ? d.roomId : null, fileIds: Array.isArray(d.fileIds) ? d.fileIds.filter((x) => typeof x === "string").slice(0, 3) : [] };
   } catch {
     return null;
   }
@@ -151,7 +169,7 @@ export async function handleMaintenanceInteraction(admin: Client, p: MaintIntera
       return NextResponse.json({ response_action: "errors", errors: { agree: "Tick this once you've read the rules" } });
     }
     const [{ data: settings }] = await Promise.all([getSettings(admin), touchMaintenancePerson(admin, p.user.id, { agreed: true })]);
-    return NextResponse.json({ response_action: "update", view: formFor(settings) });
+    return NextResponse.json({ response_action: "update", view: await formFor(admin, settings) });
   }
 
   // ── the form was sent ──
@@ -161,7 +179,8 @@ export async function handleMaintenanceInteraction(admin: Client, p: MaintIntera
     const picked = v.where?.v?.selected_option?.value ?? null;
     const typed = (v.where?.v?.value ?? "").trim();
     const other = (v.where_other?.v?.value ?? "").trim();
-    const where = picked === SOMEWHERE_ELSE ? other : (picked ?? typed);
+    const room = pickedRoom(picked);
+    const where = picked === SOMEWHERE_ELSE ? other : room ? room.code : (picked ?? typed);
     const fileIds = (v.photo?.v?.files ?? []).map((f) => f.id).filter(Boolean).slice(0, 3);
     const errors: Record<string, string> = {};
     if (issue.length < 3) errors.issue = "Say what's wrong";
@@ -169,14 +188,17 @@ export async function handleMaintenanceInteraction(admin: Client, p: MaintIntera
     else if (!where) errors.where = "Say where it is";
     if (Object.keys(errors).length) return NextResponse.json({ response_action: "errors", errors });
 
-    const draft: MaintDraft = { issue, where, fileIds };
     const now = new Date();
-    const [{ data: settings }, { data: recent }] = await Promise.all([
+    const [{ data: settings }, { data: recent }, typedRooms] = await Promise.all([
       getSettings(admin),
       listMaintenanceSince(admin, new Date(now.getTime() - DUPLICATE_DAYS * 86_400_000).toISOString()),
+      // "Somewhere else" (or the simple list): link it to a room when the place is clear.
+      room ? Promise.resolve(null) : loadRooms(admin),
     ]);
+    const roomId = room?.id ?? (typedRooms?.rooms.length ? matchRoom(where, typedRooms.rooms) : null);
+    const draft: MaintDraft = { issue, where, roomId, fileIds };
     // Same place in the last 10 days? Ask before sending.
-    const matches = sameLocation(((recent ?? []) as Parameters<typeof toItem>[0][]).map(toItem), where, now);
+    const matches = sameLocation(((recent ?? []) as Parameters<typeof toItem>[0][]).map(toItem), where, now, DUPLICATE_DAYS, roomId);
     if (matches.length) return NextResponse.json({ response_action: "update", view: duplicateView(matches, draft) });
     return send(admin, p.user.id, draft, settings, now);
   }
@@ -201,7 +223,7 @@ export async function handleMaintenanceInteraction(admin: Client, p: MaintIntera
     const showRules =
       !!rules &&
       needsRules(person, settings?.maintenance_rules_changed_at as string | null, Number(settings?.maintenance_rules_days ?? 10));
-    const res = await slack.openView(p.trigger_id, showRules ? rulesView(rules!) : formFor(settings));
+    const res = await slack.openView(p.trigger_id, showRules ? rulesView(rules!) : await formFor(admin, settings));
     if (!res.ok) console.error("[maintenance] views.open", res.error);
     return NextResponse.json({});
   }
@@ -266,6 +288,7 @@ function send(admin: Client, slackUserId: string, draft: MaintDraft, settings: R
       slackUserId,
       issue: draft.issue,
       where: draft.where,
+      roomId: draft.roomId ?? null,
       rating: ruled,
       fileIds: draft.fileIds,
       outOfHours: notice !== null,
@@ -318,6 +341,7 @@ async function submitRequest(
     issue: string;
     where: string;
     rating: Rating | null;
+    roomId: string | null;
     fileIds: string[];
     outOfHours: boolean;
     notice: string | null;
@@ -339,6 +363,7 @@ async function submitRequest(
     title: titleFromIssue(r.issue),
     details: r.issue,
     location: r.where,
+    room_id: r.roomId,
     source: "slack",
     requested_by_name: who.name,
     requested_by_slack_id: r.slackUserId,

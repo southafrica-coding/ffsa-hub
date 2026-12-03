@@ -12,8 +12,8 @@
           {
             "ul": [
               "The rules come first, on their own screen with \"I agree\", but only for someone who hasn't used the button for 10 days or more (first-timers included), and for everyone once after the rules change. Regular users go straight to the form.",
-              "The form: what's wrong, where (from a list, or \"Somewhere else\"), and up to 3 photos. People don't choose how urgent it is: the Hub rates it.",
-              "If anything was logged for the same place in the last 10 days, the form asks \"Has this problem already been reported?\" and shows those requests with their date and status. The person chooses Cancel request or Submit new request. If nothing was logged there, it just sends."
+              "The form: what's wrong, where (the rooms and spaces on the base map, grouped by building, or \"Somewhere else\"), and up to 3 photos. People don't choose how urgent it is: the Hub rates it.",
+              "If anything was logged for the same room or place in the last 10 days, the form asks \"Has this problem already been reported?\" and shows those requests with their date and status. The person chooses Cancel request or Submit new request. If nothing was logged there, it just sends."
             ]
           },
           {
@@ -181,9 +181,160 @@
           }
         ]
       }
+    ],
+    "buildings": [
+      {
+        "id": "base-map",
+        "title": "The base map",
+        "blocks": [
+          {
+            "p": "Operations → Buildings & spaces is the base map: every building, room and shared space on base, and what's still open in each. It's for the operations team."
+          },
+          {
+            "h": "Reading the map"
+          },
+          {
+            "ul": [
+              "A room with nothing open stays plain.",
+              "A number on a room is how many requests and notes are still open there. The bar down its side is the most urgent one: red for Urgent, amber for ASAP, black for the rest.",
+              "The room shows its most urgent open item and how far it has got.",
+              "The figures at the top count everything open on base, how much is urgent, how many rooms have something open, and what has had no update for a week.",
+              "Filters: every room, only rooms with something open, or only urgent ones; and one building at a time."
+            ]
+          },
+          {
+            "h": "Somewhere else"
+          },
+          {
+            "p": "Open requests that aren't in a room are listed under the map. Match to rooms puts older ones in their room from what people typed (\"Room f6\" goes to F6). Only clear matches are made; for the rest, open the request and pick its room."
+          },
+          {
+            "h": "Finished work"
+          },
+          {
+            "p": "When a request is Finished it leaves the map, but never the room's page: that keeps everything ever logged there."
+          }
+        ]
+      },
+      {
+        "id": "rooms",
+        "title": "A room's page",
+        "blocks": [
+          {
+            "p": "Tap a room on the map to open it."
+          },
+          {
+            "ul": [
+              "About the room: its building, who it's for, beds, which kitchen it eats at, standing notes, and how many things were logged there this year.",
+              "Open now: what's still open, with its status, urgency and who has it.",
+              "Done: everything finished there, newest first, with when it was finished, how long it took and who did it."
+            ]
+          },
+          {
+            "h": "Something needs fixing"
+          },
+          {
+            "p": "Anyone on the operations team can add something that needs fixing from the room's page. It goes on the maintenance list like a request from Slack, the Hub rates how urgent it is, and it moves through the same steps: Submitted, Noted, In progress, Finished."
+          },
+          {
+            "h": "Moving a request to another room"
+          },
+          {
+            "p": "On a request's page, the operations team can choose its room on the base map, or Somewhere else. The change is written in the request's history."
+          },
+          {
+            "h": "Who sees it"
+          },
+          {
+            "p": "The base map and room pages are for the operations team only. They never show who is in a room or key numbers."
+          }
+        ]
+      },
+      {
+        "id": "people",
+        "title": "Who lives where, and room messages",
+        "blocks": [
+          {
+            "p": "A room's page lists who lives there, and a kitchen's page its kitchen parents. Only the operations team and Hospitality (a role given in Users & Roles) can see this. It never shows on the map itself."
+          },
+          {
+            "h": "Keeping the list up to date"
+          },
+          {
+            "ul": [
+              "While the Housing Mastersheet is still used, update the Hub from it: on the base map, Update from Mastersheet. In the sheet, open the room assignments tab, choose File → Download → Comma-separated values (.csv), and choose that file.",
+              "You see what will change before anything is saved: who's added, who moves room, who's taken off, and people who are only in the Hub.",
+              "Where the Mastersheet and the Hub disagree, the Mastersheet wins. Someone added only in the Hub stays until you take them off, so add them to the sheet too.",
+              "On a room's page you can add someone, set the dates they moved in and are leaving, and take them off. Pick their Hub account so a message reaches them on Slack.",
+              "Later the Hub becomes the only list and the upload goes away."
+            ]
+          },
+          {
+            "h": "Who's in charge"
+          },
+          {
+            "ul": [
+              "One Hospitality person oversees all the base buildings (set by an admin at the bottom of the base map).",
+              "A shared space, like a kitchen or a laundry, can have its own person in charge, set on its page."
+            ]
+          },
+          {
+            "h": "Messaging a room"
+          },
+          {
+            "ul": [
+              "Message everyone in a room from its page: write the message, check who it goes to, and tap Send. Nothing is sent without that tap.",
+              "Each person gets their own Slack message from Operations. Nobody is put in a group.",
+              "A kitchen's message goes to its kitchen parents and to everyone whose room eats at that kitchen.",
+              "Anyone Slack can't reach is listed straight away so someone tells them in person. Their visiting team's host and the Hospitality person in charge also get the message to pass on.",
+              "Every message is kept on the room's page: who sent it, when, who it reached and who it didn't."
+            ]
+          }
+        ]
+      },
+      {
+        "id": "report",
+        "title": "The buildings report",
+        "blocks": [
+          {
+            "p": "Buildings report (top of the map) shows the work on base for a month, or any dates, for the whole base or one building."
+          },
+          {
+            "ul": [
+              "Finished, came in, still open, and how many days things took on average.",
+              "The rooms that came up most.",
+              "Everything finished, grouped by building and room, with who did it.",
+              "What came in, and what's still open."
+            ]
+          },
+          {
+            "p": "Print or PDF opens the same report on a clean page without the Hub's menus, to print or save as a PDF for leadership. The report builds itself from the requests and notes, so nobody keeps a list by hand."
+          }
+        ]
+      }
     ]
   },
   "changes": [
+    [
+      "2026-12-01",
+      "maintenance",
+      "The request form lists the rooms and spaces from the base map, and each request is linked to its room, so it shows on the map and the duplicate check matches by room."
+    ],
+    [
+      "2026-12-01",
+      "buildings",
+      "Who lives where: each room's page lists who lives there (and a kitchen's parents), updated from the Housing Mastersheet; message everyone in a room on Slack, each on their own; a Hospitality role."
+    ],
+    [
+      "2026-12-01",
+      "buildings",
+      "The base map: every building and room with what's open in each, a page for each room with its history, something-needs-fixing notes, and the buildings report."
+    ],
+    [
+      "2026-12-01",
+      "maintenance",
+      "A request can be put in a room on the base map, from its page. Requests and notes added in the Hub are rated for urgency too."
+    ],
     [
       "2026-12-01",
       "maintenance",

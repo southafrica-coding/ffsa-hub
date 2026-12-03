@@ -113,6 +113,23 @@ These two share data, so they're built together.
 - Space bookings already exist — this tab shows the week at a glance: who is using what, when.
 - **Projects** for repairs and renovations: what, where, budget (optional), stages, status, log. Bigger than a maintenance request.
 
+### Built 1 Dec 2026 (Gideon, 30 Nov): the base map (migration 464)
+
+- **Rooms register:** `ops_buildings` (A–I) and `ops_rooms` (bedrooms, kitchens, laundries, classrooms, gates, and a "whole block" row per building), with `aliases` for the ways people write them. `ops_items.room_id` puts a request or note in a room; `location` keeps what was typed. Operations team only (RLS); the Slack form reads it with the service role.
+- **The rooms come in once, by hand,** from the Housing Mastersheet (an SQL file kept out of the repo, which is public). Never key numbers or who is in a room.
+- **The map** (`/operations/buildings`): each room with how many things are open there, coloured by the most urgent; filters for open, urgent and one building; open requests with no room listed under Somewhere else, with "Match to rooms" for older ones (clear matches only: `matchRoom` in `rooms.ts`).
+- **A room's page:** about the room, Open now, and Done (everything ever finished there). The team adds "something needs fixing" from here: a Hub maintenance item in that room, rated for urgency like a Slack request.
+- **Statuses** stay the maintenance ones (Submitted, Noted, In progress, Finished). Finished leaves the map, never the room's page.
+- **The buildings report** (`/operations/buildings/report`): a month or any dates, the whole base or one building; finished by building and room, came in, still open, days to finish, rooms that came up most. "Print or PDF" opens `/print/operations/buildings` without the Hub's menus.
+- **Next:** the Slack form's location list (463) moves onto `ops_rooms` and writes `room_id` (the maintenance session's part). A screen for the team to add and edit rooms.
+
+### Built 1 Dec 2026 (Gideon): who lives where, and room messages (migration 465)
+
+- **Who lives in a room:** `ops_room_people` (resident, or kitchen parent on a kitchen), linked to a Hub account where there is one, with moving-in and leaving dates. Personal information: the operations team and **Hospitality** (`operations.hospitality`, unscoped; `is_ops_hospitality()`) only. Never in the repo.
+- **Both lists for now:** the Housing Mastersheet stays in use until the Hub is the only list. "Update from Mastersheet" takes the room tab as CSV, shows what changes, then saves. **The Mastersheet wins** where they disagree; people added only in the Hub stay and are listed. Later: a daily automatic read, once Jack approves a Google account for the Hub (a new connection and secret).
+- **In charge:** one Hospitality person over all the base buildings (`ops_settings.hospitality_lead_user_id`, admins set it); a shared space can have its own (`ops_rooms.in_charge_user_id`). One person per block may come later.
+- **Room messages:** written fresh each time, sent only on a tap, one Slack message per person from the Hub. A kitchen's message goes to its kitchen parents and everyone whose room eats there. People Slack can't reach are listed, and their visiting team's host and the person in charge are told. Kept in `ops_room_messages` / `_recipients`.
+
 ## Events
 
 The existing Events module stays the home of an event. Operations adds the logistics view: setup and pack-down items, rooms, transport, equipment, linked to the event.

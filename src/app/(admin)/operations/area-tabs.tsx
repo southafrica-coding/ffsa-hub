@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils/cn";
 // Areas with a page of their own; the rest are a tab of /operations.
 const OWN_PAGE: Partial<Record<AreaKey, string>> = {
   teams: "/operations/visiting-teams",
+  buildings: "/operations/buildings",
 };
 
 export const areaHref = (key: AreaKey) => OWN_PAGE[key] ?? `/operations?area=${key}`;

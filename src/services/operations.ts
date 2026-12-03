@@ -10,7 +10,7 @@ type Client = any;
 // ────────────────────────────────────────────────────────────
 
 export const ITEM_SELECT =
-  "id, area, title, details, location, status, owner_user_id, due_on, source, requested_by_name, requested_by_slack_id, requested_by_user_id, slack_channel, slack_ts, created_by, created_at, updated_at, last_activity_at, closed_at, urgency, urgency_reason, urgency_source, photo_count, out_of_hours, requester_dm_channel, requester_dm_ts, owner:users!ops_items_owner_user_id_fkey(display_name, slack_user_id)";
+  "id, area, title, details, location, status, owner_user_id, due_on, source, requested_by_name, requested_by_slack_id, requested_by_user_id, slack_channel, slack_ts, created_by, created_at, updated_at, last_activity_at, closed_at, urgency, urgency_reason, urgency_source, photo_count, out_of_hours, requester_dm_channel, requester_dm_ts, room_id, owner:users!ops_items_owner_user_id_fkey(display_name, slack_user_id)";
 
 export function listOpenItems(supabase: Client, options?: { area?: string; ownerUserId?: string }) {
   let query = supabase.from("ops_items").select(ITEM_SELECT).is("closed_at", null).order("created_at", { ascending: false });
@@ -112,6 +112,7 @@ export function createItem(
     urgency_source?: string | null;
     photo_count?: number;
     out_of_hours?: boolean;
+    room_id?: string | null;
   }
 ) {
   return supabase.from("ops_items").insert(row).select("id").single();
@@ -311,4 +312,157 @@ export async function claimReminder(
 ): Promise<boolean> {
   const { error } = await admin.from("ops_reminder_log").insert(row);
   return !error;
+}
+
+// ────────────────────────────────────────────────────────────
+// The base map: buildings, rooms and what's in them (migration 464)
+// ────────────────────────────────────────────────────────────
+
+const BUILDING_SELECT = "id, code, name, colour, colour_hex, kitchen, sort_order";
+const ROOM_SELECT = "id, building_id, code, kind, use, who_for, beds, kitchen, details, aliases, sort_order, in_charge_user_id";
+
+export function listBuildings(supabase: Client) {
+  return supabase.from("ops_buildings").select(BUILDING_SELECT).eq("is_active", true).order("sort_order").order("code");
+}
+
+export function listRooms(supabase: Client) {
+  return supabase.from("ops_rooms").select(ROOM_SELECT).eq("is_active", true).order("sort_order").order("code").limit(1000);
+}
+
+export function getRoom(supabase: Client, id: string) {
+  return supabase.from("ops_rooms").select(ROOM_SELECT).eq("id", id).maybeSingle();
+}
+
+export function getBuilding(supabase: Client, id: string) {
+  return supabase.from("ops_buildings").select(BUILDING_SELECT).eq("id", id).maybeSingle();
+}
+
+/** Open items the map counts: anything given a room, plus all open Maintenance and Buildings & spaces. */
+export function listOpenBaseItems(supabase: Client) {
+  return supabase
+    .from("ops_items")
+    .select(ITEM_SELECT)
+    .is("closed_at", null)
+    .or("room_id.not.is.null,area.in.(maintenance,buildings)")
+    .order("created_at", { ascending: false })
+    .limit(2000);
+}
+
+/** Everything ever logged for one room, newest first. */
+export function listRoomItems(supabase: Client, roomId: string) {
+  return supabase.from("ops_items").select(ITEM_SELECT).eq("room_id", roomId).order("created_at", { ascending: false }).limit(1000);
+}
+
+/** For the buildings report: came in before `end`, and still open at `start` or later. */
+export function listBaseItemsForReport(supabase: Client, start: string, end: string) {
+  return supabase
+    .from("ops_items")
+    .select(ITEM_SELECT)
+    .or("room_id.not.is.null,area.in.(maintenance,buildings)")
+    .lt("created_at", end)
+    .or(`closed_at.is.null,closed_at.gte.${start}`)
+    .order("created_at", { ascending: true })
+    .limit(5000);
+}
+
+/** Items with no room yet that might be matched from what was typed. */
+export function listUnlinkedBaseItems(supabase: Client) {
+  return supabase
+    .from("ops_items")
+    .select("id, location")
+    .is("room_id", null)
+    .not("location", "is", null)
+    .in("area", ["maintenance", "buildings"])
+    .limit(5000);
+}
+
+export function setItemRoom(supabase: Client, itemId: string, roomId: string | null) {
+  return supabase.from("ops_items").update({ room_id: roomId }).eq("id", itemId).select("id").single();
+}
+
+// ────────────────────────────────────────────────────────────
+// Who lives in a room, and room messages (migration 465)
+// Personal information: the operations team and Hospitality only (RLS).
+// ────────────────────────────────────────────────────────────
+
+const PERSON_SELECT = "id, room_id, role, user_id, name, visiting_team_id, from_on, to_on, source";
+
+export function listRoomPeople(supabase: Client, roomId: string) {
+  return supabase.from("ops_room_people").select(PERSON_SELECT).eq("room_id", roomId).order("role").order("name");
+}
+
+/** Everyone on base (residents and kitchen parents): for kitchen messages and the upload. */
+export function listAllRoomPeople(supabase: Client) {
+  return supabase.from("ops_room_people").select(PERSON_SELECT).limit(5000);
+}
+
+export function addRoomPeople(
+  supabase: Client,
+  rows: { room_id: string; role: string; user_id: string | null; name: string; visiting_team_id?: string | null; from_on?: string | null; to_on?: string | null; source: string; created_by: string }[]
+) {
+  return supabase.from("ops_room_people").insert(rows).select("id");
+}
+
+export function updateRoomPerson(
+  supabase: Client,
+  id: string,
+  patch: Partial<{ room_id: string; user_id: string | null; name: string; from_on: string | null; to_on: string | null; source: string; visiting_team_id: string | null }>
+) {
+  return supabase.from("ops_room_people").update(patch).eq("id", id).select("id").single();
+}
+
+export function deleteRoomPeople(supabase: Client, ids: string[]) {
+  return supabase.from("ops_room_people").delete().in("id", ids);
+}
+
+export function setRoomInCharge(supabase: Client, roomId: string, userId: string | null) {
+  return supabase.from("ops_rooms").update({ in_charge_user_id: userId }).eq("id", roomId).select("id").single();
+}
+
+export function listRoomMessages(supabase: Client, roomId: string) {
+  return supabase
+    .from("ops_room_messages")
+    .select("id, body, sent_by_name, sent_at, recipients:ops_room_message_recipients(name, why, delivered)")
+    .eq("room_id", roomId)
+    .order("sent_at", { ascending: false })
+    .limit(50);
+}
+
+export function createRoomMessage(supabase: Client, row: { room_id: string; sent_by: string; sent_by_name: string | null; body: string }) {
+  return supabase.from("ops_room_messages").insert(row).select("id").single();
+}
+
+export function addRoomMessageRecipients(
+  supabase: Client,
+  rows: { message_id: string; user_id: string | null; name: string; why: string; delivered: boolean }[]
+) {
+  return supabase.from("ops_room_message_recipients").insert(rows);
+}
+
+/** The Hospitality person over all the base buildings (465). */
+export function getHospitalityLead(supabase: Client) {
+  return supabase.from("ops_settings").select("hospitality_lead_user_id").eq("id", true).maybeSingle();
+}
+
+/** Admins only (RLS on ops_settings): returns no row for anyone else. */
+export function setHospitalityLead(supabase: Client, userId: string | null) {
+  return supabase
+    .from("ops_settings")
+    .update({ hospitality_lead_user_id: userId, updated_at: new Date().toISOString() })
+    .eq("id", true)
+    .select("id");
+}
+
+/** Every active Hub account with name parts and Slack link (admin client, after an access check). */
+export function listActiveUsers(admin: Client) {
+  return admin.from("users").select("id, display_name, slack_user_id, person:people(first_name, last_name)").eq("is_active", true).limit(5000);
+}
+
+/** Slack ids and names for some users (admin client, after an access check). */
+export function listUsersSlack(admin: Client, ids: string[]) {
+  return admin.from("users").select("id, slack_user_id, display_name, is_active, person:people(first_name, last_name)").in("id", ids);
+}
+
+export function listTeamHosts(admin: Client, teamIds: string[]) {
+  return admin.from("visiting_teams").select("id, host_user_id").in("id", teamIds);
 }

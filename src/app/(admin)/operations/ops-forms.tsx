@@ -11,11 +11,11 @@ import { cn } from "@/lib/utils/cn";
 
 export type Person = { id: string; name: string };
 
-const field =
+export const field =
   "min-h-11 w-full border border-rule-strong bg-white px-3 py-2 text-[14px] text-ink outline-none focus:border-ink";
-const label = "mono-label mb-1.5 block";
+export const label = "mono-label mb-1.5 block";
 
-function useSend() {
+export function useSend() {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -44,7 +44,7 @@ function useSend() {
   return { busy, error, done, send };
 }
 
-const Msg = ({ error, done }: { error: string | null; done: string | null }) =>
+export const Msg = ({ error, done }: { error: string | null; done: string | null }) =>
   error ? (
     <p className="mt-2 text-[13px] text-destructive">{error}</p>
   ) : done ? (

@@ -99,3 +99,15 @@ export async function isOpsTeam(client: Client, userId: string): Promise<boolean
   if (await hasUnscopedPermission(client, userId, "operations.team")) return true;
   return isOperationsMember(client, userId);
 }
+
+/**
+ * Sees who lives in each base room and messages a room (migration 465):
+ * the operations team, or an unscoped operations.hospitality holder.
+ * Mirrors public.is_ops_hospitality().
+ */
+export async function isOpsHospitality(client: Client, userId: string): Promise<boolean> {
+  if (await isOpsTeam(client, userId)) return true;
+  const { data: user } = await client.from("users").select("is_active").eq("id", userId).maybeSingle();
+  if (!user || user.is_active === false) return false;
+  return hasUnscopedPermission(client, userId, "operations.hospitality");
+}
