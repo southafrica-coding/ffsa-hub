@@ -11,6 +11,7 @@
 
 import { accountIsActive, grantCounts, namesOf, permissionOf } from "@/lib/auth/grant-scope";
 import { rpcFlag } from "./rpc";
+import { viewerCanUseHulcFollowUp } from "./hulc-access";
 import { FINANCES_LEGAL_SLUG, FOLDED_DEPARTMENTS, LEADERSHIP_TEAM_SLUG } from "./homes";
 import {
   listActiveMemberships,
@@ -120,6 +121,8 @@ export type DepartmentAccessFlags = {
   canEditBudget: boolean;
   canEditRocks: boolean;
   canSeePeopleEmails: boolean;
+  /** HULC home only (hulc-access.ts). Gate-only callers (accessFlags) say false. Missing means false. */
+  canUseHulcFollowUp?: boolean;
 };
 
 export function accessFlags(gate: DepartmentGate, ministryId: string): DepartmentAccessFlags {
@@ -129,6 +132,7 @@ export function accessFlags(gate: DepartmentGate, ministryId: string): Departmen
     canEditBudget: editDepartmentBudget(gate, ministryId),
     canEditRocks: editDepartmentRocks(gate, ministryId),
     canSeePeopleEmails: canSeePeopleEmails(gate, ministryId),
+    canUseHulcFollowUp: false,
   };
 }
 
@@ -332,13 +336,15 @@ export async function foldedDetailIds(
 export async function loadMinistryAccess(
   supabase: Client,
   ministryId: string,
-  options?: { fold?: boolean }
+  options?: { fold?: boolean; slug?: string }
 ): Promise<{ ok: true; access: DepartmentAccessFlags; denied: boolean } | { ok: false }> {
-  const [readRock, readBudget, writeBudget, writeRock] = await Promise.all([
+  const [readRock, readBudget, writeBudget, writeRock, hulc] = await Promise.all([
     rpcFlag(supabase, "dept_can_read_rock", { p_ministry_id: ministryId }),
     rpcFlag(supabase, "dept_can_read_budget", { p_ministry_id: ministryId }),
     rpcFlag(supabase, "dept_can_write_budget", { p_ministry_id: ministryId }),
     rpcFlag(supabase, "dept_can_write_rock", { p_ministry_id: ministryId }),
+    // Fail closed, and no RPC unless this is the HULC home with the flag on.
+    viewerCanUseHulcFollowUp(supabase, options?.slug),
   ]);
   if (!readRock.ok || !readBudget.ok || !writeBudget.ok || !writeRock.ok) return { ok: false };
 
@@ -355,8 +361,16 @@ export async function loadMinistryAccess(
     canEditBudget: writeBudget.value,
     canEditRocks: writeRock.value,
     canSeePeopleEmails: writeRock.value,
+    canUseHulcFollowUp: hulc,
   };
-  return { ok: true, access, denied: !access.canSeeDepartmentDetail && !access.canSeeBudget };
+  // A HULC-role-only viewer may open the HULC home (no tabs; the page sends
+  // them to Follow-up). Department APIs still ask for detail or budget
+  // (internal/open.ts), so this opens no department data.
+  return {
+    ok: true,
+    access,
+    denied: !access.canSeeDepartmentDetail && !access.canSeeBudget && !access.canUseHulcFollowUp,
+  };
 }
 
 export async function canViewLeadershipRocks(supabase: Client, userId: string): Promise<boolean> {

@@ -183,7 +183,7 @@ export async function listVisibleDepartments(
     .filter((row) => isListedHome(row, foldedSources))
     .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
   const [decisions, fold] = await Promise.all([
-    Promise.all(homes.map((home) => loadMinistryAccess(reader, home.id, { fold: false }))),
+    Promise.all(homes.map((home) => loadMinistryAccess(reader, home.id, { fold: false, slug: home.slug }))),
     foldedDetailIds(reader, rows.data),
   ]);
   if (!fold.ok || decisions.some((decision) => !decision.ok)) {
@@ -196,7 +196,8 @@ export async function listVisibleDepartments(
       ...decision.access,
       canSeeDepartmentDetail: decision.access.canSeeDepartmentDetail || fold.ids.has(home.id),
     };
-    if (!access.canSeeDepartmentDetail && !access.canSeeBudget) return [];
+    // A HULC-role-only viewer gets the slim HULC row (no roster count, no budget).
+    if (!access.canSeeDepartmentDetail && !access.canSeeBudget && !access.canUseHulcFollowUp) return [];
     return [{ home, access }];
   });
   const detailIds = visible.filter((row) => row.access.canSeeDepartmentDetail).map((row) => row.home.id);
@@ -390,7 +391,8 @@ export async function buildDepartmentHome(
 ): Promise<{ data: DepartmentHome | null; error: { message: string } | null }> {
   const detail = access.canSeeDepartmentDetail;
   const seeBudget = access.canSeeBudget;
-  if (!detail && !seeBudget) return { data: null, error: null };
+  // HULC-role-only: the same slim, no-detail shape as budget-only, with no budget read.
+  if (!detail && !seeBudget && !access.canUseHulcFollowUp) return { data: null, error: null };
   const [counts, all, mine] = await Promise.all([
     detail ? countActiveMembers(admin) : Promise.resolve({ data: new Map<string, number>(), error: null }),
     listDepartmentRows(admin),

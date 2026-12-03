@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 import { createFakeSupabase, filterValue, measure } from "@/lib/testing/fake-supabase";
 
@@ -43,11 +43,15 @@ function makeClient(opts: {
   userRoles?: Record<string, string[]>; // user id -> user_roles names
   missioRoles?: Record<string, string[]>; // user id -> org_staff_roles (Missio org)
   failRead?: "user_roles" | "org_staff_roles"; // that read returns an error
+  hulcRole?: boolean | "error"; // hulc_caller_has_role() for the caller
   latencyMs?: number;
 }) {
   const fake = createFakeSupabase({
     latencyMs: opts.latencyMs,
     resolve: (q) => {
+      if (q.table === "rpc:hulc_caller_has_role") {
+        return opts.hulcRole === "error" ? { error: { message: "missing function" } } : { data: opts.hulcRole === true };
+      }
       if (q.table === "users") {
         const id = filterValue(q, "eq", "id") as string;
         if ((opts.buyers ?? []).includes(id)) return { data: null };
@@ -735,5 +739,142 @@ describe("middleware: daily activity (DAU / WAU)", () => {
     await flush();
     expect(rpcCalls(bearer)).toHaveLength(1);
     expect(rpcCalls(bearer)[0].rpc?.args).toEqual({ p_platform: "mobile" });
+  });
+});
+
+describe("middleware: HULC Follow-up", () => {
+  const FOLLOW_UP = "/departments/hulk/follow-up";
+  const signedIn = (extra: Parameters<typeof makeClient>[0] = {}) =>
+    (current = makeClient({ token: jwtFor("u1"), validUserId: "u1", ...extra }));
+  const hulcRpcCalls = () => current.queries.filter((q) => q.table === "rpc:hulc_caller_has_role");
+
+  beforeEach(() => {
+    bearer = makeBearerClient({});
+    cookieClientsBuilt = 0;
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("only the HULC service worker and manifest are public static files (exact paths)", async () => {
+    current = makeClient({});
+    for (const path of ["/hulc-sw.js", "/hulc.webmanifest"]) {
+      const res = await middleware(req(path));
+      expect(location(res)).toBeNull();
+      expect(res.status).not.toBe(401);
+    }
+    expect(current.queries).toHaveLength(0);
+    // Not prefixes, not neighbours, not other methods of getting around the exact match.
+    for (const path of ["/hulc-sw.js/x", "/hulc-sw.jsx", "/hulc.webmanifest/x", "/hulc", "/hulc/anything", "/hulc-sw", "/HULC-SW.JS", "/hulc-sw.js.map"]) {
+      expect(location(await middleware(req(path)))?.pathname, path).toBe("/login");
+    }
+    expect((await middleware(req("/api/hulc-sw.js"))).status).toBe(401);
+  });
+
+  it("the public HULC card and submit skip Supabase; other /connect paths do not", async () => {
+    current = makeClient({});
+    for (const path of ["/connect/hulc/tok_abcdefghijklmnop", "/connect/hulc"]) {
+      const res = await middleware(req(path));
+      expect(location(res)).toBeNull();
+    }
+    const api = await middleware(new NextRequest(new URL("/api/hulc/connect", "https://hub.test"), { method: "POST" }));
+    expect(location(api)).toBeNull();
+    expect(api.status).not.toBe(401);
+    expect(current.queries).toHaveLength(0);
+    expect(location(await middleware(req("/connect/hulcx")))?.pathname).toBe("/login");
+    expect((await middleware(req("/api/hulc/nights"))).status).toBe(401);
+  });
+
+  describe("flag off (default)", () => {
+    it("a HULC-role-only person lands where they did before, with no HULC read", async () => {
+      signedIn({ hulcRole: true });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+      expect(location(await middleware(req("/")))!.pathname).toBe("/home");
+      expect(location(await middleware(req("/home")))).toBeNull();
+      expect(hulcRpcCalls()).toHaveLength(0);
+    });
+
+    it("'TRUE' is not on", async () => {
+      vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "TRUE");
+      signedIn({ hulcRole: true });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+      expect(hulcRpcCalls()).toHaveLength(0);
+    });
+  });
+
+  describe("flag on", () => {
+    beforeEach(() => vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true"));
+
+    it("a HULC-role-only person goes to Follow-up from /login, / and /home", async () => {
+      for (const path of ["/login", "/", "/home"]) {
+        signedIn({ hulcRole: true });
+        const loc = location(await middleware(req(path)))!;
+        expect(loc.pathname).toBe(FOLLOW_UP);
+        expect(loc.search).toBe("");
+      }
+    });
+
+    it("HULC comes before Missio for someone with both", async () => {
+      signedIn({ hulcRole: true, missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))!.pathname).toBe(FOLLOW_UP);
+    });
+
+    it("FFSA staff with a HULC role keep /home", async () => {
+      signedIn({ hulcRole: true, userRoles: { u1: ["admin"] } });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+      signedIn({ hulcRole: true, userRoles: { u1: ["admin"] } });
+      expect(location(await middleware(req("/home")))).toBeNull();
+    });
+
+    it("no HULC role, or a failed read, changes nothing", async () => {
+      signedIn({ hulcRole: false });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+      signedIn({ hulcRole: "error" });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+      signedIn({ hulcRole: "error" });
+      expect(location(await middleware(req("/home")))).toBeNull();
+      signedIn({ hulcRole: true, failRead: "user_roles" });
+      expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
+    });
+
+    it("/ and /home keep reads light: HULC rpc first, user_roles only when it says yes, never Missio", async () => {
+      signedIn({ hulcRole: false });
+      expect(location(await middleware(req("/home")))).toBeNull();
+      expect(hulcRpcCalls()).toHaveLength(1);
+      expect(current.queries.some((q) => q.table === "user_roles")).toBe(false);
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+
+      signedIn({ hulcRole: true });
+      expect(location(await middleware(req("/home")))!.pathname).toBe(FOLLOW_UP);
+      expect(current.queries.some((q) => q.table === "user_roles")).toBe(true);
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+
+      signedIn({ hulcRole: true, failRead: "user_roles" });
+      expect(location(await middleware(req("/home")))).toBeNull();
+    });
+
+    it("a remembered destination still wins on /login", async () => {
+      signedIn({ hulcRole: true });
+      const loc = location(await middleware(req("/login?redirect=%2Fdepartments%2Fhulk%2Ffollow-up%2Fnights")))!;
+      expect(loc.pathname).toBe("/departments/hulk/follow-up/nights");
+    });
+
+    it("Store buyers are not sent to Follow-up", async () => {
+      signedIn({ buyers: ["u1"], hulcRole: true });
+      expect(location(await middleware(req("/")))!.pathname).toBe("/store/library");
+    });
+  });
+
+  it("a Store buyer asking for /store/admin goes to the library in one hop", async () => {
+    signedIn({ buyers: ["u1"] });
+    expect(location(await middleware(req("/login?redirect=%2Fstore%2Fadmin%2Forders")))!.pathname).toBe("/store/library");
+    signedIn({ buyers: ["u1"] });
+    expect(location(await middleware(req("/login?redirect=%2Fstore%2Fitems%2F1")))!.pathname).toBe("/store/items/1");
+  });
+
+  it("an encoded or upper-case /login is not followed back to", async () => {
+    for (const redirect of ["/LOGIN", "/%6Cogin", "/Auth/callback", "/%2561uth/x"]) {
+      signedIn({});
+      const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(redirect)}`)))!;
+      expect(loc.pathname).toBe("/home");
+    }
   });
 });
