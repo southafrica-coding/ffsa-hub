@@ -79,7 +79,7 @@ export async function loadDepartmentHomeForViewer(userClient: UserClient, slug: 
   if (!found.data) return { kind: "not_found" };
   if (found.data.slug !== slug) return { kind: "redirect", slug: found.data.slug };
 
-  const decision = await loadMinistryAccess(userClient, found.data.id);
+  const decision = await loadMinistryAccess(userClient, found.data.id, { slug: found.data.slug });
   if (!decision.ok) return { kind: "forbidden" };
   if (decision.denied) return { kind: "not_found" };
 

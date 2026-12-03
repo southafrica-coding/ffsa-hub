@@ -123,6 +123,15 @@ describe("loadL10Team", () => {
     await expect(loadL10Team("ops", TEAM_ID, PATH)).rejects.toThrow("NOT_FOUND");
   });
 
+  it("404s a HULC field-only viewer (Follow-up only, no detail or budget) instead of an empty L10 shell", async () => {
+    setup({ team: activeTeam, ministry: { id: DEPT_ID } });
+    mocks.loadDepartmentHomeForViewer.mockResolvedValue({
+      kind: "ok",
+      data: { department, access: { canUseHulcFollowUp: true, canSeeDepartmentDetail: false, canSeeBudget: false } },
+    });
+    await expect(loadL10Team("ops", TEAM_ID, PATH)).rejects.toThrow("NOT_FOUND");
+  });
+
   it("returns the viewer, department and client for an active team in this department", async () => {
     const c = setup({ team: activeTeam, ministry: { id: DEPT_ID } });
     const loaded = await loadL10Team("ops", TEAM_ID, PATH);
