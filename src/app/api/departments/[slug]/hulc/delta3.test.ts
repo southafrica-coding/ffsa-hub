@@ -196,6 +196,13 @@ describe("volunteer agreement (item C, provisional, default ON; \"false\" turns 
     expect(store.addNightCount).not.toHaveBeenCalled();
   });
 
+  it("flag on: an accepted older version is 403 agreement_required after the active version is bumped", async () => {
+    GATED();
+    store.listOwnAcceptedVersions.mockResolvedValue(ok([HULC_AGREEMENT_VERSION]));
+    store.currentAgreementVersion.mockResolvedValue(ok("2026-12-draft-2"));
+    expect(await json(await inbox())).toMatchObject({ status: 403, body: { code: "agreement_required" } });
+  });
+
   it("flag on: accepted the current version (from Data's RPC) passes", async () => {
     GATED();
     store.listOwnAcceptedVersions.mockResolvedValue(ok([HULC_AGREEMENT_VERSION]));
@@ -484,13 +491,13 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect((await json(await attach({ reason: "ok" }))).body).toMatchObject({ code: "not_found" });
   });
 
-  it("confirm: Data's refusals map: 42501 403, P0002 404, already resolved 409, under-18 (HU005) 400 minor_not_allowed", async () => {
+  it("confirm: out-of-campus / unauthorised is P0002 404; already resolved 409; under-18 (HU005) 400; a residual 42501 (e.g. no uid) is still 403", async () => {
     const err = (code: string, message = code) => ({ data: null, error: { code, message } });
     const cases: [ReturnType<typeof err>, number, string?][] = [
-      [err("42501"), 403],
       [err("P0002"), 404],
       [err("22023", "already_resolved: this reconnect request has already been resolved"), 409, "already_resolved"],
       [err("HU005"), 400, "minor_not_allowed"],
+      [err("42501"), 403], // not the out-of-campus path (that's P0002); other 42501 still map to 403
     ];
     for (const [result, status, code] of cases) {
       store.confirmReconnect.mockResolvedValueOnce(result);
@@ -527,6 +534,9 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "opt_out_locked" } });
     store.attachHeldCapture.mockResolvedValueOnce(fail("HU005"));
     expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 400, body: { code: "minor_not_allowed" } });
+    // Out-of-campus / not fully in scope is P0002 → 404 (Data r10). A residual 42501 (e.g. no uid) is still 403.
+    store.attachHeldCapture.mockResolvedValueOnce(fail("P0002"));
+    expect((await attach({ reason: "ok" })).status).toBe(404);
     store.attachHeldCapture.mockResolvedValueOnce(fail("42501"));
     expect((await attach({ reason: "ok" })).status).toBe(403);
     expect((await attach({ reason: "ok" }, "bad")).status).toBe(404);
