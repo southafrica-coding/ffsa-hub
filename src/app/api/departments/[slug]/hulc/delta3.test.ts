@@ -491,7 +491,7 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect((await json(await attach({ reason: "ok" }))).body).toMatchObject({ code: "not_found" });
   });
 
-  it("confirm: out-of-campus / unauthorised is P0002 404; already resolved 409; under-18 (HU005) 400; a residual 42501 (e.g. no uid) is still 403", async () => {
+  it("confirm: out-of-scope callers get P0002 404; already resolved 409; under-18 (HU005) 400 (42501 is not a normal confirm refusal)", async () => {
     const err = (code: string, message = code) => ({ data: null, error: { code, message } });
     const cases: [ReturnType<typeof err>, number, string?][] = [
       [err("P0002"), 404],
