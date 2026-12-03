@@ -266,7 +266,14 @@ export function InviteForm({
           )
         ) : null}
 
-        {errorCode ? <ErrorBanner code={errorCode} /> : null}
+        {errorCode ? (
+          <>
+            <ErrorBanner code={errorCode} />
+            <p className={styles.hint} data-testid="invite-double-check">
+              {INVITE.doubleCheck}
+            </p>
+          </>
+        ) : null}
 
         <button type="submit" className={styles.primary} disabled={sending}>
           {sending ? INVITE.sending : INVITE.send}
@@ -347,6 +354,11 @@ export function InviteSentView({ firstName, campusName, role, alreadyHeld = fals
         <p className={cx(styles.banner, styles.bannerGood)} role="status" data-testid="invite-result">
           {alreadyHeld ? INVITE.alreadyBody : INVITE.sentBody}
         </p>
+        {alreadyHeld ? (
+          <p className={styles.hint} data-testid="invite-double-check">
+            {INVITE.doubleCheck}
+          </p>
+        ) : null}
         <button type="button" className={styles.primary} onClick={onAnother}>
           {INVITE.another}
         </button>

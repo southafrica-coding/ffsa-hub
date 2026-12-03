@@ -302,11 +302,13 @@ describe("TeamFlow", () => {
     const created = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { created: true } })) }));
     expect(created.querySelector("h1")!.textContent).toBe("Invite sent");
     expect(created.textContent).toContain(INVITE.sentBody);
+    expect(created.querySelector('[data-testid="invite-double-check"]')).toBeNull();
     document.body.innerHTML = "";
     const already = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: true, data: { created: false } })) }));
     expect(already.querySelector("h1")!.textContent).toBe("Already has this role");
     expect(already.textContent).toContain(INVITE.alreadyBody);
     expect(already.querySelector('[data-testid="invite-result"]')).not.toBeNull();
+    expect(already.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe("Double-check the email address before retrying.");
   });
 
   it("409 existing_login_needs_admin_link: plain copy, no exclamation mark, no link-tool button, the form stays", async () => {
@@ -315,6 +317,7 @@ describe("TeamFlow", () => {
     );
     expect(host.querySelector("form")).not.toBeNull();
     expect(host.textContent).toContain("Ask an FFSA admin to link it before it can be given a HULC role.");
+    expect(host.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe("Double-check the email address before retrying.");
     expect(host.textContent).not.toContain("!");
     const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent ?? "").join("
 ");
@@ -445,6 +448,7 @@ describe("InviteSentView", () => {
     expect(host.querySelector("h1")!.textContent).toBe("Already has this role");
     expect(host.textContent).toContain(INVITE.alreadyBody);
     expect(host.querySelector('[data-testid="invite-result"]')!.className).toContain("bannerGood");
+    expect(host.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe(INVITE.doubleCheck);
   });
 
   it("one 'Invite sent' for a new grant: who, as what and where; nothing about accounts or emails", () => {

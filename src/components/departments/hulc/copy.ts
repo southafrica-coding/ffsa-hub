@@ -563,6 +563,8 @@ export const INVITE = {
   sentRole: (name: string, role: string, campus: string) => (campus ? `${name}, ${role} at ${campus}.` : `${name}, ${role}.`),
   sentBody: "They sign in with the email address you gave. If nothing arrives, check the address with them.",
   alreadyBody: "They already have this role here.",
+  /** After an invite error or a re-invite: a failed invite can leave an account that a retry to the same email reuses. */
+  doubleCheck: "Double-check the email address before retrying.",
   another: "Invite someone else",
   done: "Done",
 };
