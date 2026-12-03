@@ -1,4 +1,7 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
+import { isHulcFieldOnly } from "@/lib/departments/hulc-access";
+import { HULC_FOLLOW_UP_HREF } from "@/lib/hulc/contract";
 import { loadDepartmentHomeForViewer, loadServicesForViewer } from "@/lib/departments";
 import { isDepartmentTab, tabHref, tabLabel, visibleTabs } from "@/lib/departments/data";
 import { redirectToCanonicalDepartment, sessionClient, settleViewerResult } from "@/lib/departments/load";
@@ -40,6 +43,9 @@ export default async function DepartmentPage({
   ]);
   redirectToCanonicalDepartment(homeResult, path);
   const model = settleViewerResult(homeResult, path);
+  // HULC field-only viewers (core team, hosts, helpers) have no department tabs: send them to
+  // Follow-up before anything paints, so a leftover ?tab= never shows.
+  if (isHulcFieldOnly(model.access)) redirect(HULC_FOLLOW_UP_HREF);
   const services = settleViewerResult(servicesResult, path);
 
   const keys = visibleTabs(model);
