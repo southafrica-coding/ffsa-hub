@@ -14,17 +14,17 @@
 // first row). No listUsers, no generateLink (that would replace a pending
 // login link on someone else's account).
 //
-// GRANT AND ROLLBACK (Data r8): after the auth user exists, the route calls
+// GRANT AND ROLLBACK: after the auth user exists, the route calls
 // hulc_invite_grant (service role, one transaction under the per-email lock).
 // That RPC inserts the public.users(id, email) row if missing, inserts or
 // returns the live grant (`created` says which), and adds hulc_night_hosts
 // for a host. The app never inserts users or hulc_roles itself, and never
 // calls hulc_lock_invite (dropped). R11 is closed by this wiring. Bad input
 // is 22023 (400). On a failure after createUser, rollbackInvitee calls
-// hulc_invite_rollback(p_user_id, p_email) for the users row (has_roles
-// guards kept). The RPC now also returns status (deleted, none,
-// kept_not_invite, kept_referenced, has_roles); we log it and never
-// delete the auth user (Lead: keep it as a marked orphan for a retry).
+// hulc_invite_rollback(p_user_id, p_email) for the users row. The RPC
+// also returns status (deleted, none, kept_not_invite, kept_referenced,
+// has_roles); we log it and never delete the auth user (Lead: keep it
+// as a marked orphan for a retry).
 //
 // ORDER: (1) every check, creating nothing; (2) prepareInvitee: create or
 // reuse the auth user only; (3) hulc_invite_grant; (4) the setup email last.
@@ -169,9 +169,9 @@ export async function prepareInvitee(
  * created it and the user has no hulc_roles row. Data only allows deleting
  * the auth user on status `deleted` or `none`; we keep the auth user in
  * every case (Lead, 3 Dec), with its app_metadata invite marker, so a retry
- * finds it through hulc_find_auth_user_by_email and reuses it. has_roles
- * true: the users row is kept (the RPC already refused to drop it). Unsure
- * (RPC error) leaves everything. The status is logged (no PII).
+ * finds it through hulc_find_auth_user_by_email and reuses it. The RPC
+ * keeps the users row when it still has roles; we do not branch on that
+ * here. Unsure (RPC error) leaves everything. The status is logged (no PII).
  */
 export async function rollbackInvitee(admin: Client, args: { userId: string; email: string }): Promise<void> {
   try {
@@ -183,9 +183,7 @@ export async function rollbackInvitee(admin: Client, args: { userId: string; ema
     }
     const row = (Array.isArray(data) ? data[0] : data) as HulcRpcs["hulc_invite_rollback"]["returns"][number] | undefined;
     if (row?.status) console.info("[hulc] invite rollback", row.status);
-    // Keep the has_roles guard: if they already have a role, do nothing more.
-    // Never delete the auth user: a retry reuses the marked orphan.
-    if (row?.has_roles === true) return;
+    // Auth user is never deleted; a retry reuses the marked orphan.
   } catch {
     console.error("[hulc] invite rollback threw");
   }
