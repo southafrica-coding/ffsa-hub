@@ -1444,13 +1444,6 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
-  -- Rev 9: reason (22023) is checked AFTER the scope gate, so an
-  -- out-of-scope caller (a C2 night captain on a C1 row, a host, a
-  -- core-team owner) with an empty reason still gets P0002, not 22023.
-  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
-    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
-  END IF;
-
   SELECT * INTO v_req FROM public.hulc_reconnect_requests WHERE id = p_request_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
@@ -1466,8 +1459,21 @@ BEGIN
   SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
   IF NOT (public.is_admin()
           OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
-    RAISE EXCEPTION 'forbidden: only a captain or national admin can confirm a reconnect' USING ERRCODE = '42501';
+    -- Same constant P0002 as the first gate and as attach (MF-A): a
+    -- captain who covers the night but not the person must not get a
+    -- different error for an empty reason vs a real one.
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
+
+  -- Rev 10: reason (22023) is the last check before state branches,
+  -- after the full scope check (night-or-person gate, person_access,
+  -- and the person-campus test). A C2 captain on a C2 night whose
+  -- capture matches a C1 person gets P0002 for an empty or a real
+  -- reason; a C1 captain with an empty reason still gets 22023.
+  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
+    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
+  END IF;
+
   IF v_req.resolved_at IS NOT NULL THEN
     RAISE EXCEPTION 'already_resolved: this reconnect request has already been resolved' USING ERRCODE = '22023';
   END IF;
@@ -1548,17 +1554,32 @@ BEGIN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
 
-  -- Rev 9: reason (22023) is checked AFTER the scope gate, so an
-  -- out-of-scope caller (a C2 night captain on a C1 row, a host, a
-  -- core-team owner) with an empty reason still gets P0002, not 22023.
-  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
-    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
-  END IF;
-
   SELECT * INTO v_capture FROM public.hulc_captures WHERE id = p_capture_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
   END IF;
+
+  -- Full scope, including the person-campus / person_access check,
+  -- before any state branch and before the reason. Use person_id or
+  -- matched_person_id so an already-attached row is still scoped.
+  v_live_id := public.hulc_follow_merged(COALESCE(v_capture.person_id, v_capture.matched_person_id));
+  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
+  IF NOT FOUND
+     OR (public.hulc_person_access(v_live_id) IS NULL
+         AND public.hulc_person_access(COALESCE(v_capture.person_id, v_capture.matched_person_id)) IS NULL)
+     OR NOT (public.is_admin()
+             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
+    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
+  END IF;
+
+  -- Rev 10: reason (22023) is the last check before state branches.
+  -- A C2 captain who covers a C2 night but not a C1 person gets P0002
+  -- for an empty or a real reason; a C1 captain with an empty reason
+  -- still gets 22023.
+  IF v_reason IS NULL OR char_length(v_reason) > 500 THEN
+    RAISE EXCEPTION 'a reason (1 to 500 characters) is required' USING ERRCODE = '22023';
+  END IF;
+
   IF v_capture.person_id IS NOT NULL THEN
     RAISE EXCEPTION 'invalid_input: this capture is already attached to a person' USING ERRCODE = '22023';
   END IF;
@@ -1569,13 +1590,6 @@ BEGIN
     RAISE EXCEPTION 'use_confirm_reconnect: this capture has an open reconnect request' USING ERRCODE = '22023';
   END IF;
 
-  v_live_id := public.hulc_follow_merged(v_capture.matched_person_id);
-  SELECT * INTO v_person FROM public.hulc_people WHERE id = v_live_id FOR UPDATE;
-  IF NOT FOUND
-     OR NOT (public.is_admin()
-             OR public.hulc_user_role_covers(v_uid, v_person.campus_id, v_person.region_id, ARRAY['national_admin', 'captain'])) THEN
-    RAISE EXCEPTION 'not found' USING ERRCODE = 'P0002';
-  END IF;
   IF v_person.is_minor THEN
     RAISE EXCEPTION 'minor_field_not_allowed: no faith responses or prayer needs are kept for under-18s'
       USING ERRCODE = 'HU005';
