@@ -9,9 +9,10 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { fleetFetch, uploadFleetFile } from "../../_components/client-api";
 import { UploadButton } from "../../[vehicleId]/inspect/point";
+import { FLEET_FILE_ACCEPT } from "@/lib/fleet/file-types";
 
-// The same types the upload route accepts (api/vehicles/fleet/files ALLOWED; Jack's review of #794).
-export const INSPECTION_FILE_TYPES = "image/jpeg,image/png,image/webp,image/gif,image/heic,image/heif,application/pdf";
+// The same types the upload route accepts (lib/fleet/file-types.ts; Jack's review of #794).
+export const INSPECTION_FILE_TYPES = FLEET_FILE_ACCEPT;
 
 export function AddInspectionFiles({ inspectionId }: { inspectionId: string }) {
   const router = useRouter();
