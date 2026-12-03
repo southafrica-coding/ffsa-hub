@@ -319,8 +319,7 @@ describe("TeamFlow", () => {
     expect(host.textContent).toContain("Ask an FFSA admin to link it before it can be given a HULC role.");
     expect(host.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe("Double-check the email address before retrying.");
     expect(host.textContent).not.toContain("!");
-    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent ?? "").join("
-");
+    const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent ?? "").join(" | ");
     expect(buttons).not.toMatch(/link/i);
   });
 

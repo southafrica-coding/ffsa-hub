@@ -166,9 +166,13 @@ describe("clearHulcData", () => {
         ...deps,
         localStorage: throwingStorage,
         serviceWorker: {
-          controller: { postMessage: () => {
-            throw new Error("dead");
-          } },
+          // A HULC worker (by script) whose postMessage throws.
+          controller: {
+            scriptURL: "https://hub.example/hulc-sw.js",
+            postMessage: () => {
+              throw new Error("dead");
+            },
+          },
         },
         indexedDB: {
           deleteDatabase: () => {

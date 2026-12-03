@@ -17,7 +17,7 @@ import type {
 import type { ApiResult } from "./api";
 import { CampusInbox, canQuickAssign } from "./campus-inbox";
 import { canSeeReconnectRequests } from "./roles";
-import { CHOOSER, HOME, INBOX } from "./copy";
+import { CHOOSER, COMMON, HOME, INBOX } from "./copy";
 import { hulcErrorMessage } from "./errors";
 import { FollowUpHome, activeNights, nightHref } from "./follow-up-home";
 import { OwnerChooser } from "./owner-chooser";
@@ -364,13 +364,14 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     expect(resolved.getInbox).toHaveBeenCalledTimes(2);
     for (const [code, status, shown] of [
       ["minor_not_allowed", 400, "minor_not_allowed"],
-      ["not_found", 404, "cannot_open"],
+      // 404: the inline "no longer available" note on the row (and a refresh), not an error page.
+      ["not_found", 404, "no_longer_available"],
       ["forbidden", 403, "forbidden"],
       ["invalid_input", 400, "invalid_input"],
     ] as const) {
       document.body.innerHTML = "";
       await confirmWith({ ok: false, code, retryable: false, status, scoped: true });
-      expect(document.body.textContent, code).toContain(hulcErrorMessage(shown));
+      expect(document.body.textContent, code).toContain(shown === "no_longer_available" ? COMMON.noLongerAvailable : hulcErrorMessage(shown));
       // A scoped 403 is not access lost: the screen stays.
       expect(document.querySelector('[data-testid="access-lost"]'), code).toBeNull();
     }

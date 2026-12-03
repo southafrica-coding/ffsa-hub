@@ -19,6 +19,7 @@ import { AddGuest } from "./add-guest";
 import { CloseNight, mergeGapLines, unresolvedGaps, type CloseNightProps } from "./close-night";
 import {
   CLOSE,
+  COMMON,
   CORE,
   COUNTER_LABEL,
   GUEST,
@@ -975,12 +976,13 @@ describe("HostNightFlow: QR, held answers, a refused number", () => {
     for (const [code, status, shown] of [
       ["opt_out_locked", 409, "opt_out_locked"],
       ["minor_not_allowed", 400, "minor_not_allowed"],
-      ["not_found", 404, "cannot_open"],
+      // 404: the inline "no longer available" note on the row, not an error page.
+      ["not_found", 404, "no_longer_available"],
       ["forbidden", 403, "forbidden"],
     ] as const) {
       document.body.innerHTML = "";
       await attach({ ok: false, code, retryable: false, status, scoped: true });
-      expect(document.body.textContent, code).toContain(hulcErrorMessage(shown));
+      expect(document.body.textContent, code).toContain(shown === "no_longer_available" ? COMMON.noLongerAvailable : hulcErrorMessage(shown));
       expect(document.querySelector('[data-testid="access-lost"]'), code).toBeNull();
     }
   });

@@ -305,11 +305,12 @@ describe("AgreementGate", () => {
     }
   });
 
-  it("an unknown version shows the blocked 'ask your captain' state, no button, no invented text", async () => {
-    const client = fakeClient([status(false, "v999")]);
+  it("a 403 agreement_required with no version to show (GET failed) shows the blocked 'ask your captain' state, no button, no invented text", async () => {
+    const client = fakeClient([status(true), { kind: "error", code: "network" }]);
+    const load = vi.fn(async () => ({ ok: false, code: "agreement_required", retryable: false, status: 403 }));
     const host = render(
       <AgreementGate required client={client}>
-        <p data-testid="child">hulc</p>
+        <DataChild load={load} />
       </AgreementGate>
     );
     await settle();
