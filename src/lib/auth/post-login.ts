@@ -1,10 +1,12 @@
 import { loginReturnPath } from "@/lib/login-destination";
 import { safeRedirect } from "@/lib/safe-redirect";
+import { HULC_FOLLOW_UP_HREF } from "@/lib/hulc/contract";
 
-// Where a person lands after signing in. Pure (its one import is pure too), so the
+// Where a person lands after signing in. Pure (its imports are pure too), so the
 // login page (client) and middleware (edge) can share it.
 //
 //   FFSA staff (FFSA_LANDING_ROLES)            -> /dashboard
+//   otherwise, a live HULC role (flag on)      -> /departments/hulk/follow-up
 //   otherwise, a role that opens Missio        -> /missio
 //   otherwise                                  -> /profile
 //
@@ -66,10 +68,21 @@ function decodedPathForPrefixCheck(path: string): string | null {
   return null;
 }
 
+function underPrefix(decoded: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((prefix) => decoded === prefix || decoded.startsWith(`${prefix}/`));
+}
+
 function isApiOrNextPath(path: string): boolean {
   const decoded = decodedPathForPrefixCheck(path);
   if (decoded == null) return true;
-  return decoded === "/api" || decoded.startsWith("/api/") || decoded === "/_next" || decoded.startsWith("/_next/");
+  return underPrefix(decoded, ["/api", "/_next"]);
+}
+
+/** /login and /auth/* loop-back check on the decoded, case-folded path (/%6Cogin, /LOGIN, /Auth/callback). */
+function isLoginOrAuthPath(path: string): boolean {
+  const decoded = decodedPathForPrefixCheck(path);
+  if (decoded == null) return true;
+  return underPrefix(decoded, ["/login", "/auth"]);
 }
 
 /**
@@ -82,7 +95,7 @@ export function safePostLoginRedirect(redirectParam: unknown): string | null {
   // `/` and /login are not places to return to (Departments shell: `/` is not a page).
   if (!safe || loginReturnPath(safe) === null) return null;
   const path = safe.split(/[?#]/, 1)[0] ?? "";
-  if (path === "/login" || path.startsWith("/login/") || path === "/auth" || path.startsWith("/auth/")) return null;
+  if (isLoginOrAuthPath(path)) return null;
   if (isApiOrNextPath(path)) return null;
   return safe;
 }
@@ -96,11 +109,12 @@ export function resolvePostLoginTarget(redirectParam: unknown, fallback: string)
  * people alike (the old /dashboard and /profile landings are not used).
  * Someone whose only way in is Missio keeps /missio.
  */
-export function shellLandingPath(path: PostLoginPath): "/missio" | "/home" {
-  return path === "/missio" ? "/missio" : "/home";
+export function shellLandingPath(path: PostLoginPath): "/missio" | "/home" | typeof HULC_FOLLOW_UP_HREF {
+  if (path === "/missio" || path === HULC_FOLLOW_UP_HREF) return path;
+  return "/home";
 }
 
-export type PostLoginPath = "/dashboard" | "/missio" | "/profile";
+export type PostLoginPath = "/dashboard" | "/missio" | "/profile" | typeof HULC_FOLLOW_UP_HREF;
 
 export function hasFfsaLandingRole(ffsaRoleNames: readonly unknown[] | null | undefined): boolean {
   return (ffsaRoleNames ?? []).some(
@@ -119,8 +133,16 @@ export function resolvePostLoginPath(input: {
   roleNames: readonly unknown[] | null | undefined;
   /** org_staff_roles.role values in the Missio org. Null when that read failed. Non-strings are ignored. */
   missioRoles: readonly unknown[] | null | undefined;
+  /**
+   * A live HULC role (hulc_caller_has_role, and HULC_FOLLOW_UP_ENABLED on).
+   * Leave out, or pass null/false, when unknown: the answer is then what it was before HULC.
+   */
+  hulcRole?: boolean | null;
 }): PostLoginPath {
   if (hasFfsaLandingRole(input.roleNames)) return "/dashboard";
+  // HULC-role-only (core team, host, helper): straight to Follow-up, never /dashboard or /home.
+  // Before Missio for someone with both: confirmed by Lead, 2 Dec (as built).
+  if (input.hulcRole === true) return HULC_FOLLOW_UP_HREF;
   if (holdsMissioOpenerRole(input.missioRoles)) return "/missio";
   return "/profile";
 }

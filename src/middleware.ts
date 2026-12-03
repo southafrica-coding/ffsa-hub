@@ -17,7 +17,10 @@ import {
 } from "@/lib/user-activity";
 import { missioSundayFeedbackEnabled } from "@/lib/missio/sunday-feedback/flags";
 import { isOpenLinkEnabled } from "@/lib/missio/sunday-feedback/open-link/flags";
-import { readMissioRoleNames, resolvePostLoginPath, safePostLoginRedirect } from "@/lib/auth/post-login";
+import { readMissioRoleNames, resolvePostLoginPath, safePostLoginRedirect, shellLandingPath } from "@/lib/auth/post-login";
+import { HULC_FOLLOW_UP_HREF } from "@/lib/hulc/contract";
+import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
+import { callerHasLiveHulcRole } from "@/lib/hulc/viewer";
 
 /** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
 const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
@@ -28,26 +31,47 @@ const SUNDAY_FEEDBACK_OPEN_PATH = /^\/missio\/sunday-feedback\/open\/?$/;
 type RoleNameRow = { roles: { name: string } | { name: string }[] | null };
 
 /**
- * Signed-in visit to /login: does the shared post-login rule send this person
- * to Missio? Two indexed reads, own rows only. Any read error or throw answers
- * "no", so /login falls back to /dashboard and never blocks.
+ * Signed-in landing from the shared post-login rule: /missio, the HULC
+ * Follow-up home, or /home. Own rows only: user_roles, Missio roles, and
+ * (only while HULC_FOLLOW_UP_ENABLED is "true") hulc_caller_has_role().
+ * Any read error or throw answers /home, so /login never blocks, and a failed
+ * user_roles read never sends a staff person to /missio or Follow-up.
  */
-async function landsInMissio(
+async function signedInLanding(
   supabase: ReturnType<typeof createServerClient>,
   userId: string
-): Promise<boolean> {
+): Promise<"/missio" | "/home" | typeof HULC_FOLLOW_UP_HREF> {
   try {
-    const [roles, missioRoles] = await Promise.all([
+    const [roles, missioRoles, hulcRole] = await Promise.all([
       supabase.from("user_roles").select("roles!inner(name)").eq("user_id", userId),
       readMissioRoleNames(supabase, userId),
+      callerHasLiveHulcRole(supabase),
     ]);
-    // A failed user_roles read must not send a staff person to /missio. A
-    // failed Missio read comes back as null and the helper will not say /missio.
+    if (roles.error) return "/home";
+    const roleNames = ((roles.data ?? []) as unknown as RoleNameRow[]).flatMap((row) =>
+      Array.isArray(row.roles) ? row.roles.map((r) => r.name) : row.roles ? [row.roles.name] : []
+    );
+    return shellLandingPath(resolvePostLoginPath({ roleNames, missioRoles, hulcRole }));
+  } catch {
+    return "/home";
+  }
+}
+
+/**
+ * Light check for `/` and /home (Lead, 2 Dec: keep these reads light). Only
+ * the HULC rpc first; user_roles is read only when that says true, and the
+ * Missio read is skipped (it cannot change a HULC-role-only answer). Any
+ * error or throw answers false, so /home never blocks.
+ */
+async function isHulcOnlyLanding(supabase: ReturnType<typeof createServerClient>, userId: string): Promise<boolean> {
+  try {
+    if ((await callerHasLiveHulcRole(supabase)) !== true) return false;
+    const roles = await supabase.from("user_roles").select("roles!inner(name)").eq("user_id", userId);
     if (roles.error) return false;
     const roleNames = ((roles.data ?? []) as unknown as RoleNameRow[]).flatMap((row) =>
       Array.isArray(row.roles) ? row.roles.map((r) => r.name) : row.roles ? [row.roles.name] : []
     );
-    return resolvePostLoginPath({ roleNames, missioRoles }) === "/missio";
+    return resolvePostLoginPath({ roleNames, missioRoles: null, hulcRole: true }) === HULC_FOLLOW_UP_HREF;
   } catch {
     return false;
   }
@@ -103,6 +127,8 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/join", // public signup link (/join/[code]) — anyone with the active code can self-onboard
     "/connect/missio", // public Missio connect card (/connect/missio only — not /connect or any other /connect path)
     "/api/missio/connect", // public Missio connect submit (/api/missio/connect only — not any other /api/missio route)
+    "/connect/hulc", // public HULC connect card (/connect/hulc/[token]); the token is the credential. Not /connect or any other /connect path
+    "/api/hulc/connect", // public HULC connect submit, 404 card_closed until HULC_CONNECT_CARD_LIVE is "true". Not any other /api/hulc route
     "/preferences", // public email preference / unsubscribe page
     "/subscribe", // public sign-up page for labels opened up with public_subscribe (196)
     "/unsubscribe", // public one-click opt-out landing page from email footers
@@ -212,7 +238,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
           return request.cookies.getAll();
         },
         setAll(cookiesToSet) {
-          cookiesToSet.forEach(({ name, value, options }) =>
+          cookiesToSet.forEach(({ name, value }) =>
             request.cookies.set(name, value)
           );
           supabaseResponse = NextResponse.next({ request });
@@ -342,21 +368,38 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     // ?redirect= on the destination.
     const intended = safePostLoginRedirect(request.nextUrl.searchParams.get("redirect"));
     const intendedPath = intended ? (intended.split(/[?#]/, 1)[0] ?? "") : "";
-    const follow =
-      intended &&
-      (!isStoreBuyerOnly || intendedPath === "/store" || intendedPath.startsWith("/store/"))
-        ? intended
-        : null;
+    // /store/admin is a staff area: a buyer following it would only be bounced
+    // to the library on the next request, so go there in one hop.
+    const storeBuyerPath =
+      (intendedPath === "/store" || intendedPath.startsWith("/store/")) &&
+      !(intendedPath === "/store/admin" || intendedPath.startsWith("/store/admin/"));
+    const follow = intended && (!isStoreBuyerOnly || storeBuyerPath) ? intended : null;
     if (follow) return redirectToPath(request, follow);
     if (isStoreBuyerOnly) return redirectToPath(request, "/store/library");
-    if (await landsInMissio(supabase, user.id)) return redirectToPath(request, "/missio");
-    return redirectToPath(request, "/home");
+    return redirectToPath(request, await signedInLanding(supabase, user.id));
   }
 
   // `/` is not a page. Send a signed-in person to /home once. /home itself
   // is an ordinary protected route, so the next request is not redirected.
+  // While HULC_FOLLOW_UP_ENABLED is "true", a HULC-role-only person (no FFSA
+  // staff role) goes to Follow-up instead, from `/` and from /home: their
+  // phone chrome has no Home tab, and /home is the staff front door.
   if (user && !isDeactivated && pathname === "/") {
-    return redirectToPath(request, isStoreBuyerOnly ? "/store/library" : "/home");
+    if (isStoreBuyerOnly) return redirectToPath(request, "/store/library");
+    if (hulcFollowUpEnabled() && (await isHulcOnlyLanding(supabase, user.id))) {
+      return redirectToPath(request, HULC_FOLLOW_UP_HREF);
+    }
+    return redirectToPath(request, "/home");
+  }
+  if (
+    user &&
+    !isDeactivated &&
+    !isStoreBuyerOnly &&
+    pathname === "/home" &&
+    hulcFollowUpEnabled() &&
+    (await isHulcOnlyLanding(supabase, user.id))
+  ) {
+    return redirectToPath(request, HULC_FOLLOW_UP_HREF);
   }
 
   // Daily activity (DAU / WAU): once per browser per day, after the response
