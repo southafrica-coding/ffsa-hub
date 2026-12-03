@@ -2765,9 +2765,49 @@ SELECT pg_temp.expect('R9 a C2 night captain with an empty reason gets P0002 (no
   || '/' || pg_temp.exec(:r5cap2, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('r91h', 'capture_id'), 'x')),
   'err P0002/err P0002/err P0002/err P0002');
 -- In-scope C1 captain still gets 22023 for a blank reason (order is scope then reason).
-SELECT pg_temp.expect('R9 the C1 captain with an empty reason still gets 22023 (they pass the scope check)',
+-- r91h is a C3 person on a C1 night: the C1 captain covers the night
+-- (first gate) but not the person, so attach is P0002 after the full
+-- scope check. Confirm is against the C1 person (r9_req), so an empty
+-- reason is still 22023. The C1-on-C1 attach empty-reason case is R10.
+SELECT pg_temp.expect('R9 the C1 captain gets 22023 for an empty reason on confirm (C1 person) and P0002 on attach of a C3 held row',
   pg_temp.exec(:campuscap, format('SELECT public.hulc_confirm_reconnect(%L, %L)', :'r9_req', ''))
   || '/' || pg_temp.exec(:campuscap, format('SELECT public.hulc_attach_held_capture(%L, %L)', pg_temp.capval('r91h', 'capture_id'), '')),
+  'err 22023/err P0002');
+
+-- ── Rev 10: Review's exact case — C2 night, C1 person; C2 captain
+-- covers the night but not the person. Full scope (incl. person-campus
+-- / hulc_person_access) runs before the 22023 reason check, so an
+-- empty reason and a real reason both return P0002. A C1 captain
+-- who covers the person still gets 22023 for an empty reason.
+INSERT INTO public.hulc_nights (id, campus_id, night_type_id, status)
+SELECT '30000000-0000-4000-8000-00000000c201'::uuid, '20000000-0000-4000-8000-000000000002', t.id, 'open'
+  FROM public.hulc_night_types t WHERE t.slug = 'jesus_night';
+INSERT INTO public.hulc_night_hosts (night_id, user_id)
+  VALUES ('30000000-0000-4000-8000-00000000c201', 'a0000000-0000-4000-8000-0000000000c2');
+INSERT INTO public.hulc_people (id, campus_id, first_name, first_source, side_state, opted_out_at)
+  VALUES ('40000000-0000-4000-8000-00000000c201', '20000000-0000-4000-8000-000000000001', 'Q9', 'connect_card', 'opted_out', now()),
+         ('40000000-0000-4000-8000-00000000c202', '20000000-0000-4000-8000-000000000001', 'Q9b', 'connect_card', NULL, NULL);
+INSERT INTO public.hulc_person_contacts (person_id, whatsapp_e164)
+  VALUES ('40000000-0000-4000-8000-00000000c201', '+27720000991'),
+         ('40000000-0000-4000-8000-00000000c202', '+27720000992');
+INSERT INTO public.hulc_captures (id, night_id, campus_id, source, submitted_first_name, submitted_last_name, submitted_email, matched_person_id, consent_given, consent_text_id, consent_wording, idempotency_key)
+  VALUES ('20000000-0000-4000-8000-00000000c201', '30000000-0000-4000-8000-00000000c201', '20000000-0000-4000-8000-000000000002', 'connect_card', 'Q9', 'One', 'q9@test.example', '40000000-0000-4000-8000-00000000c201', true, 'c1000000-0000-4000-8000-000000000001', 'Fixture consent wording', 'r10repro-card-00000000'),
+         ('20000000-0000-4000-8000-00000000c202', '30000000-0000-4000-8000-00000000c201', '20000000-0000-4000-8000-000000000002', 'connect_card', 'Q9b', 'Two', 'q9b@test.example', '40000000-0000-4000-8000-00000000c202', true, 'c1000000-0000-4000-8000-000000000001', 'Fixture consent wording', 'r10repro-held-00000000');
+INSERT INTO public.hulc_reconnect_requests (id, person_id, capture_id)
+  VALUES ('50000000-0000-4000-8000-00000000c201', '40000000-0000-4000-8000-00000000c201', '20000000-0000-4000-8000-00000000c201');
+INSERT INTO public.hulc_held_answers (capture_id, person_id, request_id, responses, submitted_first_name)
+  VALUES ('20000000-0000-4000-8000-00000000c201', '40000000-0000-4000-8000-00000000c201', '50000000-0000-4000-8000-00000000c201', ARRAY['gave_life']::text[], 'Q9'),
+         ('20000000-0000-4000-8000-00000000c202', '40000000-0000-4000-8000-00000000c202', NULL, ARRAY['gave_life']::text[], 'Q9b');
+
+SELECT pg_temp.expect('R10 C2 night captain, C1 person: empty and real reasons are both P0002 on confirm and attach',
+  pg_temp.exec(:r5cap2, $$SELECT public.hulc_confirm_reconnect('50000000-0000-4000-8000-00000000c201', '')$$)
+  || '/' || pg_temp.exec(:r5cap2, $$SELECT public.hulc_confirm_reconnect('50000000-0000-4000-8000-00000000c201', 'covers the night')$$)
+  || '/' || pg_temp.exec(:r5cap2, $$SELECT public.hulc_attach_held_capture('20000000-0000-4000-8000-00000000c202', '')$$)
+  || '/' || pg_temp.exec(:r5cap2, $$SELECT public.hulc_attach_held_capture('20000000-0000-4000-8000-00000000c202', 'covers the night')$$),
+  'err P0002/err P0002/err P0002/err P0002');
+SELECT pg_temp.expect('R10 C1 captain who covers the person still gets 22023 for an empty reason on confirm and attach',
+  pg_temp.exec(:campuscap, $$SELECT public.hulc_confirm_reconnect('50000000-0000-4000-8000-00000000c201', '')$$)
+  || '/' || pg_temp.exec(:campuscap, $$SELECT public.hulc_attach_held_capture('20000000-0000-4000-8000-00000000c202', '')$$),
   'err 22023/err 22023');
 
 -- ── Report ────────────────────────────────────────────────
