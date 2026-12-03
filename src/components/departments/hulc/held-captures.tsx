@@ -19,6 +19,7 @@ import { useCallback, useEffect, useId, useState, type FormEvent } from "react";
 import { HULC_FOLLOW_UP_HREF, type HulcHeldCapture } from "@/lib/hulc/contract";
 import type { HulcApi } from "./api";
 import { COMMON, HOST, SOURCE_LABEL, TONIGHT_LABEL_THEY } from "./copy";
+import { HULC_REASON_MAX, reasonFieldError, reasonServerCode } from "./connect-validate";
 import type { HulcUiCode } from "./errors";
 import { shortTime } from "./format";
 import { ErrorBanner, Pill, Sheet, TextField, cx } from "./parts";
@@ -26,7 +27,7 @@ import styles from "./hulc.module.css";
 
 type Api = Pick<HulcApi, "listHeldCaptures" | "attachHeldCapture">;
 
-export const HELD_REASON_MAX = 500;
+export const HELD_REASON_MAX = HULC_REASON_MAX;
 
 export function heldErrorCode(code: HulcUiCode): HulcUiCode {
   return code === "not_found" ? "cannot_open" : code;
@@ -205,14 +206,18 @@ function AttachSheet({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
-    const trimmed = reason.trim();
-    if (!trimmed) return setFieldError("missing_reason_text");
+    // Checked here first (blank or over 500): never sent for the server to refuse.
+    const invalid = reasonFieldError(reason);
+    if (invalid) return setFieldError(invalid);
     setFieldError(undefined);
     setErrorCode(null);
     setSaving(true);
-    const code = await onAttach(trimmed.slice(0, HELD_REASON_MAX));
+    const code = await onAttach(reason.trim());
     setSaving(false);
-    if (code) setErrorCode(code);
+    if (!code) return;
+    const shown = reasonServerCode(code);
+    if (shown === "check_reason") setFieldError(shown);
+    else setErrorCode(shown);
   }
 
   return (

@@ -269,9 +269,11 @@ export function InviteForm({
         {errorCode ? (
           <>
             <ErrorBanner code={errorCode} />
-            <p className={styles.hint} data-testid="invite-double-check">
-              {INVITE.doubleCheck}
-            </p>
+            {showsDoubleCheck(errorCode) ? (
+              <p className={styles.hint} data-testid="invite-double-check">
+                {INVITE.doubleCheck}
+              </p>
+            ) : null}
           </>
         ) : null}
 
@@ -323,6 +325,16 @@ function SelectField({
       <FieldError id={`${id}-error`} code={errorCode} />
     </div>
   );
+}
+
+/**
+ * "Double-check the email address" helps after most invite errors (a failed invite can leave an
+ * account that a retry to the same email reuses). Not after the admin-link 409 or a rate limit,
+ * where retrying the same address won't help.
+ */
+const NO_DOUBLE_CHECK: ReadonlySet<string> = new Set(["existing_login_needs_admin_link", "invite_rate_limited", "rate_limited"]);
+export function showsDoubleCheck(code: unknown): boolean {
+  return typeof code === "string" && !NO_DOUBLE_CHECK.has(code);
 }
 
 // ---------------------------------------------------------------------------

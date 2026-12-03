@@ -11,6 +11,9 @@ import {
   validateGuest,
   type ConnectDraft,
   type GuestDraft,
+  HULC_REASON_MAX,
+  reasonFieldError,
+  reasonServerCode,
 } from "./connect-validate";
 
 const KEYS = { token: "T".repeat(40), turnstileToken: "turnstile-test-token" };
@@ -257,5 +260,22 @@ describe("guest", () => {
     expect(validateGuest(guest({ email: "nope" }))).toEqual({ email: "invalid_email" });
     expect(toGuestBody(guest({ email: " Sipho@Example.com " }), GUEST_KEY)).toMatchObject({ email: "sipho@example.com" });
     expect(toGuestBody(guest(), GUEST_KEY)).not.toHaveProperty("email");
+  });
+});
+
+describe("confirm / attach reason", () => {
+  it("blank (incl. spaces) and over 500 are caught on the phone; 500 is fine", () => {
+    expect(HULC_REASON_MAX).toBe(500);
+    expect(reasonFieldError("")).toBe("missing_reason_text");
+    expect(reasonFieldError("   \n ")).toBe("missing_reason_text");
+    expect(reasonFieldError("a".repeat(501))).toBe("reason_too_long");
+    expect(reasonFieldError(` ${"a".repeat(500)} `)).toBeUndefined();
+    expect(reasonFieldError("She asked again")).toBeUndefined();
+  });
+
+  it("a server 400 invalid_input reads as the reason; other codes pass through", () => {
+    expect(reasonServerCode("invalid_input")).toBe("check_reason");
+    expect(reasonServerCode("forbidden")).toBe("forbidden");
+    expect(reasonServerCode("not_found")).toBe("not_found");
   });
 });

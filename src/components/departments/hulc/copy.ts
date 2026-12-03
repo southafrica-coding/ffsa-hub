@@ -124,8 +124,8 @@ export const COMMON = {
   optedOut: "Opted out",
   noNumber: "No contact",
   you: "You",
-  /** Next to a row whose confirm / attach answered 404 (gone, or not yours to see any more). */
-  noLongerAvailable: "This one is no longer available.",
+  /** Next to a row whose confirm / attach answered 404 (gone, or outside the viewer's scope: Data r10). */
+  noLongerAvailable: "Not found, or it’s not in your area.",
 };
 
 export const CONNECT = {
@@ -313,10 +313,8 @@ export const CLOSE = {
   ready: "Everything matches.",
   back: "Back to the counter",
   closedTitle: "Night closed",
-  closedBody: (peopleAdded?: number) =>
-    peopleAdded === undefined
-      ? "Thanks for hosting."
-      : `Thanks for hosting. ${peopleAdded === 1 ? "1 person is" : `${peopleAdded} people are`} in follow-up.`,
+  /** Captains / admins (peopleAdded): no "Thanks for hosting", they may not have hosted. */
+  closedBody: (peopleAdded: number) => `${peopleAdded === 1 ? "1 person is" : `${peopleAdded} people are`} in follow-up.`,
   closedBodyHost: (capturesAdded?: number) =>
     capturesAdded === undefined
       ? "Thanks for hosting."

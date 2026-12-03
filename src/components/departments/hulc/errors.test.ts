@@ -63,7 +63,7 @@ describe("hulcErrorMessage", () => {
     const expected: Record<string, string> = {
       agreement_required: "Please read and agree to the volunteer agreement first.",
       agreement_outdated: "The volunteer agreement has changed. Please read the new one.",
-      existing_login_needs_admin_link: "Ask an FFSA admin to link it before it can be given a HULC role.",
+      existing_login_needs_admin_link: "This email already has a Hub or Store login. Ask an FFSA admin to link it before it can be given a HULC role.",
       minor_not_allowed: "This person is under 18, so their answers can’t be added and they can’t be reconnected.",
       already_resolved: "Someone has already dealt with this request.",
       use_confirm_reconnect: "This person asked to be contacted again. Confirm that from the inbox instead.",
@@ -76,10 +76,15 @@ describe("hulcErrorMessage", () => {
     }
   });
 
+  it("confirm / attach reason codes have plain copy", () => {
+    expect(hulcErrorMessage("reason_too_long")).toBe("Keep the reason to 500 characters or fewer.");
+    expect(hulcErrorMessage("check_reason")).toBe("Check the reason. Write a few words, up to 500 characters.");
+  });
+
   it("night_create_rate_limited is our copy for a host's 429 on POST nights (no auto-retry)", () => {
     expect(HULC_CLIENT_CODES).toContain("night_create_rate_limited");
     expect(hulcErrorMessage("night_create_rate_limited")).toBe(
-      "You’ve already started 3 nights today. Ask a captain if you need another.",
+      "You’ve already started 3 nights today. This resets at 2am. Ask a captain if you need another.",
     );
     expect(hulcErrorMessage("night_create_rate_limited")).not.toContain("!");
   });

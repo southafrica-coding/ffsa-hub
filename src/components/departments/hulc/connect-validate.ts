@@ -17,6 +17,24 @@ import type { HulcUiCode } from "./errors";
 
 /** Contract limits. */
 export const NAME_MAX = 80;
+/**
+ * Confirm / attach reason: Data's 22023 refuses a blank or over-500 reason (no constant in the
+ * contract, so it lives here once). Checked on the phone first; the server's 400 is only a backstop.
+ */
+export const HULC_REASON_MAX = 500;
+
+/** Inline error for a confirm / attach reason, or undefined when it can be sent. */
+export function reasonFieldError(reason: string): HulcUiCode | undefined {
+  const trimmed = reason.trim();
+  if (!trimmed) return "missing_reason_text";
+  if (trimmed.length > HULC_REASON_MAX) return "reason_too_long";
+  return undefined;
+}
+
+/** A server 400 invalid_input on confirm / attach is about the reason: say so under the field. */
+export function reasonServerCode(code: HulcUiCode): HulcUiCode {
+  return code === "invalid_input" ? "check_reason" : code;
+}
 export const SCHOOL_MAX = 120;
 export const PRAYER_MAX = 2000;
 export const EMAIL_MAX = 320;

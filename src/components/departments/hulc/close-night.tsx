@@ -66,11 +66,14 @@ export function mergeGapLines(current: readonly HulcGapLine[], fresh: readonly H
   });
 }
 
-/** Captains / admins: people added (+ optional owner split in tiles). Hosts: numbers added. */
-function closeLede(closed?: HulcCloseResult | null): string {
+/**
+ * Captains / admins: people added (+ optional owner split in tiles), no "Thanks for hosting".
+ * Hosts (capturesAdded only): "Thanks for hosting" and numbers added. Neither: no lede.
+ */
+function closeLede(closed?: HulcCloseResult | null): string | undefined {
   if (closed?.peopleAdded !== undefined) return CLOSE.closedBody(closed.peopleAdded);
   if (closed?.capturesAdded !== undefined) return CLOSE.closedBodyHost(closed.capturesAdded);
-  return CLOSE.closedBody();
+  return undefined;
 }
 
 export function CloseNight({

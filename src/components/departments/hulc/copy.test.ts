@@ -63,7 +63,10 @@ describe("copy", () => {
   it("close-night host copy talks about numbers added, not people", () => {
     expect(COPY.CLOSE.closedBodyHost(1)).toBe("Thanks for hosting. 1 number was added.");
     expect(COPY.CLOSE.closedBodyHost(4)).toBe("Thanks for hosting. 4 numbers were added.");
-    expect(COPY.CLOSE.closedBody(4)).toBe("Thanks for hosting. 4 people are in follow-up.");
+    // Captains / admins: no "Thanks for hosting" (they may not have hosted).
+    expect(COPY.CLOSE.closedBody(4)).toBe("4 people are in follow-up.");
+    expect(COPY.CLOSE.closedBody(1)).toBe("1 person is in follow-up.");
+    expect(COPY.COMMON.noLongerAvailable).toBe("Not found, or it’s not in your area.");
   });
 
   it("labels are keyed by the contract's enums", () => {

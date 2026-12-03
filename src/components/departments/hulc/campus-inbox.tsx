@@ -16,6 +16,7 @@ import Link from "next/link";
 import { useId, useState, type FormEvent } from "react";
 import type { HulcInbox, HulcInboxPerson, HulcOwnerOption, HulcReconnectRequest } from "@/lib/hulc/contract";
 import { COMMON, INBOX, ROLE_LABEL } from "./copy";
+import { HULC_REASON_MAX, reasonFieldError, reasonServerCode } from "./connect-validate";
 import type { ErrorContext, HulcUiCode } from "./errors";
 import { dayAndTime, firstNameOf } from "./format";
 import { personHref } from "./hrefs";
@@ -35,7 +36,7 @@ export interface AssignedBanner {
   undone?: boolean;
 }
 
-export const RECONNECT_REASON_MAX = 500;
+export const RECONNECT_REASON_MAX = HULC_REASON_MAX;
 
 /** Resolves to an error code, or null when confirmed. */
 export type ConfirmReconnect = (request: HulcReconnectRequest, reason: string) => Promise<HulcUiCode | null>;
@@ -157,15 +158,19 @@ function ConfirmReconnectSheet({
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (saving) return;
-    const trimmed = reason.trim();
-    // Required (contract HulcReasonBody, 1-500 characters).
-    if (!trimmed) return setFieldError("missing_reason_text");
+    // Checked here first (blank or over 500): never sent for the server to refuse.
+    const invalid = reasonFieldError(reason);
+    if (invalid) return setFieldError(invalid);
     setFieldError(undefined);
     setErrorCode(null);
     setSaving(true);
-    const code = await onConfirm(trimmed.slice(0, RECONNECT_REASON_MAX));
+    const code = await onConfirm(reason.trim());
     setSaving(false);
-    if (code) setErrorCode(code);
+    if (!code) return;
+    const shown = reasonServerCode(code);
+    // A server 400 invalid_input is about the reason: show it under the field.
+    if (shown === "check_reason") setFieldError(shown);
+    else setErrorCode(shown);
   }
 
   return (

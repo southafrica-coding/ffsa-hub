@@ -316,8 +316,9 @@ describe("TeamFlow", () => {
       teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "existing_login_needs_admin_link", retryable: false, status: 409 })) })
     );
     expect(host.querySelector("form")).not.toBeNull();
-    expect(host.textContent).toContain("Ask an FFSA admin to link it before it can be given a HULC role.");
-    expect(host.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe("Double-check the email address before retrying.");
+    expect(host.textContent).toContain("This email already has a Hub or Store login. Ask an FFSA admin to link it before it can be given a HULC role.");
+    // Retrying the same address won't help here: no "Double-check" helper.
+    expect(host.querySelector('[data-testid="invite-double-check"]')).toBeNull();
     expect(host.textContent).not.toContain("!");
     const buttons = [...host.querySelectorAll("button")].map((b) => b.textContent ?? "").join(" | ");
     expect(buttons).not.toMatch(/link/i);
@@ -397,6 +398,12 @@ describe("TeamFlow", () => {
     const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "rate_limited", retryable: true, status: 429 })) }));
     expect(host.textContent).toContain("You’ve sent a lot of invites. Try again later.");
     expect(host.querySelector("form")).not.toBeNull();
+    expect(host.querySelector('[data-testid="invite-double-check"]')).toBeNull();
+  });
+
+  it("other invite errors still show 'Double-check the email address before retrying.'", async () => {
+    const host = await inviteCoreTeam(teamApi({ grantRole: vi.fn(async () => ({ ok: false, code: "server_error", retryable: true, status: 500 })) }));
+    expect(host.querySelector('[data-testid="invite-double-check"]')!.textContent).toBe("Double-check the email address before retrying.");
   });
 
   it("the night picker only offers nights inside the 60-day window", async () => {

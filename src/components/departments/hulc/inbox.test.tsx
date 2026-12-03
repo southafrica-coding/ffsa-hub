@@ -331,7 +331,7 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     expect(core.querySelector('[data-testid="reconnect-requests"]')).toBeNull();
   });
 
-  async function confirmWith(reply: unknown) {
+  async function confirmWith(reply: unknown, text = "She asked again") {
     const confirmReconnect = vi.fn(async () => reply);
     const getInbox = vi.fn(async () => ({ ok: true, data: withRequests() }));
     const api = homeApi({ getInbox, confirmReconnect });
@@ -341,7 +341,7 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     const form = document.querySelector<HTMLFormElement>('[data-testid="confirm-reconnect"]')!;
     const reason = form.querySelector<HTMLTextAreaElement>("textarea")!;
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reason, "She asked again");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reason, text);
       reason.dispatchEvent(new Event("input", { bubbles: true }));
     });
     act(() => {
@@ -350,6 +350,27 @@ describe("Asked to be contacted again (reconnect requests)", () => {
     await settle();
     return { host, confirmReconnect, getInbox };
   }
+
+  it("confirm: a blank or over-long reason is caught here and never sent; a server 400 invalid_input shows friendly reason copy", async () => {
+    const blank = await confirmWith({ ok: true, data: true }, "   ");
+    expect(blank.confirmReconnect).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(hulcErrorMessage("missing_reason_text"));
+    document.body.innerHTML = "";
+    const long = await confirmWith({ ok: true, data: true }, "y".repeat(501));
+    expect(long.confirmReconnect).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(hulcErrorMessage("reason_too_long"));
+    document.body.innerHTML = "";
+    const refused = await confirmWith({ ok: false, code: "invalid_input", retryable: false, status: 400, scoped: true });
+    expect(refused.confirmReconnect).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('[data-testid="confirm-reconnect"]')!.textContent).toContain(hulcErrorMessage("check_reason"));
+    expect(document.body.textContent).not.toContain(hulcErrorMessage("invalid_input"));
+  });
+
+  it("confirm 404: the sheet closes and the row says 'Not found, or it’s not in your area.'", async () => {
+    await confirmWith({ ok: false, code: "not_found", retryable: false, status: 404, scoped: true });
+    expect(document.querySelector('[data-testid="confirm-reconnect"]')).toBeNull();
+    expect(document.querySelector('[data-testid="no-longer-available"]')!.textContent).toBe("Not found, or it’s not in your area.");
+  });
 
   it("confirm: the request id and reason are sent, a plain notice shows, and the inbox is read again", async () => {
     const { host, confirmReconnect, getInbox } = await confirmWith({ ok: true, data: true });
@@ -367,7 +388,7 @@ describe("Asked to be contacted again (reconnect requests)", () => {
       // 404: the inline "no longer available" note on the row (and a refresh), not an error page.
       ["not_found", 404, "no_longer_available"],
       ["forbidden", 403, "forbidden"],
-      ["invalid_input", 400, "invalid_input"],
+      ["invalid_input", 400, "check_reason"],
     ] as const) {
       document.body.innerHTML = "";
       await confirmWith({ ok: false, code, retryable: false, status, scoped: true });

@@ -503,6 +503,7 @@ describe("CloseNight", () => {
     const host = closedScreen({ capturesAdded: 9 });
     expect(host.textContent).toContain(CLOSE.closedTitle);
     expect(host.textContent).toContain(CLOSE.closedBodyHost(9));
+    expect(host.textContent).toContain("Thanks for hosting");
     expect(host.textContent).toContain(CLOSE.summaryNumbers);
     expect(host.textContent).not.toContain("people are in follow-up");
     expect(host.textContent).not.toContain(CLOSE.summaryWithOwner);
@@ -511,6 +512,8 @@ describe("CloseNight", () => {
 
   it("closed, captain: peopleAdded, withOwner and waitingForOwner", () => {
     const host = closedScreen({ peopleAdded: 9, withOwner: 4, waitingForOwner: 5 });
+    expect(host.textContent).toContain("9 people are in follow-up.");
+    expect(host.textContent).not.toContain("Thanks for hosting");
     expect(host.textContent).toContain(CLOSE.summaryWithOwner);
     expect(host.textContent).toContain(CLOSE.summaryWaiting);
   });
@@ -967,6 +970,22 @@ describe("HostNightFlow: QR, held answers, a refused number", () => {
     const done = await attach({ ok: true, data: true });
     expect(done.attachHeldCapture).toHaveBeenCalledWith(NIGHT_ID, "cap-9", { reason: "Same person, she said so" });
     expect(done.host.textContent).toContain(HOST.heldAttached);
+  });
+
+  it("attach: an over-long reason is caught here (never sent); a server 400 invalid_input shows friendly reason copy", async () => {
+    const long = await attach({ ok: true, data: true }, "x".repeat(501));
+    expect(long.attachHeldCapture).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain(hulcErrorMessage("reason_too_long"));
+    document.body.innerHTML = "";
+    const refused = await attach({ ok: false, code: "invalid_input", retryable: false, status: 400, scoped: true });
+    expect(refused.attachHeldCapture).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain(hulcErrorMessage("check_reason"));
+    expect(document.body.textContent).not.toContain(hulcErrorMessage("invalid_input"));
+  });
+
+  it("attach 404: plain 'Not found, or it’s not in your area.' on the row", async () => {
+    await attach({ ok: false, code: "not_found", retryable: false, status: 404, scoped: true });
+    expect(document.body.textContent).toContain("Not found, or it’s not in your area.");
   });
 
   it("attach errors by code: use_confirm_reconnect points to the inbox; opt_out_locked, minor_not_allowed, 404, 403 plain", async () => {

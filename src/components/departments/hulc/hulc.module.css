@@ -421,8 +421,9 @@
 }
 
 .bannerWarn {
-  border-left-color: var(--amber, #8a6400);
-  background: rgb(var(--c-yellow-dim, 255 244 217));
+  /* Bone, not yellow-dim: the counter's "In the room" band is the screen's one yellow area. */
+  border-left-color: var(--amber);
+  background: rgb(var(--c-bone));
 }
 
 .bannerDanger {
@@ -497,10 +498,15 @@
 }
 
 .actionRow {
+  /* A clean 2 x 2 at 360px; an odd last button takes the full row. */
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-2, 8px);
   min-width: 0;
+}
+
+.actionRow > :last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }
 
 .actionRow > * {
@@ -547,7 +553,7 @@
 }
 
 .tileAlert .tileNum {
-  color: var(--danger, #d92d20);
+  color: var(--danger);
 }
 
 .campusTile {
@@ -860,9 +866,10 @@ a.rowName {
 }
 
 .number {
-  font-family: var(--font-mono-brand);
+  /* A contact value, so Roboto (mono is for labels and short metadata). */
+  font-family: inherit;
   font-size: var(--text-card-size, 16px);
-  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
 }
 
 .story {
