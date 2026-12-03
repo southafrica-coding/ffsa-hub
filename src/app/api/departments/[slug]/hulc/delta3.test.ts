@@ -474,24 +474,53 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
   it("confirm: session client, request id, reason; 200 { confirmed: true }", async () => {
     store.confirmReconnect.mockResolvedValue(ok(true));
     expect(await json(await confirm({ reason: "  Spoke to her on the phone  " }))).toEqual({ status: 200, body: { confirmed: true } });
-    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "Spoke to her on the phone");
+    // Reason is passed through as posted (no pre-RPC trim / length check); Data decides.
+    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "  Spoke to her on the phone  ");
   });
 
-  it("confirm: a blank or zero-width reason, a bad id and no reason are refused before Data is called", async () => {
-    for (const body of [{ reason: "" }, { reason: "\u200B\u200B" }, {}, { reason: "x".repeat(501) }]) expect((await confirm(body)).status).toBe(400);
+  it("confirm: in-scope empty, zero-width, missing or over-long (>500) reason is 400 from the RPC's 22023; a bad id is still 404 before the body is read", async () => {
+    store.confirmReconnect.mockResolvedValue(fail("22023"));
+    const cases: [unknown, string][] = [
+      [{ reason: "" }, ""],
+      [{ reason: "\u200B\u200B" }, "\u200B\u200B"],
+      [{}, ""],
+      [{ reason: "x".repeat(501) }, "x".repeat(501)],
+    ];
+    for (const [body, sent] of cases) {
+      const res = await json(await confirm(body));
+      expect(res.status).toBe(400);
+      expect(res.body).toMatchObject({ code: "invalid_input" });
+      expect(store.confirmReconnect).toHaveBeenLastCalledWith(USER, REQ, sent);
+    }
+    expect(store.confirmReconnect).toHaveBeenCalledTimes(4);
+    store.confirmReconnect.mockClear();
     expect((await confirm({ reason: "ok" }, "not-a-uuid")).status).toBe(404);
+    expect(store.confirmReconnect).not.toHaveBeenCalled();
+  });
+
+  it("confirm: a body over the 10k cap is 400 and Data is not called", async () => {
+    store.confirmReconnect.mockResolvedValue(fail("22023"));
+    expect((await confirm({ reason: "x".repeat(10_001) })).status).toBe(400);
     expect(store.confirmReconnect).not.toHaveBeenCalled();
   });
 
   it("confirm / attach: an unauthorised caller gets P0002 from Data even with a blank reason or an already-resolved row: always a plain 404, never a 400 or 409 that would confirm the row exists", async () => {
     store.confirmReconnect.mockResolvedValue(fail("P0002"));
     store.attachHeldCapture.mockResolvedValue(fail("P0002"));
-    expect((await confirm({ reason: "ok" })).status).toBe(404);
-    expect((await attach({ reason: "ok" })).status).toBe(404);
-    expect((await json(await attach({ reason: "ok" }))).body).toMatchObject({ code: "not_found" });
+    const outOfScope = [{ reason: "" }, { reason: "\u200B\u200B" }, { reason: "x".repeat(501) }, { reason: "ok" }];
+    for (const body of outOfScope) {
+      expect(await json(await confirm(body))).toMatchObject({ status: 404, body: { code: "not_found" } });
+      expect(await json(await attach(body))).toMatchObject({ status: 404, body: { code: "not_found" } });
+    }
+    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "");
+    expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "");
+    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "\u200B\u200B");
+    expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "\u200B\u200B");
+    expect(store.confirmReconnect).toHaveBeenCalledWith(USER, REQ, "x".repeat(501));
+    expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "x".repeat(501));
   });
 
-  it("confirm: out-of-campus / unauthorised is P0002 404; already resolved 409; under-18 (HU005) 400; a residual 42501 (e.g. no uid) is still 403", async () => {
+  it("confirm: out-of-scope callers get P0002 404; already resolved 409; under-18 (HU005) 400 (42501 is not a normal confirm refusal)", async () => {
     const err = (code: string, message = code) => ({ data: null, error: { code, message } });
     const cases: [ReturnType<typeof err>, number, string?][] = [
       [err("P0002"), 404],
@@ -523,11 +552,13 @@ describe("Data efef1b18: confirm a reconnect request, held captures (D4b), attac
     expect((await heldGET(get("/nights/x/held-captures"), params({ nightId: "x" }))).status).toBe(404);
   });
 
-  it("attach: reason required; 200 { attached: true } with no person in the answer; Data's refusals map", async () => {
+  it("attach: 200 { attached: true } with no person in the answer; in-scope empty reason is 400 from 22023; Data's refusals map", async () => {
     store.attachHeldCapture.mockResolvedValue(ok(true));
     expect(await json(await attach({ reason: "Checked with captain" }))).toEqual({ status: 200, body: { attached: true } });
     expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "Checked with captain");
-    expect((await attach({})).status).toBe(400);
+    store.attachHeldCapture.mockResolvedValueOnce(fail("22023"));
+    expect(await json(await attach({}))).toMatchObject({ status: 400, body: { code: "invalid_input" } });
+    expect(store.attachHeldCapture).toHaveBeenCalledWith(USER, CAP, "");
     store.attachHeldCapture.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "use_confirm_reconnect: this capture has an open reconnect request" } });
     expect(await json(await attach({ reason: "ok" }))).toMatchObject({ status: 409, body: { code: "use_confirm_reconnect" } });
     store.attachHeldCapture.mockResolvedValueOnce({ data: null, error: { code: "22023", message: "opt_out_locked: reverse or confirm" } });

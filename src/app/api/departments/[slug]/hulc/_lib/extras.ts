@@ -41,9 +41,8 @@ import {
   currentAgreementVersion,
   type NightLinkRow,
 } from "@/lib/hulc/store";
-import { requiredText } from "@/lib/hulc/text";
 import { grantsCoverCampus } from "@/lib/hulc/viewer";
-import { body, campusFor, covers, isUuid, openHulc } from "./handlers";
+import { bad, body, campusFor, covers, isUuid, openHulc } from "./handlers";
 
 /* ------------------------------ pickers -------------------------------- */
 
@@ -258,7 +257,38 @@ export async function postAgreementRoute(request: Request, slug: string) {
 
 /* ------------- reconnect and held answers (Data efef1b18) -------------- */
 
-const reasonSchema = z.object({ reason: requiredText(500) });
+// No content check on reason (min length, 500, trim). Out-of-scope callers
+// must get the same 404 for a blank, zero-width, missing or over-long reason
+// as for a real one (Data r10: scope first, then reason). Absent/null becomes
+// "". A 10k body cap is only to bound the payload; Data's 22023 still decides
+// empty / over-500 for in-scope callers.
+const REASON_BODY_MAX = 10_000;
+const reasonSchema = z.object({
+  reason: z.preprocess((value) => (value === undefined || value === null ? "" : value), z.string().max(REASON_BODY_MAX)),
+});
+
+async function parseReasonBody(request: Request): Promise<{ value: { reason: string } } | { response: Response }> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > REASON_BODY_MAX) return { response: bad({ body: "Please check this." }) };
+  let text: string;
+  try {
+    text = await request.text();
+  } catch {
+    return { response: bad({ body: "Please check this." }) };
+  }
+  if (text.length > REASON_BODY_MAX) return { response: bad({ body: "Please check this." }) };
+  let json: unknown = {};
+  if (text.length) {
+    try {
+      json = JSON.parse(text) as unknown;
+    } catch {
+      return { response: bad({ body: "Please check this." }) };
+    }
+  }
+  const parsed = reasonSchema.safeParse(json ?? {});
+  if (!parsed.success) return { response: bad({ body: "Please check this." }) };
+  return { value: parsed.data };
+}
 
 /**
  * Confirm one reconnect request (by request id) with a reason. Data's
@@ -270,11 +300,10 @@ export async function confirmReconnectRoute(request: Request, slug: string, requ
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
   if (!isUuid(requestId)) return hulcError("not_found");
-  const parsed = await body(request, reasonSchema);
+  const parsed = await parseReasonBody(request);
   if ("response" in parsed) return parsed.response;
-  // Data r10: a caller outside the person's campus (not fully in scope) is P0002 → 404.
-  // Empty reason is 22023 only after full scope (this route still 400s a blank reason first).
-  // Service role with no uid is 42501 → 403. mapHulcDbError covers P0002 / 42501 / 22023.
+  // Data r10: out-of-scope (not fully covering the person) is P0002 → 404 for any reason.
+  // Empty / over-long reason is 22023 → 400 only after full scope. No uid is still 42501 → 403.
   const done = await confirmReconnect(opened.ctx.supabase, requestId, parsed.value.reason);
   if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "confirm reconnect"));
   return hulcJson({ confirmed: true });
@@ -306,9 +335,9 @@ export async function attachHeldRoute(request: Request, slug: string, nightId: s
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
   if (!isUuid(nightId) || !isUuid(captureId)) return hulcError("not_found");
-  const parsed = await body(request, reasonSchema);
+  const parsed = await parseReasonBody(request);
   if ("response" in parsed) return parsed.response;
-  // Same mapping as confirm (Data r10: out-of-campus is P0002 → 404; 42501 still 403).
+  // Same mapping as confirm (Data r10: out-of-scope is P0002 → 404 for any reason; 42501 still 403).
   const done = await attachHeldCapture(opened.ctx.supabase, captureId, parsed.value.reason);
   if (done.error) return hulcError(done.error.code === "HU005" ? "minor_not_allowed" : mapHulcDbError(done.error, "attach held"));
   return hulcJson({ attached: true });
