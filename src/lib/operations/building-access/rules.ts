@@ -1,0 +1,107 @@
+// OPS Building Access: the rules, as pure functions. The API, demo mode
+// and the tests all use these; migration 486 enforces the same rules in
+// the database (cap trigger, status trigger, RPC checks).
+
+import type { AccessGroup, AccessMember, MemberStatus, Viewer } from "./types";
+
+/** Statuses that hold a place against a group's cap. */
+export const HOLDS_A_PLACE: readonly MemberStatus[] = ["pending", "approved", "active"];
+
+export type CapCheck = { ok: boolean; used: number; cap: number | null };
+
+/** Room left in the group? Core groups (cap null) always have room. */
+export function capCheck(group: AccessGroup, members: readonly AccessMember[]): CapCheck {
+  const used = members.filter((m) => m.groupId === group.id && HOLDS_A_PLACE.includes(m.status)).length;
+  if (group.cap === null) return { ok: true, used, cap: null };
+  return { ok: used < group.cap, used, cap: group.cap };
+}
+
+export type Onboarding = { signed: boolean; walkthrough: boolean; face: boolean; complete: boolean; done: number };
+
+export function onboarding(m: AccessMember): Onboarding {
+  const signed = !!m.signedAt;
+  const walkthrough = !!m.walkthroughAt;
+  const face = !!m.faceEnrolledAt;
+  return { signed, walkthrough, face, complete: signed && walkthrough && face, done: [signed, walkthrough, face].filter(Boolean).length };
+}
+
+/** Status after a stamp changes: approved becomes active only once all three gates are done. */
+export function settledStatus(m: AccessMember): MemberStatus {
+  if (m.status === "approved" && onboarding(m).complete) return "active";
+  if (m.status === "active" && !onboarding(m).complete) return "approved";
+  return m.status;
+}
+
+/** The only way alarm permission is on: active, and signed + walkthrough + face. */
+export function alarmAllowed(m: AccessMember | null | undefined): boolean {
+  return !!m && m.status === "active" && onboarding(m).complete;
+}
+
+/** Past the seasonal end date. A flag only: no job removes anyone yet. */
+export function seasonEnded(m: AccessMember, today: string): boolean {
+  return !!m.seasonEnd && m.seasonEnd < today && (m.status === "active" || m.status === "approved");
+}
+
+/** Ministry leaders sponsor their own people; admins sponsor into any group. */
+export function canSponsorInto(viewer: Viewer, group: AccessGroup): boolean {
+  if (viewer.isAdmin) return true;
+  if (!viewer.isMinistryLeader) return false;
+  return group.ministryId === null || viewer.leadsMinistryIds.includes(group.ministryId);
+}
+
+export function canSponsor(viewer: Viewer): boolean {
+  return viewer.isAdmin || viewer.isMinistryLeader;
+}
+
+/** The viewer's own list row, if any. */
+export function ownMember(viewer: Viewer, members: readonly AccessMember[]): AccessMember | null {
+  return members.find((m) => m.userId === viewer.userId && m.status !== "declined" && m.status !== "revoked") ?? null;
+}
+
+const ONBOARDING: readonly MemberStatus[] = ["approved", "active"];
+
+/** The person signs for themselves; an admin may capture it in person. */
+export function canSign(viewer: Viewer, m: AccessMember): boolean {
+  return ONBOARDING.includes(m.status) && (m.userId === viewer.userId || viewer.isAdmin);
+}
+
+/**
+ * An existing, fully onboarded list member ticks off the walkthrough, never
+ * their own. Admins may sign off the first wave (the one-time rule).
+ */
+export function canTickWalkthrough(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
+  if (!ONBOARDING.includes(m.status)) return false;
+  if (m.userId === viewer.userId) return false;
+  if (viewer.isAdmin) return true;
+  return alarmAllowed(ownMember(viewer, members));
+}
+
+export function canMarkFace(viewer: Viewer, m: AccessMember): boolean {
+  return ONBOARDING.includes(m.status) && viewer.canEnrolFace && m.userId !== viewer.userId;
+}
+
+/** Who may see a row: admins all, sponsors theirs, the person their own, active list members (to tick walkthroughs). */
+export function canSeeMember(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
+  return viewer.isAdmin || m.sponsorId === viewer.userId || m.userId === viewer.userId || alarmAllowed(ownMember(viewer, members));
+}
+
+/** Valid yyyy-mm-dd. */
+export function isIsoDate(v: unknown): v is string {
+  return typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(`${v}T00:00:00Z`));
+}
+
+export const STATUS_LABEL: Record<MemberStatus, string> = {
+  pending: "Waiting for OPS",
+  approved: "Onboarding",
+  active: "Alarm on",
+  declined: "Declined",
+  revoked: "Removed",
+};
+
+export const STATUS_TONE: Record<MemberStatus, "good" | "warn" | "bad" | "quiet"> = {
+  pending: "warn",
+  approved: "quiet",
+  active: "good",
+  declined: "bad",
+  revoked: "bad",
+};

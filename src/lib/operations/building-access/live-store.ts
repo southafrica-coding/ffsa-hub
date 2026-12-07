@@ -1,0 +1,261 @@
+// OPS Building Access: the live store. Talks to the 486 tables through the
+// caller's Supabase client (RLS applies). Never used on a Vercel preview
+// (demoWithoutDbRead) and never instantiated when the tables are missing.
+
+import { ALARM_AREAS } from "./config";
+import { isMissingRelation } from "./access";
+import type { AccessStore, NewMember, Signature, StoreResult, World } from "./store";
+import type { AccessGroup, AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, RevokeReason } from "./types";
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type Client = any;
+
+type GRow = { id: string; name: string; kind: "core" | "sponsored"; cap: number | null; seasonal: boolean; ministry_id: string | null };
+type MRow = {
+  id: string;
+  group_id: string;
+  user_id: string | null;
+  full_name: string;
+  email: string | null;
+  phone: string | null;
+  sponsor_id: string | null;
+  sponsor_name: string | null;
+  reason: string | null;
+  status: MemberStatus;
+  season_end: string | null;
+  requested_at: string;
+  decided_at: string | null;
+  decided_by_name: string | null;
+  signed_at: string | null;
+  signed_name: string | null;
+  conditions_version: string | null;
+  walkthrough_at: string | null;
+  walkthrough_by_name: string | null;
+  face_enrolled_at: string | null;
+  face_enrolled_by_name: string | null;
+  revoked_at: string | null;
+  revoked_reason: RevokeReason | null;
+};
+type LRow = { id: string; at: string; actor_name: string; command: AlarmLogEntry["command"]; area: number; result: AlarmLogEntry["result"]; detail: string | null; mock: boolean };
+type FRow = {
+  id: string;
+  occurred_on: string;
+  member_id: string | null;
+  person_name: string;
+  note: string | null;
+  missed: string[] | null;
+  checklist_version: string;
+  recorded_by_name: string;
+  recorded_at: string;
+};
+type ARow = { area: number; label: string; state: AlarmAreaState["state"] };
+
+const toGroup = (r: GRow): AccessGroup => ({ id: r.id, name: r.name, kind: r.kind, cap: r.cap, seasonal: r.seasonal, ministryId: r.ministry_id });
+const toMember = (r: MRow): AccessMember => ({
+  id: r.id,
+  groupId: r.group_id,
+  userId: r.user_id,
+  fullName: r.full_name,
+  email: r.email,
+  phone: r.phone,
+  sponsorId: r.sponsor_id,
+  sponsorName: r.sponsor_name,
+  reason: r.reason,
+  status: r.status,
+  seasonEnd: r.season_end,
+  requestedAt: r.requested_at,
+  decidedAt: r.decided_at,
+  decidedByName: r.decided_by_name,
+  signedAt: r.signed_at,
+  signedName: r.signed_name,
+  conditionsVersion: r.conditions_version,
+  walkthroughAt: r.walkthrough_at,
+  walkthroughByName: r.walkthrough_by_name,
+  faceEnrolledAt: r.face_enrolled_at,
+  faceEnrolledByName: r.face_enrolled_by_name,
+  revokedAt: r.revoked_at,
+  revokedReason: r.revoked_reason,
+});
+
+export class LiveStore implements AccessStore {
+  readonly mode = "live" as const;
+  constructor(private client: Client) {}
+
+  async load(): Promise<World | null> {
+    const [groups, members, alarmLog, lockups, areas] = await Promise.all([
+      this.client.from("ops_access_groups").select("*").order("sort_order").order("name"),
+      this.client.from("ops_access_members").select("*").order("requested_at", { ascending: false }),
+      this.client.from("ops_access_alarm_log").select("*").order("at", { ascending: false }).limit(100),
+      this.client.from("ops_access_failed_lockups").select("*").order("occurred_on", { ascending: false }).limit(50),
+      this.client.from("ops_access_alarm_state").select("*").order("area"),
+    ]);
+    if (isMissingRelation(groups.error) || isMissingRelation(members.error)) return null;
+    if (groups.error || members.error) return null;
+    const areaRows = ((areas.data ?? []) as ARow[]).length
+      ? ((areas.data ?? []) as ARow[])
+      : ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "unknown" as const }));
+    return {
+      groups: ((groups.data ?? []) as GRow[]).map(toGroup),
+      members: ((members.data ?? []) as MRow[]).map(toMember),
+      alarmLog: ((alarmLog.data ?? []) as LRow[]).map((r) => ({
+        id: r.id,
+        at: r.at,
+        actorName: r.actor_name,
+        command: r.command,
+        area: r.area,
+        result: r.result,
+        detail: r.detail,
+        mock: r.mock,
+      })),
+      lockups: ((lockups.data ?? []) as FRow[]).map((r) => ({
+        id: r.id,
+        occurredOn: r.occurred_on,
+        memberId: r.member_id,
+        personName: r.person_name,
+        note: r.note,
+        missed: r.missed ?? [],
+        checklistVersion: r.checklist_version,
+        recordedByName: r.recorded_by_name,
+        recordedAt: r.recorded_at,
+      })),
+      areas: areaRows.map((r) => ({ area: r.area, label: r.label, state: r.state })),
+    };
+  }
+
+  async insertMember(row: NewMember): Promise<StoreResult> {
+    const { data, error } = await this.client
+      .from("ops_access_members")
+      .insert({
+        group_id: row.groupId,
+        user_id: row.userId,
+        full_name: row.fullName,
+        email: row.email,
+        phone: row.phone,
+        sponsor_id: row.sponsorId,
+        sponsor_name: row.sponsorName,
+        reason: row.reason,
+        season_end: row.seasonEnd,
+        status: row.status,
+        decided_at: row.decidedAt,
+        decided_by_name: row.decidedByName,
+      })
+      .select("id")
+      .single();
+    if (error) {
+      if (error.code === "P0001" || /cap/i.test(error.message ?? "")) return { ok: false, error: error.message, code: "cap_reached" };
+      return { ok: false, error: error.message };
+    }
+    return { ok: true, id: data.id };
+  }
+
+  async decide(id: string, to: "approved" | "declined", byName: string): Promise<StoreResult> {
+    const { data, error } = await this.client
+      .from("ops_access_members")
+      .update({ status: to, decided_at: new Date().toISOString(), decided_by_name: byName })
+      .eq("id", id)
+      .eq("status", "pending")
+      .select("id");
+    if (error) return { ok: false, error: error.message };
+    if (!data?.length) return { ok: false, error: "conflict", code: "conflict" };
+    return { ok: true, id };
+  }
+
+  async revoke(id: string, reason: RevokeReason | null): Promise<StoreResult> {
+    const { data, error } = await this.client
+      .from("ops_access_members")
+      .update({ status: "revoked", revoked_at: new Date().toISOString(), revoked_reason: reason })
+      .eq("id", id)
+      .not("status", "in", "(revoked,declined)")
+      .select("id");
+    if (error) return { ok: false, error: error.message };
+    if (!data?.length) return { ok: false, error: "conflict", code: "conflict" };
+    return { ok: true, id };
+  }
+
+  async sign(id: string, sig: Signature): Promise<StoreResult> {
+    // The acknowledgement is append-only; the member stamps come from the RPC
+    // (or, for the demo, from DemoStore). Live sign goes through the RPC.
+    const { error } = await this.client.rpc("ops_access_sign", {
+      p_member_id: id,
+      p_signer_name: sig.signerName,
+      p_typed_signature: sig.typedSignature,
+      p_version: sig.version,
+      p_ip: sig.ip,
+    });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id };
+  }
+
+  async tickWalkthrough(id: string): Promise<StoreResult> {
+    const { error } = await this.client.rpc("ops_access_tick_walkthrough", { p_member_id: id });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id };
+  }
+
+  async markFace(id: string): Promise<StoreResult> {
+    const { error } = await this.client.rpc("ops_access_mark_face", { p_member_id: id });
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id };
+  }
+
+  async setCap(groupId: string, cap: number): Promise<StoreResult> {
+    const { data, error } = await this.client.from("ops_access_groups").update({ cap }).eq("id", groupId).eq("kind", "sponsored").select("id");
+    if (error) return { ok: false, error: error.message };
+    if (!data?.length) return { ok: false, error: "Not found", code: "not_found" };
+    return { ok: true, id: groupId };
+  }
+
+  async setSeasonEnd(id: string, seasonEnd: string | null): Promise<StoreResult> {
+    const { data, error } = await this.client.from("ops_access_members").update({ season_end: seasonEnd }).eq("id", id).select("id");
+    if (error) return { ok: false, error: error.message };
+    if (!data?.length) return { ok: false, error: "Not found", code: "not_found" };
+    return { ok: true, id };
+  }
+
+  async alarmAllowedOnServer(): Promise<boolean> {
+    const { data: auth } = await this.client.auth.getUser();
+    const userId = auth?.user?.id;
+    if (!userId) return false;
+    const { data, error } = await this.client.rpc("ops_access_alarm_allowed", { p_user: userId });
+    return !error && data === true;
+  }
+
+  async logAlarm(entry: Omit<AlarmLogEntry, "id" | "at">): Promise<StoreResult> {
+    const { data, error } = await this.client
+      .from("ops_access_alarm_log")
+      .insert({
+        actor_name: entry.actorName,
+        command: entry.command,
+        area: entry.area,
+        result: entry.result,
+        detail: entry.detail,
+        mock: entry.mock,
+      })
+      .select("id")
+      .single();
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id: data.id };
+  }
+
+  async setAreaState(area: number, state: AlarmAreaState["state"]) {
+    await this.client.from("ops_access_alarm_state").upsert({ area, state, updated_at: new Date().toISOString() });
+  }
+
+  async insertLockup(row: Omit<FailedLockup, "id" | "recordedAt">): Promise<StoreResult> {
+    const { data, error } = await this.client
+      .from("ops_access_failed_lockups")
+      .insert({
+        occurred_on: row.occurredOn,
+        member_id: row.memberId,
+        person_name: row.personName,
+        note: row.note,
+        missed: row.missed,
+        checklist_version: row.checklistVersion,
+        recorded_by_name: row.recordedByName,
+      })
+      .select("id")
+      .single();
+    if (error) return { ok: false, error: error.message };
+    return { ok: true, id: data.id };
+  }
+}

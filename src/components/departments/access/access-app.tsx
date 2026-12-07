@@ -1,0 +1,798 @@
+"use client";
+
+// OPS Building Access: the whole service on one client tree. Each page
+// passes the screen it shows; the server page decides LIVE or DEMO.
+
+import Link from "next/link";
+import { useMemo, useState } from "react";
+import { Masthead, NeedsYou, KpiStrip, Kpi, SectionBar, StatusPill } from "@/components/ffsa";
+import { cn } from "@/lib/utils/cn";
+import {
+  ACCESS_ADMIN_NAMES,
+  ALARM_AREAS,
+  CONDITIONS,
+  CONDITIONS_TITLE,
+  CONDITIONS_VERSION,
+  DEFAULT_GROUP_CAP,
+  FACE_ENROLLER_NAME,
+  LOCKUP_CHECKLIST,
+  LOCKUP_CHECKLIST_VERSION,
+  MAIN_OPS_CONTACT,
+  SLACK_CHANNEL_PLACEHOLDER,
+  STAFF_HOURS,
+} from "@/lib/operations/building-access/config";
+import { COMMAND_LABEL, REVOKE_REASON_LABEL } from "@/lib/operations/building-access/labels";
+import {
+  STATUS_LABEL,
+  STATUS_TONE,
+  alarmAllowed,
+  canMarkFace,
+  canSeeMember,
+  canSign,
+  canSponsorInto,
+  canSponsor,
+  canTickWalkthrough,
+  capCheck,
+  onboarding,
+  ownMember,
+  seasonEnded,
+} from "@/lib/operations/building-access/rules";
+import { REVOKE_REASONS, type AccessMember, type AlarmCommand, type RevokeReason, type Snapshot } from "@/lib/operations/building-access/types";
+import { useAccess, type AccessApi, type AccessMode } from "./use-access";
+import { AccessTabs, Btn, DemoBanner, Empty, Msg, field, fmtDay, fmtWhen, labelCls, sastToday, type AccessScreen } from "./ui";
+
+export function AccessApp({
+  slug,
+  mode,
+  initial,
+  screen,
+  personId,
+  offline,
+}: {
+  slug: string;
+  mode: AccessMode;
+  initial: Snapshot;
+  screen: AccessScreen;
+  personId?: string;
+  /** Local screenshot harness only: actions don't post. */
+  offline?: boolean;
+}) {
+  const api = useAccess({ slug, mode, initial, offline });
+  const { snap } = api;
+  const base = `/departments/${encodeURIComponent(slug)}/access`;
+  const pending = snap.viewer.isAdmin ? snap.members.filter((m) => m.status === "pending") : [];
+  return (
+    <div className="ffsa-screen min-w-0">
+      {mode === "demo" && <DemoBanner persona={snap.demo?.persona ?? "admin"} onPersona={api.setPersona} onReset={api.resetDemo} />}
+      <Masthead context="Operations · Building access" title={TITLES[screen]} />
+      <AccessTabs base={base} active={screen} isAdmin={snap.viewer.isAdmin} />
+      {pending.length > 0 && screen === "list" && (
+        <NeedsYou>{pending.length === 1 ? "1 request waiting for a decision" : `${pending.length} requests waiting for a decision`}</NeedsYou>
+      )}
+      {screen === "list" && <ListScreen api={api} base={base} />}
+      {screen === "request" && <RequestScreen api={api} base={base} />}
+      {screen === "person" && <PersonScreen api={api} base={base} personId={personId ?? ""} />}
+      {screen === "alarm" && <AlarmScreen api={api} />}
+      {screen === "lockups" && <LockupsScreen api={api} />}
+    </div>
+  );
+}
+
+const TITLES: Record<AccessScreen, string> = {
+  list: "Access list",
+  request: "Ask for access",
+  person: "Onboarding",
+  alarm: "Alarm",
+  lockups: "Failed lockups",
+};
+
+// ── List ───────────────────────────────────────────────────
+
+function ListScreen({ api, base }: { api: AccessApi; base: string }) {
+  const { snap } = api;
+  const { viewer } = snap;
+  const today = sastToday();
+  const visible = snap.members.filter((m) => canSeeMember(viewer, m, snap.members));
+  const live = visible.filter((m) => m.status !== "declined" && m.status !== "revoked");
+  const pending = viewer.isAdmin ? snap.members.filter((m) => m.status === "pending") : [];
+  const recentLockups = snap.lockups.filter((f) => Date.parse(f.occurredOn) > Date.now() - 30 * 86400_000);
+
+  return (
+    <>
+      <KpiStrip>
+        <Kpi label="Alarm on" value={String(live.filter((m) => m.status === "active").length)} lead />
+        <Kpi label="Onboarding" value={String(live.filter((m) => m.status === "approved").length)} />
+        <Kpi label="Waiting" value={String(live.filter((m) => m.status === "pending").length)} />
+        <Kpi label="Failed lockups" value={String(recentLockups.length)} foot="Last 30 days" />
+      </KpiStrip>
+
+      {pending.length > 0 && (
+        <section aria-label="Waiting for a decision">
+          <SectionBar title="Waiting for a decision" meta={String(pending.length)} />
+          <ul className="divide-y divide-rule">
+            {pending.map((m) => (
+              <PendingRow key={m.id} api={api} m={m} base={base} />
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {snap.groups.map((g) => {
+        const rows = live.filter((m) => m.groupId === g.id);
+        const cap = capCheck(g, snap.members);
+        if (rows.length === 0 && !viewer.isAdmin) return null;
+        return (
+          <section key={g.id} aria-label={g.name}>
+            <SectionBar
+              title={g.name}
+              meta={g.kind === "core" ? "Core · auto-approved" : `${cap.used} of ${cap.cap}${g.seasonal ? " · seasonal" : ""}`}
+            />
+            {viewer.isAdmin && g.kind === "sponsored" && <CapEditor api={api} groupId={g.id} cap={g.cap ?? DEFAULT_GROUP_CAP} />}
+            {rows.length === 0 ? (
+              <p className="px-5 py-4 text-[14px] text-[color:var(--text-tertiary)] md:px-8">Nobody on the list yet.</p>
+            ) : (
+              <ul className="divide-y divide-rule">
+                {rows.map((m) => (
+                  <MemberRow key={m.id} m={m} base={base} ended={seasonEnded(m, today)} />
+                ))}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+
+      {visible.length === 0 && !viewer.isAdmin && (
+        <Empty title="Nobody you can see is on the list yet">
+          {canSponsor(viewer) ? (
+            <>
+              As a ministry leader you can <Link className="underline" href={`${base}/request`}>ask for access</Link> for your people.
+            </>
+          ) : (
+            <>Ask your ministry leader to sponsor you.</>
+          )}
+        </Empty>
+      )}
+
+      <SectionBar title="Who decides" />
+      <div className="space-y-2 px-5 py-4 text-[14px] text-[color:var(--text-secondary)] md:px-8">
+        <p>
+          <span className="font-semibold text-ink">Access admins:</span> {ACCESS_ADMIN_NAMES.join(", ")}.
+        </p>
+        <p>
+          <span className="font-semibold text-ink">Main OPS contact and face enrolment:</span> {MAIN_OPS_CONTACT}.
+        </p>
+        <p>
+          Staff hours are {STAFF_HOURS}, through Toro. Out of hours only list people open the building. Requests go to{" "}
+          {SLACK_CHANNEL_PLACEHOLDER}.
+        </p>
+      </div>
+    </>
+  );
+}
+
+function MemberRow({ m, base, ended }: { m: AccessMember; base: string; ended: boolean }) {
+  const o = onboarding(m);
+  return (
+    <li>
+      <Link href={`${base}/people/${encodeURIComponent(m.id)}`} className="grid min-h-11 gap-1 px-5 py-3 hover:bg-bone md:grid-cols-[1fr_auto] md:items-center md:px-8">
+        <div className="min-w-0">
+          <div className="truncate text-[15px] font-semibold text-ink">{m.fullName}</div>
+          <div className="truncate text-[13px] text-[color:var(--text-tertiary)]">
+            {[m.sponsorName && `sponsor ${m.sponsorName}`, m.seasonEnd && `until ${fmtDay(m.seasonEnd)}`].filter(Boolean).join(" · ") || "No sponsor needed"}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StatusPill tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</StatusPill>
+          {m.status === "approved" && <StatusPill tone="quiet">{`${o.done} of 3 steps`}</StatusPill>}
+          {ended && <StatusPill tone="warn">Season ended</StatusPill>}
+        </div>
+      </Link>
+    </li>
+  );
+}
+
+function PendingRow({ api, m, base }: { api: AccessApi; m: AccessMember; base: string }) {
+  const group = api.snap.groups.find((g) => g.id === m.groupId);
+  return (
+    <li className="px-5 py-3 md:px-8">
+      <Link href={`${base}/people/${encodeURIComponent(m.id)}`} className="block min-w-0">
+        <div className="truncate text-[15px] font-semibold text-ink">{m.fullName}</div>
+        <div className="text-[13px] text-[color:var(--text-tertiary)]">
+          {group?.name} · sponsored by {m.sponsorName ?? "someone"} · {fmtWhen(m.requestedAt)}
+        </div>
+        {m.reason && <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">{m.reason}</p>}
+      </Link>
+      <div className="mt-2 flex flex-wrap gap-2">
+        <Btn disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "approved" }, `${m.fullName} approved. Onboarding is next.`)}>
+          Approve
+        </Btn>
+        <Btn tone="outline" disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "declined" }, `${m.fullName} declined.`)}>
+          Decline
+        </Btn>
+      </div>
+      <Msg error={api.error} done={api.done} />
+    </li>
+  );
+}
+
+function CapEditor({ api, groupId, cap }: { api: AccessApi; groupId: string; cap: number }) {
+  const [value, setValue] = useState(String(cap));
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2 border-b border-rule px-5 py-3 md:px-8"
+      onSubmit={(e) => {
+        e.preventDefault();
+        api.act("set_cap", { group_id: groupId, cap: Number(value) }, "Cap saved.");
+      }}
+    >
+      <label className="min-w-0">
+        <span className={labelCls}>Cap</span>
+        <input className={cn(field, "w-24")} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))} aria-label="Cap for this group" />
+      </label>
+      <Btn tone="outline" type="submit" disabled={!!api.busy || value === String(cap) || value === ""}>
+        Save cap
+      </Btn>
+    </form>
+  );
+}
+
+// ── Request ────────────────────────────────────────────────
+
+function RequestScreen({ api, base }: { api: AccessApi; base: string }) {
+  const { snap } = api;
+  const groups = snap.groups.filter((g) => canSponsorInto(snap.viewer, g));
+  const [groupId, setGroupId] = useState("");
+  const [form, setForm] = useState({ full_name: "", email: "", phone: "", reason: "", season_end: "" });
+  const [sent, setSent] = useState<string | null>(null);
+  const group = groups.find((g) => g.id === groupId);
+  const cap = group ? capCheck(group, snap.members) : null;
+
+  if (!canSponsor(snap.viewer)) {
+    return (
+      <Empty title="Only ministry leaders ask for access">
+        Nobody can ask for themselves. Your ministry leader sponsors you, and an access admin decides.
+      </Empty>
+    );
+  }
+  if (sent) {
+    return (
+      <div className="px-5 py-6 md:px-8">
+        <p className="text-[15px] font-semibold text-ink">{sent}</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <Btn
+            tone="outline"
+            onClick={() => {
+              setSent(null);
+              setForm({ full_name: "", email: "", phone: "", reason: "", season_end: "" });
+            }}
+          >
+            Ask for someone else
+          </Btn>
+          <Link href={base} className="inline-flex min-h-11 items-center border border-ink bg-ink px-4 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-white">
+            Back to the list
+          </Link>
+        </div>
+      </div>
+    );
+  }
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
+
+  return (
+    <form
+      className="space-y-4 px-5 py-5 md:max-w-xl md:px-8"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const ok = await api.act("request", { group_id: groupId, ...form, season_end: form.season_end || null });
+        if (ok)
+          setSent(
+            group?.kind === "core"
+              ? `${form.full_name} is approved (core group). Next: sign the conditions, the walkthrough, and the face scan with ${FACE_ENROLLER_NAME}.`
+              : `Sent to OPS. An access admin will approve or decline ${form.full_name}.`
+          );
+      }}
+    >
+      <p className="text-[14px] text-[color:var(--text-secondary)]">
+        You sponsor this person: you vouch for them and they lock up properly. Core groups are approved straight away; other groups have a cap.
+      </p>
+      <label className="block">
+        <span className={labelCls}>Group</span>
+        <select className={field} value={groupId} onChange={(e) => setGroupId(e.target.value)} required>
+          <option value="">Pick a group</option>
+          {groups.map((g) => {
+            const c = capCheck(g, snap.members);
+            return (
+              <option key={g.id} value={g.id} disabled={!c.ok}>
+                {g.name}
+                {g.kind === "core" ? " (core)" : ` (${c.used} of ${c.cap}${c.ok ? "" : ", full"})`}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      {cap && !cap.ok && (
+        <p role="alert" className="border border-destructive px-3 py-2 text-[14px] text-destructive">
+          {group?.name} is full ({cap.used} of {cap.cap}). Ask OPS to raise the cap or remove someone first.
+        </p>
+      )}
+      <label className="block">
+        <span className={labelCls}>Full name</span>
+        <input className={field} value={form.full_name} onChange={set("full_name")} autoComplete="off" required />
+      </label>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block min-w-0">
+          <span className={labelCls}>Email</span>
+          <input className={field} type="email" value={form.email} onChange={set("email")} autoComplete="off" />
+        </label>
+        <label className="block min-w-0">
+          <span className={labelCls}>Phone</span>
+          <input className={field} type="tel" value={form.phone} onChange={set("phone")} autoComplete="off" />
+        </label>
+      </div>
+      <label className="block">
+        <span className={labelCls}>Why they need access</span>
+        <textarea className={cn(field, "min-h-24")} value={form.reason} onChange={set("reason")} required />
+      </label>
+      <label className="block">
+        <span className={labelCls}>End date {group?.seasonal ? "(needed: seasonal group)" : "(if seasonal)"}</span>
+        <input className={field} type="date" value={form.season_end} onChange={set("season_end")} required={!!group?.seasonal} />
+      </label>
+      <Btn type="submit" disabled={!!api.busy || !group || (cap ? !cap.ok : false)}>
+        {api.busy === "request" ? "Sending…" : group?.kind === "core" ? "Add to the list" : "Send to OPS"}
+      </Btn>
+      <Msg error={api.error} done={api.done} />
+    </form>
+  );
+}
+
+// ── Person: onboarding gates ───────────────────────────────
+
+function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; personId: string }) {
+  const { snap } = api;
+  const m = snap.members.find((x) => x.id === personId);
+  if (!m || !canSeeMember(snap.viewer, m, snap.members)) {
+    return (
+      <Empty title="This person isn't on the list, or you can't see them">
+        <Link className="underline" href={base}>
+          Back to the list
+        </Link>
+      </Empty>
+    );
+  }
+  const group = snap.groups.find((g) => g.id === m.groupId);
+  const o = onboarding(m);
+  const onboardingOpen = m.status === "approved" || m.status === "active";
+  return (
+    <>
+      <div className="border-b border-rule px-5 py-4 md:px-8">
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="min-w-0 text-[20px] font-semibold normal-case tracking-normal text-ink">{m.fullName}</h2>
+          <StatusPill tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</StatusPill>
+          {seasonEnded(m, sastToday()) && <StatusPill tone="warn">Season ended</StatusPill>}
+        </div>
+        <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">
+          {[group?.name, m.sponsorName && `sponsored by ${m.sponsorName}`, m.seasonEnd && `until ${fmtDay(m.seasonEnd)}`].filter(Boolean).join(" · ")}
+        </p>
+        {m.reason && <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">{m.reason}</p>}
+        {m.status === "revoked" && m.revokedReason && (
+          <p className="mt-1 text-[14px] text-destructive">
+            Removed {fmtDay(m.revokedAt)}: {REVOKE_REASON_LABEL[m.revokedReason]}. Alarm permission is off.
+          </p>
+        )}
+      </div>
+
+      {m.status === "pending" && snap.viewer.isAdmin && (
+        <ul>
+          <PendingRow api={api} m={m} base={base} />
+        </ul>
+      )}
+      {m.status === "pending" && !snap.viewer.isAdmin && <Empty title="Waiting for an access admin to decide" />}
+
+      {onboardingOpen && (
+        <>
+          <SectionBar title="Onboarding" meta={o.complete ? "Alarm on" : `${o.done} of 3`} />
+          <p className="px-5 pt-3 text-[14px] text-[color:var(--text-secondary)] md:px-8">
+            Alarm permission switches on by itself once all three are done. Nobody can switch it on by hand.
+          </p>
+          <ol className="divide-y divide-rule">
+            <Step n="E" title="Sign the conditions" done={o.signed} meta={m.signedAt ? `Signed ${fmtWhen(m.signedAt)} as “${m.signedName}” · ${m.conditionsVersion}` : null}>
+              {!o.signed && (canSign(snap.viewer, m) ? <SignForm api={api} m={m} /> : <Hint>The person signs this themselves.</Hint>)}
+            </Step>
+            <Step n="F" title="Lockup walkthrough" done={o.walkthrough} meta={m.walkthroughAt ? `Ticked off by ${m.walkthroughByName} · ${fmtWhen(m.walkthroughAt)}` : null}>
+              {!o.walkthrough &&
+                (canTickWalkthrough(snap.viewer, m, snap.members) ? (
+                  <Btn disabled={!!api.busy} onClick={() => api.act("walkthrough", { member_id: m.id }, "Walkthrough ticked off.")}>
+                    I walked them through it
+                  </Btn>
+                ) : (
+                  <Hint>A list member who already has the alarm walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
+                ))}
+            </Step>
+            <Step n="G" title="Face enrolled at the side door" done={o.face} meta={m.faceEnrolledAt ? `Marked by ${m.faceEnrolledByName} · ${fmtWhen(m.faceEnrolledAt)}` : null}>
+              {!o.face &&
+                (canMarkFace(snap.viewer, m) ? (
+                  <Btn disabled={!!api.busy} onClick={() => api.act("face", { member_id: m.id }, "Face enrolment marked done.")}>
+                    Mark face enrolled
+                  </Btn>
+                ) : (
+                  <Hint>{FACE_ENROLLER_NAME} enrols the face and marks it done here.</Hint>
+                ))}
+            </Step>
+          </ol>
+          <Msg error={api.error} done={api.done} />
+        </>
+      )}
+
+      {snap.viewer.isAdmin && (m.status === "approved" || m.status === "active" || m.status === "pending") && (
+        <AdminTools api={api} m={m} />
+      )}
+    </>
+  );
+}
+
+function Step({ n, title, done, meta, children }: { n: string; title: string; done: boolean; meta: string | null; children?: React.ReactNode }) {
+  return (
+    <li className="px-5 py-4 md:px-8">
+      <div className="flex items-start gap-3">
+        <span
+          aria-hidden="true"
+          className={cn("flex h-8 w-8 shrink-0 items-center justify-center border font-mono text-[11px] font-bold", done ? "border-grass bg-grass text-white" : "border-ink text-ink")}
+        >
+          {done ? "✓" : n}
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-[15px] font-semibold text-ink">
+            {title} <span className="sr-only">{done ? "(done)" : "(not done)"}</span>
+          </p>
+          {meta && <p className="text-[13px] text-[color:var(--text-tertiary)]">{meta}</p>}
+          {children && <div className="mt-2">{children}</div>}
+        </div>
+      </div>
+    </li>
+  );
+}
+
+const Hint = ({ children }: { children: React.ReactNode }) => <p className="text-[14px] text-[color:var(--text-secondary)]">{children}</p>;
+
+function SignForm({ api, m }: { api: AccessApi; m: AccessMember }) {
+  const [name, setName] = useState(m.fullName);
+  const [sig, setSig] = useState("");
+  const [agreed, setAgreed] = useState(false);
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        api.act("sign", { member_id: m.id, signer_name: name, typed_signature: sig, agreed }, "Signed. Thank you.");
+      }}
+    >
+      <div className="border border-rule bg-bone p-3">
+        <p className="mono-label">
+          {CONDITIONS_TITLE} · {CONDITIONS_VERSION}
+        </p>
+        <ol className="mt-2 list-decimal space-y-1 pl-5 text-[14px] text-ink">
+          {CONDITIONS.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ol>
+      </div>
+      <label className="block">
+        <span className={labelCls}>Name</span>
+        <input className={field} value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label className="flex min-h-11 items-start gap-3 text-[14px] text-ink">
+        <input type="checkbox" className="mt-1 h-5 w-5 shrink-0" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />
+        <span>I have read and agree to the building access conditions above.</span>
+      </label>
+      <label className="block">
+        <span className={labelCls}>Signature: type your full name</span>
+        <input className={field} value={sig} onChange={(e) => setSig(e.target.value)} placeholder="Full name" style={{ fontFamily: "cursive", fontSize: "1.05rem" }} />
+      </label>
+      <Btn type="submit" disabled={!!api.busy || !agreed || !sig.trim()}>
+        {api.busy === "sign" ? "Signing…" : "Sign the conditions"}
+      </Btn>
+    </form>
+  );
+}
+
+function AdminTools({ api, m }: { api: AccessApi; m: AccessMember }) {
+  const [reason, setReason] = useState<RevokeReason | "">("");
+  const [confirming, setConfirming] = useState(false);
+  const [end, setEnd] = useState(m.seasonEnd ?? "");
+  return (
+    <>
+      <SectionBar title="Admin" />
+      <div className="space-y-5 px-5 py-4 md:px-8">
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            api.act("set_season_end", { member_id: m.id, season_end: end || null }, "End date saved.");
+          }}
+        >
+          <label className="min-w-0 flex-1">
+            <span className={labelCls}>Season end (a date only: nothing removes them automatically yet)</span>
+            <input className={field} type="date" value={end} onChange={(e) => setEnd(e.target.value)} />
+          </label>
+          <Btn tone="outline" type="submit" disabled={!!api.busy || end === (m.seasonEnd ?? "")}>
+            Save date
+          </Btn>
+        </form>
+
+        {m.status !== "pending" && (
+          <div>
+            <label className="block">
+              <span className={labelCls}>Remove from the list</span>
+              <select className={field} value={reason} onChange={(e) => { setReason(e.target.value as RevokeReason); setConfirming(false); }}>
+                <option value="">Pick a reason</option>
+                {REVOKE_REASONS.map((r) => (
+                  <option key={r} value={r}>
+                    {REVOKE_REASON_LABEL[r]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!confirming ? (
+              <Btn className="mt-2" tone="outline" disabled={!reason} onClick={() => setConfirming(true)}>
+                Remove…
+              </Btn>
+            ) : (
+              <div className="mt-2 border border-destructive p-3">
+                <p className="text-[14px] text-ink">
+                  Remove {m.fullName}? Alarm permission goes off at once, and {FACE_ENROLLER_NAME} is asked to remove the face scan.
+                </p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  <Btn tone="danger" disabled={!!api.busy} onClick={() => api.act("revoke", { member_id: m.id, reason }, `${m.fullName} removed.`).then(() => setConfirming(false))}>
+                    Yes, remove
+                  </Btn>
+                  <Btn tone="outline" onClick={() => setConfirming(false)}>
+                    Cancel
+                  </Btn>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+        <Msg error={api.error} done={api.done} />
+      </div>
+    </>
+  );
+}
+
+// ── Alarm (mock Olarm) ─────────────────────────────────────
+
+function AlarmScreen({ api }: { api: AccessApi }) {
+  const { snap } = api;
+  const me = ownMember(snap.viewer, snap.members);
+  const allowed = alarmAllowed(me);
+  const [pending, setPending] = useState<{ command: AlarmCommand; area: number } | null>(null);
+  const [ticks, setTicks] = useState<string[]>([]);
+  const log = snap.viewer.isAdmin ? snap.alarmLog : snap.alarmLog.filter((l) => l.actorName === snap.viewer.name);
+
+  const run = async (command: AlarmCommand, area: number) => {
+    const ok = await api.act("alarm", { command, area, confirm: command === "disarm" }, `${COMMAND_LABEL[command]}: done.`);
+    if (ok) {
+      setPending(null);
+      setTicks([]);
+    }
+  };
+
+  return (
+    <>
+      <div className="border-b border-rule px-5 py-3 md:px-8">
+        <p className="text-[14px] text-[color:var(--text-secondary)]">
+          <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Mock alarm</span>
+          No real Olarm call is made until the token is set up. Every press is still checked on the server and logged.
+        </p>
+      </div>
+
+      {!allowed && (
+        <Empty title="Your alarm permission isn't on">
+          {me ? (
+            <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
+          ) : (
+            <>Only people on the access list, fully onboarded, can arm or disarm. Ask your ministry leader to sponsor you.</>
+          )}
+        </Empty>
+      )}
+
+      {snap.areas.map((a) => {
+        const label = ALARM_AREAS.find((x) => x.num === a.area)?.label ?? a.label;
+        const asking = pending?.area === a.area ? pending : null;
+        return (
+          <section key={a.area} aria-label={label}>
+            <SectionBar title={label} meta={`Area ${a.area}`} />
+            <div className="px-5 py-4 md:px-8">
+              <p className="text-[15px] text-ink">
+                Now: <AreaState state={a.state} />
+              </p>
+              {allowed && !asking && (
+                <div className="mt-3 grid grid-cols-3 gap-2">
+                  <Btn onClick={() => setPending({ command: "arm", area: a.area })} disabled={!!api.busy}>
+                    Arm
+                  </Btn>
+                  <Btn tone="outline" onClick={() => setPending({ command: "stay", area: a.area })} disabled={!!api.busy}>
+                    Stay
+                  </Btn>
+                  <Btn tone="danger" onClick={() => setPending({ command: "disarm", area: a.area })} disabled={!!api.busy}>
+                    Disarm
+                  </Btn>
+                </div>
+              )}
+              {asking?.command === "disarm" && (
+                <div role="alertdialog" aria-label="Confirm disarm" className="mt-3 border-2 border-destructive p-3">
+                  <p className="text-[15px] font-semibold text-ink">Disarm {label}?</p>
+                  <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">
+                    The alarm goes off for this area. It&apos;s logged under your name. Only disarm when you&apos;re at the building.
+                  </p>
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    <Btn tone="danger" disabled={!!api.busy} onClick={() => run("disarm", a.area)}>
+                      {api.busy === "alarm" ? "Disarming…" : "Yes, disarm"}
+                    </Btn>
+                    <Btn tone="outline" onClick={() => setPending(null)}>
+                      Cancel
+                    </Btn>
+                  </div>
+                </div>
+              )}
+              {asking && asking.command !== "disarm" && (
+                <div className="mt-3 border border-ink p-3">
+                  <p className="text-[15px] font-semibold text-ink">
+                    Lockup checklist <span className="font-normal text-[color:var(--text-tertiary)]">· {LOCKUP_CHECKLIST_VERSION}</span>
+                  </p>
+                  <ul className="mt-2 space-y-1">
+                    {LOCKUP_CHECKLIST.map((item) => (
+                      <li key={item}>
+                        <label className="flex min-h-11 items-center gap-3 text-[14px] text-ink">
+                          <input
+                            type="checkbox"
+                            className="h-5 w-5 shrink-0"
+                            checked={ticks.includes(item)}
+                            onChange={(e) => setTicks(e.target.checked ? [...ticks, item] : ticks.filter((t) => t !== item))}
+                          />
+                          <span className="min-w-0">{item}</span>
+                        </label>
+                      </li>
+                    ))}
+                  </ul>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Btn disabled={!!api.busy} onClick={() => run(asking.command, a.area)}>
+                      {asking.command === "arm" ? "Arm now" : "Stay now"}
+                    </Btn>
+                    <Btn tone="outline" onClick={() => setPending(null)}>
+                      Cancel
+                    </Btn>
+                  </div>
+                </div>
+              )}
+              <Msg error={api.error} done={api.done} />
+            </div>
+          </section>
+        );
+      })}
+
+      <SectionBar title={snap.viewer.isAdmin ? "Action log" : "Your actions"} meta={String(log.length)} />
+      {log.length === 0 ? (
+        <p className="px-5 py-4 text-[14px] text-[color:var(--text-tertiary)] md:px-8">Nothing yet.</p>
+      ) : (
+        <ul className="divide-y divide-rule">
+          {log.slice(0, 20).map((l) => (
+            <li key={l.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 py-2.5 md:px-8">
+              <span className="min-w-0 text-[14px] text-ink">
+                <span className="font-semibold">{COMMAND_LABEL[l.command]}</span> · {l.actorName} · area {l.area}
+              </span>
+              <span className="flex items-center gap-1.5 text-[13px] text-[color:var(--text-tertiary)]">
+                {fmtWhen(l.at)}
+                <StatusPill tone={l.result === "ok" ? "good" : l.result === "refused" ? "warn" : "bad"}>{l.result === "ok" ? "Done" : l.result === "refused" ? "Refused" : "Failed"}</StatusPill>
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}
+
+function AreaState({ state }: { state: string }) {
+  const words: Record<string, string> = { armed: "Armed", disarmed: "Disarmed", stay: "Stay (perimeter)", unknown: "Unknown" };
+  return <span className={cn("font-semibold", state === "disarmed" ? "text-amber" : "text-ink")}>{words[state] ?? state}</span>;
+}
+
+// ── Failed lockups ─────────────────────────────────────────
+
+function LockupsScreen({ api }: { api: AccessApi }) {
+  const { snap } = api;
+  const people = useMemo(() => snap.members.filter((m) => m.status === "active" || m.status === "approved" || m.status === "revoked"), [snap.members]);
+  const [memberId, setMemberId] = useState("");
+  const [name, setName] = useState("");
+  const [on, setOn] = useState(sastToday());
+  const [missed, setMissed] = useState<string[]>([]);
+  const [note, setNote] = useState("");
+
+  if (!snap.viewer.isAdmin) return <Empty title="Only access admins record failed lockups" />;
+  return (
+    <>
+      <form
+        className="space-y-4 border-b border-rule px-5 py-5 md:max-w-xl md:px-8"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const ok = await api.act("lockup", { member_id: memberId || null, person_name: name, occurred_on: on, missed, note }, "Failed lockup recorded. It shows on the OPS dashboard.");
+          if (ok) {
+            setMemberId("");
+            setName("");
+            setMissed([]);
+            setNote("");
+          }
+        }}
+      >
+        <p className="text-[14px] text-[color:var(--text-secondary)]">
+          Record it here when a lockup was missed. Removing the person is a separate step on their page.
+        </p>
+        <label className="block">
+          <span className={labelCls}>Who locked up</span>
+          <select className={field} value={memberId} onChange={(e) => setMemberId(e.target.value)}>
+            <option value="">Someone not on the list (type below)</option>
+            {people.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.fullName}
+              </option>
+            ))}
+          </select>
+        </label>
+        {!memberId && (
+          <label className="block">
+            <span className={labelCls}>Name</span>
+            <input className={field} value={name} onChange={(e) => setName(e.target.value)} />
+          </label>
+        )}
+        <label className="block">
+          <span className={labelCls}>Date</span>
+          <input className={field} type="date" value={on} onChange={(e) => setOn(e.target.value)} required />
+        </label>
+        <fieldset>
+          <legend className={labelCls}>What was missed ({LOCKUP_CHECKLIST_VERSION})</legend>
+          {LOCKUP_CHECKLIST.map((item) => (
+            <label key={item} className="flex min-h-11 items-center gap-3 text-[14px] text-ink">
+              <input type="checkbox" className="h-5 w-5 shrink-0" checked={missed.includes(item)} onChange={(e) => setMissed(e.target.checked ? [...missed, item] : missed.filter((x) => x !== item))} />
+              <span className="min-w-0">{item}</span>
+            </label>
+          ))}
+        </fieldset>
+        <label className="block">
+          <span className={labelCls}>Note</span>
+          <textarea className={cn(field, "min-h-20")} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+        <Btn type="submit" disabled={!!api.busy || (!memberId && !name.trim())}>
+          {api.busy === "lockup" ? "Saving…" : "Record failed lockup"}
+        </Btn>
+        <Msg error={api.error} done={api.done} />
+      </form>
+      <LockupList lockups={snap.lockups} />
+    </>
+  );
+}
+
+export function LockupList({ lockups, limit }: { lockups: Snapshot["lockups"]; limit?: number }) {
+  const rows = limit ? lockups.slice(0, limit) : lockups;
+  return (
+    <>
+      <SectionBar title="Failed lockups" meta={String(lockups.length)} />
+      {rows.length === 0 ? (
+        <p className="px-5 py-4 text-[14px] text-[color:var(--text-tertiary)] md:px-8">None recorded. Good.</p>
+      ) : (
+        <ul className="divide-y divide-rule">
+          {rows.map((f) => (
+            <li key={f.id} className="px-5 py-3 md:px-8">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 text-[15px] font-semibold text-ink">{f.personName}</span>
+                <span className="text-[13px] text-[color:var(--text-tertiary)]">{fmtDay(f.occurredOn)}</span>
+              </div>
+              {f.missed.length > 0 && <p className="text-[13px] text-[color:var(--text-secondary)]">Missed: {f.missed.join(", ")}</p>}
+              {f.note && <p className="text-[14px] text-[color:var(--text-secondary)]">{f.note}</p>}
+              <p className="text-[12px] text-[color:var(--text-tertiary)]">Recorded by {f.recordedByName}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </>
+  );
+}

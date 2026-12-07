@@ -13,6 +13,8 @@ import { redirect } from "next/navigation";
 import { AreaTabs, areaHref } from "../area-tabs";
 import { opsContext } from "../context";
 import { AddItemForm, ImportButton } from "../ops-forms";
+import { OpsLockupsCard } from "@/components/departments/access/ops-lockups-card";
+import { dashboardLockups } from "@/lib/operations/building-access/context";
 
 export const dynamic = "force-dynamic";
 
@@ -27,9 +29,11 @@ export default async function OperationsPage({ searchParams }: { searchParams: P
   const now = new Date();
   const today = sastDate(now);
   const weekStart = sastMidnight(meetingWeek(now).from).toISOString();
-  const [{ data: openRows }, { data: doneRows }] = await Promise.all([
+  const [{ data: openRows }, { data: doneRows }, lockups] = await Promise.all([
     listOpenItems(supabase, { area }),
     listClosedSince(supabase, weekStart, { area }),
+    // Building access: failed lockups (hidden when 486 isn't applied).
+    dashboardLockups(supabase),
   ]);
   const open = ((openRows ?? []) as Parameters<typeof toItem>[0][]).map(toItem);
   const done = ((doneRows ?? []) as Parameters<typeof toItem>[0][]).map(toItem);
@@ -85,6 +89,8 @@ export default async function OperationsPage({ searchParams }: { searchParams: P
               <ItemTable items={done} today={today} now={now} />
             </>
           )}
+
+          {lockups && <OpsLockupsCard mode={lockups.mode} lockups={lockups.lockups} />}
         </>
       )}
     </div>

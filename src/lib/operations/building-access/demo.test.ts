@@ -1,0 +1,63 @@
+import { describe, expect, it } from "vitest";
+import { demoModeActive, demoModeAllowed, demoSeed, demoWithoutDbRead, isProductionEnv, parseDemoState } from "./demo";
+import { DemoStore } from "./demo-store";
+import { ACCESS_ADMIN_NAMES } from "./config";
+
+const PROD = { VERCEL_ENV: "production" };
+const PREVIEW = { VERCEL_ENV: "preview" };
+const LOCAL = {};
+
+describe("demo mode can never run on production", () => {
+  it("is not allowed when VERCEL_ENV is production, whatever else is set", () => {
+    for (const env of [
+      PROD,
+      { VERCEL_ENV: "production", PREVIEW_WRITES_DISABLED: "1" },
+      { VERCEL_ENV: "production", NODE_ENV: "development" },
+      { VERCEL_TARGET_ENV: "production" },
+      { VERCEL_ENV: "preview", VERCEL_TARGET_ENV: "production" },
+    ]) {
+      expect(isProductionEnv(env)).toBe(true);
+      expect(demoModeAllowed(env)).toBe(false);
+      expect(demoModeActive(env, { tablesMissing: true })).toBe(false);
+      expect(demoModeActive(env, { tablesMissing: false })).toBe(false);
+      expect(demoWithoutDbRead(env)).toBe(false);
+    }
+  });
+
+  it("the demo store refuses to exist on production", () => {
+    expect(() => new DemoStore(demoSeed(), () => new Date(), PROD)).toThrow(/never available on production/);
+    expect(() => new DemoStore(demoSeed(), () => new Date(), { VERCEL_TARGET_ENV: "production" })).toThrow();
+  });
+
+  it("is on for every preview, without reading the database", () => {
+    expect(demoModeActive(PREVIEW)).toBe(true);
+    expect(demoModeActive(PREVIEW, { tablesMissing: false })).toBe(true);
+    expect(demoWithoutDbRead(PREVIEW)).toBe(true);
+  });
+
+  it("off production and off preview, it is on only when the tables are missing", () => {
+    expect(demoModeActive(LOCAL, { tablesMissing: true })).toBe(true);
+    expect(demoModeActive(LOCAL, { tablesMissing: false })).toBe(false);
+    expect(demoModeActive({ VERCEL_ENV: "development" })).toBe(false);
+    expect(demoWithoutDbRead(LOCAL)).toBe(false);
+  });
+});
+
+describe("demo seed", () => {
+  it("uses made-up people only: no admin name appears as a list member", () => {
+    const s = demoSeed();
+    const names = s.members.map((m) => m.fullName);
+    for (const admin of ACCESS_ADMIN_NAMES) expect(names).not.toContain(admin);
+    for (const m of s.members) expect(m.id.startsWith("demo-")).toBe(true);
+    for (const m of s.members) if (m.email) expect(m.email.endsWith(".test")).toBe(true);
+  });
+
+  it("parseDemoState takes the viewer from the persona, never the payload", () => {
+    const s = demoSeed("member");
+    const forged = { ...s, viewer: { ...s.viewer, isAdmin: true, canEnrolFace: true } };
+    const parsed = parseDemoState(forged)!;
+    expect(parsed.viewer.isAdmin).toBe(false);
+    expect(parseDemoState({ nope: 1 })).toBeNull();
+    expect(parseDemoState({ ...s, members: Array.from({ length: 201 }, () => s.members[0]) })).toBeNull();
+  });
+});
