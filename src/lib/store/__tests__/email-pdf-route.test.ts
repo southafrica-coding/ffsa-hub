@@ -30,7 +30,11 @@ vi.mock("@/lib/store/db", () => ({ storeAdminClient: () => ({ ...db.client, stor
 
 const BUYER = { id: "buyer-1", email: "reader@example.org" };
 const KEY = "local-test-secret-0123456789";
-const T0 = Date.UTC(2026, 10, 26, 10, 0, 0);
+// Links are minted at the current time (not a fixed date) so the "valid link"
+// tests stay valid: the link lives 7 days, so a hard-coded date makes them
+// return 410 once that week has passed. The expiry test mints its own link
+// 8 days in the past.
+const T0 = Date.now();
 
 const ent = (id: string, created_at: string, extra: Record<string, unknown> = {}) => ({
   id,
