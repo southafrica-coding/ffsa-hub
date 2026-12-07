@@ -10,29 +10,38 @@
 -- shows a DEMO (in-memory, fake names) until this and 487 are applied with
 -- Jack's OK. RLS is in 487.
 --
+-- Needs 126 (staff_ministries), 438 (has_unscoped_permission, is_ops_team)
+-- and the users/permissions tables. 438 is on feat/departments-services, not
+-- main, so this lands AFTER the departments merge.
+--
 -- Rules the database enforces (the app checks them too):
 --   · a sponsored group at its cap never gets another live row (trigger);
---   · status 'active' (alarm on) only when signed + walkthrough + face are
---     all stamped — computed by trigger, nobody can set it by hand;
+--   · no self-nomination: the person (user_id) is never the sponsor, and
+--     only access admins add people to core groups;
+--   · status 'active' (alarm on) only when the row is linked to a Hub user
+--     AND signed + walkthrough + face are all stamped AND the walkthrough and
+--     the face were done by someone other than the person — computed by
+--     trigger, nobody can set it by hand;
+--   · user_id is frozen once any onboarding stamp exists (guard trigger AND
+--     the 487 update policy), so an unlinked row can't be onboarded and then
+--     relinked to whoever did the onboarding;
 --   · onboarding stamps only through the three SECURITY DEFINER RPCs below,
---     each checking who is calling; nobody can tick their own walkthrough
---     or enrol their own face;
---   · acknowledgements and the alarm log are append-only.
+--     each checking who is calling and refusing unlinked rows; nobody can
+--     tick their own walkthrough or enrol their own face; the face step is
+--     the face-enroller permission only (H E), not every admin;
+--   · nobody decides a request they are the person or the sponsor of, on
+--     any path (the Slack service-role path included);
+--   · acknowledgements and the alarm log are append-only; alarm log rows
+--     come only from ops_access_log_alarm(), which sets the actor itself.
 --
 -- Two permissions (granted by Jack, not seeded to anyone):
 --   operations.access.admin      — the five access admins
 --   operations.access.face_enrol — H E, who enrols faces
 --
--- ROLLBACK:
---   DROP TABLE IF EXISTS public.ops_access_failed_lockups, public.ops_access_lockup_checklists,
---     public.ops_access_alarm_state, public.ops_access_alarm_log, public.ops_access_acks,
---     public.ops_access_members, public.ops_access_groups CASCADE;
---   DROP FUNCTION IF EXISTS public.is_ops_access_admin(), public.can_enrol_ops_access_face(),
---     public.ops_access_alarm_allowed(uuid), public.ops_access_sign(uuid, text, text, text, text),
---     public.ops_access_tick_walkthrough(uuid), public.ops_access_mark_face(uuid),
---     public.ops_access_members_guard(), public.ops_access_members_cap(),
---     public.ops_access_caller_name();
---   DELETE FROM public.permissions WHERE key IN ('operations.access.admin', 'operations.access.face_enrol');
+-- ROLLBACK: supabase/rollbacks/486_ops_building_access.sql (run 487's
+-- rollback first). It drops can_sponsor_ops_access (487) too, and removes
+-- the permission grants (user_permissions, role_permissions) before the
+-- permission keys, so the FK can't stop it once someone has been granted.
 -- ============================================================
 
 INSERT INTO public.permissions (module, key, display_name, sort_order) VALUES
@@ -52,7 +61,9 @@ GRANT EXECUTE ON FUNCTION public.is_ops_access_admin() TO authenticated;
 CREATE OR REPLACE FUNCTION public.can_enrol_ops_access_face()
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT public.is_ops_access_admin() OR public.has_unscoped_permission('operations.access.face_enrol');
+  -- The face-enroller permission only (H E). Admins do NOT pass by being
+  -- admins: Jack grants the key to whoever enrols faces.
+  SELECT public.has_unscoped_permission('operations.access.face_enrol');
 $$;
 REVOKE ALL ON FUNCTION public.can_enrol_ops_access_face() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.can_enrol_ops_access_face() TO authenticated;
@@ -157,7 +168,9 @@ CREATE TRIGGER ops_access_members_z_cap
 
 -- Guard: who may set what, and the computed alarm status.
 -- auth.uid() IS NULL is the service role (Slack buttons); RPCs set
--- app.ops_access_rpc so their stamps pass.
+-- app.ops_access_rpc so their stamps pass. The user_id freeze, the
+-- no-self-nomination rule, the no-self-decide rule and the computed status
+-- apply to EVERY caller, the service role and the RPCs included.
 CREATE OR REPLACE FUNCTION public.ops_access_members_guard()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -176,6 +189,10 @@ BEGIN
       NEW.created_by := auth.uid();
       SELECT kind = 'core' INTO core FROM public.ops_access_groups WHERE id = NEW.group_id;
       IF core THEN
+        -- Only access admins add people to core groups (auto-approved).
+        IF NOT public.is_ops_access_admin() THEN
+          RAISE EXCEPTION 'ops_access_core_admins_only' USING ERRCODE = '42501';
+        END IF;
         NEW.status := 'approved'; NEW.decided_at := now(); NEW.decided_by := NULL;
         NEW.decided_by_name := 'Auto-approved (core group)';
       ELSE
@@ -183,6 +200,18 @@ BEGIN
       END IF;
     END IF;
   ELSE
+    -- B1: user_id is frozen once any onboarding stamp exists. Otherwise an
+    -- unlinked row could be onboarded and then linked to whoever did it.
+    -- Unlinking (NULL, e.g. the user is deleted) is allowed: it can't
+    -- grant anyone anything, and the status below drops back to approved.
+    IF NEW.user_id IS NOT NULL AND NEW.user_id IS DISTINCT FROM OLD.user_id
+       AND (OLD.signed_at IS NOT NULL OR OLD.walkthrough_at IS NOT NULL OR OLD.face_enrolled_at IS NOT NULL) THEN
+      RAISE EXCEPTION 'ops_access_user_frozen' USING ERRCODE = '42501';
+    END IF;
+    -- Nobody links a row to themselves (another admin does it).
+    IF NEW.user_id IS DISTINCT FROM OLD.user_id AND auth.uid() IS NOT NULL AND NEW.user_id = auth.uid() THEN
+      RAISE EXCEPTION 'ops_access_no_self_link' USING ERRCODE = '42501';
+    END IF;
     IF auth.uid() IS NOT NULL AND NOT is_rpc THEN
       -- Direct updates (admins only, by RLS) may not touch the stamps.
       IF NEW.signed_at IS DISTINCT FROM OLD.signed_at
@@ -194,13 +223,19 @@ BEGIN
          OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
         RAISE EXCEPTION 'ops_access_stamps_rpc_only' USING ERRCODE = '42501';
       END IF;
-      -- Decisions only from pending; nobody decides their own row.
       IF NEW.status IN ('approved', 'declined') AND OLD.status = 'pending' THEN
-        IF OLD.user_id = auth.uid() THEN
-          RAISE EXCEPTION 'ops_access_no_self_decide' USING ERRCODE = '42501';
-        END IF;
         NEW.decided_by := auth.uid();
         NEW.decided_at := now();
+      END IF;
+    END IF;
+    -- No self-decide, on every path: the decider is never the person or the
+    -- sponsor. The Slack service-role path sets decided_by itself.
+    IF NEW.status IN ('approved', 'declined') AND OLD.status = 'pending' THEN
+      IF NEW.decided_by IS NULL AND auth.uid() IS NULL THEN
+        RAISE EXCEPTION 'ops_access_decider_required' USING ERRCODE = '42501';
+      END IF;
+      IF NEW.decided_by = OLD.user_id OR NEW.decided_by = OLD.sponsor_id THEN
+        RAISE EXCEPTION 'ops_access_no_self_decide' USING ERRCODE = '42501';
       END IF;
     END IF;
     IF NEW.status = 'revoked' AND OLD.status <> 'revoked' THEN
@@ -209,9 +244,18 @@ BEGIN
     NEW.updated_at := now();
   END IF;
 
-  -- Alarm on only when all three gates are done. Nobody sets 'active' by hand.
+  -- No self-nomination: the person is never their own sponsor.
+  IF NEW.user_id IS NOT NULL AND NEW.user_id = NEW.sponsor_id THEN
+    RAISE EXCEPTION 'ops_access_no_self_nomination' USING ERRCODE = '42501';
+  END IF;
+
+  -- Alarm on only when linked, all three gates are done, and the walkthrough
+  -- and the face were done by someone else. Nobody sets 'active' by hand.
   IF NEW.status IN ('approved', 'active') THEN
-    IF NEW.signed_at IS NOT NULL AND NEW.walkthrough_at IS NOT NULL AND NEW.face_enrolled_at IS NOT NULL THEN
+    IF NEW.user_id IS NOT NULL
+       AND NEW.signed_at IS NOT NULL AND NEW.walkthrough_at IS NOT NULL AND NEW.face_enrolled_at IS NOT NULL
+       AND NEW.walkthrough_by IS NOT NULL AND NEW.walkthrough_by <> NEW.user_id
+       AND NEW.face_enrolled_by IS NOT NULL AND NEW.face_enrolled_by <> NEW.user_id THEN
       NEW.status := 'active';
     ELSE
       NEW.status := 'approved';
@@ -245,8 +289,8 @@ CREATE TABLE IF NOT EXISTS public.ops_access_alarm_log (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   actor_id   uuid DEFAULT auth.uid() REFERENCES public.users (id) ON DELETE SET NULL,
   actor_name text NOT NULL,
-  command    text NOT NULL CHECK (command IN ('arm', 'disarm', 'stay')),
-  area       integer NOT NULL CHECK (area >= 1),
+  command    text NOT NULL CHECK (command IN ('arm', 'disarm', 'stay', 'unknown')),
+  area       integer NOT NULL CHECK (area >= 0),   -- 0 = an unknown area (logged refusal)
   result     text NOT NULL CHECK (result IN ('ok', 'refused', 'error')),
   detail     text,
   mock       boolean NOT NULL DEFAULT true,
@@ -289,12 +333,15 @@ CREATE INDEX IF NOT EXISTS ops_access_failed_lockups_on ON public.ops_access_fai
 CREATE OR REPLACE FUNCTION public.ops_access_alarm_allowed(p_user uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT p_user = auth.uid() AND EXISTS (
+  SELECT p_user IS NOT NULL AND p_user = auth.uid() AND EXISTS (
     SELECT 1 FROM public.ops_access_members m
      JOIN public.users u ON u.id = m.user_id
      WHERE m.user_id = p_user
+       AND m.user_id IS NOT NULL
        AND m.status = 'active'
        AND m.signed_at IS NOT NULL AND m.walkthrough_at IS NOT NULL AND m.face_enrolled_at IS NOT NULL
+       AND m.walkthrough_by IS NOT NULL AND m.walkthrough_by <> m.user_id
+       AND m.face_enrolled_by IS NOT NULL AND m.face_enrolled_by <> m.user_id
        AND u.is_active IS NOT FALSE);
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_alarm_allowed(uuid) FROM PUBLIC, anon;
@@ -319,6 +366,8 @@ BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
   SELECT * INTO m FROM public.ops_access_members WHERE id = p_member_id FOR UPDATE;
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
+  -- Unlinked rows can't be onboarded: link the Hub account first (B1).
+  IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
   IF NOT (m.user_id = auth.uid() OR public.is_ops_access_admin()) THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
   IF m.signed_at IS NOT NULL THEN RAISE EXCEPTION 'already_signed' USING ERRCODE = 'P0001'; END IF;
   IF length(trim(coalesce(p_typed_signature, ''))) = 0 OR length(trim(coalesce(p_signer_name, ''))) = 0 THEN
@@ -346,6 +395,8 @@ BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
   SELECT * INTO m FROM public.ops_access_members WHERE id = p_member_id FOR UPDATE;
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
+  -- Unlinked rows can't be onboarded: link the Hub account first (B1).
+  IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
   IF m.user_id = auth.uid() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
   IF NOT (public.is_ops_access_admin() OR public.ops_access_alarm_allowed(auth.uid())) THEN
     RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
@@ -361,7 +412,7 @@ $$;
 REVOKE ALL ON FUNCTION public.ops_access_tick_walkthrough(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_tick_walkthrough(uuid) TO authenticated;
 
--- (G) H E marks the face enrolled at the side door.
+-- (G) H E (operations.access.face_enrol only) marks the face enrolled at the side door.
 CREATE OR REPLACE FUNCTION public.ops_access_mark_face(p_member_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -371,6 +422,8 @@ BEGIN
   IF NOT public.can_enrol_ops_access_face() THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
   SELECT * INTO m FROM public.ops_access_members WHERE id = p_member_id FOR UPDATE;
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
+  -- Unlinked rows can't be onboarded: link the Hub account first (B1).
+  IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
   IF m.user_id = auth.uid() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
   IF m.face_enrolled_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
   PERFORM set_config('app.ops_access_rpc', 'on', true);
@@ -382,6 +435,39 @@ END;
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_mark_face(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_mark_face(uuid) TO authenticated;
+
+
+-- ── Alarm log: the only way in (S4) ─────────────────────────
+-- 487 gives authenticated no INSERT on the table. The actor is the caller
+-- and their Hub name; mock is set here (true until the real Olarm client
+-- lands with its own migration). An "ok" can only be logged by someone the
+-- database itself says may use the alarm.
+CREATE OR REPLACE FUNCTION public.ops_access_log_alarm(p_command text, p_area integer, p_result text, p_detail text)
+RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE new_id uuid;
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
+  IF p_result NOT IN ('ok', 'refused', 'error') THEN RAISE EXCEPTION 'bad_result' USING ERRCODE = '22023'; END IF;
+  IF p_result <> 'refused' AND NOT public.ops_access_alarm_allowed(auth.uid()) THEN
+    RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
+  END IF;
+  INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, detail, mock)
+  VALUES (
+    auth.uid(),
+    public.ops_access_caller_name(),
+    CASE WHEN p_command IN ('arm', 'disarm', 'stay') THEN p_command ELSE 'unknown' END,
+    CASE WHEN p_area >= 1 THEN p_area ELSE 0 END,
+    p_result,
+    left(p_detail, 500),
+    true
+  )
+  RETURNING id INTO new_id;
+  RETURN new_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_log_alarm(text, integer, text, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ops_access_log_alarm(text, integer, text, text) TO authenticated;
 
 -- ============================================================
 -- Validation (after apply)

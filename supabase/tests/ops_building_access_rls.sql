@@ -1,0 +1,368 @@
+-- Disposable RLS/trigger check for migrations 486 + 487 (OPS Building Access).
+-- Not a migration. Encodes Hub Review's PR #852 attack (r1 BLOCK, incl. the
+-- B1 relink) as assertions. Stubs what 486/487 call (auth.uid, users,
+-- permissions, has_unscoped_permission as 438, is_admin, is_ops_team, staff
+-- ministries), applies 486 + 487 twice, then acts as each kind of user.
+-- Never point this at a shared or remote database.
+--
+--   dropdb --if-exists ops_building_access_rls && createdb ops_building_access_rls
+--   psql -v ON_ERROR_STOP=1 -d ops_building_access_rls -f supabase/tests/ops_building_access_rls.sql
+--
+-- People:
+--   a1 aaaa… access admin (operations.access.admin)
+--   a2 abab… second access admin
+--   he eeee… face enroller (operations.access.face_enrol only, not an admin)
+--   ld 1111… ministry leader (sponsor)
+--   u1 3333… a person being sponsored
+--   x  9999… a plain signed-in user (the attacker)
+--
+-- A FAIL case that does not fail raises, so ON_ERROR_STOP aborts the run.
+
+\set ON_ERROR_STOP 1
+SET client_min_messages = warning;
+
+DO $$ BEGIN CREATE ROLE anon NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE authenticated NOLOGIN; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE ROLE service_role NOLOGIN BYPASSRLS; EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE
+  AS $$ SELECT NULLIF(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+GRANT USAGE ON SCHEMA auth, public TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated, service_role;
+-- Prod's default ACLs for postgres in public.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC, anon, authenticated;
+ALTER DEFAULT PRIVILEGES REVOKE EXECUTE ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO authenticated, service_role;
+
+CREATE TABLE public.users (id uuid PRIMARY KEY, email text, first_name text, last_name text,
+  preferred_name text, is_active boolean DEFAULT true, slack_user_id text);
+CREATE TABLE public.permissions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), module text,
+  key text UNIQUE, display_name text, sort_order int);
+CREATE TABLE public.roles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text);
+CREATE TABLE public.role_permissions (role_id uuid, permission_id uuid REFERENCES public.permissions (id));
+CREATE TABLE public.user_permissions (user_id uuid, permission_id uuid REFERENCES public.permissions (id),
+  scope_type text, scope_id uuid);
+CREATE TABLE public.user_roles (user_id uuid, role_id uuid, scope_type text, scope_id uuid);
+CREATE TABLE public.staff_ministries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), slug text, name text,
+  is_active boolean DEFAULT true);
+CREATE TABLE public.staff_ministry_members (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  staff_ministry_id uuid NOT NULL REFERENCES public.staff_ministries (id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES public.users (id) ON DELETE CASCADE,
+  member_role text NOT NULL DEFAULT 'member',
+  status text NOT NULL DEFAULT 'active');
+CREATE TABLE public.fake_ffsa_admins (user_id uuid PRIMARY KEY);
+CREATE FUNCTION public.is_admin() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+  AS $$ SELECT EXISTS (SELECT 1 FROM public.fake_ffsa_admins WHERE user_id = auth.uid()) $$;
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated;
+-- As 438.
+CREATE OR REPLACE FUNCTION public.has_unscoped_permission(required_permission text)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT EXISTS (SELECT 1 FROM public.users u WHERE u.id = auth.uid() AND u.is_active IS NOT FALSE)
+  AND (
+    EXISTS (SELECT 1 FROM public.user_permissions up JOIN public.permissions p ON p.id = up.permission_id
+             WHERE up.user_id = auth.uid() AND p.key = required_permission AND up.scope_type IS NULL)
+    OR EXISTS (SELECT 1 FROM public.user_roles ur JOIN public.role_permissions rp ON rp.role_id = ur.role_id
+                JOIN public.permissions p ON p.id = rp.permission_id
+               WHERE ur.user_id = auth.uid() AND p.key = required_permission AND ur.scope_type IS NULL));
+$$;
+REVOKE ALL ON FUNCTION public.has_unscoped_permission(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.has_unscoped_permission(text) TO authenticated;
+CREATE OR REPLACE FUNCTION public.is_ops_team() RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+  SET search_path = '' AS $$ SELECT public.is_admin() OR public.has_unscoped_permission('operations.team') $$;
+REVOKE ALL ON FUNCTION public.is_ops_team() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_ops_team() TO authenticated;
+
+\ir ../migrations/486_ops_building_access.sql
+\ir ../migrations/487_ops_building_access_rls.sql
+-- Re-running must not fail or duplicate anything.
+\ir ../migrations/486_ops_building_access.sql
+\ir ../migrations/487_ops_building_access_rls.sql
+
+-- Helpers (as lms_assignments_rls.sql, plus expect_true).
+CREATE OR REPLACE FUNCTION public.expect_error(stmt text, want_state text, label text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE got text;
+BEGIN
+  BEGIN EXECUTE stmt; EXCEPTION WHEN OTHERS THEN got := SQLSTATE; END;
+  IF got IS NULL THEN RAISE EXCEPTION 'FAIL (no error): %', label; END IF;
+  IF want_state IS NOT NULL AND got <> want_state THEN
+    RAISE EXCEPTION 'FAIL (% instead of %): %', got, want_state, label;
+  END IF;
+END;
+$$;
+CREATE OR REPLACE FUNCTION public.expect_rows(stmt text, want bigint, label text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE n bigint;
+BEGIN
+  EXECUTE stmt; GET DIAGNOSTICS n = ROW_COUNT;
+  IF n <> want THEN RAISE EXCEPTION 'FAIL (% rows, wanted %): %', n, want, label; END IF;
+END;
+$$;
+CREATE OR REPLACE FUNCTION public.expect_count(q text, want bigint, label text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE n bigint;
+BEGIN
+  EXECUTE 'SELECT count(*) FROM (' || q || ') x' INTO n;
+  IF n <> want THEN RAISE EXCEPTION 'FAIL (count %, wanted %): %', n, want, label; END IF;
+END;
+$$;
+CREATE OR REPLACE FUNCTION public.expect_true(q text, label text)
+RETURNS void LANGUAGE plpgsql AS $$
+DECLARE ok boolean;
+BEGIN
+  EXECUTE q INTO ok;
+  IF ok IS NOT TRUE THEN RAISE EXCEPTION 'FAIL (not true): %', label; END IF;
+END;
+$$;
+GRANT EXECUTE ON FUNCTION public.expect_error(text, text, text), public.expect_rows(text, bigint, text),
+  public.expect_count(text, bigint, text), public.expect_true(text, text) TO authenticated, anon, service_role;
+
+-- ── Seed (as the owner, so RLS does not apply) ────────────
+INSERT INTO public.users (id, first_name, last_name) VALUES
+  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Ada', 'AdminOne'),
+  ('abababab-abab-abab-abab-abababababab', 'Abe', 'AdminTwo'),
+  ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'Eve', 'Enroller'),
+  ('11111111-1111-1111-1111-111111111111', 'Lea', 'Leader'),
+  ('33333333-3333-3333-3333-333333333333', 'Uma', 'Person'),
+  ('99999999-9999-9999-9999-999999999999', 'Xan', 'Attacker');
+INSERT INTO public.user_permissions (user_id, permission_id)
+  SELECT 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'::uuid, id FROM public.permissions WHERE key = 'operations.access.admin'
+  UNION ALL
+  SELECT 'abababab-abab-abab-abab-abababababab'::uuid, id FROM public.permissions WHERE key = 'operations.access.admin'
+  UNION ALL
+  SELECT 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid, id FROM public.permissions WHERE key = 'operations.access.face_enrol';
+INSERT INTO public.staff_ministries (id, slug, name) VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', 'missio-men', 'Missio Men');
+INSERT INTO public.staff_ministry_members (staff_ministry_id, user_id, member_role)
+  VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', '11111111-1111-1111-1111-111111111111', 'leader');
+
+SELECT id AS g_men FROM public.ops_access_groups WHERE name = 'Missio Men' \gset
+SELECT id AS g_women FROM public.ops_access_groups WHERE name = 'Missio Women' \gset
+SELECT id AS g_ops FROM public.ops_access_groups WHERE name = 'OPS' \gset
+SELECT id AS g_lt  FROM public.ops_access_groups WHERE name = 'LT' \gset
+
+SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups', 7, 'seeded 7 groups once (re-run safe)');
+SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 2, 'two permission keys');
+
+SET ROLE authenticated;
+
+-- ── 1. Plain user x: nothing ──────────────────────────────
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (%L, %L, 'Xan')$s$,
+  :'g_men', '99999999-9999-9999-9999-999999999999'), '42501', 'plain user cannot add themselves (r1 attack 1)');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name) VALUES (%L, 'Someone')$s$,
+  :'g_men'), '42501', 'plain user cannot sponsor anyone');
+SELECT public.expect_rows($s$UPDATE public.ops_access_groups SET cap = 99 WHERE kind = 'sponsored'$s$, 0, 'plain user changes no caps');
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'plain user has no alarm');
+
+-- ── 2. Leader: sponsored groups only, never themselves (S1) ──
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (%L, %L, 'Lea')$s$,
+  :'g_men', '11111111-1111-1111-1111-111111111111'), '42501', 'S1: leader cannot nominate themselves (r1 attack 2)');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (%L, %L, 'Lea')$s$,
+  :'g_lt', '11111111-1111-1111-1111-111111111111'), '42501', 'S1: leader cannot self-add to core LT (r1 attack 2)');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (%L, %L, 'Uma')$s$,
+  :'g_lt', '33333333-3333-3333-3333-333333333333'), '42501', 'S1: leader cannot add anyone to a core group');
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at)
+  VALUES (:'g_men', '33333333-3333-3333-3333-333333333333', 'Uma Person', 'active', now(), now())
+  RETURNING id AS m_uma \gset
+SELECT public.expect_true(format($s$SELECT status = 'pending' AND signed_at IS NULL AND walkthrough_at IS NULL
+  AND sponsor_id = auth.uid() FROM public.ops_access_members WHERE id = %L$s$, :'m_uma'),
+  'leader insert is forced to pending, stamps stripped, sponsor = caller');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_uma'),
+  0, 'sponsor cannot approve (update is admin-only)');
+
+-- ── 3. The person: cannot decide or stamp their own row ──
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_uma'),
+  0, 'person cannot approve themselves');
+SELECT public.expect_error(format($s$SELECT public.ops_access_sign(%L, 'Uma', 'Uma', 'v1', NULL)$s$, :'m_uma'),
+  'P0002', 'cannot sign while pending');
+
+-- ── 4. Admins decide, never their own sponsored request ──
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (%L, %L, 'Ada')$s$,
+  :'g_ops', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'), '42501', 'S1: admin cannot nominate themselves into core');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_uma'),
+  1, 'admin approves the request');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND decided_by = auth.uid() FROM public.ops_access_members WHERE id = %L$s$, :'m_uma'),
+  'decided_by is the admin');
+INSERT INTO public.ops_access_members (group_id, user_id, full_name)
+  VALUES (:'g_women', '33333333-3333-3333-3333-333333333333', 'Uma Person')
+  RETURNING id AS m_uma_women \gset
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_uma_women'),
+  '42501', 'sponsor-admin cannot decide their own sponsored request (r1 attack 5)');
+
+-- ── 5. B1: Review's relink attack ─────────────────────────
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_ops', 'Nobody Yet')
+  RETURNING id AS m_unlinked \gset
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_unlinked'),
+  'admin core insert is auto-approved');
+SELECT public.expect_error(format($s$SELECT public.ops_access_sign(%L, 'N', 'N', 'v1', NULL)$s$, :'m_unlinked'),
+  '42501', 'B1: an unlinked row cannot be signed');
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_unlinked'),
+  '42501', 'B1: an unlinked row cannot have its walkthrough ticked');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_unlinked'), '42501', 'B1: an admin cannot link a row to themselves');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);  -- the owner, no JWT
+-- A stamped, unlinked row (as a hand-made or older row would be), stamped
+-- by a1 and he. Made by the owner, so it skips RLS and the RPCs.
+INSERT INTO public.ops_access_members (group_id, full_name, status, signed_at, signed_name, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (:'g_ops', 'Stamped Unlinked', 'approved', now(), 'S', now(), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+          now(), 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'abababab-abab-abab-abab-abababababab')
+  RETURNING id AS m_stamped \gset
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_stamped'),
+  'B1: three stamps but no user_id is NOT active');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'abababab-abab-abab-abab-abababababab', :'m_stamped'), '42501', 'B1 (r1 attack 4): admin relinks a stamped row to self');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_stamped'), '42501', 'B1: admin relinks a stamped row to the walkthrough giver');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  '33333333-3333-3333-3333-333333333333', :'m_stamped'), '42501', 'B1: a stamped row cannot be linked to anyone');
+RESET ROLE;
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_stamped'), '42501', 'B1: the service role cannot relink a stamped row');
+RESET ROLE;
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_stamped'), '42501', 'B1: not even the owner can relink a stamped row');
+-- RLS rejects it on its own, with the guard trigger switched off.
+ALTER TABLE public.ops_access_members DISABLE TRIGGER ops_access_members_guard;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  '33333333-3333-3333-3333-333333333333', :'m_stamped'), '42501', 'B1: the RLS update policy alone rejects the relink');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  'abababab-abab-abab-abab-abababababab', :'m_unlinked'), '42501', 'B1: the RLS update policy alone rejects a self-link');
+RESET ROLE;
+ALTER TABLE public.ops_access_members ENABLE TRIGGER ops_access_members_guard;
+SELECT set_config('request.jwt.claim.sub', '', false);
+-- Self-made walkthrough or face stamps never make a row active.
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (:'g_ops', '99999999-9999-9999-9999-999999999999', 'Self Walk', 'approved', now(), now(),
+          '99999999-9999-9999-9999-999999999999', now(), 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+          'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+  RETURNING id AS m_selfwalk \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Self Face', 'approved', now(), now(),
+          'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', now(), '99999999-9999-9999-9999-999999999999',
+          'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+  RETURNING id AS m_selfface \gset
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_members WHERE id IN (%L, %L) AND status = 'approved'$s$,
+  :'m_selfwalk', :'m_selfface'), 2, 'B1: own walkthrough or own face stamp = not active');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$,
+  'B1: alarm_allowed is false with self-made stamps');
+RESET ROLE;
+-- Even a row forced to 'active' by the owner with the guard off does not pass
+-- ops_access_alarm_allowed when the walkthrough is the person's own.
+ALTER TABLE public.ops_access_members DISABLE TRIGGER ops_access_members_guard;
+UPDATE public.ops_access_members SET status = 'active' WHERE id = :'m_selfwalk';
+ALTER TABLE public.ops_access_members ENABLE TRIGGER ops_access_members_guard;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$,
+  'B1: alarm_allowed rechecks walkthrough_by <> user_id itself');
+RESET ROLE;
+DELETE FROM public.ops_access_members WHERE id IN (:'m_selfwalk', :'m_selfface');
+
+-- ── 6. Proper onboarding of u1; face by the enroller only (S2) ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
+SELECT public.ops_access_sign(:'m_uma', 'Uma Person', 'Uma Person', 'draft-2026-12-07', NULL);
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_uma'), '42501', 'person cannot tick own walkthrough');
+SELECT public.expect_error(format($s$SELECT public.ops_access_mark_face(%L)$s$, :'m_uma'), '42501', 'person cannot mark own face');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_error(format($s$SELECT public.ops_access_mark_face(%L)$s$, :'m_uma'), '42501', 'S2: an access admin who is not the enroller cannot mark face');
+SELECT public.expect_true($s$SELECT NOT public.can_enrol_ops_access_face()$s$, 'S2: admin is not a face enroller');
+SELECT public.ops_access_tick_walkthrough(:'m_uma');
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
+SELECT public.expect_true($s$SELECT public.can_enrol_ops_access_face()$s$, 'S2: the enroller can enrol faces');
+SELECT public.ops_access_mark_face(:'m_uma');
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_uma'),
+  'all three gates by other people = active');
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'onboarded person may use the alarm');
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed('99999999-9999-9999-9999-999999999999')$s$,
+  'alarm_allowed is only ever about the caller');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  '99999999-9999-9999-9999-999999999999', :'m_uma'), 0, 'person cannot move their row');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$,
+  '99999999-9999-9999-9999-999999999999', :'m_uma'), '42501', 'B1: an active row cannot be handed to someone else');
+RESET ROLE;
+
+-- ── 7. Service role (Slack buttons): no self-decide (S3) ──
+SELECT set_config('request.jwt.claim.sub', '', false);
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id)
+  VALUES (:'g_men', '99999999-9999-9999-9999-999999999999', 'Xan Attacker', '11111111-1111-1111-1111-111111111111')
+  RETURNING id AS m_xan \gset
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$,
+  '99999999-9999-9999-9999-999999999999', :'m_xan'), '42501', 'S3 (r1 attack 6): service role cannot record a self-approval');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$,
+  '11111111-1111-1111-1111-111111111111', :'m_xan'), '42501', 'S3: service role cannot record the sponsor deciding');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_xan'),
+  '42501', 'S3: service role must say who decided');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'declined', decided_by = %L WHERE id = %L$s$,
+  'abababab-abab-abab-abab-abababababab', :'m_xan'), 1, 'service role records another admin declining');
+RESET ROLE;
+
+-- ── 8. Alarm log: only through ops_access_log_alarm() (S4) ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, mock)
+  VALUES (auth.uid(), 'Xan', 'arm', 1, 'ok', false)$s$, '42501', 'S4: no direct INSERT into the alarm log');
+SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result)
+  VALUES ('33333333-3333-3333-3333-333333333333', 'Uma', 'disarm', 1, 'ok')$s$, '42501', 'S4: cannot forge another actor');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'ok', 'forged')$s$, '42501',
+  'S4: someone without alarm permission cannot log an ok');
+SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Not onboarded');
+SELECT public.ops_access_log_alarm('open-sesame', -5, 'refused', 'Unknown command');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND mock
+  AND actor_name = 'Xan Attacker'$s$, 2, 'S4: refusals logged with the real actor, mock set server-side');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE command = 'unknown' AND area = 0$s$, 1,
+  'unknown command logged as a refusal');
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
+SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'ok'$s$, 1,
+  'an onboarded person logs an ok as themselves');
+SELECT public.expect_error($s$UPDATE public.ops_access_alarm_log SET result = 'refused'$s$, '42501', 'alarm log is append-only');
+SELECT public.expect_error($s$DELETE FROM public.ops_access_alarm_log$s$, '42501', 'alarm log cannot be deleted from');
+RESET ROLE;
+
+-- ── 9. Cap still holds; unlinking (user deleted) is allowed ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_men', 'Two');
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_men', 'Three');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name) VALUES (%L, 'Four')$s$,
+  :'g_men'), 'P0001', 'cap of 3 holds');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+DELETE FROM public.users WHERE id = '33333333-3333-3333-3333-333333333333';
+SELECT public.expect_true(format($s$SELECT user_id IS NULL AND status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_uma'),
+  'deleting the user unlinks the row and switches the alarm off');
+
+-- ── 10. Rollbacks run clean and leave nothing behind ──
+\ir ../rollbacks/487_ops_building_access_rls.sql
+\ir ../rollbacks/486_ops_building_access.sql
+SELECT public.expect_count($q$SELECT 1 FROM pg_proc WHERE proname LIKE 'ops_access%' OR proname IN
+  ('can_sponsor_ops_access', 'is_ops_access_admin', 'can_enrol_ops_access_face')$q$, 0, 'rollback drops every function');
+SELECT public.expect_count($q$SELECT 1 FROM pg_class WHERE relname LIKE 'ops_access%' AND relkind = 'r'$q$, 0, 'rollback drops every table');
+SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 0, 'rollback removes the keys');
+SELECT public.expect_count($q$SELECT 1 FROM public.user_permissions$q$, 0, 'rollback removes the grants first');
+
+\echo 'ops_building_access_rls: all checks passed'

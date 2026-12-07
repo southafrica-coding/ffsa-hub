@@ -37,4 +37,22 @@ describe("486/487 building access migrations", () => {
     const definers = sql.split(/CREATE OR REPLACE FUNCTION/).slice(1);
     for (const fn of definers) if (/SECURITY DEFINER/.test(fn.slice(0, 400))) expect(fn.slice(0, 400)).toMatch(/SET search_path = ''/);
   });
+
+  it("r2: no direct alarm-log insert, face is enroller-only, rollbacks exist and clear grants", () => {
+    const schema = read("486_");
+    const rls = read("487_");
+    expect(rls).not.toMatch(/CREATE POLICY ops_access_alarm_log_insert/);
+    expect(rls).toMatch(/REVOKE INSERT ON public\.ops_access_acks, public\.ops_access_alarm_log FROM authenticated/);
+    expect(schema).toMatch(/can_enrol_ops_access_face\(\)[\s\S]*?SELECT public\.has_unscoped_permission\('operations\.access\.face_enrol'\);/);
+    expect(schema).toMatch(/ops_access_user_frozen/);
+    expect(rls).toMatch(/ops_access_user_link_ok\(id, user_id\)/);
+    const rb = (n: string) => readFileSync(join(process.cwd(), "supabase/rollbacks", n), "utf8");
+    const r486 = rb("486_ops_building_access.sql");
+    expect(r486).toMatch(/DROP FUNCTION IF EXISTS public\.can_sponsor_ops_access\(uuid\)/);
+    expect(r486.indexOf("DELETE FROM public.user_permissions")).toBeLessThan(r486.indexOf("DELETE FROM public.permissions"));
+    expect(r486.indexOf("DELETE FROM public.role_permissions")).toBeLessThan(r486.indexOf("DELETE FROM public.permissions"));
+    expect(rb("487_ops_building_access_rls.sql")).toMatch(/DROP FUNCTION IF EXISTS public\.can_sponsor_ops_access\(uuid\)/);
+    expect(rls).toMatch(/438/);
+    expect(schema).toMatch(/438/);
+  });
 });
