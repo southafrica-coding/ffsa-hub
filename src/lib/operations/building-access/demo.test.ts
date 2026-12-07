@@ -5,7 +5,7 @@ import { ACCESS_ADMIN_NAMES } from "./config";
 
 const PROD = { VERCEL_ENV: "production" };
 const PREVIEW = { VERCEL_ENV: "preview" };
-const LOCAL = {};
+const LOCAL = { NODE_ENV: "development" };
 
 describe("demo mode can never run on production", () => {
   it("is not allowed when VERCEL_ENV is production, whatever else is set", () => {
@@ -35,11 +35,28 @@ describe("demo mode can never run on production", () => {
     expect(demoWithoutDbRead(PREVIEW)).toBe(true);
   });
 
-  it("off production and off preview, it is on only when the tables are missing", () => {
+  it("local dev: on only when the tables are missing", () => {
     expect(demoModeActive(LOCAL, { tablesMissing: true })).toBe(true);
     expect(demoModeActive(LOCAL, { tablesMissing: false })).toBe(false);
-    expect(demoModeActive({ VERCEL_ENV: "development" })).toBe(false);
     expect(demoWithoutDbRead(LOCAL)).toBe(false);
+  });
+
+  it("is an ALLOW-list: only a preview or local dev (NODE_ENV=development, no VERCEL_ENV)", () => {
+    expect(demoModeAllowed(PREVIEW)).toBe(true);
+    expect(demoModeAllowed(LOCAL)).toBe(true);
+    for (const env of [
+      {},
+      { NODE_ENV: "production" },
+      { NODE_ENV: "test" },
+      { VERCEL_ENV: "development" },
+      { VERCEL_ENV: "development", NODE_ENV: "development" },
+      { VERCEL_ENV: "staging" },
+      { NODE_ENV: "development", VERCEL_TARGET_ENV: "staging" },
+    ]) {
+      expect(demoModeAllowed(env)).toBe(false);
+      expect(demoModeActive(env, { tablesMissing: true })).toBe(false);
+      expect(() => new DemoStore(demoSeed(), () => new Date(), env)).toThrow();
+    }
   });
 });
 
@@ -50,6 +67,14 @@ describe("demo seed", () => {
     for (const admin of ACCESS_ADMIN_NAMES) expect(names).not.toContain(admin);
     for (const m of s.members) expect(m.id.startsWith("demo-")).toBe(true);
     for (const m of s.members) if (m.email) expect(m.email.endsWith(".test")).toBe(true);
+  });
+
+  it("every active seed row is linked and onboarded by other people (B1 rule)", () => {
+    for (const m of demoSeed().members.filter((x) => x.status === "active")) {
+      expect(m.userId).toBeTruthy();
+      expect(m.walkthroughById).not.toBe(m.userId);
+      expect(m.faceEnrolledById).not.toBe(m.userId);
+    }
   });
 
   it("parseDemoState takes the viewer from the persona, never the payload", () => {

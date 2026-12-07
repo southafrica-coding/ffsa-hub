@@ -25,16 +25,37 @@ export function onboarding(m: AccessMember): Onboarding {
   return { signed, walkthrough, face, complete: signed && walkthrough && face, done: [signed, walkthrough, face].filter(Boolean).length };
 }
 
-/** Status after a stamp changes: approved becomes active only once all three gates are done. */
+/**
+ * All three gates done AND valid: the row is linked to a Hub user, and the
+ * walkthrough and the face were done by someone other than the person
+ * (486's guard and ops_access_alarm_allowed check the same).
+ */
+export function gatesValid(m: AccessMember): boolean {
+  return (
+    !!m.userId &&
+    onboarding(m).complete &&
+    !!m.walkthroughById &&
+    m.walkthroughById !== m.userId &&
+    !!m.faceEnrolledById &&
+    m.faceEnrolledById !== m.userId
+  );
+}
+
+/** Status after a change: approved becomes active only once the gates are done and valid. */
 export function settledStatus(m: AccessMember): MemberStatus {
-  if (m.status === "approved" && onboarding(m).complete) return "active";
-  if (m.status === "active" && !onboarding(m).complete) return "approved";
+  if (m.status === "approved" && gatesValid(m)) return "active";
+  if (m.status === "active" && !gatesValid(m)) return "approved";
   return m.status;
 }
 
-/** The only way alarm permission is on: active, and signed + walkthrough + face. */
+/** The only way alarm permission is on: active, linked, and all three gates done by others. */
 export function alarmAllowed(m: AccessMember | null | undefined): boolean {
-  return !!m && m.status === "active" && onboarding(m).complete;
+  return !!m && m.status === "active" && gatesValid(m);
+}
+
+/** Any onboarding stamp at all: from then on the Hub account link is frozen. */
+export function hasAnyStamp(m: AccessMember): boolean {
+  return !!(m.signedAt || m.walkthroughAt || m.faceEnrolledAt);
 }
 
 /** Past the seasonal end date. A flag only: no job removes anyone yet. */
@@ -42,11 +63,24 @@ export function seasonEnded(m: AccessMember, today: string): boolean {
   return !!m.seasonEnd && m.seasonEnd < today && (m.status === "active" || m.status === "approved");
 }
 
-/** Ministry leaders sponsor their own people; admins sponsor into any group. */
+/**
+ * Access admins add people to any group (core groups are admins only).
+ * Ministry leaders sponsor their own people into capped (sponsored) groups.
+ */
 export function canSponsorInto(viewer: Viewer, group: AccessGroup): boolean {
   if (viewer.isAdmin) return true;
-  if (!viewer.isMinistryLeader) return false;
+  if (group.kind !== "sponsored" || !viewer.isMinistryLeader) return false;
   return group.ministryId === null || viewer.leadsMinistryIds.includes(group.ministryId);
+}
+
+/** Approve / decline: an access admin who is neither the person nor the sponsor. */
+export function canDecide(viewer: Viewer, m: AccessMember): boolean {
+  return viewer.isAdmin && m.status === "pending" && m.userId !== viewer.userId && m.sponsorId !== viewer.userId;
+}
+
+/** Link a Hub account: admins, unlinked rows with no stamps, never to yourself (checked at link time). */
+export function canLinkUser(viewer: Viewer, m: AccessMember): boolean {
+  return viewer.isAdmin && !m.userId && !hasAnyStamp(m) && (m.status === "pending" || m.status === "approved");
 }
 
 export function canSponsor(viewer: Viewer): boolean {
@@ -62,7 +96,7 @@ const ONBOARDING: readonly MemberStatus[] = ["approved", "active"];
 
 /** The person signs for themselves; an admin may capture it in person. */
 export function canSign(viewer: Viewer, m: AccessMember): boolean {
-  return ONBOARDING.includes(m.status) && (m.userId === viewer.userId || viewer.isAdmin);
+  return ONBOARDING.includes(m.status) && !!m.userId && (m.userId === viewer.userId || viewer.isAdmin);
 }
 
 /**
@@ -70,19 +104,19 @@ export function canSign(viewer: Viewer, m: AccessMember): boolean {
  * their own. Admins may sign off the first wave (the one-time rule).
  */
 export function canTickWalkthrough(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
-  if (!ONBOARDING.includes(m.status)) return false;
+  if (!ONBOARDING.includes(m.status) || !m.userId) return false;
   if (m.userId === viewer.userId) return false;
   if (viewer.isAdmin) return true;
   return alarmAllowed(ownMember(viewer, members));
 }
 
 export function canMarkFace(viewer: Viewer, m: AccessMember): boolean {
-  return ONBOARDING.includes(m.status) && viewer.canEnrolFace && m.userId !== viewer.userId;
+  return ONBOARDING.includes(m.status) && !!m.userId && viewer.canEnrolFace && m.userId !== viewer.userId;
 }
 
 /** Who may see a row: admins all, sponsors theirs, the person their own, active list members (to tick walkthroughs). */
 export function canSeeMember(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
-  return viewer.isAdmin || m.sponsorId === viewer.userId || m.userId === viewer.userId || alarmAllowed(ownMember(viewer, members));
+  return viewer.isAdmin || viewer.canEnrolFace || m.sponsorId === viewer.userId || m.userId === viewer.userId || alarmAllowed(ownMember(viewer, members));
 }
 
 /** Valid yyyy-mm-dd. */

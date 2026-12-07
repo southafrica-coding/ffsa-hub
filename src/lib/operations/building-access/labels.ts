@@ -7,4 +7,4 @@ export const REVOKE_REASON_LABEL: Record<RevokeReason, string> = {
   left_group: "Left the group",
 };
 
-export const COMMAND_LABEL = { arm: "Arm", disarm: "Disarm", stay: "Stay" } as const;
+export const COMMAND_LABEL = { arm: "Arm", disarm: "Disarm", stay: "Stay", unknown: "Unknown command" } as const;

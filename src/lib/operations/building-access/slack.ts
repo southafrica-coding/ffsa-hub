@@ -8,8 +8,9 @@
 // demo mode never calls this at all.
 //
 // Approve / Decline: only the access admins, matched by their linked Slack
-// id. The first decision wins (compare-and-set on status) and the buttons
-// come off the card.
+// id, never on a request they are the person or sponsor of, and only on
+// production. The first decision wins (compare-and-set on status) and the
+// buttons come off the card.
 
 import { NextResponse, after } from "next/server";
 import { previewWritesDisabled } from "@/lib/preview-writes";
@@ -156,27 +157,74 @@ export async function accessAdminFromSlack(admin: Client, slackUserId: string): 
   return ok ? { id: data.id, name: displayName(data) } : null;
 }
 
-export async function handleAccessInteraction(admin: Client, payload: AccessInteraction) {
+/**
+ * Only the real deployment acts on a button press (same rule as posting,
+ * without needing the channel). A preview shares the live database, so it
+ * must not write a decision or edit a Slack message.
+ */
+export function canHandleAccessInteraction(env: Env = process.env): boolean {
+  return env.VERCEL_ENV === "production" && !previewWritesDisabled(env as NodeJS.ProcessEnv);
+}
+
+export type SlackDecision =
+  | { ok: true; member: { full_name: string; group_id: string } }
+  | { ok: false; message: string };
+
+/**
+ * The decision itself. The service role skips RLS, so no-self-decide is
+ * checked HERE in app code (486's guard trigger checks it again): the
+ * clicker's Hub user is never the person (user_id) or the sponsor. The
+ * update is compare-and-set on status, user_id and sponsor_id, so the row
+ * can't change between the check and the write.
+ */
+export async function decideFromSlack(
+  admin: Client,
+  who: { id: string; name: string },
+  memberId: string,
+  decision: "approved" | "declined"
+): Promise<SlackDecision> {
+  if (!memberId) return { ok: false, message: "That card is missing its request." };
+  const { data: row, error: readErr } = await admin
+    .from("ops_access_members")
+    .select("id, user_id, sponsor_id, status, full_name, group_id")
+    .eq("id", memberId)
+    .maybeSingle();
+  if (readErr || !row) return { ok: false, message: "Couldn't find that request. Open it in the Hub." };
+  if (row.status !== "pending") return { ok: false, message: "Someone already decided this one." };
+  if (row.user_id === who.id || row.sponsor_id === who.id) {
+    return { ok: false, message: "You can't decide a request you're the person or the sponsor of. Another access admin decides it." };
+  }
+  let q = admin
+    .from("ops_access_members")
+    .update({ status: decision, decided_at: new Date().toISOString(), decided_by_name: who.name, decided_by: who.id })
+    .eq("id", memberId)
+    .eq("status", "pending");
+  q = row.user_id === null ? q.is("user_id", null) : q.eq("user_id", row.user_id);
+  q = row.sponsor_id === null ? q.is("sponsor_id", null) : q.eq("sponsor_id", row.sponsor_id);
+  const { data: rows, error } = await q.select("full_name, group_id");
+  if (error) return { ok: false, message: "Couldn't save that. Try again from the Hub." };
+  if (!rows?.length) return { ok: false, message: "Someone already decided this one." };
+  return { ok: true, member: rows[0] };
+}
+
+export async function handleAccessInteraction(admin: Client, payload: AccessInteraction, env: Env = process.env) {
+  // Off production: acknowledge the click and do nothing at all — no DB
+  // write, no reply, no message edit.
+  if (!canHandleAccessInteraction(env)) return new NextResponse(null, { status: 200 });
   const action = payload.actions?.[0];
   const memberId = action?.value ?? "";
   const decision = action?.action_id === OPS_ACCESS_APPROVE ? "approved" : "declined";
   after(async () => {
     const who = await accessAdminFromSlack(admin, payload.user.id);
     if (!who) return tell(payload.response_url, "Only the five access admins can approve or decline building access.");
-    const { data: rows, error } = await admin
-      .from("ops_access_members")
-      .update({ status: decision, decided_at: new Date().toISOString(), decided_by_name: who.name, decided_by: who.id })
-      .eq("id", memberId)
-      .eq("status", "pending")
-      .select("*");
-    if (error) return tell(payload.response_url, "Couldn't save that. Try again from the Hub.");
-    if (!rows?.length) return tell(payload.response_url, "Someone already decided this one.");
-    const m = rows[0];
-    const { data: g } = await admin.from("ops_access_groups").select("name").eq("id", m.group_id).maybeSingle();
+    const res = await decideFromSlack(admin, who, memberId, decision);
+    if (!res.ok) return tell(payload.response_url, res.message);
+    const { data: g } = await admin.from("ops_access_groups").select("name").eq("id", res.member.group_id).maybeSingle();
     const channel = payload.container?.channel_id ?? payload.channel?.id;
     const ts = payload.container?.message_ts ?? payload.message?.ts;
-    if (channel && ts) {
-      const card = decidedCard({ fullName: m.full_name } as AccessMember, { name: g?.name ?? "Group" } as AccessGroup, decision, who.name);
+    // Same gate for editing the card.
+    if (channel && ts && canHandleAccessInteraction(env)) {
+      const card = decidedCard({ fullName: res.member.full_name } as AccessMember, { name: g?.name ?? "Group" } as AccessGroup, decision, who.name);
       await slack.updateMessage({ channel, ts, ...card }).catch(() => {});
     }
   });

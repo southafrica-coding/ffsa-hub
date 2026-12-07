@@ -3,7 +3,7 @@
 // Two permissions (migration 486):
 //   operations.access.admin      — the five access admins
 //   operations.access.face_enrol — H E marks face enrolment done
-// Plus is_admin(), and ministry leaders (staff_ministry_members.member_role =
+// Plus is_admin() (an access admin, NOT a face enroller), and ministry leaders (staff_ministry_members.member_role =
 // 'leader') who sponsor their own people. A list member's own row also
 // opens the pages, so they can finish onboarding and use the alarm.
 
@@ -46,7 +46,8 @@ export async function loadViewer(client: Client, userId: string): Promise<Viewer
     userId,
     name: displayName(person.data),
     isAdmin: isAdmin || isAccessAdmin,
-    canEnrolFace: isAdmin || isAccessAdmin || canEnrolFace,
+    // S2: the face-enroller permission only. Admins are not enrollers by default.
+    canEnrolFace,
     leadsMinistryIds,
     isMinistryLeader: leadsMinistryIds.length > 0,
   };
@@ -70,10 +71,26 @@ export async function canOpenAccess(client: Client, viewer: Viewer): Promise<boo
   return (data?.length ?? 0) > 0;
 }
 
-/** True when a "relation does not exist" (or similar) means 486 isn't applied. */
+export const ACCESS_TABLES = [
+  "ops_access_groups",
+  "ops_access_members",
+  "ops_access_acks",
+  "ops_access_alarm_log",
+  "ops_access_alarm_state",
+  "ops_access_lockup_checklists",
+  "ops_access_failed_lockups",
+] as const;
+
+/**
+ * True only when the error says one of 486's OWN tables is missing (so 486
+ * isn't applied). Any other error — a missing column, another table, RLS —
+ * is a real error, not "not set up".
+ */
 export function isMissingRelation(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
-  if (err.code === "42P01" || err.code === "PGRST205") return true;
   const m = (err.message ?? "").toLowerCase();
-  return m.includes("does not exist") || m.includes("schema cache") || m.includes("could not find the table");
+  const namesOurs = ACCESS_TABLES.some((t) => new RegExp(`\\b(public\\.)?${t}\\b`).test(m));
+  if (!namesOurs) return false;
+  if (err.code === "42P01" || err.code === "PGRST205") return true;
+  return /relation "?(public\.)?ops_access_\w+"? does not exist/.test(m) || m.includes("could not find the table");
 }

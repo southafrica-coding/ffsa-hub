@@ -26,6 +26,8 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   alarmAllowed,
+  canDecide,
+  canLinkUser,
   canMarkFace,
   canSeeMember,
   canSign,
@@ -127,7 +129,7 @@ function ListScreen({ api, base }: { api: AccessApi; base: string }) {
               title={g.name}
               meta={g.kind === "core" ? "Core · auto-approved" : `${cap.used} of ${cap.cap}${g.seasonal ? " · seasonal" : ""}`}
             />
-            {viewer.isAdmin && g.kind === "sponsored" && <CapEditor api={api} groupId={g.id} cap={g.cap ?? DEFAULT_GROUP_CAP} />}
+            {viewer.isAdmin && g.kind === "sponsored" && <CapEditor api={api} groupId={g.id} cap={g.cap ?? DEFAULT_GROUP_CAP} used={cap.used} />}
             {rows.length === 0 ? (
               <p className="px-5 py-4 text-[14px] text-[color:var(--text-tertiary)] md:px-8">Nobody on the list yet.</p>
             ) : (
@@ -202,21 +204,26 @@ function PendingRow({ api, m, base }: { api: AccessApi; m: AccessMember; base: s
         </div>
         {m.reason && <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">{m.reason}</p>}
       </Link>
-      <div className="mt-2 flex flex-wrap gap-2">
-        <Btn disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "approved" }, `${m.fullName} approved. Onboarding is next.`)}>
-          Approve
-        </Btn>
-        <Btn tone="outline" disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "declined" }, `${m.fullName} declined.`)}>
-          Decline
-        </Btn>
-      </div>
+      {canDecide(api.snap.viewer, m) ? (
+        <div className="mt-2 flex flex-wrap gap-2">
+          <Btn disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "approved" }, `${m.fullName} approved. Onboarding is next.`)}>
+            Approve
+          </Btn>
+          <Btn tone="outline" disabled={!!api.busy} onClick={() => api.act("decide", { member_id: m.id, decision: "declined" }, `${m.fullName} declined.`)}>
+            Decline
+          </Btn>
+        </div>
+      ) : (
+        <p className="mt-2 text-[13px] text-[color:var(--text-tertiary)]">You sponsored this one, so another access admin decides it.</p>
+      )}
       <Msg error={api.error} done={api.done} />
     </li>
   );
 }
 
-function CapEditor({ api, groupId, cap }: { api: AccessApi; groupId: string; cap: number }) {
+function CapEditor({ api, groupId, cap, used }: { api: AccessApi; groupId: string; cap: number; used: number }) {
   const [value, setValue] = useState(String(cap));
+  const tooLow = value !== "" && Number(value) < used;
   return (
     <form
       className="flex flex-wrap items-end gap-2 border-b border-rule px-5 py-3 md:px-8"
@@ -229,9 +236,14 @@ function CapEditor({ api, groupId, cap }: { api: AccessApi; groupId: string; cap
         <span className={labelCls}>Cap</span>
         <input className={cn(field, "w-24")} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))} aria-label="Cap for this group" />
       </label>
-      <Btn tone="outline" type="submit" disabled={!!api.busy || value === String(cap) || value === ""}>
+      <Btn tone="outline" type="submit" disabled={!!api.busy || value === String(cap) || value === "" || tooLow}>
         Save cap
       </Btn>
+      {tooLow && (
+        <p className="w-full text-[13px] text-destructive">
+          {used} hold places now. Remove someone before setting the cap below {used}.
+        </p>
+      )}
     </form>
   );
 }
@@ -380,6 +392,14 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
         )}
       </div>
 
+      {!m.userId && (m.status === "pending" || m.status === "approved") && (
+        <p className="border-b border-rule px-5 py-3 text-[14px] text-[color:var(--text-secondary)] md:px-8">
+          <span className="font-semibold text-ink">No Hub account linked.</span> Onboarding starts once an access admin links their Hub
+          account. After the first step the link can&apos;t change.
+        </p>
+      )}
+      {canLinkUser(snap.viewer, m) && <LinkUser api={api} m={m} />}
+
       {m.status === "pending" && snap.viewer.isAdmin && (
         <ul>
           <PendingRow api={api} m={m} base={base} />
@@ -395,7 +415,7 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
           </p>
           <ol className="divide-y divide-rule">
             <Step n="E" title="Sign the conditions" done={o.signed} meta={m.signedAt ? `Signed ${fmtWhen(m.signedAt)} as “${m.signedName}” · ${m.conditionsVersion}` : null}>
-              {!o.signed && (canSign(snap.viewer, m) ? <SignForm api={api} m={m} /> : <Hint>The person signs this themselves.</Hint>)}
+              {!o.signed && (canSign(snap.viewer, m) ? <SignForm api={api} m={m} /> : <Hint>{m.userId ? "The person signs this themselves." : "Waiting for the Hub account link."}</Hint>)}
             </Step>
             <Step n="F" title="Lockup walkthrough" done={o.walkthrough} meta={m.walkthroughAt ? `Ticked off by ${m.walkthroughByName} · ${fmtWhen(m.walkthroughAt)}` : null}>
               {!o.walkthrough &&
@@ -404,7 +424,7 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
                     I walked them through it
                   </Btn>
                 ) : (
-                  <Hint>A list member who already has the alarm walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
+                  <Hint>A list member who already has the alarm (never the person) walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
                 ))}
             </Step>
             <Step n="G" title="Face enrolled at the side door" done={o.face} meta={m.faceEnrolledAt ? `Marked by ${m.faceEnrolledByName} · ${fmtWhen(m.faceEnrolledAt)}` : null}>
@@ -414,7 +434,7 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
                     Mark face enrolled
                   </Btn>
                 ) : (
-                  <Hint>{FACE_ENROLLER_NAME} enrols the face and marks it done here.</Hint>
+                  <Hint>{FACE_ENROLLER_NAME} (the face enroller) enrols the face and marks it done here. Other admins can&apos;t.</Hint>
                 ))}
             </Step>
           </ol>
@@ -494,6 +514,27 @@ function SignForm({ api, m }: { api: AccessApi; m: AccessMember }) {
   );
 }
 
+function LinkUser({ api, m }: { api: AccessApi; m: AccessMember }) {
+  const [email, setEmail] = useState(m.email ?? "");
+  return (
+    <form
+      className="flex flex-wrap items-end gap-2 border-b border-rule px-5 py-3 md:px-8"
+      onSubmit={(e) => {
+        e.preventDefault();
+        api.act("link_user", { member_id: m.id, email }, "Hub account linked.");
+      }}
+    >
+      <label className="min-w-0 flex-1">
+        <span className={labelCls}>Their Hub email</span>
+        <input className={field} type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} />
+      </label>
+      <Btn tone="outline" type="submit" disabled={!!api.busy || !email.trim()}>
+        Link account
+      </Btn>
+    </form>
+  );
+}
+
 function AdminTools({ api, m }: { api: AccessApi; m: AccessMember }) {
   const [reason, setReason] = useState<RevokeReason | "">("");
   const [confirming, setConfirming] = useState(false);
@@ -563,7 +604,9 @@ function AdminTools({ api, m }: { api: AccessApi; m: AccessMember }) {
 function AlarmScreen({ api }: { api: AccessApi }) {
   const { snap } = api;
   const me = ownMember(snap.viewer, snap.members);
-  const allowed = alarmAllowed(me);
+  const control = snap.alarmControl;
+  // Production without OPS_ACCESS_ALARM_ENABLED: no buttons at all (S5).
+  const allowed = alarmAllowed(me) && control !== "off";
   const [pending, setPending] = useState<{ command: AlarmCommand; area: number } | null>(null);
   const [ticks, setTicks] = useState<string[]>([]);
   const log = snap.viewer.isAdmin ? snap.alarmLog : snap.alarmLog.filter((l) => l.actorName === snap.viewer.name);
@@ -579,16 +622,29 @@ function AlarmScreen({ api }: { api: AccessApi }) {
   return (
     <>
       <div className="border-b border-rule px-5 py-3 md:px-8">
-        <p className="text-[14px] text-[color:var(--text-secondary)]">
-          <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Mock alarm</span>
-          No real Olarm call is made until the token is set up. Every press is still checked on the server and logged.
-        </p>
+        {control === "off" ? (
+          <p className="text-[14px] text-[color:var(--text-secondary)]">
+            <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Not connected</span>
+            Alarm control from the Hub isn&apos;t switched on yet. Use the keypad, or call {MAIN_OPS_CONTACT}.
+          </p>
+        ) : control === "live" ? (
+          <p className="text-[14px] text-[color:var(--text-secondary)]">Every press is checked on the server and logged.</p>
+        ) : (
+          <p className="text-[14px] text-[color:var(--text-secondary)]">
+            <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Mock alarm</span>
+            No real Olarm call is made until the token is set up. Every press is still checked on the server and logged.
+          </p>
+        )}
       </div>
 
-      {!allowed && (
+      {control !== "off" && !alarmAllowed(me) && (
         <Empty title="Your alarm permission isn't on">
           {me ? (
-            <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
+            onboarding(me).complete ? (
+              <>Your row isn&apos;t complete: it needs a linked Hub account, and the walkthrough and face done by someone else. Ask an access admin.</>
+            ) : (
+              <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
+            )
           ) : (
             <>Only people on the access list, fully onboarded, can arm or disarm. Ask your ministry leader to sponsor you.</>
           )}

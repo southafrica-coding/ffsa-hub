@@ -7,6 +7,8 @@ import { ALARM_AREAS, CONDITIONS_VERSION, LOCKUP_CHECKLIST, LOCKUP_CHECKLIST_VER
 import type { OlarmClient } from "./olarm";
 import {
   alarmAllowed,
+  canDecide,
+  canLinkUser,
   canMarkFace,
   canSign,
   canSponsorInto,
@@ -49,7 +51,17 @@ export async function createRequest(store: AccessStore, viewer: Viewer, body: Re
   if (!isWorld(w)) return w;
   const group = w.groups.find((g) => g.id === body.group_id);
   if (!group) return fail(400, "Pick a group.");
-  if (!canSponsorInto(viewer, group)) return fail(403, "Only that group's ministry leader (or an access admin) can ask for this.");
+  if (!canSponsorInto(viewer, group)) {
+    return fail(
+      403,
+      group.kind === "core"
+        ? "Only the access admins add people to core groups."
+        : "Only that group's ministry leader (or an access admin) can ask for this."
+    );
+  }
+  const userId = typeof body.user_id === "string" && body.user_id ? body.user_id : null;
+  // No self-nomination: the sponsor is never the person (486 checks too).
+  if (userId === viewer.userId) return fail(403, "You can't put yourself forward. Ask another leader or an access admin.");
   const fullName = str(body.full_name, 120);
   if (!fullName) return fail(400, "Add the person's full name.");
   const email = str(body.email, 200);
@@ -68,7 +80,7 @@ export async function createRequest(store: AccessStore, viewer: Viewer, body: Re
   const core = group.kind === "core";
   const res = await store.insertMember({
     groupId: group.id,
-    userId: typeof body.user_id === "string" && body.user_id ? body.user_id : null,
+    userId,
     fullName,
     email,
     phone,
@@ -81,7 +93,11 @@ export async function createRequest(store: AccessStore, viewer: Viewer, body: Re
     decidedAt: core ? new Date().toISOString() : null,
     decidedByName: core ? "Auto-approved (core group)" : null,
   });
-  if (!res.ok) return res.code === "cap_reached" ? fail(409, `${group.name} is full.`) : fail(500, res.error);
+  if (!res.ok) {
+    if (res.code === "cap_reached") return fail(409, `${group.name} is full.`);
+    if (res.code === "denied") return fail(403, "You can't put yourself forward.");
+    return fail(500, res.error);
+  }
   const id = res.id ?? "";
   return okay(core ? [{ type: "face_enrol_needed", memberId: id }] : [{ type: "request_created", memberId: id }], id);
 }
@@ -94,13 +110,18 @@ export async function decide(store: AccessStore, viewer: Viewer, memberId: strin
   const m = w.members.find((x) => x.id === memberId);
   if (!m) return fail(404, "Not found.");
   if (m.status !== "pending") return fail(409, "Someone already decided this one.");
+  if (!canDecide(viewer, m)) return fail(403, "You can't decide a request you're the person or the sponsor of. Another access admin decides it.");
   if (decision === "approved") {
     // Re-check the cap: the pending row already holds its own place.
     const group = w.groups.find((g) => g.id === m.groupId);
     if (group && group.cap !== null && capCheck(group, w.members).used > group.cap) return fail(409, `${group.name} is over its cap.`);
   }
-  const res = await store.decide(memberId, decision, viewer.name);
-  if (!res.ok) return res.code === "conflict" ? fail(409, "Someone already decided this one.") : fail(500, res.error);
+  const res = await store.decide(memberId, decision, viewer);
+  if (!res.ok) {
+    if (res.code === "conflict") return fail(409, "Someone already decided this one.");
+    if (res.code === "denied") return fail(403, "You can't decide this one. Another access admin decides it.");
+    return fail(500, res.error);
+  }
   const events: AccessEvent[] = [{ type: "decided", memberId, decision }];
   if (decision === "approved") events.push({ type: "face_enrol_needed", memberId });
   return okay(events, memberId);
@@ -121,6 +142,7 @@ export async function sign(store: AccessStore, viewer: Viewer, memberId: string,
   if (!isWorld(w)) return w;
   const m = w.members.find((x) => x.id === memberId);
   if (!m) return fail(404, "Not found.");
+  if (!m.userId) return fail(409, "Link their Hub account first. Onboarding starts once the row is linked.");
   if (!canSign(viewer, m)) return fail(403, "Only the person themselves (or an access admin, in person) can sign.");
   if (m.signedAt) return fail(409, "Already signed.");
   const signerName = str(body.signer_name, 120);
@@ -137,9 +159,10 @@ export async function tickWalkthrough(store: AccessStore, viewer: Viewer, member
   if (!isWorld(w)) return w;
   const m = w.members.find((x) => x.id === memberId);
   if (!m) return fail(404, "Not found.");
+  if (!m.userId) return fail(409, "Link their Hub account first. Onboarding starts once the row is linked.");
   if (!canTickWalkthrough(viewer, m, w.members)) return fail(403, "Only a fully onboarded list member (not the person themselves) or an admin can tick this.");
   if (m.walkthroughAt) return fail(409, "Already ticked off.");
-  const res = await store.tickWalkthrough(memberId, viewer.name);
+  const res = await store.tickWalkthrough(memberId, viewer);
   return res.ok ? okay([], memberId) : fail(500, res.error);
 }
 
@@ -148,9 +171,10 @@ export async function markFace(store: AccessStore, viewer: Viewer, memberId: str
   if (!isWorld(w)) return w;
   const m = w.members.find((x) => x.id === memberId);
   if (!m) return fail(404, "Not found.");
-  if (!canMarkFace(viewer, m)) return fail(403, "Only the face enroller (H E) marks this done.");
+  if (!m.userId) return fail(409, "Link their Hub account first. Onboarding starts once the row is linked.");
+  if (!canMarkFace(viewer, m)) return fail(403, "Only the face enroller (H E) marks this done, never for themselves.");
   if (m.faceEnrolledAt) return fail(409, "Already marked done.");
-  const res = await store.markFace(memberId, viewer.name);
+  const res = await store.markFace(memberId, viewer);
   return res.ok ? okay([], memberId) : fail(500, res.error);
 }
 
@@ -165,6 +189,10 @@ export async function setCap(store: AccessStore, viewer: Viewer, groupId: string
   const group = w.groups.find((g) => g.id === groupId);
   if (!group) return fail(404, "Not found.");
   if (group.kind === "core") return fail(400, "Core groups have no cap.");
+  const { used } = capCheck(group, w.members);
+  if (n < used) {
+    return fail(409, `${used} ${used === 1 ? "person holds a place" : "people hold places"} in ${group.name}. Remove someone before setting the cap below ${used}.`);
+  }
   const res = await store.setCap(groupId, n);
   return res.ok ? okay([], groupId) : fail(500, res.error);
 }
@@ -179,41 +207,86 @@ export async function setSeasonEnd(store: AccessStore, viewer: Viewer, memberId:
 
 // ── Alarm (Olarm, mock until phase 4) ──────────────────────
 
+const LOG_FAILED = " The attempt couldn't be logged either — tell OPS.";
+
 /**
  * Arm, disarm or stay. The server re-checks "active + onboarded" every
- * time, a disarm needs confirm: true, and every attempt is logged,
- * refused ones included.
+ * time, a disarm needs confirm: true, and EVERY attempt is logged —
+ * unknown commands and areas, unconfirmed disarms and "alarm off" included.
+ * A log that fails to save is reported, never swallowed. olarm is null when
+ * alarm control is off on this deployment (production without
+ * OPS_ACCESS_ALARM_ENABLED).
  */
 export async function alarmAction(
   store: AccessStore,
   viewer: Viewer,
-  olarm: OlarmClient,
+  olarm: OlarmClient | null,
   body: Record<string, unknown>
 ): Promise<ActionResult> {
-  const command = body.command as AlarmCommand;
-  if (!ALARM_COMMANDS.includes(command)) return fail(400, "Arm, disarm or stay.");
-  const area = Number(body.area);
-  if (!ALARM_AREAS.some((a) => a.num === area)) return fail(400, "Unknown area.");
+  const known = ALARM_COMMANDS.includes(body.command as AlarmCommand);
+  const command: AlarmCommand | "unknown" = known ? (body.command as AlarmCommand) : "unknown";
+  const rawArea = Number(body.area);
+  const areaOk = ALARM_AREAS.some((a) => a.num === rawArea);
+  const area = areaOk ? rawArea : 0;
+  const log = async (result: "ok" | "refused" | "error", detail: string | null) =>
+    (await store.logAlarm({ command, area, result, detail }, viewer)).ok;
+  const refuse = async (status: number, error: string, detail: string) =>
+    fail(status, (await log("refused", detail)) ? error : error + LOG_FAILED);
+
+  if (!known) return refuse(400, "Arm, disarm or stay.", "Unknown command");
+  if (!areaOk) return refuse(400, "Unknown area.", "Unknown area");
+  if (!olarm) return refuse(503, "Alarm control isn't switched on yet. Use the keypad, or call OPS.", "Alarm control off on this deployment");
   const w = await world(store);
   if (!isWorld(w)) return w;
-  const log = (result: "ok" | "refused" | "error", detail: string | null) =>
-    store.logAlarm({ actorName: viewer.name, command, area, result, detail, mock: olarm.mock });
 
   if (!alarmAllowed(ownMember(viewer, w.members)) || !(await store.alarmAllowedOnServer())) {
-    await log("refused", "Not on the list with all three onboarding steps done");
-    return fail(403, "Your alarm permission isn't on. You need to be on the list with the conditions signed, the walkthrough done and your face enrolled.");
+    return refuse(
+      403,
+      "Your alarm permission isn't on. You need to be on the list with the conditions signed, the walkthrough done and your face enrolled.",
+      "Not on the list with all three onboarding steps done"
+    );
   }
   if (command === "disarm" && body.confirm !== true) {
-    return fail(400, "Confirm the disarm first.");
+    return refuse(400, "Confirm the disarm first.", "Disarm not confirmed");
   }
-  const res = await olarm.action(command, area);
+  const res = await olarm.action(command as AlarmCommand, area);
   if (!res.ok) {
-    await log("error", res.error);
-    return fail(502, "The alarm didn't answer. Nothing changed. Try again or call OPS.");
+    const logged = await log("error", res.error);
+    return fail(502, "The alarm didn't answer. Nothing changed. Try again or call OPS." + (logged ? "" : LOG_FAILED));
   }
   await store.setAreaState(area, res.state);
-  await log("ok", null);
+  if (!(await log("ok", null))) {
+    return fail(500, "The alarm did it, but the log didn't save. Tell OPS so it's written down.");
+  }
   return okay([]);
+}
+
+// ── Link a Hub account ─────────────────────────────────────
+
+/**
+ * Admins link an unlinked row to the person's Hub account, by email, before
+ * any onboarding step. After the first stamp the link is frozen (486/487).
+ */
+export async function linkUser(store: AccessStore, viewer: Viewer, memberId: string, email: unknown): Promise<ActionResult> {
+  if (!viewer.isAdmin) return fail(403, "Only access admins link Hub accounts.");
+  const w = await world(store);
+  if (!isWorld(w)) return w;
+  const m = w.members.find((x) => x.id === memberId);
+  if (!m) return fail(404, "Not found.");
+  if (m.userId) return fail(409, "Already linked. The link can't be changed.");
+  if (!canLinkUser(viewer, m)) return fail(409, "This row has an onboarding step done, so it can't be linked. Remove it and add the person again.");
+  const e = str(email, 200);
+  if (!e || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return fail(400, "Enter their Hub email.");
+  const userId = await store.findUserIdByEmail(e);
+  if (!userId) return fail(404, "No Hub account with that email.");
+  if (userId === viewer.userId) return fail(403, "You can't link a row to yourself. Another access admin does it.");
+  if (userId === m.sponsorId) return fail(403, "The sponsor can't be the person.");
+  if (w.members.some((x) => x.id !== m.id && x.userId === userId && x.groupId === m.groupId && ["pending", "approved", "active"].includes(x.status))) {
+    return fail(409, "That person is already on the list for this group.");
+  }
+  const res = await store.linkUser(memberId, userId, viewer);
+  if (!res.ok) return res.code === "denied" ? fail(403, "The database refused that link.") : fail(409, "Someone changed this row. Reload and try again.");
+  return okay([], memberId);
 }
 
 // ── Failed lockups ─────────────────────────────────────────

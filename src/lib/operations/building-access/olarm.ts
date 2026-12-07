@@ -4,10 +4,19 @@
 // client (REST https://api.olarm.com/api/v4: GET /devices/{id},
 // POST /devices/{id}/actions with { actionCmd: "area-arm" | "area-disarm" |
 // "area-stay", actionNum }) is built once Jack supplies the token through
-// the secret box as OLARM_API_TOKEN. Until then getOlarmClient() always
-// returns the mock, on every deployment.
+// the secret box as OLARM_API_TOKEN.
+//
+// PRODUCTION (S5): the mock never runs there. With OPS_ACCESS_ALARM_ENABLED
+// unset, getOlarmClient() returns null — the buttons are hidden and the
+// server refuses. With it set to "1" (only once the real client and token
+// exist), it returns the real client; until that is written, a client that
+// always answers "not connected", never "done".
 
-import type { AlarmAreaState, AlarmCommand } from "./types";
+import { isProductionEnv } from "./demo";
+import type { AlarmAreaState, AlarmCommand, AlarmControl } from "./types";
+
+type Env = NodeJS.ProcessEnv | Record<string, string | undefined>;
+export const ALARM_ENABLED_ENV = "OPS_ACCESS_ALARM_ENABLED";
 
 export type OlarmResult = { ok: true; state: AlarmAreaState["state"] } | { ok: false; error: string };
 
@@ -38,7 +47,29 @@ export function createMockOlarmClient(initial: Record<number, AlarmAreaState["st
   };
 }
 
-/** Always the mock until phase 4 lands. */
-export function getOlarmClient(initial?: Record<number, AlarmAreaState["state"]>): OlarmClient {
+/** Production with the flag on, before the real client exists: never "done". */
+export function createNotConnectedOlarmClient(): OlarmClient {
+  return {
+    mock: false,
+    async areaState() {
+      return "unknown";
+    },
+    async action() {
+      return { ok: false, error: "Olarm isn't connected yet" };
+    },
+  };
+}
+
+/** What the alarm screen may do on this deployment. */
+export function alarmControlFor(env: Env = process.env): AlarmControl {
+  if (!isProductionEnv(env)) return "mock";
+  return env[ALARM_ENABLED_ENV] === "1" ? "live" : "off";
+}
+
+/** The mock off production; on production null (off) or the not-yet-connected client. */
+export function getOlarmClient(initial?: Record<number, AlarmAreaState["state"]>, env: Env = process.env): OlarmClient | null {
+  const control = alarmControlFor(env);
+  if (control === "off") return null;
+  if (control === "live") return createNotConnectedOlarmClient();
   return createMockOlarmClient(initial);
 }

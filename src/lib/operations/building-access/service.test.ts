@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { demoSeed, demoViewer } from "./demo";
 import { DemoStore } from "./demo-store";
-import { createMockOlarmClient } from "./olarm";
+import { alarmControlFor, createMockOlarmClient, getOlarmClient } from "./olarm";
 import * as svc from "./service";
+import type { DemoPersona } from "./types";
 
-const ENV = {};
-const fresh = (persona: "admin" | "sponsor" | "member" = "admin") => new DemoStore(demoSeed(persona), () => new Date("2026-12-07T19:00:00Z"), ENV);
+const ENV = { NODE_ENV: "development" };
+const fresh = (persona: DemoPersona = "admin") => new DemoStore(demoSeed(persona), () => new Date("2026-12-07T19:00:00Z"), ENV);
 
 describe("sponsor request", () => {
   it("blocks a full group before any row is made", async () => {
@@ -32,7 +33,67 @@ describe("sponsor request", () => {
   });
 });
 
+describe("S1: no self-nomination; core groups are admins only", () => {
+  it("a sponsor can't put themselves forward, and leaders can't add to core groups", async () => {
+    const store = fresh("sponsor");
+    const sponsor = demoViewer("sponsor");
+    expect(
+      await svc.createRequest(store, sponsor, { group_id: "demo-g-schools", user_id: sponsor.userId, full_name: "Me", reason: "r", season_end: "2027-01-31" })
+    ).toMatchObject({ ok: false, status: 403 });
+    expect(await svc.createRequest(store, sponsor, { group_id: "demo-g-lt", full_name: "Someone", reason: "r" })).toMatchObject({ ok: false, status: 403 });
+    const admin = demoViewer("admin");
+    expect(await svc.createRequest(fresh(), admin, { group_id: "demo-g-ops", user_id: admin.userId, full_name: "Me", reason: "r" })).toMatchObject({
+      ok: false,
+      status: 403,
+    });
+  });
+
+  it("the demo store refuses a self-sponsored row even if the service is bypassed", async () => {
+    const store = fresh();
+    const r = await store.insertMember({
+      groupId: "demo-g-missio-women",
+      userId: "demo-u-x",
+      sponsorId: "demo-u-x",
+      fullName: "X",
+      email: null,
+      phone: null,
+      sponsorName: "X",
+      reason: "r",
+      seasonEnd: null,
+      status: "pending",
+      decidedAt: null,
+      decidedByName: null,
+    });
+    expect(r).toMatchObject({ ok: false, code: "denied" });
+  });
+});
+
+describe("linking a Hub account (B1)", () => {
+  it("admins link unlinked, unstamped rows; never to themselves; frozen once stamped", async () => {
+    const store = fresh();
+    const admin = demoViewer("admin");
+    expect(await svc.sign(store, admin, "demo-m-9", { signer_name: "M", typed_signature: "M", agreed: true }, null)).toMatchObject({ status: 409 });
+    expect(await svc.linkUser(store, demoViewer("sponsor"), "demo-m-9", "morgan@example.test")).toMatchObject({ status: 403 });
+    expect(await svc.linkUser(store, admin, "demo-m-9", "not-an-email")).toMatchObject({ status: 400 });
+    expect((await svc.linkUser(store, admin, "demo-m-9", "morgan@example.test")).ok).toBe(true);
+    const linked = store.state.members.find((m) => m.id === "demo-m-9")!;
+    expect(linked.userId).toMatch(/^demo-u-/);
+    expect(await svc.linkUser(store, admin, "demo-m-9", "other@example.test")).toMatchObject({ status: 409 });
+    // The store mirrors 486: a stamped or linked row can't be relinked, even bypassing the service.
+    expect(await store.linkUser("demo-m-3", "demo-u-admin", admin)).toMatchObject({ ok: false });
+  });
+});
+
 describe("decisions", () => {
+  it("nobody decides a request they sponsored", async () => {
+    const store = fresh();
+    const admin = demoViewer("admin");
+    const r = await svc.createRequest(store, admin, { group_id: "demo-g-missio-women", full_name: "Casey Fake", reason: "Thursday" });
+    const id = r.ok ? r.id! : "";
+    expect(await svc.decide(store, admin, id, "approved")).toMatchObject({ ok: false, status: 403 });
+    expect((await svc.decide(store, demoViewer("enroller"), id, "approved")).ok).toBe(true);
+  });
+
   it("only admins decide, and the first decision wins", async () => {
     const store = fresh();
     expect(await svc.decide(store, demoViewer("sponsor"), "demo-m-6", "approved")).toMatchObject({ ok: false, status: 403 });
@@ -51,8 +112,13 @@ describe("onboarding switches the alarm on only after all three", () => {
     expect((await svc.tickWalkthrough(store, demoViewer("member"), id)).ok).toBe(true);
     expect(store.state.members.find((m) => m.id === id)?.status).toBe("approved");
     expect(await svc.markFace(store, demoViewer("member"), id)).toMatchObject({ ok: false, status: 403 });
-    expect((await svc.markFace(store, admin, id)).ok).toBe(true);
-    expect(store.state.members.find((m) => m.id === id)?.status).toBe("active");
+    // S2: an access admin who isn't the face enroller can't.
+    expect(await svc.markFace(store, admin, id)).toMatchObject({ ok: false, status: 403 });
+    expect((await svc.markFace(store, demoViewer("enroller"), id)).ok).toBe(true);
+    const row = store.state.members.find((m) => m.id === id)!;
+    expect(row.status).toBe("active");
+    expect(row.walkthroughById).toBe(demoViewer("member").userId);
+    expect(row.faceEnrolledById).toBe(demoViewer("enroller").userId);
   });
 });
 
@@ -63,6 +129,50 @@ describe("alarm (mock Olarm)", () => {
     const r = await svc.alarmAction(store, outsider, createMockOlarmClient(), { command: "arm", area: 1 });
     expect(r).toMatchObject({ ok: false, status: 403 });
     expect(store.state.alarmLog[0]).toMatchObject({ actorName: "Nobody", result: "refused", mock: true });
+  });
+
+  it("logs unknown commands, unknown areas and unconfirmed disarms as refusals", async () => {
+    const store = fresh();
+    const v = demoViewer("member");
+    const olarm = createMockOlarmClient({ 1: "armed" });
+    expect(await svc.alarmAction(store, v, olarm, { command: "open", area: 1 })).toMatchObject({ ok: false, status: 400 });
+    expect(store.state.alarmLog[0]).toMatchObject({ command: "unknown", result: "refused", detail: "Unknown command" });
+    expect(await svc.alarmAction(store, v, olarm, { command: "arm", area: 99 })).toMatchObject({ ok: false, status: 400 });
+    expect(store.state.alarmLog[0]).toMatchObject({ command: "arm", area: 0, result: "refused" });
+    expect(await svc.alarmAction(store, v, olarm, { command: "disarm", area: 1 })).toMatchObject({ ok: false, status: 400 });
+    expect(store.state.alarmLog[0]).toMatchObject({ command: "disarm", result: "refused", detail: "Disarm not confirmed" });
+    expect(store.state.alarmLog.filter((l) => l.result === "ok" && l.id.startsWith("demo-l-") && l.at > "2026-12-07T18:00:00Z")).toHaveLength(0);
+  });
+
+  it("a log that fails to save is surfaced, never swallowed", async () => {
+    const store = fresh();
+    store.logAlarm = async () => ({ ok: false, error: "boom" });
+    const v = demoViewer("member");
+    const ok = await svc.alarmAction(store, v, createMockOlarmClient(), { command: "arm", area: 1 });
+    expect(ok).toMatchObject({ ok: false, status: 500 });
+    const refused = await svc.alarmAction(store, { ...v, userId: "nobody" }, createMockOlarmClient(), { command: "arm", area: 1 });
+    expect(refused.ok === false && refused.error).toMatch(/couldn't be logged/);
+  });
+
+  it("S5: on production the alarm is off unless OPS_ACCESS_ALARM_ENABLED, and the mock never answers there", async () => {
+    expect(alarmControlFor({ VERCEL_ENV: "production" })).toBe("off");
+    expect(getOlarmClient({}, { VERCEL_ENV: "production" })).toBeNull();
+    expect(alarmControlFor({ VERCEL_ENV: "production", OPS_ACCESS_ALARM_ENABLED: "1" })).toBe("live");
+    const prodClient = getOlarmClient({}, { VERCEL_ENV: "production", OPS_ACCESS_ALARM_ENABLED: "1" })!;
+    expect(prodClient.mock).toBe(false);
+    expect(await prodClient.action("arm", 1)).toMatchObject({ ok: false });
+    expect(alarmControlFor({ VERCEL_ENV: "preview" })).toBe("mock");
+    expect(getOlarmClient({}, { VERCEL_ENV: "preview" })!.mock).toBe(true);
+
+    const store = fresh();
+    const v = demoViewer("member");
+    const off = await svc.alarmAction(store, v, getOlarmClient({}, { VERCEL_ENV: "production" }), { command: "arm", area: 1 });
+    expect(off).toMatchObject({ ok: false, status: 503 });
+    expect(store.state.alarmLog[0]).toMatchObject({ result: "refused" });
+    const notConnected = await svc.alarmAction(store, v, prodClient, { command: "arm", area: 1 });
+    expect(notConnected).toMatchObject({ ok: false, status: 502 });
+    expect(store.state.alarmLog[0]).toMatchObject({ result: "error" });
+    expect(store.state.alarmLog.some((l) => l.result === "ok" && l.at > "2026-12-07T18:00:00Z")).toBe(false);
   });
 
   it("needs a confirm to disarm, then logs it", async () => {
@@ -97,5 +207,12 @@ describe("failed lockups and caps", () => {
     expect((await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 6)).ok).toBe(true);
     expect(await svc.setCap(store, demoViewer("admin"), "demo-g-ops", 6)).toMatchObject({ status: 400 });
     expect(await svc.setCap(store, demoViewer("sponsor"), "demo-g-missio-men", 9)).toMatchObject({ status: 403 });
+  });
+
+  it("won't set a cap below the places already held", async () => {
+    const store = fresh();
+    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 2)).toMatchObject({ ok: false, status: 409 });
+    expect(store.state.groups.find((g) => g.id === "demo-g-missio-men")?.cap).toBe(3);
+    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 3)).ok).toBe(true);
   });
 });

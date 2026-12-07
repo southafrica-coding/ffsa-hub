@@ -8,6 +8,7 @@ import "server-only";
 
 import { demoModeActive, demoSeed, demoWithoutDbRead } from "./demo";
 import { LiveStore } from "./live-store";
+import { alarmControlFor } from "./olarm";
 import { canOpenAccess, isMissingRelation, loadViewer } from "./access";
 import type { Snapshot, Viewer } from "./types";
 
@@ -35,7 +36,7 @@ export async function resolveAccessMode(client: Client, userId: string, env: Nod
   if (!viewer || !(await canOpenAccess(client, viewer))) return { mode: "no_access" };
   const world = await new LiveStore(client).load();
   if (!world) return { mode: "not_set_up" };
-  return { mode: "live", snapshot: { viewer, ...world } };
+  return { mode: "live", snapshot: { viewer, ...world, alarmControl: alarmControlFor(env) } };
 }
 
 /** For the API: demo on, or the live viewer. */

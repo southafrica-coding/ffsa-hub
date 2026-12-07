@@ -18,6 +18,7 @@ export const ACCESS_ACTIONS = [
   "set_season_end",
   "alarm",
   "lockup",
+  "link_user",
 ] as const;
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 export const isAccessAction = (v: unknown): v is AccessAction => ACCESS_ACTIONS.includes(v as AccessAction);
@@ -29,7 +30,7 @@ export async function runAccessAction(
   viewer: Viewer,
   action: AccessAction,
   body: Record<string, unknown>,
-  opts: { ip: string | null; areas?: Snapshot["areas"] }
+  opts: { ip: string | null; areas?: Snapshot["areas"]; env?: NodeJS.ProcessEnv | Record<string, string | undefined> }
 ): Promise<ActionResult> {
   switch (action) {
     case "request":
@@ -50,9 +51,11 @@ export async function runAccessAction(
       return svc.setSeasonEnd(store, viewer, id(body.member_id), body.season_end);
     case "alarm": {
       const initial = Object.fromEntries((opts.areas ?? []).map((a) => [a.area, a.state]));
-      return svc.alarmAction(store, viewer, getOlarmClient(initial), body);
+      return svc.alarmAction(store, viewer, getOlarmClient(initial, opts.env ?? process.env), body);
     }
     case "lockup":
       return svc.recordLockup(store, viewer, body);
+    case "link_user":
+      return svc.linkUser(store, viewer, id(body.member_id), body.email);
   }
 }

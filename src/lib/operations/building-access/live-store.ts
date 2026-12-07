@@ -4,7 +4,7 @@
 
 import { ALARM_AREAS } from "./config";
 import { isMissingRelation } from "./access";
-import type { AccessStore, NewMember, Signature, StoreResult, World } from "./store";
+import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
 import type { AccessGroup, AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, RevokeReason } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -31,8 +31,10 @@ type MRow = {
   conditions_version: string | null;
   walkthrough_at: string | null;
   walkthrough_by_name: string | null;
+  walkthrough_by: string | null;
   face_enrolled_at: string | null;
   face_enrolled_by_name: string | null;
+  face_enrolled_by: string | null;
   revoked_at: string | null;
   revoked_reason: RevokeReason | null;
 };
@@ -71,8 +73,10 @@ const toMember = (r: MRow): AccessMember => ({
   conditionsVersion: r.conditions_version,
   walkthroughAt: r.walkthrough_at,
   walkthroughByName: r.walkthrough_by_name,
+  walkthroughById: r.walkthrough_by,
   faceEnrolledAt: r.face_enrolled_at,
   faceEnrolledByName: r.face_enrolled_by_name,
+  faceEnrolledById: r.face_enrolled_by,
   revokedAt: r.revoked_at,
   revokedReason: r.revoked_reason,
 });
@@ -148,14 +152,15 @@ export class LiveStore implements AccessStore {
     return { ok: true, id: data.id };
   }
 
-  async decide(id: string, to: "approved" | "declined", byName: string): Promise<StoreResult> {
+  async decide(id: string, to: "approved" | "declined", actor: Actor): Promise<StoreResult> {
+    // 486's guard sets decided_by from the session and refuses a self-decide.
     const { data, error } = await this.client
       .from("ops_access_members")
-      .update({ status: to, decided_at: new Date().toISOString(), decided_by_name: byName })
+      .update({ status: to, decided_at: new Date().toISOString(), decided_by_name: actor.name })
       .eq("id", id)
       .eq("status", "pending")
       .select("id");
-    if (error) return { ok: false, error: error.message };
+    if (error) return { ok: false, error: error.message, code: error.code === "42501" ? "denied" : undefined };
     if (!data?.length) return { ok: false, error: "conflict", code: "conflict" };
     return { ok: true, id };
   }
@@ -220,21 +225,39 @@ export class LiveStore implements AccessStore {
     return !error && data === true;
   }
 
-  async logAlarm(entry: Omit<AlarmLogEntry, "id" | "at">): Promise<StoreResult> {
-    const { data, error } = await this.client
-      .from("ops_access_alarm_log")
-      .insert({
-        actor_name: entry.actorName,
-        command: entry.command,
-        area: entry.area,
-        result: entry.result,
-        detail: entry.detail,
-        mock: entry.mock,
-      })
-      .select("id")
-      .single();
+  /** Through 486's ops_access_log_alarm(): the RPC sets actor and mock (S4). */
+  async logAlarm(entry: Pick<AlarmLogEntry, "command" | "area" | "result" | "detail">): Promise<StoreResult> {
+    const { data, error } = await this.client.rpc("ops_access_log_alarm", {
+      p_command: entry.command,
+      p_area: entry.area,
+      p_result: entry.result,
+      p_detail: entry.detail,
+    });
     if (error) return { ok: false, error: error.message };
-    return { ok: true, id: data.id };
+    return { ok: true, id: typeof data === "string" ? data : undefined };
+  }
+
+  async findUserIdByEmail(email: string): Promise<string | null> {
+    const { data, error } = await this.client.from("users").select("id").ilike("email", email.trim()).limit(2);
+    // Exactly one match, or nothing.
+    if (error || !data || data.length !== 1) return null;
+    return String(data[0].id);
+  }
+
+  async linkUser(id: string, userId: string): Promise<StoreResult> {
+    // 486's guard and 487's policy refuse this once any stamp exists.
+    const { data, error } = await this.client
+      .from("ops_access_members")
+      .update({ user_id: userId })
+      .eq("id", id)
+      .is("user_id", null)
+      .is("signed_at", null)
+      .is("walkthrough_at", null)
+      .is("face_enrolled_at", null)
+      .select("id");
+    if (error) return { ok: false, error: error.message, code: error.code === "42501" ? "denied" : undefined };
+    if (!data?.length) return { ok: false, error: "conflict", code: "conflict" };
+    return { ok: true, id };
   }
 
   async setAreaState(area: number, state: AlarmAreaState["state"]) {

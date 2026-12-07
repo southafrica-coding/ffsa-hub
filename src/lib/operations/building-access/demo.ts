@@ -6,9 +6,11 @@
 // tab (sessionStorage) and the server runs the same rules on it, with no
 // database read or write.
 //
-// HARD RULE: never on production. demoModeAllowed() is false whenever
-// VERCEL_ENV (or VERCEL_TARGET_ENV) is "production", whatever else is set,
-// and every demo entry point checks it (demo.test.ts proves it).
+// HARD RULE: never on production. demoModeAllowed() is an ALLOW-list: a
+// Vercel preview, or local dev (NODE_ENV=development with no VERCEL_ENV).
+// Anything else — production, a Vercel "development" env, a local `next
+// start`, an unknown env — is no. Production is checked first, whatever else
+// is set, and every demo entry point checks it (demo.test.ts proves it).
 
 import { ALARM_AREAS } from "./config";
 import type { AccessGroup, AccessMember, DemoPersona, Snapshot, Viewer } from "./types";
@@ -20,9 +22,11 @@ export function isProductionEnv(env: Env = process.env): boolean {
   return env.VERCEL_ENV === "production" || env.VERCEL_TARGET_ENV === "production";
 }
 
-/** Demo is possible at all: anywhere but production. */
+/** Demo is possible at all: a Vercel preview, or local dev. Never production. */
 export function demoModeAllowed(env: Env = process.env): boolean {
-  return !isProductionEnv(env);
+  if (isProductionEnv(env)) return false;
+  if (env.VERCEL_ENV === "preview") return true;
+  return env.NODE_ENV === "development" && !env.VERCEL_ENV && !env.VERCEL_TARGET_ENV;
 }
 
 /**
@@ -42,11 +46,12 @@ export function demoWithoutDbRead(env: Env = process.env): boolean {
 
 export const DEMO_PERSONAS: readonly { key: DemoPersona; label: string }[] = [
   { key: "admin", label: "Access admin" },
+  { key: "enroller", label: "Face enroller (H E)" },
   { key: "sponsor", label: "Ministry leader" },
   { key: "member", label: "List member" },
 ];
 
-export const isDemoPersona = (v: unknown): v is DemoPersona => v === "admin" || v === "sponsor" || v === "member";
+export const isDemoPersona = (v: unknown): v is DemoPersona => v === "admin" || v === "enroller" || v === "sponsor" || v === "member";
 
 // Fake ids and FAKE names only. None of these are real people.
 const G = {
@@ -62,13 +67,26 @@ const MIN_MEN = "demo-min-missio-men";
 
 const U = {
   admin: "demo-u-admin",
+  enroller: "demo-u-enroller",
   sponsor: "demo-u-sponsor",
   member: "demo-u-member",
+  chris: "demo-u-chris",
+  pat: "demo-u-pat",
+  robin: "demo-u-robin",
+  alex: "demo-u-alex",
 };
+
+/** A demo "Hub account" for an email: fake, deterministic, never a real id. */
+export function demoUserIdForEmail(email: string): string {
+  return `demo-u-${email.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40)}`;
+}
 
 export function demoViewer(persona: DemoPersona): Viewer {
   if (persona === "admin")
-    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: true, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: false, leadsMinistryIds: [], isMinistryLeader: false };
+  if (persona === "enroller")
+    // H E is an access admin AND the face enroller.
+    return { userId: U.enroller, name: "Demo Enroller", isAdmin: true, canEnrolFace: true, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "sponsor")
     return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
   return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, leadsMinistryIds: [], isMinistryLeader: false };
@@ -100,36 +118,47 @@ const base = (over: Partial<AccessMember> & Pick<AccessMember, "id" | "groupId" 
   conditionsVersion: null,
   walkthroughAt: null,
   walkthroughByName: null,
+  walkthroughById: null,
   faceEnrolledAt: null,
   faceEnrolledByName: null,
+  faceEnrolledById: null,
   revokedAt: null,
   revokedReason: null,
   ...over,
 });
 
-const done = (by: string) => ({
-  decidedAt: "2026-12-01T09:00:00.000Z",
-  decidedByName: "Demo Admin",
-  signedAt: "2026-12-01T10:00:00.000Z",
-  signedName: by,
-  conditionsVersion: "draft-2026-12-07",
-  walkthroughAt: "2026-12-02T17:30:00.000Z",
-  walkthroughByName: "Demo Admin",
-  faceEnrolledAt: "2026-12-03T08:15:00.000Z",
-  faceEnrolledByName: "Demo Admin",
-});
+// Walkthrough by the demo admin and face by the demo enroller — except on
+// their own rows, where the other one does it (nobody does their own).
+const done = (by: string, userId: string) => {
+  const walker = userId === U.admin ? { id: U.enroller, name: "Demo Enroller" } : { id: U.admin, name: "Demo Admin" };
+  return {
+    decidedAt: "2026-12-01T09:00:00.000Z",
+    decidedByName: "Demo Admin",
+    signedAt: "2026-12-01T10:00:00.000Z",
+    signedName: by,
+    conditionsVersion: "draft-2026-12-07",
+    walkthroughAt: "2026-12-02T17:30:00.000Z",
+    walkthroughByName: walker.name,
+    walkthroughById: walker.id,
+    faceEnrolledAt: "2026-12-03T08:15:00.000Z",
+    faceEnrolledByName: "Demo Enroller",
+    faceEnrolledById: U.enroller,
+  };
+};
 
 /** A fresh demo world: a few people at each stage, one group at its cap. */
 export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
   const members: AccessMember[] = [
-    base({ id: "demo-m-1", groupId: G.ops, userId: U.admin, fullName: "Demo Admin", status: "active", ...done("Demo Admin") }),
-    base({ id: "demo-m-2", groupId: G.pw, userId: U.member, fullName: "Lee Demo-Member", status: "active", ...done("Lee Demo-Member") }),
-    base({ id: "demo-m-3", groupId: G.lt, fullName: "Pat Example", status: "approved", decidedAt: "2026-12-04T09:00:00.000Z", decidedByName: "Auto-approved (core group)", signedAt: "2026-12-04T10:00:00.000Z", signedName: "Pat Example", conditionsVersion: "draft-2026-12-07" }),
-    base({ id: "demo-m-4", groupId: G.men, userId: U.sponsor, fullName: "Sam Demo-Leader", status: "active", sponsorName: "Demo Admin", ...done("Sam Demo-Leader") }),
-    base({ id: "demo-m-5", groupId: G.men, fullName: "Chris Sample", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Sets up chairs for the Tuesday night meeting", ...done("Chris Sample") }),
-    base({ id: "demo-m-6", groupId: G.men, fullName: "Jordan Placeholder", status: "pending", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", email: "jordan@example.test", phone: "000 000 0000", reason: "Locks up after the Thursday prayer meeting", requestedAt: "2026-12-07T07:45:00.000Z" }),
-    base({ id: "demo-m-7", groupId: G.schools, fullName: "Robin Testcase", status: "approved", sponsorName: "Demo Admin", reason: "School leader, early prayer", seasonEnd: "2026-12-05", decidedAt: "2026-11-20T09:00:00.000Z", decidedByName: "Demo Admin" }),
-    base({ id: "demo-m-8", groupId: G.women, fullName: "Alex Mockperson", status: "revoked", sponsorName: "Demo Admin", revokedAt: "2026-11-28T09:00:00.000Z", revokedReason: "failed_lockup", ...done("Alex Mockperson") }),
+    base({ id: "demo-m-1", groupId: G.ops, userId: U.admin, fullName: "Demo Admin", status: "active", ...done("Demo Admin", U.admin) }),
+    base({ id: "demo-m-2", groupId: G.pw, userId: U.member, fullName: "Lee Demo-Member", status: "active", ...done("Lee Demo-Member", U.member) }),
+    base({ id: "demo-m-3", groupId: G.lt, userId: U.pat, fullName: "Pat Example", status: "approved", decidedAt: "2026-12-04T09:00:00.000Z", decidedByName: "Auto-approved (core group)", signedAt: "2026-12-04T10:00:00.000Z", signedName: "Pat Example", conditionsVersion: "draft-2026-12-07" }),
+    base({ id: "demo-m-4", groupId: G.men, userId: U.sponsor, fullName: "Sam Demo-Leader", status: "active", sponsorId: U.admin, sponsorName: "Demo Admin", ...done("Sam Demo-Leader", U.sponsor) }),
+    base({ id: "demo-m-5", groupId: G.men, userId: U.chris, fullName: "Chris Sample", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Sets up chairs for the Tuesday night meeting", ...done("Chris Sample", U.chris) }),
+    base({ id: "demo-m-6", groupId: G.men, userId: "demo-u-jordan", fullName: "Jordan Placeholder", status: "pending", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", email: "jordan@example.test", phone: "000 000 0000", reason: "Locks up after the Thursday prayer meeting", requestedAt: "2026-12-07T07:45:00.000Z" }),
+    base({ id: "demo-m-7", groupId: G.schools, userId: U.robin, fullName: "Robin Testcase", status: "approved", sponsorName: "Demo Admin", reason: "School leader, early prayer", seasonEnd: "2026-12-05", decidedAt: "2026-11-20T09:00:00.000Z", decidedByName: "Demo Admin" }),
+    base({ id: "demo-m-8", groupId: G.women, userId: U.alex, fullName: "Alex Mockperson", status: "revoked", sponsorId: U.admin, sponsorName: "Demo Admin", revokedAt: "2026-11-28T09:00:00.000Z", revokedReason: "failed_lockup", ...done("Alex Mockperson", U.alex) }),
+    // Unlinked: no Hub account yet, so onboarding waits for an admin to link one.
+    base({ id: "demo-m-9", groupId: G.tosca, fullName: "Morgan Nolink", status: "approved", sponsorId: U.admin, sponsorName: "Demo Admin", decidedAt: "2026-12-06T09:00:00.000Z", decidedByName: "Auto-approved (core group)", reason: "Tosca tech, Friday nights" }),
   ];
   return {
     viewer: demoViewer(persona),
@@ -154,6 +183,7 @@ export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
       },
     ],
     areas: ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "disarmed" as const })),
+    alarmControl: "mock",
     demo: { persona },
   };
 }
@@ -174,5 +204,5 @@ export function parseDemoState(raw: unknown): Snapshot | null {
   if (s.members.length > 200 || s.alarmLog.length > 500 || s.lockups.length > 200 || s.groups.length > 50) return null;
   const persona = isDemoPersona(s.demo?.persona) ? s.demo!.persona : "admin";
   // The viewer always comes from the persona, never from the payload.
-  return { ...(s as Snapshot), viewer: demoViewer(persona), demo: { persona } };
+  return { ...(s as Snapshot), viewer: demoViewer(persona), alarmControl: "mock", demo: { persona } };
 }

@@ -41,8 +41,12 @@ export type AccessMember = {
   conditionsVersion: string | null;
   walkthroughAt: string | null;
   walkthroughByName: string | null;
+  /** Hub user who ticked the walkthrough: never the person (486 checks). */
+  walkthroughById: string | null;
   faceEnrolledAt: string | null;
   faceEnrolledByName: string | null;
+  /** Hub user who enrolled the face: never the person (486 checks). */
+  faceEnrolledById: string | null;
   revokedAt: string | null;
   revokedReason: RevokeReason | null;
 };
@@ -54,7 +58,8 @@ export type AlarmLogEntry = {
   id: string;
   at: string;
   actorName: string;
-  command: AlarmCommand;
+  /** "unknown" = a refused attempt with a command we don't know. */
+  command: AlarmCommand | "unknown";
   area: number;
   result: "ok" | "refused" | "error";
   detail: string | null;
@@ -80,7 +85,7 @@ export type Viewer = {
   name: string;
   /** Access admin: is_admin() or operations.access.admin. */
   isAdmin: boolean;
-  /** Marks face enrolment done (H E): is_admin() or operations.access.face_enrol. */
+  /** Marks face enrolment done: operations.access.face_enrol only (H E). Being an admin is not enough. */
   canEnrolFace: boolean;
   /** Staff ministries this person leads: sponsors their own people. */
   leadsMinistryIds: string[];
@@ -88,7 +93,15 @@ export type Viewer = {
   isMinistryLeader: boolean;
 };
 
-export type DemoPersona = "admin" | "sponsor" | "member";
+export type DemoPersona = "admin" | "enroller" | "sponsor" | "member";
+
+/**
+ * "mock": the in-memory mock alarm (demo, preview, local). "off": production
+ * without OPS_ACCESS_ALARM_ENABLED — the buttons are hidden and the server
+ * refuses. "live": production with the flag (a real Olarm client; until it
+ * exists the server answers "not connected", never "done").
+ */
+export type AlarmControl = "mock" | "off" | "live";
 
 export type Snapshot = {
   viewer: Viewer;
@@ -97,6 +110,7 @@ export type Snapshot = {
   alarmLog: AlarmLogEntry[];
   lockups: FailedLockup[];
   areas: AlarmAreaState[];
+  alarmControl: AlarmControl;
   /** Present only in demo mode. */
   demo?: { persona: DemoPersona };
 };
