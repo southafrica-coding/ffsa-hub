@@ -246,7 +246,9 @@ export async function setCap(store: AccessStore, viewer: Viewer, groupId: string
     return fail(409, `${used} ${used === 1 ? "person holds a place" : "people hold places"} in ${group.name}. Remove someone before setting the cap below ${used}.`);
   }
   const res = await store.setCap(groupId, n);
-  return res.ok ? okay([], groupId) : fail(res.code === "not_found" ? 404 : 500, res.error);
+  if (res.ok) return okay([], groupId);
+  if (res.code === "conflict") return fail(409, `More people now hold places in ${group.name}. Check the list, then try again.`);
+  return fail(res.code === "not_found" ? 404 : 500, res.error);
 }
 
 export async function setSeasonEnd(store: AccessStore, viewer: Viewer, memberId: string, value: unknown): Promise<ActionResult> {

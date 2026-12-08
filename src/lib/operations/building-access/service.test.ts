@@ -227,6 +227,14 @@ describe("failed lockups and caps", () => {
   });
 });
 
+describe("cap floor race", () => {
+  it("a DB refusal (someone took a place meanwhile) is a friendly 409, not a 500", async () => {
+    const store = fresh();
+    store.setCap = async () => ({ ok: false, error: "ops_access_cap_below_held", code: "conflict" });
+    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-helpers", 4)).toMatchObject({ ok: false, status: 409 });
+  });
+});
+
 describe("school-leader funnel", () => {
   const ask = { full_name: "Pat Principal", email: "p@example.test", reason: "Head of Karabo school", season_end: "2027-03-31" };
 

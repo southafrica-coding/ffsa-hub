@@ -70,12 +70,22 @@ const toGroup = (r: GRow): AccessGroup => ({
   selfRequestAllowed: !!r.self_request_allowed,
   ministryId: r.ministry_id,
 });
-const toMember = (r: MRow, enrollers: ReadonlySet<string>): AccessMember => ({
+/**
+ * enrollers: who holds face_enrol, as far as this viewer may know (access
+ * admins see everyone; anyone else sees only themselves). trustStoredActive:
+ * for a non-admin viewer, a row the DB already settled as 'active' with a
+ * self-done step was valid when it was written (the alarm check re-checks
+ * live), so the screen shows it as the DB does instead of guessing.
+ */
+const toMember = (r: MRow, enrollers: ReadonlySet<string>, trustStoredActive: boolean): AccessMember => ({
   id: r.id,
   groupId: r.group_id,
   userId: r.user_id,
   requestType: r.request_type ?? "sponsored",
-  personHoldsFaceEnrol: !!r.user_id && enrollers.has(r.user_id),
+  personHoldsFaceEnrol:
+    !!r.user_id &&
+    (enrollers.has(r.user_id) ||
+      (trustStoredActive && r.status === "active" && (r.walkthrough_by === r.user_id || r.face_enrolled_by === r.user_id))),
   fullName: r.full_name,
   email: r.email,
   phone: r.phone,
@@ -105,15 +115,18 @@ export class LiveStore implements AccessStore {
   constructor(private client: Client) {}
 
   async load(): Promise<World | null> {
-    const [groups, members, alarmLog, lockups, areas, enrollerIds] = await Promise.all([
+    const [groups, members, alarmLog, lockups, areas, enrollerIds, adminRes] = await Promise.all([
       this.client.from("ops_access_groups").select("*").order("sort_order").order("name"),
       this.client.from("ops_access_members").select("*").order("requested_at", { ascending: false }),
       this.client.from("ops_access_alarm_log").select("*").order("at", { ascending: false }).limit(100),
       this.client.from("ops_access_failed_lockups").select("*").order("occurred_on", { ascending: false }).limit(50),
       this.client.from("ops_access_alarm_state").select("*").order("area"),
       this.client.rpc("ops_access_face_enroller_ids"),
+      this.client.rpc("is_ops_access_admin"),
     ]);
     // Who holds face_enrol: lets a face enroller finish their own onboarding on screen.
+    // The function returns everyone to an access admin, and only the caller to anyone else.
+    const viewerIsAdmin = adminRes.data === true;
     const enrollers = new Set<string>(Array.isArray(enrollerIds.data) ? (enrollerIds.data as string[]) : []);
     if (isMissingRelation(groups.error) || isMissingRelation(members.error)) return null;
     if (groups.error || members.error) return null;
@@ -122,7 +135,7 @@ export class LiveStore implements AccessStore {
       : ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "unknown" as const }));
     return {
       groups: ((groups.data ?? []) as GRow[]).map(toGroup),
-      members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers)),
+      members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers, !viewerIsAdmin)),
       alarmLog: ((alarmLog.data ?? []) as LRow[]).map((r) => ({
         id: r.id,
         at: r.at,
@@ -181,7 +194,8 @@ export class LiveStore implements AccessStore {
     // 486's guard sets decided_by from the session and refuses a self-decide.
     const { data, error } = await this.client
       .from("ops_access_members")
-      .update({ status: to, decided_at: new Date().toISOString(), decided_by_name: actor.name })
+      // decided_by is set from the session by 486's guard (and a self-decide is refused there); sent here too so the intent is explicit.
+      .update({ status: to, decided_at: new Date().toISOString(), decided_by: actor.userId, decided_by_name: actor.name })
       .eq("id", id)
       .eq("status", "pending")
       .select("id");
@@ -230,7 +244,8 @@ export class LiveStore implements AccessStore {
 
   async setCap(groupId: string, cap: number | null): Promise<StoreResult> {
     const { data, error } = await this.client.from("ops_access_groups").update({ cap }).eq("id", groupId).select("id");
-    if (error) return { ok: false, error: error.message };
+    // 486 refuses a cap below the places held (race-safe); the service pre-checks for a friendly message.
+    if (error) return { ok: false, error: error.message, code: /cap_below_held/.test(error.message) ? "conflict" : undefined };
     if (!data?.length) return { ok: false, error: "Not found", code: "not_found" };
     return { ok: true, id: groupId };
   }

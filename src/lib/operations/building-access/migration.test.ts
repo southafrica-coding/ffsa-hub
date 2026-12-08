@@ -71,4 +71,19 @@ describe("486/487 building access migrations", () => {
     const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
     expect(rb).toMatch(/ops_access_gates_valid/);
   });
+
+  it("r4: every move into approved/active/declined is a decision; the DB floors the cap; face enroller ids are not open", () => {
+    const schema = read("486_");
+    expect(schema).toMatch(/is_decision := NEW\.status IN \('approved', 'active', 'declined'\)\s+AND OLD\.status IN \('pending', 'declined', 'revoked'\)/);
+    expect(schema).toMatch(/ops_access_decision_not_rpc/);
+    expect(schema).toMatch(/ops_access_admin_only/);
+    expect(schema).toMatch(/ops_access_bad_status_move/);
+    expect(schema).toMatch(/NEW\.decided_by IN \(OLD\.user_id, NEW\.user_id, OLD\.sponsor_id, NEW\.sponsor_id\)/);
+    expect(schema).toMatch(/BEFORE UPDATE OF cap ON public\.ops_access_groups/);
+    expect(schema).toMatch(/ops_access_cap_below_held/);
+    expect(schema).toMatch(/ops_access_face_enroller_ids\(\) TO authenticated, service_role/);
+    expect(schema).toMatch(/u\.id = auth\.uid\(\) OR public\.is_ops_access_admin\(\)/);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/ops_access_groups_cap_floor/);
+  });
 });
