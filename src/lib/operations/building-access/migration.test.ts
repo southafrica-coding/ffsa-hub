@@ -114,6 +114,7 @@ describe("486/487 building access migrations", () => {
     expect(schema).toMatch(/ops_access_walkthrough_signoff_only/);
     expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_holds_walkthrough_signoff\(uuid\) FROM PUBLIC, anon, authenticated/);
     expect(schema).not.toMatch(/self_walkthrough_needs_own_face/);
+    expect(read("487_")).toMatch(/OR public\.can_signoff_ops_access_walkthrough\(\)/);
     const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
     expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_holds_walkthrough_signoff\(uuid\)/);
     expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.can_signoff_ops_access_walkthrough\(\)/);

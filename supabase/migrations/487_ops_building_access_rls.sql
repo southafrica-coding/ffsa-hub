@@ -94,6 +94,8 @@ CREATE POLICY ops_access_members_select ON public.ops_access_members
   USING (
     public.is_ops_access_admin()
     OR public.can_enrol_ops_access_face()
+    -- r6: walkthrough sign-off holders see the rows they may sign off.
+    OR public.can_signoff_ops_access_walkthrough()
     OR sponsor_id = auth.uid()
     OR user_id = auth.uid()
     OR public.ops_access_alarm_allowed(auth.uid())

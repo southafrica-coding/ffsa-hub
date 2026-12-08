@@ -708,6 +708,20 @@ SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee
 SELECT public.ops_access_tick_walkthrough(:'m_lea'::uuid);
 SELECT public.expect_true(format($s$SELECT walkthrough_by = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: a holder ticks someone else');
 RESET ROLE;
+-- 487: a holder sees every row (to sign off), a non-holder leader only theirs.
+SELECT count(*) AS total_members FROM public.ops_access_members \gset
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_true(format($s$SELECT count(*) < %s FROM public.ops_access_members$s$, :'total_members'), 'r6: a non-holder leader does not see every row');
+RESET ROLE;
+INSERT INTO public.user_permissions (user_id, permission_id)
+  SELECT '11111111-1111-1111-1111-111111111111', id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_true(format($s$SELECT count(*) = %s FROM public.ops_access_members$s$, :'total_members'), 'r6: a walkthrough_signoff holder sees every row (487)');
+RESET ROLE;
+DELETE FROM public.user_permissions WHERE user_id = '11111111-1111-1111-1111-111111111111'
+   AND permission_id = (SELECT id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff');
 -- The guard refuses a walkthrough stamp by a non-holder on the service path too.
 SET ROLE service_role;
 SELECT set_config('request.jwt.claim.sub', '', false);
