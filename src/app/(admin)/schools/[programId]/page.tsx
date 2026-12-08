@@ -254,6 +254,7 @@ export default async function ProgramDetailPage({
         <StaffApplicants
           programId={programId}
           programName={program.name}
+          viewerId={session.user.id}
           applicants={hydrated.map((row: { id: string }) =>
             staffApplicantFromResponse(row, byResponse.get(row.id))
           )}
