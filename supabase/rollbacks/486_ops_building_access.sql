@@ -30,6 +30,7 @@ DROP FUNCTION IF EXISTS public.ops_access_mark_face(uuid);
 DROP FUNCTION IF EXISTS public.ops_access_alarm_allowed(uuid);
 DROP FUNCTION IF EXISTS public.ops_access_members_guard();
 DROP FUNCTION IF EXISTS public.ops_access_members_cap();
+DROP FUNCTION IF EXISTS public.ops_access_groups_cap_floor();
 DROP FUNCTION IF EXISTS public.ops_access_caller_name();
 DROP FUNCTION IF EXISTS public.can_enrol_ops_access_face();
 DROP FUNCTION IF EXISTS public.is_ops_access_admin();

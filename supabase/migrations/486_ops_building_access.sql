@@ -97,16 +97,19 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_holds_face_enrol(uuid) FROM PUBLIC, anon, authenticated;
 
--- Who holds face_enrol (for the screen: which rows may self-enrol). Names of
--- the enrollers are not secret; ids of the two or three people are returned.
+-- Who holds face_enrol (for the screen: which rows may self-enrol). Access
+-- admins and the service role get everyone who holds it; anyone else gets at
+-- most their OWN id (so a face enroller's own screen is right) and learns
+-- nothing about other people.
 CREATE OR REPLACE FUNCTION public.ops_access_face_enroller_ids()
 RETURNS uuid[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
   SELECT coalesce(array_agg(u.id), '{}'::uuid[]) FROM public.users u
-   WHERE public.ops_access_holds_face_enrol(u.id);
+   WHERE public.ops_access_holds_face_enrol(u.id)
+     AND (auth.uid() IS NULL OR u.id = auth.uid() OR public.is_ops_access_admin());
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_face_enroller_ids() FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.ops_access_face_enroller_ids() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.ops_access_face_enroller_ids() TO authenticated, service_role;
 
 -- ── Groups ──────────────────────────────────────────────────
 -- core: only admins add people (auto-approved). sponsored: ministry leaders
@@ -219,6 +222,36 @@ CREATE TRIGGER ops_access_members_z_cap
   BEFORE INSERT OR UPDATE ON public.ops_access_members
   FOR EACH ROW EXECUTE FUNCTION public.ops_access_members_cap();
 
+-- A cap can't go below the places already held, enforced here (the app check
+-- is only a friendly message). The group row is locked first, exactly like the
+-- insert-side trigger above, so an insert that is mid-flight either commits
+-- before the count (and is counted) or waits for the cap change and is then
+-- checked against the new cap. NULL (exempt) is always fine.
+CREATE OR REPLACE FUNCTION public.ops_access_groups_cap_floor()
+RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  held integer;
+BEGIN
+  IF NEW.cap IS NULL OR NEW.cap IS NOT DISTINCT FROM OLD.cap THEN
+    RETURN NEW;
+  END IF;
+  PERFORM 1 FROM public.ops_access_groups WHERE id = OLD.id FOR UPDATE;
+  SELECT count(*) INTO held FROM public.ops_access_members
+   WHERE group_id = OLD.id AND status IN ('pending', 'approved', 'active');
+  IF NEW.cap < held THEN
+    RAISE EXCEPTION 'ops_access_cap_below_held' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_groups_cap_floor() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS ops_access_groups_cap_floor ON public.ops_access_groups;
+CREATE TRIGGER ops_access_groups_cap_floor
+  BEFORE UPDATE OF cap ON public.ops_access_groups
+  FOR EACH ROW EXECUTE FUNCTION public.ops_access_groups_cap_floor();
+
 -- The one definition of "all three gates done AND valid", used by the guard
 -- (to compute 'active') and by ops_access_alarm_allowed (to re-check it).
 --   · linked to a Hub user, and signed + walkthrough + face all stamped;
@@ -252,6 +285,7 @@ DECLARE
   is_rpc boolean := coalesce(current_setting('app.ops_access_rpc', true), '') = 'on';
   g_kind text;
   g_self boolean;
+  is_decision boolean := false;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF auth.uid() IS NOT NULL AND NOT is_rpc THEN
@@ -321,20 +355,52 @@ BEGIN
          OR NEW.created_by IS DISTINCT FROM OLD.created_by THEN
         RAISE EXCEPTION 'ops_access_stamps_rpc_only' USING ERRCODE = '42501';
       END IF;
-      IF NEW.status IN ('approved', 'declined') AND OLD.status = 'pending' THEN
-        NEW.decided_by := auth.uid();
-        NEW.decided_at := now();
-      END IF;
     END IF;
-    -- No self-decide, on every path: the decider is never the person or the
-    -- sponsor. The Slack service-role path sets decided_by itself.
-    IF NEW.status IN ('approved', 'declined') AND OLD.status = 'pending' THEN
-      IF NEW.decided_by IS NULL AND auth.uid() IS NULL THEN
+
+    -- Decisions. ANY move into approved, active or declined from pending,
+    -- declined or revoked is a decision (or, from revoked, a reinstatement),
+    -- however it is spelled: pending -> active, declined -> approved and
+    -- revoked -> approved are the same thing as pending -> approved. (r3's
+    -- guard only looked at pending -> approved/declined.)
+    --   · a decision is made by an access admin, never through an RPC;
+    --   · the session decides on the authenticated path (decided_by is set
+    --     here from auth.uid(), never trusted from the client); the
+    --     service-role (Slack) path MUST pass decided_by;
+    --   · the decider is never the person or the sponsor (old or new link):
+    --     no_self_decide, on every path, service role included;
+    --   · reinstating a revoked row clears the revoked marks;
+    --   · nothing moves back to pending (that is only how a row starts).
+    IF NEW.status = 'pending' AND OLD.status <> 'pending' THEN
+      RAISE EXCEPTION 'ops_access_bad_status_move' USING ERRCODE = '42501';
+    END IF;
+    is_decision := NEW.status IN ('approved', 'active', 'declined')
+                   AND OLD.status IN ('pending', 'declined', 'revoked')
+                   AND NEW.status <> OLD.status;
+    IF is_decision THEN
+      IF is_rpc THEN
+        RAISE EXCEPTION 'ops_access_decision_not_rpc' USING ERRCODE = '42501';
+      END IF;
+      IF auth.uid() IS NOT NULL THEN
+        IF NOT public.is_ops_access_admin() THEN
+          RAISE EXCEPTION 'ops_access_admin_only' USING ERRCODE = '42501';
+        END IF;
+        NEW.decided_by := auth.uid();
+        NEW.decided_by_name := public.ops_access_caller_name();
+      ELSIF NEW.decided_by IS NULL THEN
         RAISE EXCEPTION 'ops_access_decider_required' USING ERRCODE = '42501';
       END IF;
-      IF NEW.decided_by = OLD.user_id OR NEW.decided_by = OLD.sponsor_id THEN
+      NEW.decided_at := now();
+      IF NEW.decided_by IN (OLD.user_id, NEW.user_id, OLD.sponsor_id, NEW.sponsor_id) THEN
         RAISE EXCEPTION 'ops_access_no_self_decide' USING ERRCODE = '42501';
       END IF;
+      IF OLD.status = 'revoked' THEN
+        NEW.revoked_at := NULL; NEW.revoked_reason := NULL;
+      END IF;
+    ELSIF auth.uid() IS NOT NULL THEN
+      -- Not a decision: the decision record can't be rewritten by hand.
+      NEW.decided_by := OLD.decided_by;
+      NEW.decided_at := OLD.decided_at;
+      NEW.decided_by_name := OLD.decided_by_name;
     END IF;
     IF NEW.status = 'revoked' AND OLD.status <> 'revoked' THEN
       NEW.revoked_at := coalesce(NEW.revoked_at, now());

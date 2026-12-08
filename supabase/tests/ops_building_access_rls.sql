@@ -442,6 +442,146 @@ SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status 
 RESET ROLE;
 DELETE FROM public.ops_access_members WHERE id IN (:'m_xs', :'m_as', :'m_us');
 
+-- ── 6d. r4: EVERY route into a decision is a decision (r3 B1) ──
+-- r3's guard only watched pending -> approved/declined. pending -> active,
+-- declined -> approved and revoked -> approved skipped it, as admin and as
+-- service role. Here a1 (an access admin) is the PERSON on school-leader
+-- requests, and a2 is the other admin.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (:'g_sch', 'Ada R4 one', 'school_leader_self') RETURNING id AS m_r1 \gset
+-- (a) pending -> active (the r3 hole: lands approved with no decider)
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_r1'), '42501', 'r4 a: requester cannot decide pending -> active');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', :'m_r1'), '42501',
+  'r4: a forged decided_by does not help the requester (it is set from the session)');
+SELECT public.expect_true(format($s$SELECT status = 'pending' AND decided_by IS NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_r1'), 'r4 a: still pending, no decider');
+-- another admin declines; (b) the requester flips declined -> approved / active
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'declined' WHERE id = %L$s$, :'m_r1'), 1, 'r4: another admin declines');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r1'), '42501', 'r4 b: requester cannot flip declined -> approved');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_r1'), '42501', 'r4 b: requester cannot flip declined -> active');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'pending' WHERE id = %L$s$, :'m_r1'), '42501', 'r4: nothing moves back to pending');
+-- (c) a removed admin reinstating themselves: revoked -> approved / active
+INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (:'g_sch', 'Ada R4 two', 'school_leader_self') RETURNING id AS m_r2 \gset
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), 1, 'r4: another admin approves');
+-- stamps the old way, as the fixture: walkthrough by a2, face by a2 (a2 holds face_enrol) so the row is fully onboarded
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+UPDATE public.ops_access_members SET signed_at = now(), signed_name = 'Ada', conditions_version = 'v'
+ WHERE id = :'m_r2';
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: setup row is approved');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.ops_access_tick_walkthrough(:'m_r2'::uuid);
+SELECT public.ops_access_mark_face(:'m_r2'::uuid);
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: the row is fully onboarded and active');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r4: the person has the alarm');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked', revoked_reason = 'failed_lockup' WHERE id = %L$s$, :'m_r2'), 1, 'r4: another admin removes the person');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r4: alarm is off once removed');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), '42501', 'r4 c: removed person cannot reinstate themselves (revoked -> approved)');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_r2'), '42501', 'r4 c: removed person cannot reinstate themselves (revoked -> active)');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'declined' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: nor revoked -> declined');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'pending' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: nor revoked -> pending');
+SELECT public.expect_true(format($s$SELECT status = 'revoked' AND NOT public.ops_access_alarm_allowed(auth.uid()) FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4 c: still removed, alarm still off');
+-- A decision record cannot be rewritten by hand outside a decision.
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET reason = 'x', decided_by = %L, decided_by_name = 'Forged' WHERE id = %L$s$, 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_r2'), 1, 'r4: a plain edit is allowed');
+SELECT public.expect_true(format($s$SELECT decided_by IS DISTINCT FROM 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'::uuid AND decided_by_name IS DISTINCT FROM 'Forged'
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: decided_by / decided_by_name cannot be rewritten by hand');
+-- The other admin CAN reinstate: that is the decision, stamped from the session, revoked marks cleared.
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), 1, 'r4: another admin reinstates (revoked -> approved)');
+SELECT public.expect_true(format($s$SELECT status = 'active' AND decided_by = auth.uid() AND revoked_at IS NULL AND revoked_reason IS NULL
+  AND decided_by_name IS NOT NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: reinstated by the other admin, stamped, revoked marks cleared');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked', revoked_reason = 'sponsor_request' WHERE id = %L$s$, :'m_r2'), 1, 'r4: removed again');
+-- Trigger-level, with RLS out of the way (table owner, session = a non-admin): only access admins decide or reinstate.
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: not an access admin: no reinstating, even with RLS out of the way');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r1'), '42501', 'r4: not an access admin: no decision either');
+-- ...and no RPC can carry a decision.
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT set_config('app.ops_access_rpc', 'on', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: a decision cannot ride the RPC flag');
+SELECT set_config('app.ops_access_rpc', 'off', false);
+SELECT set_config('request.jwt.claim.sub', '', false);
+
+-- (d) Service role (Slack path), every route: needs decided_by, never the person or sponsor.
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id, status)
+  VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Xan R4 pending', '11111111-1111-1111-1111-111111111111', 'pending') RETURNING id AS m_sp \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id, status)
+  VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Xan R4 declined', '11111111-1111-1111-1111-111111111111', 'declined') RETURNING id AS m_sd \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id, status, revoked_at, revoked_reason)
+  VALUES (:'g_lt', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', 'Ida R4 revoked', '11111111-1111-1111-1111-111111111111', 'revoked', now(), 'failed_lockup') RETURNING id AS m_sr \gset
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_sp'), '42501', 'r4 e: service pending -> active needs decided_by');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L WHERE id = %L$s$, '99999999-9999-9999-9999-999999999999', :'m_sp'), '42501', 'r4 e: service pending -> active, decided_by = the person');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L WHERE id = %L$s$, '11111111-1111-1111-1111-111111111111', :'m_sp'), '42501', 'r4 e: service pending -> active, decided_by = the sponsor');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_sd'), '42501', 'r4 e: service declined -> approved needs decided_by');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, '99999999-9999-9999-9999-999999999999', :'m_sd'), '42501', 'r4 e: service declined -> approved, decided_by = the person');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_sr'), '42501', 'r4 e: service revoked -> approved needs decided_by');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L WHERE id = %L$s$, '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', :'m_sr'), '42501', 'r4 e: service revoked -> active, decided_by = the person');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, '11111111-1111-1111-1111-111111111111', :'m_sr'), '42501', 'r4 e: service revoked -> approved, decided_by = the sponsor');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'pending' WHERE id = %L$s$, :'m_sd'), '42501', 'r4 e: service cannot send a row back to pending');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', :'m_sp'), 1, 'r4: service records another admin approving');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', :'m_sr'), 1, 'r4: service records another admin reinstating');
+SELECT public.expect_true(format($s$SELECT revoked_at IS NULL AND revoked_reason IS NULL AND decided_by = 'abababab-abab-abab-abab-abababababab'::uuid
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_sr'), 'r4: reinstatement clears the revoked marks');
+RESET ROLE;
+-- Not every status change is a decision: removing someone is not, and the cap floor below must not trip on it.
+DELETE FROM public.ops_access_members WHERE id IN (:'m_r1', :'m_r2', :'m_sp', :'m_sd', :'m_sr');
+
+-- ── 6e. r4: face_enroller_ids() is for access admins and the service role ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true($s$SELECT cardinality(public.ops_access_face_enroller_ids()) = 0$s$, 'r4: a plain signed-in user learns nobody''s id');
+SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
+SELECT public.expect_true($s$SELECT public.ops_access_face_enroller_ids() = ARRAY['9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid]$s$, 'r4: a face enroller who is not an admin sees only their own id');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_true($s$SELECT '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid = ANY (public.ops_access_face_enroller_ids())
+  AND cardinality(public.ops_access_face_enroller_ids()) >= 2$s$, 'r4: an access admin sees every face enroller');
+RESET ROLE;
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_true($s$SELECT cardinality(public.ops_access_face_enroller_ids()) >= 2$s$, 'r4: the service role sees every face enroller');
+RESET ROLE;
+SET ROLE anon;
+SELECT public.expect_error($s$SELECT public.ops_access_face_enroller_ids()$s$, '42501', 'r4: anon cannot call it');
+RESET ROLE;
+
+-- ── 6f. r4: a cap can't go below the places held (DB-enforced) ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+INSERT INTO public.ops_access_groups (name, kind) VALUES ('Floor group', 'sponsored') RETURNING id AS g_fl \gset
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_fl', 'F1');
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_fl', 'F2');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_groups SET cap = 1 WHERE id = %L$s$, :'g_fl'), 'P0001', 'r4: cap 1 below 2 held places is refused by the DB');
+SELECT public.expect_true(format($s$SELECT cap = 3 FROM public.ops_access_groups WHERE id = %L$s$, :'g_fl'), 'r4: the cap is unchanged');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET cap = 2 WHERE id = %L$s$, :'g_fl'), 1, 'r4: cap equal to the held places is fine');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET cap = NULL WHERE id = %L$s$, :'g_fl'), 1, 'r4: exempt (NULL) is always fine');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET cap = 5 WHERE id = %L$s$, :'g_fl'), 1, 'r4: raising is fine');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET name = 'Floor group 2' WHERE id = %L$s$, :'g_fl'), 1, 'r4: editing something else is not blocked');
+-- A revoked place is not held.
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE group_id = %L AND full_name = 'F2'$s$, :'g_fl'), 1, 'r4: remove one');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET cap = 1 WHERE id = %L$s$, :'g_fl'), 1, 'r4: cap 1 is fine once only one place is held');
+-- And the insert side still holds: cap 1, 1 held.
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name) VALUES (%L, 'F3')$s$, :'g_fl'), 'P0001', 'r4: insert side still refuses at the cap');
+RESET ROLE;
+-- Locking: the cap trigger takes the group row lock, like the insert-side trigger (checked in the function body).
+SELECT public.expect_true($q$SELECT prosrc ILIKE '%FOR UPDATE%' FROM pg_proc WHERE proname = 'ops_access_groups_cap_floor'$q$, 'r4: the cap floor locks the group row');
+DELETE FROM public.ops_access_members WHERE group_id = :'g_fl';
+DELETE FROM public.ops_access_groups WHERE id = :'g_fl';
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+
 -- ── 7. Service role (Slack buttons): no self-decide (S3) ──
 SELECT set_config('request.jwt.claim.sub', '', false);
 INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id)
