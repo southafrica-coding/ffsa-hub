@@ -20,8 +20,15 @@
 --     only access admins add people to core groups;
 --   · status 'active' (alarm on) only when the row is linked to a Hub user
 --     AND signed + walkthrough + face are all stamped AND the walkthrough and
---     the face were done by someone other than the person — computed by
---     trigger, nobody can set it by hand;
+--     the face were not done by the person themselves — computed by trigger,
+--     nobody can set it by hand. The ONE exception: someone who holds
+--     operations.access.face_enrol may enrol their OWN face, and (only then)
+--     tick their own walkthrough. The same other person may do both steps;
+--     there is no two-person rule between the walkthrough and the face;
+--   · school leaders may request access for THEMSELVES (request_type
+--     'school_leader_self', only into a group with self_request_allowed):
+--     always pending, never auto-approved, no sponsor, decided by an admin
+--     who is not them;
 --   · user_id is frozen once any onboarding stamp exists (guard trigger AND
 --     the 487 update policy), so an unlinked row can't be onboarded and then
 --     relinked to whoever did the onboarding;
@@ -36,7 +43,10 @@
 --
 -- Two permissions (granted by Jack, not seeded to anyone):
 --   operations.access.admin      — the five access admins
---   operations.access.face_enrol — H E, who enrols faces
+--   operations.access.face_enrol — H E Steyn and Gideon Botha, who enrol faces
+-- NO grants and NO people are seeded here (previews share the production
+-- database and this only takes effect when Jack applies it). Grants are a
+-- documented post-apply admin step (see the PR body).
 --
 -- ROLLBACK: supabase/rollbacks/486_ops_building_access.sql (run 487's
 -- rollback first). It drops can_sponsor_ops_access (487) too, and removes
@@ -68,30 +78,66 @@ $$;
 REVOKE ALL ON FUNCTION public.can_enrol_ops_access_face() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.can_enrol_ops_access_face() TO authenticated;
 
+-- Does THIS user (not the caller) hold face_enrol? Same rule as
+-- has_unscoped_permission (438): unscoped grant, directly or through a role,
+-- active account. Internal: only the SECURITY DEFINER functions below use it.
+CREATE OR REPLACE FUNCTION public.ops_access_holds_face_enrol(p_user uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p_user IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.is_active IS NOT FALSE)
+    AND (
+      EXISTS (SELECT 1 FROM public.user_permissions up JOIN public.permissions p ON p.id = up.permission_id
+               WHERE up.user_id = p_user AND p.key = 'operations.access.face_enrol' AND up.scope_type IS NULL)
+      OR EXISTS (SELECT 1 FROM public.user_roles ur
+                  JOIN public.role_permissions rp ON rp.role_id = ur.role_id
+                  JOIN public.permissions p ON p.id = rp.permission_id
+                 WHERE ur.user_id = p_user AND p.key = 'operations.access.face_enrol' AND ur.scope_type IS NULL)
+    );
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_holds_face_enrol(uuid) FROM PUBLIC, anon, authenticated;
+
+-- Who holds face_enrol (for the screen: which rows may self-enrol). Names of
+-- the enrollers are not secret; ids of the two or three people are returned.
+CREATE OR REPLACE FUNCTION public.ops_access_face_enroller_ids()
+RETURNS uuid[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT coalesce(array_agg(u.id), '{}'::uuid[]) FROM public.users u
+   WHERE public.ops_access_holds_face_enrol(u.id);
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_face_enroller_ids() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ops_access_face_enroller_ids() TO authenticated;
+
 -- ── Groups ──────────────────────────────────────────────────
--- core: auto-approved, no cap. sponsored: capped (default 3, admins edit).
+-- core: only admins add people (auto-approved). sponsored: ministry leaders
+-- sponsor their own people (pending until an admin decides).
+-- cap: NULL = exempt (no cap). New groups default to 3; admins edit it per
+-- group. Every starting group is predetermined, so all seven are exempt.
 -- ministry_id set: only that staff ministry's leaders (and admins) sponsor.
+-- self_request_allowed: people may request this group for THEMSELVES (the
+-- school-leader funnel); the request always needs an admin decision.
 CREATE TABLE IF NOT EXISTS public.ops_access_groups (
   id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name        text NOT NULL UNIQUE CHECK (length(trim(name)) > 0),
   kind        text NOT NULL CHECK (kind IN ('core', 'sponsored')),
-  cap         integer CHECK (cap IS NULL OR cap BETWEEN 0 AND 200),
+  cap         integer DEFAULT 3 CHECK (cap IS NULL OR cap BETWEEN 0 AND 200),
+  self_request_allowed boolean NOT NULL DEFAULT false,
   seasonal    boolean NOT NULL DEFAULT false,
   ministry_id uuid REFERENCES public.staff_ministries (id) ON DELETE SET NULL,
   sort_order  integer NOT NULL DEFAULT 100,
   created_at  timestamptz NOT NULL DEFAULT now(),
-  CONSTRAINT ops_access_groups_cap_kind CHECK ((kind = 'core') = (cap IS NULL))
+  CONSTRAINT ops_access_groups_self_request_sponsored CHECK (NOT self_request_allowed OR kind = 'sponsored')
 );
 
 -- Starting groups (Jack can change them). Not people: no person is seeded.
-INSERT INTO public.ops_access_groups (name, kind, cap, seasonal, sort_order) VALUES
-  ('OPS', 'core', NULL, false, 10),
-  ('Prayer & Worship (whole team)', 'core', NULL, false, 20),
-  ('LT', 'core', NULL, false, 30),
-  ('Tosca', 'core', NULL, false, 40),
-  ('Missio Men', 'sponsored', 3, false, 50),
-  ('Missio Women', 'sponsored', 3, false, 60),
-  ('Schools (seasonal)', 'sponsored', 3, true, 70)
+INSERT INTO public.ops_access_groups (name, kind, cap, seasonal, self_request_allowed, sort_order) VALUES
+  ('OPS', 'core', NULL, false, false, 10),
+  ('Prayer & Worship (whole team)', 'core', NULL, false, false, 20),
+  ('LT', 'core', NULL, false, false, 30),
+  ('Tosca', 'core', NULL, false, false, 40),
+  ('Missio Men', 'sponsored', NULL, false, false, 50),
+  ('Missio Women', 'sponsored', NULL, false, false, 60),
+  ('Schools (seasonal)', 'sponsored', NULL, true, true, 70)
 ON CONFLICT (name) DO NOTHING;
 
 -- ── List rows ───────────────────────────────────────────────
@@ -104,6 +150,9 @@ CREATE TABLE IF NOT EXISTS public.ops_access_members (
   phone                 text,
   sponsor_id            uuid REFERENCES public.users (id) ON DELETE SET NULL,
   sponsor_name          text,
+  -- 'sponsored': a leader or admin put them forward. 'school_leader_self':
+  -- the person asked for themselves (no sponsor); never auto-approved.
+  request_type          text NOT NULL DEFAULT 'sponsored' CHECK (request_type IN ('sponsored', 'school_leader_self')),
   reason                text,
   status                text NOT NULL DEFAULT 'pending'
                           CHECK (status IN ('pending', 'approved', 'active', 'declined', 'revoked')),
@@ -128,6 +177,10 @@ CREATE TABLE IF NOT EXISTS public.ops_access_members (
   updated_at            timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS ops_access_members_group ON public.ops_access_members (group_id, status);
+-- One live row per person per group: a school leader can't flood the queue.
+CREATE UNIQUE INDEX IF NOT EXISTS ops_access_members_one_live_per_group
+  ON public.ops_access_members (group_id, user_id)
+  WHERE user_id IS NOT NULL AND status IN ('pending', 'approved', 'active');
 CREATE INDEX IF NOT EXISTS ops_access_members_user ON public.ops_access_members (user_id) WHERE user_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS ops_access_members_sponsor ON public.ops_access_members (sponsor_id);
 
@@ -166,6 +219,27 @@ CREATE TRIGGER ops_access_members_z_cap
   BEFORE INSERT OR UPDATE ON public.ops_access_members
   FOR EACH ROW EXECUTE FUNCTION public.ops_access_members_cap();
 
+-- The one definition of "all three gates done AND valid", used by the guard
+-- (to compute 'active') and by ops_access_alarm_allowed (to re-check it).
+--   · linked to a Hub user, and signed + walkthrough + face all stamped;
+--   · the walkthrough was not the person's own, EXCEPT a face enroller who
+--     enrolled their own face (so they can finish their own onboarding);
+--   · the face was not the person's own, EXCEPT a face enroller (anyone
+--     holding operations.access.face_enrol may enrol their OWN face).
+-- There is no rule between the walkthrough giver and the face giver: the
+-- same other person may do both.
+CREATE OR REPLACE FUNCTION public.ops_access_gates_valid(
+  p_user uuid, p_signed_at timestamptz, p_walk_at timestamptz, p_walk_by uuid, p_face_at timestamptz, p_face_by uuid
+) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p_user IS NOT NULL
+    AND p_signed_at IS NOT NULL AND p_walk_at IS NOT NULL AND p_face_at IS NOT NULL
+    AND p_walk_by IS NOT NULL AND p_face_by IS NOT NULL
+    AND (p_walk_by <> p_user OR (p_face_by = p_user AND public.ops_access_holds_face_enrol(p_user)))
+    AND (p_face_by <> p_user OR public.ops_access_holds_face_enrol(p_user));
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_gates_valid(uuid, timestamptz, timestamptz, uuid, timestamptz, uuid) FROM PUBLIC, anon, authenticated;
+
 -- Guard: who may set what, and the computed alarm status.
 -- auth.uid() IS NULL is the service role (Slack buttons); RPCs set
 -- app.ops_access_rpc so their stamps pass. The user_id freeze, the
@@ -176,7 +250,8 @@ RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   is_rpc boolean := coalesce(current_setting('app.ops_access_rpc', true), '') = 'on';
-  core   boolean;
+  g_kind text;
+  g_self boolean;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     IF auth.uid() IS NOT NULL AND NOT is_rpc THEN
@@ -185,21 +260,44 @@ BEGIN
       NEW.walkthrough_at := NULL; NEW.walkthrough_by := NULL; NEW.walkthrough_by_name := NULL;
       NEW.face_enrolled_at := NULL; NEW.face_enrolled_by := NULL; NEW.face_enrolled_by_name := NULL;
       NEW.revoked_at := NULL; NEW.revoked_reason := NULL;
-      NEW.sponsor_id := auth.uid();
       NEW.created_by := auth.uid();
-      SELECT kind = 'core' INTO core FROM public.ops_access_groups WHERE id = NEW.group_id;
-      IF core THEN
-        -- Only access admins add people to core groups (auto-approved).
-        IF NOT public.is_ops_access_admin() THEN
-          RAISE EXCEPTION 'ops_access_core_admins_only' USING ERRCODE = '42501';
+      SELECT kind, self_request_allowed INTO g_kind, g_self FROM public.ops_access_groups WHERE id = NEW.group_id;
+      IF NEW.request_type = 'school_leader_self' THEN
+        -- The school-leader funnel: asking for yourself, into a group that
+        -- allows it. Always pending, no sponsor, never auto-approved; an
+        -- admin who is not them decides it.
+        IF NOT coalesce(g_self, false) THEN
+          RAISE EXCEPTION 'ops_access_self_request_not_allowed' USING ERRCODE = '42501';
         END IF;
-        NEW.status := 'approved'; NEW.decided_at := now(); NEW.decided_by := NULL;
-        NEW.decided_by_name := 'Auto-approved (core group)';
-      ELSE
+        IF NEW.user_id IS NOT NULL AND NEW.user_id <> auth.uid() THEN
+          RAISE EXCEPTION 'ops_access_self_request_own_only' USING ERRCODE = '42501';
+        END IF;
+        NEW.user_id := auth.uid();
+        NEW.sponsor_id := NULL; NEW.sponsor_name := NULL;
         NEW.status := 'pending'; NEW.decided_at := NULL; NEW.decided_by := NULL; NEW.decided_by_name := NULL;
+      ELSE
+        NEW.sponsor_id := auth.uid();
+        IF g_kind = 'core' THEN
+          -- Only access admins add people to core groups (auto-approved).
+          IF NOT public.is_ops_access_admin() THEN
+            RAISE EXCEPTION 'ops_access_core_admins_only' USING ERRCODE = '42501';
+          END IF;
+          NEW.status := 'approved'; NEW.decided_at := now(); NEW.decided_by := NULL;
+          NEW.decided_by_name := 'Auto-approved (core group)';
+        ELSE
+          NEW.status := 'pending'; NEW.decided_at := NULL; NEW.decided_by := NULL; NEW.decided_by_name := NULL;
+        END IF;
       END IF;
     END IF;
   ELSE
+    -- The kind of request never changes, and a self-request stays the
+    -- requester's own row.
+    IF NEW.request_type IS DISTINCT FROM OLD.request_type THEN
+      RAISE EXCEPTION 'ops_access_request_type_frozen' USING ERRCODE = '42501';
+    END IF;
+    IF OLD.request_type = 'school_leader_self' AND NEW.user_id IS NOT NULL AND NEW.user_id IS DISTINCT FROM OLD.user_id THEN
+      RAISE EXCEPTION 'ops_access_self_request_user_frozen' USING ERRCODE = '42501';
+    END IF;
     -- B1: user_id is frozen once any onboarding stamp exists. Otherwise an
     -- unlinked row could be onboarded and then linked to whoever did it.
     -- Unlinking (NULL, e.g. the user is deleted) is allowed: it can't
@@ -249,13 +347,16 @@ BEGIN
     RAISE EXCEPTION 'ops_access_no_self_nomination' USING ERRCODE = '42501';
   END IF;
 
-  -- Alarm on only when linked, all three gates are done, and the walkthrough
-  -- and the face were done by someone else. Nobody sets 'active' by hand.
+  -- A self-request has no sponsor, ever.
+  IF NEW.request_type = 'school_leader_self' AND NEW.sponsor_id IS NOT NULL THEN
+    RAISE EXCEPTION 'ops_access_self_request_no_sponsor' USING ERRCODE = '42501';
+  END IF;
+
+  -- Alarm on only when linked and the gates are valid (see
+  -- ops_access_gates_valid). Nobody sets 'active' by hand.
   IF NEW.status IN ('approved', 'active') THEN
-    IF NEW.user_id IS NOT NULL
-       AND NEW.signed_at IS NOT NULL AND NEW.walkthrough_at IS NOT NULL AND NEW.face_enrolled_at IS NOT NULL
-       AND NEW.walkthrough_by IS NOT NULL AND NEW.walkthrough_by <> NEW.user_id
-       AND NEW.face_enrolled_by IS NOT NULL AND NEW.face_enrolled_by <> NEW.user_id THEN
+    IF public.ops_access_gates_valid(NEW.user_id, NEW.signed_at, NEW.walkthrough_at, NEW.walkthrough_by,
+                                      NEW.face_enrolled_at, NEW.face_enrolled_by) THEN
       NEW.status := 'active';
     ELSE
       NEW.status := 'approved';
@@ -337,11 +438,9 @@ AS $$
     SELECT 1 FROM public.ops_access_members m
      JOIN public.users u ON u.id = m.user_id
      WHERE m.user_id = p_user
-       AND m.user_id IS NOT NULL
        AND m.status = 'active'
-       AND m.signed_at IS NOT NULL AND m.walkthrough_at IS NOT NULL AND m.face_enrolled_at IS NOT NULL
-       AND m.walkthrough_by IS NOT NULL AND m.walkthrough_by <> m.user_id
-       AND m.face_enrolled_by IS NOT NULL AND m.face_enrolled_by <> m.user_id
+       AND public.ops_access_gates_valid(m.user_id, m.signed_at, m.walkthrough_at, m.walkthrough_by,
+                                          m.face_enrolled_at, m.face_enrolled_by)
        AND u.is_active IS NOT FALSE);
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_alarm_allowed(uuid) FROM PUBLIC, anon;
@@ -385,7 +484,7 @@ $$;
 REVOKE ALL ON FUNCTION public.ops_access_sign(uuid, text, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_sign(uuid, text, text, text, text) TO authenticated;
 
--- (F) A fully onboarded list member (never the person) ticks the walkthrough.
+-- (F) A fully onboarded list member (never the person, unless they hold face_enrol) ticks the walkthrough.
 -- First wave: an access admin may sign it off (the one-time rule).
 CREATE OR REPLACE FUNCTION public.ops_access_tick_walkthrough(p_member_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
@@ -397,8 +496,14 @@ BEGIN
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
   -- Unlinked rows can't be onboarded: link the Hub account first (B1).
   IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
-  IF m.user_id = auth.uid() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
-  IF NOT (public.is_ops_access_admin() OR public.ops_access_alarm_allowed(auth.uid())) THEN
+  IF m.user_id = auth.uid() THEN
+    -- Your own walkthrough: only a face enroller finishing their own onboarding,
+    -- and only if nobody else enrolled their face (that would never count).
+    IF NOT public.can_enrol_ops_access_face() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
+    IF m.face_enrolled_at IS NOT NULL AND m.face_enrolled_by IS DISTINCT FROM m.user_id THEN
+      RAISE EXCEPTION 'self_walkthrough_needs_own_face' USING ERRCODE = '42501';
+    END IF;
+  ELSIF NOT (public.is_ops_access_admin() OR public.ops_access_alarm_allowed(auth.uid())) THEN
     RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
   END IF;
   IF m.walkthrough_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
@@ -412,7 +517,7 @@ $$;
 REVOKE ALL ON FUNCTION public.ops_access_tick_walkthrough(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_tick_walkthrough(uuid) TO authenticated;
 
--- (G) H E (operations.access.face_enrol only) marks the face enrolled at the side door.
+-- (G) A face enroller (operations.access.face_enrol only) marks the face enrolled at the side door, their own included.
 CREATE OR REPLACE FUNCTION public.ops_access_mark_face(p_member_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
@@ -424,7 +529,11 @@ BEGIN
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
   -- Unlinked rows can't be onboarded: link the Hub account first (B1).
   IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
-  IF m.user_id = auth.uid() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
+  -- Holding face_enrol is enough to enrol your OWN face. If the person already
+  -- ticked their own walkthrough, only they may enrol the face (else it never counts).
+  IF m.user_id <> auth.uid() AND m.walkthrough_by IS NOT DISTINCT FROM m.user_id THEN
+    RAISE EXCEPTION 'self_walkthrough_needs_own_face' USING ERRCODE = '42501';
+  END IF;
   IF m.face_enrolled_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
   PERFORM set_config('app.ops_access_rpc', 'on', true);
   UPDATE public.ops_access_members

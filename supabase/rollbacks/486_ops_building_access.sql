@@ -21,6 +21,9 @@ DROP TABLE IF EXISTS public.ops_access_failed_lockups, public.ops_access_lockup_
   public.ops_access_members, public.ops_access_groups CASCADE;
 
 DROP FUNCTION IF EXISTS public.ops_access_log_alarm(text, integer, text, text);
+DROP FUNCTION IF EXISTS public.ops_access_face_enroller_ids();
+DROP FUNCTION IF EXISTS public.ops_access_gates_valid(uuid, timestamptz, timestamptz, uuid, timestamptz, uuid);
+DROP FUNCTION IF EXISTS public.ops_access_holds_face_enrol(uuid);
 DROP FUNCTION IF EXISTS public.ops_access_sign(uuid, text, text, text, text);
 DROP FUNCTION IF EXISTS public.ops_access_tick_walkthrough(uuid);
 DROP FUNCTION IF EXISTS public.ops_access_mark_face(uuid);

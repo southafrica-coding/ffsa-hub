@@ -12,6 +12,10 @@
 --   a1 aaaa… access admin (operations.access.admin)
 --   a2 abab… second access admin
 --   he eeee… face enroller (operations.access.face_enrol only, not an admin)
+--   a2 also holds face_enrol (an admin who is a face enroller: same-person test)
+--   gi 9d9d… Gideon: face enroller, in OPS, self-enrols (r3)
+--   ha 4a4a… / id 1d1d… face enrollers for the self-walkthrough ordering cases
+--   de dede… a plain person onboarded entirely by one other person
 --   ld 1111… ministry leader (sponsor)
 --   u1 3333… a person being sponsored
 --   x  9999… a plain signed-in user (the attacker)
@@ -128,13 +132,21 @@ INSERT INTO public.users (id, first_name, last_name) VALUES
   ('eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'Eve', 'Enroller'),
   ('11111111-1111-1111-1111-111111111111', 'Lea', 'Leader'),
   ('33333333-3333-3333-3333-333333333333', 'Uma', 'Person'),
-  ('99999999-9999-9999-9999-999999999999', 'Xan', 'Attacker');
+  ('99999999-9999-9999-9999-999999999999', 'Xan', 'Attacker'),
+  ('9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', 'Gid', 'Enroller'),
+  ('4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', 'Hal', 'Enroller'),
+  ('1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', 'Ida', 'Enroller'),
+  ('dededede-dede-dede-dede-dededededede', 'Dee', 'Person');
 INSERT INTO public.user_permissions (user_id, permission_id)
   SELECT 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'::uuid, id FROM public.permissions WHERE key = 'operations.access.admin'
   UNION ALL
   SELECT 'abababab-abab-abab-abab-abababababab'::uuid, id FROM public.permissions WHERE key = 'operations.access.admin'
   UNION ALL
-  SELECT 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid, id FROM public.permissions WHERE key = 'operations.access.face_enrol';
+  SELECT u::uuid, id FROM public.permissions, unnest(ARRAY[
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'abababab-abab-abab-abab-abababababab',
+    '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a',
+    '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d']) AS u
+   WHERE key = 'operations.access.face_enrol';
 INSERT INTO public.staff_ministries (id, slug, name) VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', 'missio-men', 'Missio Men');
 INSERT INTO public.staff_ministry_members (staff_ministry_id, user_id, member_role)
   VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', '11111111-1111-1111-1111-111111111111', 'leader');
@@ -143,9 +155,14 @@ SELECT id AS g_men FROM public.ops_access_groups WHERE name = 'Missio Men' \gset
 SELECT id AS g_women FROM public.ops_access_groups WHERE name = 'Missio Women' \gset
 SELECT id AS g_ops FROM public.ops_access_groups WHERE name = 'OPS' \gset
 SELECT id AS g_lt  FROM public.ops_access_groups WHERE name = 'LT' \gset
+SELECT id AS g_sch FROM public.ops_access_groups WHERE name = 'Schools (seasonal)' \gset
 
 SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups', 7, 'seeded 7 groups once (re-run safe)');
 SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 2, 'two permission keys');
+SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups WHERE cap IS NULL', 7, 'r3: every predetermined group is cap-exempt');
+SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups WHERE self_request_allowed', 1, 'r3: only the schools group takes self-requests');
+SELECT public.expect_count('SELECT 1 FROM public.ops_access_members', 0, 'r3: no people seeded');
+SELECT public.expect_error($s$UPDATE public.ops_access_groups SET self_request_allowed = true WHERE kind = 'core'$s$, '23514', 'r3: a core group can never take self-requests');
 
 SET ROLE authenticated;
 
@@ -303,6 +320,128 @@ SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_i
   '99999999-9999-9999-9999-999999999999', :'m_uma'), '42501', 'B1: an active row cannot be handed to someone else');
 RESET ROLE;
 
+
+-- ── 6b. r3: face enrollers enrol their OWN face; same person may do both steps ──
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+-- a1 adds Gideon, Hal, Ida and Dee to OPS (core: admin only, auto-approved).
+INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (:'g_ops', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', 'Gid Enroller') RETURNING id AS m_gid \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (:'g_ops', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', 'Hal Enroller') RETURNING id AS m_hal \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (:'g_ops', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', 'Ida Enroller') RETURNING id AS m_ida \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name) VALUES (:'g_ops', 'dededede-dede-dede-dede-dededededede', 'Dee Person') RETURNING id AS m_dee \gset
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_members WHERE id IN (%L,%L,%L,%L) AND status = 'approved'$s$, :'m_gid', :'m_hal', :'m_ida', :'m_dee'), 4, 'core inserts by an admin are auto-approved');
+
+-- Gideon: signs, ticks his OWN walkthrough, enrols his OWN face → active.
+SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
+SELECT public.ops_access_sign(:'m_gid', 'Gid Enroller', 'Gid Enroller', 'v1', NULL);
+SELECT public.ops_access_tick_walkthrough(:'m_gid');
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_gid'), 'own walkthrough alone is not enough');
+SELECT public.ops_access_mark_face(:'m_gid');
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_gid'),
+  'r3: a face enroller who self-enrols (walkthrough + face) is active');
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r3: and ops_access_alarm_allowed agrees');
+-- …but a plain person still cannot enrol their own face or tick their own walkthrough.
+SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
+SELECT public.ops_access_sign(:'m_dee', 'Dee Person', 'Dee Person', 'v1', NULL);
+SELECT public.expect_error(format($s$SELECT public.ops_access_mark_face(%L)$s$, :'m_dee'), '42501', 'a plain person cannot enrol their own face');
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_dee'), '42501', 'a plain person cannot tick their own walkthrough');
+-- Same other person does BOTH steps for Dee (a2: admin + face enroller) → active.
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.ops_access_tick_walkthrough(:'m_dee');
+SELECT public.ops_access_mark_face(:'m_dee');
+SELECT public.expect_true(format($s$SELECT status = 'active' AND walkthrough_by = face_enrolled_by FROM public.ops_access_members WHERE id = %L$s$, :'m_dee'),
+  'r3: the same person may do the walkthrough and the face step');
+-- Ordering: Hal's face enrolled by someone else first, then Hal's own walkthrough is refused.
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
+SELECT public.ops_access_mark_face(:'m_hal');
+SELECT set_config('request.jwt.claim.sub', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', false);
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_hal'), '42501', 'self walkthrough refused after someone else enrolled the face');
+-- Ida ticks her own walkthrough first, then someone else may not enrol her face.
+SELECT set_config('request.jwt.claim.sub', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', false);
+SELECT public.ops_access_tick_walkthrough(:'m_ida');
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
+SELECT public.expect_error(format($s$SELECT public.ops_access_mark_face(%L)$s$, :'m_ida'), '42501', 'someone else cannot enrol the face after a self walkthrough');
+SELECT set_config('request.jwt.claim.sub', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', false);
+SELECT public.ops_access_sign(:'m_ida', 'Ida Enroller', 'Ida Enroller', 'v1', NULL);
+SELECT public.ops_access_mark_face(:'m_ida');
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_ida'), 'Ida finishes her own onboarding');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+-- Owner-forced rows: a self face stamp counts ONLY for someone who holds face_enrol.
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (:'g_lt', 'dededede-dede-dede-dede-dededededede', 'Dee Forced', 'approved', now(), now(), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+          now(), 'dededede-dede-dede-dede-dededededede', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+  RETURNING id AS m_deeforced \gset
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Xan Forced', 'approved', now(), now(), '99999999-9999-9999-9999-999999999999',
+          now(), '99999999-9999-9999-9999-999999999999', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
+  RETURNING id AS m_xanforced \gset
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_members WHERE id IN (%L, %L) AND status = 'approved'$s$, :'m_deeforced', :'m_xanforced'), 2,
+  'self face / self walkthrough by someone who does NOT hold face_enrol never counts');
+DELETE FROM public.ops_access_members WHERE id IN (:'m_deeforced', :'m_xanforced');
+-- Losing face_enrol switches a self-enrolled row off (fail safe).
+DELETE FROM public.user_permissions WHERE user_id = '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r3: a self-enrolled row stops counting once face_enrol is revoked');
+RESET ROLE;
+INSERT INTO public.user_permissions (user_id, permission_id)
+  SELECT '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', id FROM public.permissions WHERE key = 'operations.access.face_enrol';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'and back on when it is granted again');
+SELECT public.expect_true($s$SELECT '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid = ANY (public.ops_access_face_enroller_ids())$s$, 'face enroller ids list includes Gideon');
+RESET ROLE;
+
+-- ── 6c. r3: the school-leader funnel (self-request, never auto-approved) ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+INSERT INTO public.ops_access_members (group_id, full_name, request_type, status, sponsor_id, signed_at, decided_by_name)
+  VALUES (:'g_sch', 'Xan Attacker', 'school_leader_self', 'active', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', now(), 'Auto-approved (core group)')
+  RETURNING id AS m_xs \gset
+SELECT public.expect_true(format($s$SELECT status = 'pending' AND sponsor_id IS NULL AND user_id = auth.uid() AND signed_at IS NULL
+  AND decided_by_name IS NULL AND request_type = 'school_leader_self' FROM public.ops_access_members WHERE id = %L$s$, :'m_xs'),
+  'r3: a self-request is forced to pending, no sponsor, linked to the requester, never auto-approved');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (%L, 'Again', 'school_leader_self')$s$, :'g_sch'),
+  '23505', 'r3: one live row per person per group (no flooding)');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (%L, 'Xan', 'school_leader_self')$s$, :'g_ops'),
+  '42501', 'r3: a self-request cannot target a core group');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (%L, 'Xan', 'school_leader_self')$s$, :'g_men'),
+  '42501', 'r3: a self-request cannot target a group that does not allow it');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name, request_type) VALUES (%L, %L, 'Lea', 'school_leader_self')$s$,
+  :'g_sch', '11111111-1111-1111-1111-111111111111'), '42501', 'r3: a self-request is only ever for yourself');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (%L, 'Xan', 'sponsored')$s$, :'g_sch'),
+  '42501', 'r3: the sponsored type still needs a sponsor right');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_xs'), 0, 'r3: the requester cannot approve themselves');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET request_type = 'sponsored' WHERE id = %L$s$, :'m_xs'), 0, 'r3: the requester cannot change the type');
+-- An admin who requests for themselves cannot decide it; another admin can.
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+INSERT INTO public.ops_access_members (group_id, full_name, request_type) VALUES (:'g_sch', 'Ada AdminOne', 'school_leader_self') RETURNING id AS m_as \gset
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_as'), '42501', 'r3: an admin cannot approve their own self-request');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET request_type = 'sponsored' WHERE id = %L$s$, :'m_xs'), '42501', 'r3: the type is frozen (guard)');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET user_id = %L WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', :'m_xs'), '42501', 'r3: a self-request row cannot be handed to someone else');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_as'), 1, 'another admin approves it');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_xs'), 1, 'an admin decides the school leader');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND decided_by = auth.uid() FROM public.ops_access_members WHERE id = %L$s$, :'m_xs'), 'decided by the admin, not auto');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+-- Slack path (service role): the requester cannot be recorded as the decider.
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, request_type, status)
+  VALUES (:'g_sch', '33333333-3333-3333-3333-333333333333', 'Uma Person', 'school_leader_self', 'pending') RETURNING id AS m_us \gset
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$,
+  '33333333-3333-3333-3333-333333333333', :'m_us'), '42501', 'r3: service role cannot record the self-requester deciding');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'declined', decided_by = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_us'), 1, 'service role records an admin declining it');
+RESET ROLE;
+DELETE FROM public.ops_access_members WHERE id IN (:'m_xs', :'m_as', :'m_us');
+
 -- ── 7. Service role (Slack buttons): no self-decide (S3) ──
 SELECT set_config('request.jwt.claim.sub', '', false);
 INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id)
@@ -343,13 +482,26 @@ SELECT public.expect_error($s$UPDATE public.ops_access_alarm_log SET result = 'r
 SELECT public.expect_error($s$DELETE FROM public.ops_access_alarm_log$s$, '42501', 'alarm log cannot be deleted from');
 RESET ROLE;
 
--- ── 9. Cap still holds; unlinking (user deleted) is allowed ──
+-- ── 9. Caps: predetermined groups exempt; a new group defaults to 3 ──
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_men', 'Two');
 INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_men', 'Three');
-SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name) VALUES (%L, 'Four')$s$,
-  :'g_men'), 'P0001', 'cap of 3 holds');
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_men', 'Four');
+SELECT public.expect_true(format($s$SELECT count(*) >= 3 FROM public.ops_access_members WHERE group_id = %L$s$, :'g_men'), 'r3: Missio Men has no cap');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+INSERT INTO public.ops_access_groups (name, kind) VALUES ('Temp group', 'sponsored') RETURNING id AS g_tmp \gset
+SELECT public.expect_true(format($s$SELECT cap = 3 FROM public.ops_access_groups WHERE id = %L$s$, :'g_tmp'), 'r3: a new (non-predetermined) group defaults to a cap of 3');
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_tmp', 'T1');
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_tmp', 'T2');
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_tmp', 'T3');
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, full_name) VALUES (%L, 'T4')$s$,
+  :'g_tmp'), 'P0001', 'cap of 3 holds on a capped group');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_groups SET cap = NULL WHERE id = %L$s$, :'g_tmp'), 1, 'an admin makes it exempt (NULL)');
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+INSERT INTO public.ops_access_members (group_id, full_name) VALUES (:'g_tmp', 'T4');
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '', false);
 DELETE FROM public.users WHERE id = '33333333-3333-3333-3333-333333333333';

@@ -7,6 +7,9 @@
 -- merge. NOT APPLIED ANYWHERE. Apply with 486, only with Jack's OK.
 --
 --   · access admins (is_ops_access_admin()) see and manage everything;
+--   · any signed-in person may request the school-leader group for
+--     THEMSELVES (request_type 'school_leader_self'): pending, no sponsor,
+--     decided by an admin who is not them;
 --   · sponsors (active ministry leaders) add rows to SPONSORED groups only
 --     (core groups are access admins only), never for themselves, and see
 --     the rows they sponsored;
@@ -98,9 +101,22 @@ DROP POLICY IF EXISTS ops_access_members_insert ON public.ops_access_members;
 CREATE POLICY ops_access_members_insert ON public.ops_access_members
   FOR INSERT TO authenticated
   WITH CHECK (
-    public.can_sponsor_ops_access(group_id)
-    AND sponsor_id = auth.uid()
-    AND (user_id IS NULL OR user_id <> auth.uid())   -- no self-nomination
+    -- A leader or admin puts someone else forward: never themselves.
+    (
+      request_type = 'sponsored'
+      AND public.can_sponsor_ops_access(group_id)
+      AND sponsor_id = auth.uid()
+      AND (user_id IS NULL OR user_id <> auth.uid())   -- no self-nomination
+    )
+    -- The school-leader funnel: any signed-in person asks for THEMSELVES, only
+    -- into a group that allows it, with no sponsor. 486's guard forces it to
+    -- pending (never auto-approved); an admin who is not them decides it.
+    OR (
+      request_type = 'school_leader_self'
+      AND user_id = auth.uid()
+      AND sponsor_id IS NULL
+      AND EXISTS (SELECT 1 FROM public.ops_access_groups g WHERE g.id = group_id AND g.self_request_allowed)
+    )
   );
 
 DROP POLICY IF EXISTS ops_access_members_update ON public.ops_access_members;
