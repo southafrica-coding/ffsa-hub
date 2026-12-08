@@ -453,7 +453,11 @@ BEGIN
         END IF;
         NEW.decided_by := auth.uid();
         NEW.decided_by_name := public.ops_access_caller_name();
-      ELSIF NEW.decided_by IS NULL THEN
+      ELSIF NEW.decided_by IS NULL OR NEW.decided_by IS NOT DISTINCT FROM OLD.decided_by THEN
+        -- r7 (Review S1): on the service path a decision must name its decider
+        -- in THIS update. Otherwise NEW.decided_by is simply OLD's value (e.g.
+        -- the admin who approved before a revoke), and the new decision would
+        -- be recorded under them with a fresh timestamp.
         RAISE EXCEPTION 'ops_access_decider_required' USING ERRCODE = '42501';
       END IF;
       NEW.decided_at := now();

@@ -778,7 +778,7 @@ SELECT set_config('request.jwt.claim.sub', '', false);
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r6 setup: removed again');
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L,
   walkthrough_at = now(), walkthrough_by = %L, walkthrough_by_name = 'He', face_enrolled_at = now(), face_enrolled_by = %L, face_enrolled_by_name = 'He'
-  WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'m_lea'), 1,
+  WHERE id = %L$s$, 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'m_lea'), 1,
   'r6: service-role reinstate that tries to keep the stamps (attempt)');
 SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by_name IS NULL AND face_enrolled_at IS NULL AND face_enrolled_by_name IS NULL
   FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: the service role cannot keep the stamps on a reinstatement either');
@@ -858,6 +858,32 @@ SELECT set_config('request.jwt.claim.sub', '', false);
 DELETE FROM public.users WHERE id = '33333333-3333-3333-3333-333333333333';
 SELECT public.expect_true(format($s$SELECT user_id IS NULL AND status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_uma'),
   'deleting the user unlinks the row and switches the alarm off');
+
+-- ── 6i. r7 (Review S1): a service-path decision must name its own decider ──
+-- A revoked row that user A decided before. A service_role SET status='approved'
+-- with no decided_by must not record A (with a fresh timestamp) as the reinstater.
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id, status, decided_by, decided_by_name, decided_at, revoked_at, revoked_reason)
+  VALUES (:'g_women', 'dededede-dede-dede-dede-dededededede', 'Dee R7 revoked', '11111111-1111-1111-1111-111111111111', 'revoked',
+          'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Ada AdminOne', now() - interval '30 days', now() - interval '1 day', 'failed_lockup') RETURNING id AS m_r7 \gset
+SET ROLE service_role;
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r7'), '42501',
+  'r7 S1: service revoked -> approved with no decided_by does not inherit the old decider');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_r7'), '42501',
+  'r7 S1: service revoked -> active with no decided_by is refused too');
+SELECT public.expect_true(format($s$SELECT status = 'revoked' AND decided_by = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'::uuid
+  AND decided_at < now() - interval '29 days' FROM public.ops_access_members WHERE id = %L$s$, :'m_r7'), 'r7 S1: the refused decision left the row as it was');
+-- Explicitly repeating the old decider is not a new decision either.
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$,
+  'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', :'m_r7'), '42501', 'r7 S1: service passing the same (old) decider is refused');
+-- A new decider passes and is recorded.
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L, decided_by_name = 'Abe AdminTwo' WHERE id = %L$s$,
+  'abababab-abab-abab-abab-abababababab', :'m_r7'), 1, 'r7 S1: service reinstates with a new decider');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND decided_by = 'abababab-abab-abab-abab-abababababab'::uuid
+  AND decided_at > now() - interval '1 minute' AND revoked_at IS NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_r7'), 'r7 S1: the new decider is recorded, revoked marks cleared');
+RESET ROLE;
+DELETE FROM public.ops_access_members WHERE id = :'m_r7';
 
 -- ── 10. Rollbacks run clean and leave nothing behind ──
 \ir ../rollbacks/487_ops_building_access_rls.sql
