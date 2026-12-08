@@ -40,7 +40,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ slu
   if (!isAccessAction(body.action)) return NextResponse.json({ error: "Unknown action" }, { status: 400 });
 
   const ip = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? request.headers.get("x-real-ip") ?? null;
-  const mode = await resolveApiMode(supabase, user.id);
+  // school_request is the one action open to any signed-in person (a school leader not on the list yet).
+  const mode = await resolveApiMode(supabase, user.id, process.env, { entry: body.action === "school_request" });
 
   if (mode.mode === "demo") {
     // Belt and braces: resolveApiMode never says demo on production.

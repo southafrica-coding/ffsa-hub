@@ -27,13 +27,23 @@ export async function accessTablesMissing(client: Client): Promise<boolean> {
   return isMissingRelation(error);
 }
 
-export async function resolveAccessMode(client: Client, userId: string, env: NodeJS.ProcessEnv = process.env): Promise<AccessMode> {
+/**
+ * `entry`: the school-leader request page. Any signed-in, active person may
+ * open it (they are not on the list yet); everything else still needs
+ * canOpenAccess.
+ */
+export async function resolveAccessMode(
+  client: Client,
+  userId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { entry?: boolean } = {}
+): Promise<AccessMode> {
   if (demoWithoutDbRead(env)) return { mode: "demo", seed: demoSeed("admin") };
   const missing = await accessTablesMissing(client);
   if (demoModeActive(env, { tablesMissing: missing })) return { mode: "demo", seed: demoSeed("admin") };
   if (missing) return { mode: "not_set_up" };
   const viewer = await loadViewer(client, userId);
-  if (!viewer || !(await canOpenAccess(client, viewer))) return { mode: "no_access" };
+  if (!viewer || !(opts.entry || (await canOpenAccess(client, viewer)))) return { mode: "no_access" };
   const world = await new LiveStore(client).load();
   if (!world) return { mode: "not_set_up" };
   return { mode: "live", snapshot: { viewer, ...world, alarmControl: alarmControlFor(env) } };
@@ -43,14 +53,15 @@ export async function resolveAccessMode(client: Client, userId: string, env: Nod
 export async function resolveApiMode(
   client: Client,
   userId: string,
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  opts: { entry?: boolean } = {}
 ): Promise<{ mode: "demo" } | { mode: "live"; viewer: Viewer; store: LiveStore } | { mode: "not_set_up" } | { mode: "no_access" }> {
   if (demoWithoutDbRead(env)) return { mode: "demo" };
   const missing = await accessTablesMissing(client);
   if (demoModeActive(env, { tablesMissing: missing })) return { mode: "demo" };
   if (missing) return { mode: "not_set_up" };
   const viewer = await loadViewer(client, userId);
-  if (!viewer || !(await canOpenAccess(client, viewer))) return { mode: "no_access" };
+  if (!viewer || !(opts.entry || (await canOpenAccess(client, viewer)))) return { mode: "no_access" };
   return { mode: "live", viewer, store: new LiveStore(client) };
 }
 

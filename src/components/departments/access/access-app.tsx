@@ -13,7 +13,6 @@ import {
   CONDITIONS,
   CONDITIONS_TITLE,
   CONDITIONS_VERSION,
-  DEFAULT_GROUP_CAP,
   FACE_ENROLLER_NAME,
   LOCKUP_CHECKLIST,
   LOCKUP_CHECKLIST_VERSION,
@@ -30,6 +29,7 @@ import {
   canLinkUser,
   canMarkFace,
   canSeeMember,
+  selfRequestGroup,
   canSign,
   canSponsorInto,
   canSponsor,
@@ -67,12 +67,13 @@ export function AccessApp({
     <div className="ffsa-screen min-w-0">
       {mode === "demo" && <DemoBanner persona={snap.demo?.persona ?? "admin"} onPersona={api.setPersona} onReset={api.resetDemo} />}
       <Masthead context="Operations · Building access" title={TITLES[screen]} />
-      <AccessTabs base={base} active={screen} isAdmin={snap.viewer.isAdmin} />
+      {screen !== "school" && <AccessTabs base={base} active={screen} isAdmin={snap.viewer.isAdmin} />}
       {pending.length > 0 && screen === "list" && (
         <NeedsYou>{pending.length === 1 ? "1 request waiting for a decision" : `${pending.length} requests waiting for a decision`}</NeedsYou>
       )}
       {screen === "list" && <ListScreen api={api} base={base} />}
       {screen === "request" && <RequestScreen api={api} base={base} />}
+      {screen === "school" && <SchoolScreen api={api} base={base} />}
       {screen === "person" && <PersonScreen api={api} base={base} personId={personId ?? ""} />}
       {screen === "alarm" && <AlarmScreen api={api} />}
       {screen === "lockups" && <LockupsScreen api={api} />}
@@ -84,6 +85,7 @@ const TITLES: Record<AccessScreen, string> = {
   list: "Access list",
   request: "Ask for access",
   person: "Onboarding",
+  school: "School leaders",
   alarm: "Alarm",
   lockups: "Failed lockups",
 };
@@ -127,9 +129,11 @@ function ListScreen({ api, base }: { api: AccessApi; base: string }) {
           <section key={g.id} aria-label={g.name}>
             <SectionBar
               title={g.name}
-              meta={g.kind === "core" ? "Core · auto-approved" : `${cap.used} of ${cap.cap}${g.seasonal ? " · seasonal" : ""}`}
+              meta={[g.kind === "core" ? "Core · admins add" : null, g.cap === null ? "No cap" : `${cap.used} of ${cap.cap}`, g.seasonal ? "seasonal" : null]
+                .filter(Boolean)
+                .join(" · ")}
             />
-            {viewer.isAdmin && g.kind === "sponsored" && <CapEditor api={api} groupId={g.id} cap={g.cap ?? DEFAULT_GROUP_CAP} used={cap.used} />}
+            {viewer.isAdmin && <CapEditor api={api} groupId={g.id} cap={g.cap} used={cap.used} />}
             {rows.length === 0 ? (
               <p className="px-5 py-4 text-[14px] text-[color:var(--text-tertiary)] md:px-8">Nobody on the list yet.</p>
             ) : (
@@ -200,7 +204,7 @@ function PendingRow({ api, m, base }: { api: AccessApi; m: AccessMember; base: s
       <Link href={`${base}/people/${encodeURIComponent(m.id)}`} className="block min-w-0">
         <div className="truncate text-[15px] font-semibold text-ink">{m.fullName}</div>
         <div className="text-[13px] text-[color:var(--text-tertiary)]">
-          {group?.name} · sponsored by {m.sponsorName ?? "someone"} · {fmtWhen(m.requestedAt)}
+          {group?.name} · {m.requestType === "school_leader_self" ? "asked for themselves (school leader)" : `sponsored by ${m.sponsorName ?? "someone"}`} · {fmtWhen(m.requestedAt)}
         </div>
         {m.reason && <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">{m.reason}</p>}
       </Link>
@@ -214,31 +218,43 @@ function PendingRow({ api, m, base }: { api: AccessApi; m: AccessMember; base: s
           </Btn>
         </div>
       ) : (
-        <p className="mt-2 text-[13px] text-[color:var(--text-tertiary)]">You sponsored this one, so another access admin decides it.</p>
+        <p className="mt-2 text-[13px] text-[color:var(--text-tertiary)]">
+          {m.userId === api.snap.viewer.userId ? "This is your own request, so another access admin decides it." : "You sponsored this one, so another access admin decides it."}
+        </p>
       )}
       <Msg error={api.error} done={api.done} />
     </li>
   );
 }
 
-function CapEditor({ api, groupId, cap, used }: { api: AccessApi; groupId: string; cap: number; used: number }) {
-  const [value, setValue] = useState(String(cap));
+function CapEditor({ api, groupId, cap, used }: { api: AccessApi; groupId: string; cap: number | null; used: number }) {
+  // Empty = exempt (no cap). A new group starts at DEFAULT_GROUP_CAP.
+  const current = cap === null ? "" : String(cap);
+  const [value, setValue] = useState(current);
   const tooLow = value !== "" && Number(value) < used;
   return (
     <form
       className="flex flex-wrap items-end gap-2 border-b border-rule px-5 py-3 md:px-8"
       onSubmit={(e) => {
         e.preventDefault();
-        api.act("set_cap", { group_id: groupId, cap: Number(value) }, "Cap saved.");
+        api.act("set_cap", { group_id: groupId, cap: value === "" ? null : Number(value) }, value === "" ? "Cap removed: this group has no cap." : "Cap saved.");
       }}
     >
       <label className="min-w-0">
         <span className={labelCls}>Cap</span>
-        <input className={cn(field, "w-24")} inputMode="numeric" value={value} onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))} aria-label="Cap for this group" />
+        <input
+          className={cn(field, "w-28")}
+          inputMode="numeric"
+          placeholder="No cap"
+          value={value}
+          onChange={(e) => setValue(e.target.value.replace(/\D/g, ""))}
+          aria-label="Cap for this group (empty means no cap)"
+        />
       </label>
-      <Btn tone="outline" type="submit" disabled={!!api.busy || value === String(cap) || value === "" || tooLow}>
+      <Btn tone="outline" type="submit" disabled={!!api.busy || value === current || tooLow}>
         Save cap
       </Btn>
+      <span className="pb-3 text-[12px] text-[color:var(--text-tertiary)]">Empty = no cap (exempt)</span>
       {tooLow && (
         <p className="w-full text-[13px] text-destructive">
           {used} hold places now. Remove someone before setting the cap below {used}.
@@ -262,7 +278,11 @@ function RequestScreen({ api, base }: { api: AccessApi; base: string }) {
   if (!canSponsor(snap.viewer)) {
     return (
       <Empty title="Only ministry leaders ask for access">
-        Nobody can ask for themselves. Your ministry leader sponsors you, and an access admin decides.
+        Nobody can put themselves forward here. Your ministry leader sponsors you, and an access admin decides. School leaders ask for themselves on{" "}
+        <Link className="underline" href={`${base}/school-leader`}>
+          the school-leader page
+        </Link>
+        .
       </Empty>
     );
   }
@@ -304,7 +324,7 @@ function RequestScreen({ api, base }: { api: AccessApi; base: string }) {
       }}
     >
       <p className="text-[14px] text-[color:var(--text-secondary)]">
-        You sponsor this person: you vouch for them and they lock up properly. Core groups are approved straight away; other groups have a cap.
+        You sponsor this person: you vouch for them and they lock up properly. Only access admins add people to core groups. Other groups wait for an admin, and some have a cap.
       </p>
       <label className="block">
         <span className={labelCls}>Group</span>
@@ -315,7 +335,7 @@ function RequestScreen({ api, base }: { api: AccessApi; base: string }) {
             return (
               <option key={g.id} value={g.id} disabled={!c.ok}>
                 {g.name}
-                {g.kind === "core" ? " (core)" : ` (${c.used} of ${c.cap}${c.ok ? "" : ", full"})`}
+                {g.kind === "core" ? " (core)" : c.cap === null ? "" : ` (${c.used} of ${c.cap}${c.ok ? "" : ", full"})`}
               </option>
             );
           })}
@@ -356,6 +376,78 @@ function RequestScreen({ api, base }: { api: AccessApi; base: string }) {
   );
 }
 
+// ── School leaders: ask for yourself ───────────────────────
+
+function SchoolScreen({ api, base }: { api: AccessApi; base: string }) {
+  const { snap } = api;
+  const group = selfRequestGroup(snap.groups);
+  const mine = group ? snap.members.find((m) => m.groupId === group.id && m.userId === snap.viewer.userId && ["pending", "approved", "active"].includes(m.status)) : null;
+  const [form, setForm] = useState({ full_name: snap.viewer.name, email: "", phone: "", reason: "", season_end: "" });
+  const [sent, setSent] = useState(false);
+  const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value });
+
+  if (!group) return <Empty title="School leaders can't ask for access here yet">Ask OPS.</Empty>;
+  if (mine || sent) {
+    return (
+      <div className="px-5 py-6 md:px-8">
+        <p className="text-[15px] font-semibold text-ink">
+          {mine && mine.status !== "pending" ? "You're approved. Next: sign the conditions and book your walkthrough and face scan." : "Request sent. An access admin will decide it."}
+        </p>
+        <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">
+          Nothing is switched on by asking: an access admin approves it, then you sign the conditions, do the lockup walkthrough and have your face enrolled.
+        </p>
+        <div className="mt-3">
+          {mine && (
+            <Link href={`${base}/people/${encodeURIComponent(mine.id)}`} className="inline-flex min-h-11 items-center border border-ink bg-ink px-4 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-white">
+              See your request
+            </Link>
+          )}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <form
+      className="space-y-4 px-5 py-5 md:max-w-xl md:px-8"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        const ok = await api.act("school_request", { ...form, season_end: form.season_end || null });
+        if (ok) setSent(true);
+      }}
+    >
+      <p className="text-[14px] text-[color:var(--text-secondary)]">
+        School leaders ask for out-of-hours building access for themselves. An access admin approves or declines every request: nothing is granted automatically, and you can&apos;t decide your own.
+      </p>
+      <label className="block">
+        <span className={labelCls}>Full name</span>
+        <input className={field} value={form.full_name} onChange={set("full_name")} autoComplete="name" required />
+      </label>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <label className="block min-w-0">
+          <span className={labelCls}>Email</span>
+          <input className={field} type="email" value={form.email} onChange={set("email")} autoComplete="email" />
+        </label>
+        <label className="block min-w-0">
+          <span className={labelCls}>Phone</span>
+          <input className={field} type="tel" value={form.phone} onChange={set("phone")} autoComplete="tel" />
+        </label>
+      </div>
+      <label className="block">
+        <span className={labelCls}>Which school, and why you need access</span>
+        <textarea className={cn(field, "min-h-24")} value={form.reason} onChange={set("reason")} required />
+      </label>
+      <label className="block">
+        <span className={labelCls}>Date your season ends</span>
+        <input className={field} type="date" value={form.season_end} onChange={set("season_end")} required />
+      </label>
+      <Btn type="submit" disabled={!!api.busy}>
+        {api.busy === "school_request" ? "Sending…" : "Ask for access"}
+      </Btn>
+      <Msg error={api.error} done={api.done} />
+    </form>
+  );
+}
+
 // ── Person: onboarding gates ───────────────────────────────
 
 function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; personId: string }) {
@@ -382,7 +474,7 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
           {seasonEnded(m, sastToday()) && <StatusPill tone="warn">Season ended</StatusPill>}
         </div>
         <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">
-          {[group?.name, m.sponsorName && `sponsored by ${m.sponsorName}`, m.seasonEnd && `until ${fmtDay(m.seasonEnd)}`].filter(Boolean).join(" · ")}
+          {[group?.name, m.requestType === "school_leader_self" ? "asked for themselves (school leader)" : m.sponsorName && `sponsored by ${m.sponsorName}`, m.seasonEnd && `until ${fmtDay(m.seasonEnd)}`].filter(Boolean).join(" · ")}
         </p>
         {m.reason && <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">{m.reason}</p>}
         {m.status === "revoked" && m.revokedReason && (
@@ -421,20 +513,20 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
               {!o.walkthrough &&
                 (canTickWalkthrough(snap.viewer, m, snap.members) ? (
                   <Btn disabled={!!api.busy} onClick={() => api.act("walkthrough", { member_id: m.id }, "Walkthrough ticked off.")}>
-                    I walked them through it
+                    {m.userId === snap.viewer.userId ? "I did my own walkthrough" : "I walked them through it"}
                   </Btn>
                 ) : (
-                  <Hint>A list member who already has the alarm (never the person) walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
+                  <Hint>A list member who already has the alarm (never the person, unless they are a face enroller) walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
                 ))}
             </Step>
             <Step n="G" title="Face enrolled at the side door" done={o.face} meta={m.faceEnrolledAt ? `Marked by ${m.faceEnrolledByName} · ${fmtWhen(m.faceEnrolledAt)}` : null}>
               {!o.face &&
                 (canMarkFace(snap.viewer, m) ? (
                   <Btn disabled={!!api.busy} onClick={() => api.act("face", { member_id: m.id }, "Face enrolment marked done.")}>
-                    Mark face enrolled
+                    {m.userId === snap.viewer.userId ? "Mark my face enrolled" : "Mark face enrolled"}
                   </Btn>
                 ) : (
-                  <Hint>{FACE_ENROLLER_NAME} (the face enroller) enrols the face and marks it done here. Other admins can&apos;t.</Hint>
+                  <Hint>{FACE_ENROLLER_NAME} enrols the face and marks it done here (a face enroller may enrol their own). Other admins can&apos;t.</Hint>
                 ))}
             </Step>
           </ol>
@@ -641,7 +733,7 @@ function AlarmScreen({ api }: { api: AccessApi }) {
         <Empty title="Your alarm permission isn't on">
           {me ? (
             onboarding(me).complete ? (
-              <>Your row isn&apos;t complete: it needs a linked Hub account, and the walkthrough and face done by someone else. Ask an access admin.</>
+              <>Your row isn&apos;t complete: it needs a linked Hub account, and your own walkthrough or face only counts if you are a face enroller. Ask an access admin.</>
             ) : (
               <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
             )

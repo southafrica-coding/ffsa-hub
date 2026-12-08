@@ -4,7 +4,11 @@
 // Procedures draft (7 Dec 2026). The PR body lists each one so Jack can
 // change it before anything goes live. Nothing here is a secret.
 
-/** Cap per sponsored group. Admins can change it per group (Missio Men, Missio Women and schools may go higher). */
+/**
+ * Cap for a NEW (non-predetermined) group: 3. Admins edit it per group, and an
+ * empty cap means exempt. Every starting group below is predetermined, so all
+ * seven start exempt (cap null in migration 486).
+ */
 export const DEFAULT_GROUP_CAP = 3;
 
 /**
@@ -16,12 +20,21 @@ export const ACCESS_ADMIN_NAMES = ["Michelle Strydom", "H E Steyn", "Maché van 
 
 /** The main OPS contact, who also enrols faces at the side door. */
 export const MAIN_OPS_CONTACT = "H E Steyn";
-export const FACE_ENROLLER_NAME = "H E Steyn";
+/** The face enrollers (operations.access.face_enrol, granted by an admin after apply). Each may enrol their own face. */
+export const FACE_ENROLLER_NAMES = ["H E Steyn", "Gideon Botha"] as const;
+export const FACE_ENROLLER_NAME = "H E Steyn or Gideon Botha";
 
-/** Core groups: auto-approved, no cap, same onboarding. */
+/**
+ * People an admin adds to a core group by default, after apply. Config and
+ * documentation only: nothing is seeded, and nobody nominates themselves.
+ * Gideon is also a face enroller.
+ */
+export const DEFAULT_CORE_MEMBERS: Readonly<Record<string, readonly string[]>> = { OPS: ["Gideon Botha"] };
+
+/** Core groups: only access admins add people (auto-approved), no cap, same onboarding. */
 export const CORE_GROUP_NAMES = ["OPS", "Prayer & Worship (whole team)", "LT", "Tosca"] as const;
 
-/** Sponsored groups at the start. Ministry leaders sponsor their own people, schools included. */
+/** Sponsored groups at the start (all cap-exempt). Ministry leaders sponsor their own people; school leaders can also ask for themselves. */
 export const SPONSORED_GROUP_NAMES = ["Missio Men", "Missio Women", "Schools (seasonal)"] as const;
 
 /** Staff hours (in and out through Toro). Out of hours, only list people may open the building. */
@@ -30,10 +43,10 @@ export const STAFF_HOURS = "06:30–17:00 Mon–Fri";
 /**
  * Slack channel for request cards, removals and failed-lockup notices.
  * The real channel id comes from OPS_ACCESS_SLACK_CHANNEL (not set yet).
- * This name is a placeholder for the screen only; nothing posts to it.
+ * This name is the default for the screen only; nothing posts to it until that env var is set on production.
  */
 export const SLACK_CHANNEL_ENV = "OPS_ACCESS_SLACK_CHANNEL";
-export const SLACK_CHANNEL_PLACEHOLDER = "#ops-building-access (placeholder)";
+export const SLACK_CHANNEL_PLACEHOLDER = "#ffsa-building-access";
 
 /** The conditions each person signs. Wording is a placeholder until Jack and H E sign off doc section 11. */
 export const CONDITIONS_VERSION = "draft-2026-12-07";

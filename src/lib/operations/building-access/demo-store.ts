@@ -1,7 +1,7 @@
 // OPS Building Access: the demo store. Changes a Snapshot in memory only.
 // Nothing here can reach the database: it has no client to reach it with.
 
-import { demoModeAllowed, demoUserIdForEmail } from "./demo";
+import { demoHoldsFaceEnrol, demoModeAllowed, demoUserIdForEmail } from "./demo";
 import { HOLDS_A_PLACE, settledStatus } from "./rules";
 import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
 import type { AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, Snapshot } from "./types";
@@ -29,7 +29,8 @@ export class DemoStore implements AccessStore {
     const next = fn(this.state.members[i]);
     if (!next) return { ok: false, error: "Someone already changed this", code: "conflict" };
     const members = [...this.state.members];
-    members[i] = { ...next, status: settledStatus(next) };
+    const withFlag = { ...next, personHoldsFaceEnrol: demoHoldsFaceEnrol(next.userId) };
+    members[i] = { ...withFlag, status: settledStatus(withFlag) };
     this.state = { ...this.state, members };
     return { ok: true, id };
   }
@@ -42,6 +43,15 @@ export class DemoStore implements AccessStore {
   async insertMember(row: NewMember): Promise<StoreResult> {
     // Same no-self-nomination rule as 486's guard.
     if (row.userId && row.userId === row.sponsorId) return { ok: false, error: "No self-nomination", code: "denied" };
+    if (row.requestType === "school_leader_self") {
+      // As 486: only into a group that allows it, for yourself, no sponsor, always pending.
+      const g = this.state.groups.find((x) => x.id === row.groupId);
+      if (!g?.selfRequestAllowed || !row.userId || row.sponsorId || row.status !== "pending") return { ok: false, error: "Not allowed", code: "denied" };
+    }
+    // As 486's one-live-row-per-person-per-group index.
+    if (row.userId && this.state.members.some((m) => m.groupId === row.groupId && m.userId === row.userId && HOLDS_A_PLACE.includes(m.status))) {
+      return { ok: false, error: "Already on the list", code: "conflict" };
+    }
     // Same cap rule as 486's trigger.
     const group = this.state.groups.find((g) => g.id === row.groupId);
     if (!group) return { ok: false, error: "Not found", code: "not_found" };
@@ -51,6 +61,7 @@ export class DemoStore implements AccessStore {
     const m: AccessMember = {
       ...row,
       id,
+      personHoldsFaceEnrol: demoHoldsFaceEnrol(row.userId),
       requestedAt: this.iso(),
       signedAt: null,
       signedName: null,
@@ -89,16 +100,22 @@ export class DemoStore implements AccessStore {
   }
 
   async tickWalkthrough(id: string, actor: Actor) {
-    return this.patch(id, (m) =>
-      !m.userId || m.userId === actor.userId ? null : { ...m, walkthroughAt: this.iso(), walkthroughByName: actor.name, walkthroughById: actor.userId }
-    );
+    return this.patch(id, (m) => {
+      if (!m.userId) return null;
+      // As 486: your own walkthrough only if you hold face_enrol, and not after someone else enrolled your face.
+      if (m.userId === actor.userId && (!actor.canEnrolFace || (m.faceEnrolledAt && m.faceEnrolledById !== m.userId))) return null;
+      return { ...m, walkthroughAt: this.iso(), walkthroughByName: actor.name, walkthroughById: actor.userId };
+    });
   }
 
   async markFace(id: string, actor: Actor) {
     if (!actor.canEnrolFace) return { ok: false as const, error: "Face enroller only", code: "denied" as const };
-    return this.patch(id, (m) =>
-      !m.userId || m.userId === actor.userId ? null : { ...m, faceEnrolledAt: this.iso(), faceEnrolledByName: actor.name, faceEnrolledById: actor.userId }
-    );
+    return this.patch(id, (m) => {
+      if (!m.userId) return null;
+      // As 486: you may enrol your own face; after a self walkthrough only they may.
+      if (m.userId !== actor.userId && m.walkthroughById === m.userId) return null;
+      return { ...m, faceEnrolledAt: this.iso(), faceEnrolledByName: actor.name, faceEnrolledById: actor.userId };
+    });
   }
 
   async findUserIdByEmail(email: string): Promise<string | null> {
@@ -113,7 +130,7 @@ export class DemoStore implements AccessStore {
     );
   }
 
-  async setCap(groupId: string, cap: number): Promise<StoreResult> {
+  async setCap(groupId: string, cap: number | null): Promise<StoreResult> {
     if (!this.state.groups.some((g) => g.id === groupId)) return { ok: false, error: "Not found", code: "not_found" };
     this.state = { ...this.state, groups: this.state.groups.map((g) => (g.id === groupId ? { ...g, cap } : g)) };
     return { ok: true, id: groupId };

@@ -5,16 +5,25 @@
 import { ALARM_AREAS } from "./config";
 import { isMissingRelation } from "./access";
 import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
-import type { AccessGroup, AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, RevokeReason } from "./types";
+import type { AccessGroup, AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, RequestType, RevokeReason } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
 
-type GRow = { id: string; name: string; kind: "core" | "sponsored"; cap: number | null; seasonal: boolean; ministry_id: string | null };
+type GRow = {
+  id: string;
+  name: string;
+  kind: "core" | "sponsored";
+  cap: number | null;
+  seasonal: boolean;
+  self_request_allowed: boolean;
+  ministry_id: string | null;
+};
 type MRow = {
   id: string;
   group_id: string;
   user_id: string | null;
+  request_type: RequestType;
   full_name: string;
   email: string | null;
   phone: string | null;
@@ -52,11 +61,21 @@ type FRow = {
 };
 type ARow = { area: number; label: string; state: AlarmAreaState["state"] };
 
-const toGroup = (r: GRow): AccessGroup => ({ id: r.id, name: r.name, kind: r.kind, cap: r.cap, seasonal: r.seasonal, ministryId: r.ministry_id });
-const toMember = (r: MRow): AccessMember => ({
+const toGroup = (r: GRow): AccessGroup => ({
+  id: r.id,
+  name: r.name,
+  kind: r.kind,
+  cap: r.cap,
+  seasonal: r.seasonal,
+  selfRequestAllowed: !!r.self_request_allowed,
+  ministryId: r.ministry_id,
+});
+const toMember = (r: MRow, enrollers: ReadonlySet<string>): AccessMember => ({
   id: r.id,
   groupId: r.group_id,
   userId: r.user_id,
+  requestType: r.request_type ?? "sponsored",
+  personHoldsFaceEnrol: !!r.user_id && enrollers.has(r.user_id),
   fullName: r.full_name,
   email: r.email,
   phone: r.phone,
@@ -86,13 +105,16 @@ export class LiveStore implements AccessStore {
   constructor(private client: Client) {}
 
   async load(): Promise<World | null> {
-    const [groups, members, alarmLog, lockups, areas] = await Promise.all([
+    const [groups, members, alarmLog, lockups, areas, enrollerIds] = await Promise.all([
       this.client.from("ops_access_groups").select("*").order("sort_order").order("name"),
       this.client.from("ops_access_members").select("*").order("requested_at", { ascending: false }),
       this.client.from("ops_access_alarm_log").select("*").order("at", { ascending: false }).limit(100),
       this.client.from("ops_access_failed_lockups").select("*").order("occurred_on", { ascending: false }).limit(50),
       this.client.from("ops_access_alarm_state").select("*").order("area"),
+      this.client.rpc("ops_access_face_enroller_ids"),
     ]);
+    // Who holds face_enrol: lets a face enroller finish their own onboarding on screen.
+    const enrollers = new Set<string>(Array.isArray(enrollerIds.data) ? (enrollerIds.data as string[]) : []);
     if (isMissingRelation(groups.error) || isMissingRelation(members.error)) return null;
     if (groups.error || members.error) return null;
     const areaRows = ((areas.data ?? []) as ARow[]).length
@@ -100,7 +122,7 @@ export class LiveStore implements AccessStore {
       : ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "unknown" as const }));
     return {
       groups: ((groups.data ?? []) as GRow[]).map(toGroup),
-      members: ((members.data ?? []) as MRow[]).map(toMember),
+      members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers)),
       alarmLog: ((alarmLog.data ?? []) as LRow[]).map((r) => ({
         id: r.id,
         at: r.at,
@@ -132,6 +154,7 @@ export class LiveStore implements AccessStore {
       .insert({
         group_id: row.groupId,
         user_id: row.userId,
+        request_type: row.requestType,
         full_name: row.fullName,
         email: row.email,
         phone: row.phone,
@@ -147,6 +170,8 @@ export class LiveStore implements AccessStore {
       .single();
     if (error) {
       if (error.code === "P0001" || /cap/i.test(error.message ?? "")) return { ok: false, error: error.message, code: "cap_reached" };
+      if (error.code === "23505") return { ok: false, error: error.message, code: "conflict" };
+      if (error.code === "42501") return { ok: false, error: error.message, code: "denied" };
       return { ok: false, error: error.message };
     }
     return { ok: true, id: data.id };
@@ -203,8 +228,8 @@ export class LiveStore implements AccessStore {
     return { ok: true, id };
   }
 
-  async setCap(groupId: string, cap: number): Promise<StoreResult> {
-    const { data, error } = await this.client.from("ops_access_groups").update({ cap }).eq("id", groupId).eq("kind", "sponsored").select("id");
+  async setCap(groupId: string, cap: number | null): Promise<StoreResult> {
+    const { data, error } = await this.client.from("ops_access_groups").update({ cap }).eq("id", groupId).select("id");
     if (error) return { ok: false, error: error.message };
     if (!data?.length) return { ok: false, error: "Not found", code: "not_found" };
     return { ok: true, id: groupId };

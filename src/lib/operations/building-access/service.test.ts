@@ -12,9 +12,12 @@ describe("sponsor request", () => {
   it("blocks a full group before any row is made", async () => {
     const store = fresh("sponsor");
     const before = store.state.members.length;
-    const r = await svc.createRequest(store, demoViewer("sponsor"), { group_id: "demo-g-missio-men", full_name: "New Person", reason: "Help" });
+    // Missio Men is cap-exempt; the example new group (default cap 3) is full.
+    const r = await svc.createRequest(store, demoViewer("sponsor"), { group_id: "demo-g-helpers", full_name: "New Person", reason: "Help" });
     expect(r).toMatchObject({ ok: false, status: 409 });
     expect(store.state.members.length).toBe(before);
+    const exempt = await svc.createRequest(store, demoViewer("sponsor"), { group_id: "demo-g-missio-men", full_name: "New Person", reason: "Help" });
+    expect(exempt.ok).toBe(true);
   });
 
   it("a sponsored request is pending and raises a Slack event; core is auto-approved", async () => {
@@ -53,6 +56,7 @@ describe("S1: no self-nomination; core groups are admins only", () => {
     const r = await store.insertMember({
       groupId: "demo-g-missio-women",
       userId: "demo-u-x",
+      requestType: "sponsored",
       sponsorId: "demo-u-x",
       fullName: "X",
       email: null,
@@ -202,17 +206,84 @@ describe("failed lockups and caps", () => {
     expect(await svc.recordLockup(store, demoViewer("member"), { occurred_on: "2026-12-06", person_name: "X" })).toMatchObject({ status: 403 });
   });
 
-  it("admins edit sponsored caps, never core ones", async () => {
+  it("admins edit any group's cap; empty means exempt; others can't", async () => {
     const store = fresh();
     expect((await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 6)).ok).toBe(true);
-    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-ops", 6)).toMatchObject({ status: 400 });
+    expect(store.state.groups.find((g) => g.id === "demo-g-missio-men")?.cap).toBe(6);
+    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-ops", 6)).ok).toBe(true);
+    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", null)).ok).toBe(true);
+    expect(store.state.groups.find((g) => g.id === "demo-g-missio-men")?.cap).toBeNull();
+    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 201)).toMatchObject({ status: 400 });
     expect(await svc.setCap(store, demoViewer("sponsor"), "demo-g-missio-men", 9)).toMatchObject({ status: 403 });
   });
 
   it("won't set a cap below the places already held", async () => {
     const store = fresh();
-    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 2)).toMatchObject({ ok: false, status: 409 });
-    expect(store.state.groups.find((g) => g.id === "demo-g-missio-men")?.cap).toBe(3);
-    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-missio-men", 3)).ok).toBe(true);
+    expect(await svc.setCap(store, demoViewer("admin"), "demo-g-helpers", 2)).toMatchObject({ ok: false, status: 409 });
+    expect(store.state.groups.find((g) => g.id === "demo-g-helpers")?.cap).toBe(3);
+    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-helpers", 3)).ok).toBe(true);
+    // Removing a cap is always fine.
+    expect((await svc.setCap(store, demoViewer("admin"), "demo-g-helpers", "")).ok).toBe(true);
+  });
+});
+
+describe("school-leader funnel", () => {
+  const ask = { full_name: "Pat Principal", email: "p@example.test", reason: "Head of Karabo school", season_end: "2027-03-31" };
+
+  it("creates a pending, unsponsored request of its own type and raises a Slack event; never auto-approved", async () => {
+    const store = fresh("school");
+    const v = demoViewer("school");
+    const r = await svc.requestSelf(store, v, ask);
+    expect(r.ok && r.events[0].type).toBe("request_created");
+    expect(store.state.members.find((m) => m.fullName === "Pat Principal")).toMatchObject({
+      requestType: "school_leader_self",
+      groupId: "demo-g-schools",
+      userId: v.userId,
+      sponsorId: null,
+      status: "pending",
+    });
+  });
+
+  it("needs a reason and a season end, and only one live request each", async () => {
+    const store = fresh("school");
+    const v = demoViewer("school");
+    expect(await svc.requestSelf(store, v, { ...ask, reason: "" })).toMatchObject({ ok: false, status: 400 });
+    expect(await svc.requestSelf(store, v, { ...ask, season_end: "" })).toMatchObject({ ok: false, status: 400 });
+    expect((await svc.requestSelf(store, v, ask)).ok).toBe(true);
+    expect(await svc.requestSelf(store, v, ask)).toMatchObject({ ok: false, status: 409 });
+  });
+
+  it("the requester can't decide it; another admin can", async () => {
+    const store = fresh("admin");
+    const admin = demoViewer("admin");
+    // An admin asking for themselves still can't decide their own request.
+    const r = await svc.requestSelf(store, admin, ask);
+    expect(r.ok).toBe(true);
+    const id = store.state.members.find((m) => m.fullName === "Pat Principal")!.id;
+    expect(await svc.decide(store, admin, id, "approved")).toMatchObject({ ok: false, status: 403 });
+    const other = { ...demoViewer("admin"), userId: "demo-u-admin2", name: "Second Admin" };
+    expect((await svc.decide(store, other, id, "approved")).ok).toBe(true);
+  });
+
+  it("the sponsored request path can't carry the school-leader type, and core groups refuse it", async () => {
+    const store = fresh("school");
+    const before = store.state.members.length;
+    const r = await store.insertMember({
+      groupId: "demo-g-lt",
+      userId: demoViewer("school").userId,
+      requestType: "school_leader_self",
+      sponsorId: null,
+      fullName: "X",
+      email: null,
+      phone: null,
+      sponsorName: null,
+      reason: "r",
+      seasonEnd: null,
+      status: "pending",
+      decidedAt: null,
+      decidedByName: null,
+    });
+    expect(r.ok).toBe(false);
+    expect(store.state.members.length).toBe(before);
   });
 });

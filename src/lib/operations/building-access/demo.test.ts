@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { demoModeActive, demoModeAllowed, demoSeed, demoWithoutDbRead, isProductionEnv, parseDemoState } from "./demo";
+import { gatesValid } from "./rules";
+import { demoModeActive, demoModeAllowed, demoSeed, demoViewer, demoWithoutDbRead, isProductionEnv, parseDemoState } from "./demo";
 import { DemoStore } from "./demo-store";
 import { ACCESS_ADMIN_NAMES } from "./config";
 
@@ -69,12 +70,20 @@ describe("demo seed", () => {
     for (const m of s.members) if (m.email) expect(m.email.endsWith(".test")).toBe(true);
   });
 
-  it("every active seed row is linked and onboarded by other people (B1 rule)", () => {
+  it("every active seed row is linked and passes the gates (B1 rule): self steps only for face enrollers", () => {
     for (const m of demoSeed().members.filter((x) => x.status === "active")) {
       expect(m.userId).toBeTruthy();
-      expect(m.walkthroughById).not.toBe(m.userId);
-      expect(m.faceEnrolledById).not.toBe(m.userId);
+      expect(gatesValid(m)).toBe(true);
+      if (m.walkthroughById === m.userId || m.faceEnrolledById === m.userId) expect(m.personHoldsFaceEnrol).toBe(true);
     }
+  });
+
+  it("Gideon is a face enroller on the OPS list; the school-leader request is pending with no sponsor", () => {
+    const s = demoSeed();
+    expect(demoViewer("gideon")).toMatchObject({ canEnrolFace: true, isAdmin: false });
+    expect(s.members.find((m) => m.fullName === "Gideon Botha")).toMatchObject({ groupId: "demo-g-ops", status: "active", personHoldsFaceEnrol: true });
+    expect(s.members.find((m) => m.requestType === "school_leader_self")).toMatchObject({ status: "pending", sponsorId: null, groupId: "demo-g-schools" });
+    expect(s.groups.find((g) => g.selfRequestAllowed)?.name).toBe("Schools (seasonal)");
   });
 
   it("parseDemoState takes the viewer from the persona, never the payload", () => {

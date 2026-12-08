@@ -39,6 +39,14 @@ describe("Slack gate: previews never post", () => {
     expect(actions.map((a) => a.action_id)).toEqual([OPS_ACCESS_APPROVE, OPS_ACCESS_DECLINE, "ops_access_open"]);
     expect(actions[0].value).toBe(m.id);
   });
+
+  it("a school-leader self request says so on the card, and is still decided by an admin", () => {
+    const s = demoSeed();
+    const m = s.members.find((x) => x.requestType === "school_leader_self")!;
+    const card = requestCard(m, s.groups.find((g) => g.id === m.groupId)!, { NEXT_PUBLIC_APP_URL: "https://hub.test" });
+    expect(JSON.stringify(card)).toMatch(/asked for themselves/);
+    expect((card.blocks[1] as { elements: { action_id: string }[] }).elements.map((a) => a.action_id)).toContain(OPS_ACCESS_APPROVE);
+  });
 });
 
 // A tiny fake of the service-role client: records every call, returns one row.

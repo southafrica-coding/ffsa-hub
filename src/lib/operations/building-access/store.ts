@@ -11,7 +11,7 @@ export type World = Omit<Snapshot, "viewer" | "demo" | "alarmControl">;
 
 export type NewMember = Pick<
   AccessMember,
-  "groupId" | "userId" | "fullName" | "email" | "phone" | "sponsorId" | "sponsorName" | "reason" | "seasonEnd" | "status" | "decidedAt" | "decidedByName"
+  "groupId" | "userId" | "requestType" | "fullName" | "email" | "phone" | "sponsorId" | "sponsorName" | "reason" | "seasonEnd" | "status" | "decidedAt" | "decidedByName"
 >;
 
 export type StoreResult = { ok: true; id?: string } | { ok: false; error: string; code?: "cap_reached" | "conflict" | "not_found" | "denied" };
@@ -28,7 +28,8 @@ export interface AccessStore {
   sign(id: string, sig: Signature): Promise<StoreResult>;
   tickWalkthrough(id: string, actor: Actor): Promise<StoreResult>;
   markFace(id: string, actor: Actor): Promise<StoreResult>;
-  setCap(groupId: string, cap: number): Promise<StoreResult>;
+  /** null = exempt (no cap). */
+  setCap(groupId: string, cap: number | null): Promise<StoreResult>;
   setSeasonEnd(id: string, seasonEnd: string | null): Promise<StoreResult>;
   /** The database's own "active + onboarded" check for the caller (486's ops_access_alarm_allowed). */
   alarmAllowedOnServer(): Promise<boolean>;

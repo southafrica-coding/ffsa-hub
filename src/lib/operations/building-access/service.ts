@@ -16,6 +16,7 @@ import {
   capCheck,
   isIsoDate,
   ownMember,
+  selfRequestGroup,
 } from "./rules";
 import type { AccessStore, World } from "./store";
 import { ALARM_COMMANDS, REVOKE_REASONS, type AlarmCommand, type RevokeReason, type Viewer } from "./types";
@@ -81,6 +82,7 @@ export async function createRequest(store: AccessStore, viewer: Viewer, body: Re
   const res = await store.insertMember({
     groupId: group.id,
     userId,
+    requestType: "sponsored",
     fullName,
     email,
     phone,
@@ -100,6 +102,55 @@ export async function createRequest(store: AccessStore, viewer: Viewer, body: Re
   }
   const id = res.id ?? "";
   return okay(core ? [{ type: "face_enrol_needed", memberId: id }] : [{ type: "request_created", memberId: id }], id);
+}
+
+/**
+ * The school-leader funnel: a school leader asks for access for THEMSELVES.
+ * A distinct request type: always pending, no sponsor, never auto-approved,
+ * decided by an access admin who is not them (486 enforces all of it).
+ */
+export async function requestSelf(store: AccessStore, viewer: Viewer, body: Record<string, unknown>): Promise<ActionResult> {
+  const w = await world(store);
+  if (!isWorld(w)) return w;
+  const group = selfRequestGroup(w.groups);
+  if (!group) return fail(404, "School leaders can't ask for access here yet.");
+  const fullName = str(body.full_name, 120);
+  if (!fullName) return fail(400, "Add your full name.");
+  const email = str(body.email, 200);
+  if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return fail(400, "That email doesn't look right.");
+  const phone = str(body.phone, 40);
+  const reason = str(body.reason, 500);
+  if (!reason) return fail(400, "Say which school and why you need access.");
+  const seasonEnd = body.season_end ? (isIsoDate(body.season_end) ? body.season_end : null) : null;
+  if (body.season_end && !seasonEnd) return fail(400, "The end date isn't a valid date.");
+  if (group.seasonal && !seasonEnd) return fail(400, "Add the date your season ends.");
+  if (w.members.some((m) => m.groupId === group.id && m.userId === viewer.userId && ["pending", "approved", "active"].includes(m.status))) {
+    return fail(409, "You already have a request in. An access admin will decide it.");
+  }
+  const cap = capCheck(group, w.members);
+  if (!cap.ok) return fail(409, `${group.name} is full (${cap.used} of ${cap.cap}). Ask OPS.`);
+  const res = await store.insertMember({
+    groupId: group.id,
+    userId: viewer.userId,
+    requestType: "school_leader_self",
+    fullName,
+    email,
+    phone,
+    sponsorId: null,
+    sponsorName: null,
+    reason,
+    seasonEnd,
+    status: "pending",
+    decidedAt: null,
+    decidedByName: null,
+  });
+  if (!res.ok) {
+    if (res.code === "cap_reached") return fail(409, `${group.name} is full.`);
+    if (res.code === "conflict") return fail(409, "You already have a request in. An access admin will decide it.");
+    if (res.code === "denied") return fail(403, "You can't ask for access here.");
+    return fail(500, res.error);
+  }
+  return okay([{ type: "request_created", memberId: res.id ?? "" }], res.id);
 }
 
 export async function decide(store: AccessStore, viewer: Viewer, memberId: string, decision: unknown): Promise<ActionResult> {
@@ -182,19 +233,20 @@ export async function markFace(store: AccessStore, viewer: Viewer, memberId: str
 
 export async function setCap(store: AccessStore, viewer: Viewer, groupId: string, cap: unknown): Promise<ActionResult> {
   if (!viewer.isAdmin) return fail(403, "Only access admins can change caps.");
-  const n = typeof cap === "number" ? cap : Number(cap);
-  if (!Number.isInteger(n) || n < 0 || n > 200) return fail(400, "The cap is a whole number from 0 to 200.");
+  // null / empty = exempt (no cap).
+  const exempt = cap === null || cap === undefined || cap === "";
+  const n = exempt ? null : typeof cap === "number" ? cap : Number(cap);
+  if (n !== null && (!Number.isInteger(n) || n < 0 || n > 200)) return fail(400, "The cap is a whole number from 0 to 200, or empty for no cap.");
   const w = await world(store);
   if (!isWorld(w)) return w;
   const group = w.groups.find((g) => g.id === groupId);
   if (!group) return fail(404, "Not found.");
-  if (group.kind === "core") return fail(400, "Core groups have no cap.");
   const { used } = capCheck(group, w.members);
-  if (n < used) {
+  if (n !== null && n < used) {
     return fail(409, `${used} ${used === 1 ? "person holds a place" : "people hold places"} in ${group.name}. Remove someone before setting the cap below ${used}.`);
   }
   const res = await store.setCap(groupId, n);
-  return res.ok ? okay([], groupId) : fail(500, res.error);
+  return res.ok ? okay([], groupId) : fail(res.code === "not_found" ? 404 : 500, res.error);
 }
 
 export async function setSeasonEnd(store: AccessStore, viewer: Viewer, memberId: string, value: unknown): Promise<ActionResult> {

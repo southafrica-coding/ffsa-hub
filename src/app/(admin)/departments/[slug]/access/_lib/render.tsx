@@ -17,7 +17,7 @@ export async function renderAccess(slug: string, screen: AccessScreen, rest = ""
   if (slug !== OPERATIONS_DEPARTMENT_SLUG) notFound();
   const user = await requireSignedIn(`/departments/${slug}/access${rest}`);
   const supabase = await sessionClient();
-  const mode = await resolveAccessMode(supabase, user.id);
+  const mode = await resolveAccessMode(supabase, user.id, process.env, { entry: screen === "school" });
   if (mode.mode === "no_access") notFound();
   if (mode.mode === "not_set_up") {
     return (

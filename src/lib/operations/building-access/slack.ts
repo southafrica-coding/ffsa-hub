@@ -46,7 +46,9 @@ export function requestCard(m: AccessMember, group: AccessGroup, env: Env = proc
   const text = `Building access request: ${m.fullName} (${group.name})`;
   const lines = [
     `*🔑 Building access request — ${esc(m.fullName)}*`,
-    `${esc(group.name)} · sponsored by ${esc(m.sponsorName ?? "someone")}`,
+    m.requestType === "school_leader_self"
+      ? `${esc(group.name)} · asked for themselves (school leader, no sponsor)`
+      : `${esc(group.name)} · sponsored by ${esc(m.sponsorName ?? "someone")}`,
     m.reason ? `_${esc(m.reason)}_` : null,
     m.seasonEnd ? `Until ${m.seasonEnd}` : null,
   ].filter(Boolean);
@@ -101,7 +103,7 @@ export async function notifyAccessEvents(
         const { data: m } = await admin.from("ops_access_members").select("*").eq("id", e.memberId).maybeSingle();
         if (!m) continue;
         const { data: g } = await admin.from("ops_access_groups").select("*").eq("id", m.group_id).maybeSingle();
-        const member = { id: m.id, fullName: m.full_name, sponsorName: m.sponsor_name, reason: m.reason, seasonEnd: m.season_end, revokedReason: m.revoked_reason } as AccessMember;
+        const member = { id: m.id, fullName: m.full_name, sponsorName: m.sponsor_name, requestType: m.request_type, reason: m.reason, seasonEnd: m.season_end, revokedReason: m.revoked_reason } as AccessMember;
         const group = { name: g?.name ?? "Group" } as AccessGroup;
         const msg = e.type === "request_created" ? requestCard(member, group, env) : revokedNotice(member);
         const res = await slack.postMessage({ channel, ...msg });

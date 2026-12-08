@@ -22,10 +22,14 @@ const group = (id: string) => s.groups.find((g) => g.id === id)!;
 
 describe("caps", () => {
   it("counts pending, approved and active against the cap; core groups never fill", () => {
-    expect(capCheck(group("demo-g-missio-men"), s.members)).toEqual({ ok: false, used: 3, cap: 3 });
-    expect(capCheck(group("demo-g-ops"), s.members).ok).toBe(true);
-    // A revoked person frees their place.
-    expect(capCheck(group("demo-g-missio-women"), s.members)).toEqual({ ok: true, used: 0, cap: 3 });
+    // The example new group has the default cap of 3 and is full.
+    expect(capCheck(group("demo-g-helpers"), s.members)).toEqual({ ok: false, used: 3, cap: 3 });
+    // Every predetermined group is exempt, however many people it holds.
+    for (const id of ["demo-g-ops", "demo-g-pw", "demo-g-lt", "demo-g-tosca", "demo-g-missio-men", "demo-g-missio-women", "demo-g-schools"]) {
+      expect(group(id).cap).toBeNull();
+      expect(capCheck(group(id), s.members).ok).toBe(true);
+    }
+    expect(capCheck(group("demo-g-missio-men"), s.members)).toEqual({ ok: true, used: 3, cap: null });
   });
 });
 
@@ -94,15 +98,25 @@ describe("who may do what", () => {
     const member = demoViewer("member");
     expect(canTickWalkthrough(member, byId("demo-m-3"), s.members)).toBe(true);
     expect(canTickWalkthrough(member, { ...byId("demo-m-3"), userId: member.userId }, s.members)).toBe(false);
+    // A face enroller may tick their own walkthrough, but not after someone else enrolled their face.
+    const e = demoViewer("enroller");
+    const own = { ...byId("demo-m-3"), userId: e.userId, faceEnrolledAt: null, faceEnrolledById: null };
+    expect(canTickWalkthrough(e, own, s.members)).toBe(true);
+    expect(canTickWalkthrough(e, { ...own, faceEnrolledAt: "2026-12-01T00:00:00Z", faceEnrolledById: "someone-else" }, s.members)).toBe(false);
     const stranger = { ...member, userId: "nobody" };
     expect(canTickWalkthrough(stranger, byId("demo-m-3"), s.members)).toBe(false);
   });
 
-  it("S2: only the face enroller marks face (not every admin), never their own", () => {
+  it("S2: only face enrollers mark face (not every admin); a face enroller may enrol their own", () => {
     expect(canMarkFace(demoViewer("member"), byId("demo-m-3"))).toBe(false);
     expect(canMarkFace(demoViewer("admin"), byId("demo-m-3"))).toBe(false);
     expect(canMarkFace(demoViewer("enroller"), byId("demo-m-3"))).toBe(true);
-    expect(canMarkFace(demoViewer("enroller"), { ...byId("demo-m-3"), userId: demoViewer("enroller").userId })).toBe(false);
+    expect(canMarkFace(demoViewer("enroller"), { ...byId("demo-m-3"), userId: demoViewer("enroller").userId })).toBe(true);
+    expect(canMarkFace(demoViewer("gideon"), byId("demo-m-3"))).toBe(true);
+    // Not a face enroller: never your own face.
+    expect(canMarkFace(demoViewer("member"), { ...byId("demo-m-3"), userId: demoViewer("member").userId })).toBe(false);
+    // After a self walkthrough, only that person enrols the face.
+    expect(canMarkFace(demoViewer("enroller"), { ...byId("demo-m-3"), walkthroughById: byId("demo-m-3").userId })).toBe(false);
   });
 
   it("B1: unlinked rows can't be onboarded until an admin links them", () => {

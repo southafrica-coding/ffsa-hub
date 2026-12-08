@@ -55,4 +55,20 @@ describe("486/487 building access migrations", () => {
     expect(rls).toMatch(/438/);
     expect(schema).toMatch(/438/);
   });
+
+  it("r3: face self-enrol only for enrollers, cap is nullable, school-leader funnel is a distinct request type, nothing seeded", () => {
+    const schema = read("486_");
+    const rls = read("487_");
+    expect(schema).toMatch(/cap\s+integer DEFAULT 3 CHECK \(cap IS NULL/);
+    expect(schema).toMatch(/self_request_allowed\s+boolean NOT NULL DEFAULT false/);
+    expect(schema).toMatch(/request_type\s+text NOT NULL DEFAULT 'sponsored' CHECK \(request_type IN \('sponsored', 'school_leader_self'\)\)/);
+    expect(schema).toMatch(/ops_access_gates_valid/);
+    expect(schema).toMatch(/ops_access_self_request_not_allowed/);
+    expect(schema).toMatch(/ops_access_request_type_frozen/);
+    expect(rls).toMatch(/school_leader_self/);
+    // No people or grants are written by the migration (previews share the prod DB).
+    expect(schema).not.toMatch(/INSERT INTO public\.(user_permissions|people|profiles|ops_access_members)/);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/ops_access_gates_valid/);
+  });
 });

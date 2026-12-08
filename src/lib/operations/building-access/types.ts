@@ -7,8 +7,10 @@ export type AccessGroup = {
   id: string;
   name: string;
   kind: GroupKind;
-  /** Null for core groups: no cap. */
+  /** Null = exempt (no cap): every predetermined group. New groups default to 3; admins edit it per group. */
   cap: number | null;
+  /** People may request this group for THEMSELVES (school leaders). Always needs an admin decision. */
+  selfRequestAllowed: boolean;
   seasonal: boolean;
   /** When set, only leaders of this staff ministry (and admins) sponsor into the group. */
   ministryId: string | null;
@@ -20,10 +22,16 @@ export type MemberStatus = "pending" | "approved" | "active" | "declined" | "rev
 export const REVOKE_REASONS = ["failed_lockup", "season_end", "sponsor_request", "left_group"] as const;
 export type RevokeReason = (typeof REVOKE_REASONS)[number];
 
+/** sponsored: a leader or admin put them forward. school_leader_self: they asked for themselves (no sponsor, never auto-approved). */
+export type RequestType = "sponsored" | "school_leader_self";
+
 export type AccessMember = {
   id: string;
   groupId: string;
   userId: string | null;
+  requestType: RequestType;
+  /** Does this person hold operations.access.face_enrol right now? Lets a face enroller enrol their own face. */
+  personHoldsFaceEnrol: boolean;
   fullName: string;
   email: string | null;
   phone: string | null;
@@ -93,7 +101,7 @@ export type Viewer = {
   isMinistryLeader: boolean;
 };
 
-export type DemoPersona = "admin" | "enroller" | "sponsor" | "member";
+export type DemoPersona = "admin" | "enroller" | "gideon" | "sponsor" | "school" | "member";
 
 /**
  * "mock": the in-memory mock alarm (demo, preview, local). "off": production

@@ -26,19 +26,18 @@ export function onboarding(m: AccessMember): Onboarding {
 }
 
 /**
- * All three gates done AND valid: the row is linked to a Hub user, and the
- * walkthrough and the face were done by someone other than the person
- * (486's guard and ops_access_alarm_allowed check the same).
+ * All three gates done AND valid (486's ops_access_gates_valid, same rule):
+ * the row is linked to a Hub user; the walkthrough was not the person's own,
+ * except a face enroller who enrolled their own face; the face was not the
+ * person's own, except a face enroller (they may enrol their own). There is
+ * no rule between the walkthrough giver and the face giver: the same other
+ * person may do both.
  */
 export function gatesValid(m: AccessMember): boolean {
-  return (
-    !!m.userId &&
-    onboarding(m).complete &&
-    !!m.walkthroughById &&
-    m.walkthroughById !== m.userId &&
-    !!m.faceEnrolledById &&
-    m.faceEnrolledById !== m.userId
-  );
+  if (!m.userId || !onboarding(m).complete || !m.walkthroughById || !m.faceEnrolledById) return false;
+  const walkOk = m.walkthroughById !== m.userId || (m.faceEnrolledById === m.userId && m.personHoldsFaceEnrol);
+  const faceOk = m.faceEnrolledById !== m.userId || m.personHoldsFaceEnrol;
+  return walkOk && faceOk;
 }
 
 /** Status after a change: approved becomes active only once the gates are done and valid. */
@@ -73,7 +72,12 @@ export function canSponsorInto(viewer: Viewer, group: AccessGroup): boolean {
   return group.ministryId === null || viewer.leadsMinistryIds.includes(group.ministryId);
 }
 
-/** Approve / decline: an access admin who is neither the person nor the sponsor. */
+/** The school-leader funnel: this group takes requests from the person themselves. */
+export function selfRequestGroup(groups: readonly AccessGroup[]): AccessGroup | null {
+  return groups.find((g) => g.selfRequestAllowed && g.kind === "sponsored") ?? null;
+}
+
+/** Approve / decline: an access admin who is neither the person nor the sponsor (a self-request has no sponsor). */
 export function canDecide(viewer: Viewer, m: AccessMember): boolean {
   return viewer.isAdmin && m.status === "pending" && m.userId !== viewer.userId && m.sponsorId !== viewer.userId;
 }
@@ -101,17 +105,26 @@ export function canSign(viewer: Viewer, m: AccessMember): boolean {
 
 /**
  * An existing, fully onboarded list member ticks off the walkthrough, never
- * their own. Admins may sign off the first wave (the one-time rule).
+ * their own (a face enroller finishing their own onboarding is the one
+ * exception). Admins may sign off the first wave (the one-time rule).
  */
 export function canTickWalkthrough(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
   if (!ONBOARDING.includes(m.status) || !m.userId) return false;
-  if (m.userId === viewer.userId) return false;
+  if (m.userId === viewer.userId) {
+    // Your own walkthrough: only a face enroller finishing their own onboarding,
+    // and not if someone else already enrolled their face (it would never count).
+    return viewer.canEnrolFace && !(m.faceEnrolledAt && m.faceEnrolledById !== m.userId);
+  }
   if (viewer.isAdmin) return true;
   return alarmAllowed(ownMember(viewer, members));
 }
 
 export function canMarkFace(viewer: Viewer, m: AccessMember): boolean {
-  return ONBOARDING.includes(m.status) && !!m.userId && viewer.canEnrolFace && m.userId !== viewer.userId;
+  if (!ONBOARDING.includes(m.status) || !m.userId || !viewer.canEnrolFace) return false;
+  // A face enroller may enrol their own face. If the person already ticked their
+  // own walkthrough, only they may (otherwise it would never count).
+  if (m.userId !== viewer.userId && m.walkthroughById === m.userId) return false;
+  return true;
 }
 
 /** Who may see a row: admins all, sponsors theirs, the person their own, active list members (to tick walkthroughs). */

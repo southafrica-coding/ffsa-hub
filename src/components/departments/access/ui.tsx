@@ -97,7 +97,7 @@ export function DemoBanner({
   );
 }
 
-export type AccessScreen = "list" | "request" | "person" | "alarm" | "lockups";
+export type AccessScreen = "list" | "request" | "person" | "alarm" | "lockups" | "school";
 
 export function AccessTabs({ base, active, isAdmin }: { base: string; active: AccessScreen; isAdmin: boolean }) {
   const tabs: { key: AccessScreen; label: string; href: string }[] = [

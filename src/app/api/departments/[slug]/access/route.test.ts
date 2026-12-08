@@ -34,6 +34,24 @@ describe("POST /api/departments/operations/access on a preview (demo)", () => {
     expect(rpc).not.toHaveBeenCalled();
   });
 
+  it("a school leader (not on the list) can send a school-leader request, which lands pending", async () => {
+    const res = await call({
+      action: "school_request",
+      full_name: "Pat Principal",
+      reason: "Head of a school",
+      season_end: "2027-03-31",
+      demoState: demoSeed("school"),
+    });
+    expect(res.status).toBe(200);
+    const json = await res.json();
+    expect(json.demoState.members.find((m: { fullName: string }) => m.fullName === "Pat Principal")).toMatchObject({
+      requestType: "school_leader_self",
+      status: "pending",
+      sponsorId: null,
+    });
+    expect(from).not.toHaveBeenCalled();
+  });
+
   it("still checks permissions on the server (a list member can't approve)", async () => {
     const res = await call({ action: "decide", member_id: "demo-m-6", decision: "approved", demoState: demoSeed("member") });
     expect(res.status).toBe(403);

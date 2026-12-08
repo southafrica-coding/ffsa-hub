@@ -19,6 +19,7 @@ export const ACCESS_ACTIONS = [
   "alarm",
   "lockup",
   "link_user",
+  "school_request",
 ] as const;
 export type AccessAction = (typeof ACCESS_ACTIONS)[number];
 export const isAccessAction = (v: unknown): v is AccessAction => ACCESS_ACTIONS.includes(v as AccessAction);
@@ -55,6 +56,8 @@ export async function runAccessAction(
     }
     case "lockup":
       return svc.recordLockup(store, viewer, body);
+    case "school_request":
+      return svc.requestSelf(store, viewer, body);
     case "link_user":
       return svc.linkUser(store, viewer, id(body.member_id), body.email);
   }
