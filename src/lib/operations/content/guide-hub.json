@@ -43,7 +43,7 @@
             "h": "What the team sees"
           },
           {
-            "p": "Each request is posted in #maintenance-request-submissions: what's wrong first, then where and how urgent, then who asked and when, with buttons for the next status and Add a note. In its thread are the photos and the plain-text copy for the crew's WhatsApp group (the crew aren't on Slack), with a ✓ Sent to WhatsApp button under it."
+            "p": "Each request is posted in #maintenance-request-submissions: what's wrong first, then where and how urgent, then who asked and when, with buttons for the next status and Add a note. In its thread are the photos (up to 10 MB each; they're also kept on the request in the Hub) and the plain-text copy for the crew's WhatsApp group (the crew aren't on Slack), with a ✓ Sent to WhatsApp button under it."
           },
           {
             "h": "Four statuses"
@@ -231,6 +231,23 @@
             ]
           },
           {
+            "h": "Notes"
+          },
+          {
+            "p": "Anyone on the operations team or Hospitality can add a note to a room (\"Painted the bathroom\", \"Window still sticks\"). Each note shows who wrote it and when, newest first. Notes aren't changed afterwards, so the log is the room's history."
+          },
+          {
+            "h": "Photos"
+          },
+          {
+            "ul": [
+              "Upload photos straight onto a room's page, for example after an inspection or a repair. Say what each one shows. JPEG, PNG, WebP or iPhone (HEIC) photos, up to 10 MB.",
+              "Photos sent with a maintenance request from Slack are kept on the request too, and show on the room the request is in. Move the request to another room and its photos move with it.",
+              "Tap a photo to see it full size. Whoever added a photo, or an admin, can remove it.",
+              "Photos are only for the operations team and Hospitality (and whoever a request is given to, for that request's photos)."
+            ]
+          },
+          {
             "h": "Something needs fixing"
           },
           {
@@ -315,6 +332,11 @@
     ]
   },
   "changes": [
+    [
+      "2026-12-04",
+      "buildings",
+      "A room's page has a dated notes log and photos: upload them on the room, and photos sent with a request show on its room."
+    ],
     [
       "2026-12-01",
       "maintenance",

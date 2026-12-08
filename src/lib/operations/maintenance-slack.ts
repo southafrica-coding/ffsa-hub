@@ -67,6 +67,8 @@ import { isMaintenanceLead } from "./access";
 import { matchRoom } from "./rooms";
 import { rateByRules, rateRequest, type Rating } from "./maintenance-urgency";
 import { titleFromIssue } from "./parse-request";
+import { storeRequestPhoto } from "./photos";
+import { MAX_PHOTO_BYTES } from "./photo-types";
 import { actorFor, noteModal, whoIs } from "./slack";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -389,6 +391,27 @@ async function submitRequest(
   const { data: row } = await getItem(admin, id);
   const item = toItem(row);
 
+  // Each photo is downloaded once: a copy kept on the request in the Hub
+  // (it shows on the room's page), and the same bytes go to the thread.
+  const photos: { name: string; data: Buffer }[] = [];
+  for (const f of files) {
+    const url = f.url_private_download ?? f.url_private;
+    if (!url) continue;
+    try {
+      photos.push({ name: f.name ?? "photo.jpg", data: await slack.downloadFile(url, "hub", { maxBytes: MAX_PHOTO_BYTES }) });
+    } catch (err) {
+      console.error("[maintenance] photo download", err);
+    }
+  }
+  for (const p of photos) {
+    try {
+      const kept = await storeRequestPhoto(admin, { itemId: id, bytes: p.data, takenByName: who.name });
+      if (!kept.ok) console.error("[maintenance] photo not kept", kept.error);
+    } catch (err) {
+      console.error("[maintenance] photo not kept", err);
+    }
+  }
+
   // The post for the team, then its thread: the WhatsApp copy and the photos.
   if (r.intake) {
     const posted = await slack.postMessage({ channel: r.intake, ...requestPost(item) }).catch((err) => {
@@ -399,12 +422,9 @@ async function submitRequest(
       await updateItem(admin, id, { slack_channel: r.intake, slack_ts: posted.ts });
       await slack.postMessage({ channel: r.intake, thread_ts: posted.ts, ...whatsappMessage(item) }).catch(() => {});
       let shared = 0;
-      for (const f of files) {
-        const url = f.url_private_download ?? f.url_private;
-        if (!url) continue;
+      for (const p of photos) {
         try {
-          const data = await slack.downloadFile(url);
-          const up = await slack.uploadFile({ channel: r.intake, thread_ts: posted.ts, filename: f.name ?? "photo.jpg", data });
+          const up = await slack.uploadFile({ channel: r.intake, thread_ts: posted.ts, filename: p.name, data: p.data });
           if (up.ok) shared += 1;
           else console.error("[maintenance] photo upload", up.error);
         } catch (err) {
