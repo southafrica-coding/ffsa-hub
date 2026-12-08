@@ -273,16 +273,35 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_gates_valid(uuid, timestamptz, timestamptz, uuid, timestamptz, uuid) FROM PUBLIC, anon, authenticated;
 
+-- How the guard recognises its own RPCs (r5). It used to read a GUC
+-- (app.ops_access_rpc) that ANY session can set with set_config, so a direct
+-- SQL session could forge "I am an RPC" and write stamps. Now an RPC writes a
+-- row to this private table (this transaction's id + the member it is
+-- stamping), does its one UPDATE, and deletes the row again. The table has no
+-- grants and RLS with no policies, so only the SECURITY DEFINER functions
+-- below (owned by the migration role) can write it; the guard, also
+-- SECURITY DEFINER, reads it. The marker is per transaction AND per member,
+-- is rolled back with the transaction, and never outlives the UPDATE. No role
+-- creation or ownership change is needed (works the same on Supabase).
+CREATE TABLE IF NOT EXISTS public.ops_access_rpc_ctx (
+  xid       bigint NOT NULL,
+  member_id uuid   NOT NULL,
+  PRIMARY KEY (xid, member_id)
+);
+ALTER TABLE public.ops_access_rpc_ctx ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ops_access_rpc_ctx FROM PUBLIC, anon, authenticated, service_role;
+
 -- Guard: who may set what, and the computed alarm status.
--- auth.uid() IS NULL is the service role (Slack buttons); RPCs set
--- app.ops_access_rpc so their stamps pass. The user_id freeze, the
+-- auth.uid() IS NULL is the service role (Slack buttons); the RPCs mark their
+-- UPDATE in ops_access_rpc_ctx so their stamps pass. The user_id freeze, the
 -- no-self-nomination rule, the no-self-decide rule and the computed status
 -- apply to EVERY caller, the service role and the RPCs included.
 CREATE OR REPLACE FUNCTION public.ops_access_members_guard()
 RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
-  is_rpc boolean := coalesce(current_setting('app.ops_access_rpc', true), '') = 'on';
+  -- Unforgeable: only the RPCs below can write this table (see above).
+  is_rpc boolean := EXISTS (SELECT 1 FROM public.ops_access_rpc_ctx WHERE xid = txid_current() AND member_id = NEW.id);
   g_kind text;
   g_self boolean;
   is_decision boolean := false;
@@ -540,11 +559,11 @@ BEGIN
   END IF;
   INSERT INTO public.ops_access_acks (member_id, signer_name, typed_signature, conditions_version, ip_address, signed_by)
   VALUES (p_member_id, trim(p_signer_name), trim(p_typed_signature), p_version, p_ip, auth.uid());
-  PERFORM set_config('app.ops_access_rpc', 'on', true);
+  INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), p_member_id) ON CONFLICT DO NOTHING;
   UPDATE public.ops_access_members
      SET signed_at = now(), signed_name = trim(p_typed_signature), conditions_version = p_version
    WHERE id = p_member_id;
-  PERFORM set_config('app.ops_access_rpc', 'off', true);
+  DELETE FROM public.ops_access_rpc_ctx WHERE xid = txid_current() AND member_id = p_member_id;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_sign(uuid, text, text, text, text) FROM PUBLIC, anon;
@@ -573,11 +592,11 @@ BEGIN
     RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
   END IF;
   IF m.walkthrough_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
-  PERFORM set_config('app.ops_access_rpc', 'on', true);
+  INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), p_member_id) ON CONFLICT DO NOTHING;
   UPDATE public.ops_access_members
      SET walkthrough_at = now(), walkthrough_by = auth.uid(), walkthrough_by_name = public.ops_access_caller_name()
    WHERE id = p_member_id;
-  PERFORM set_config('app.ops_access_rpc', 'off', true);
+  DELETE FROM public.ops_access_rpc_ctx WHERE xid = txid_current() AND member_id = p_member_id;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_tick_walkthrough(uuid) FROM PUBLIC, anon;
@@ -601,11 +620,11 @@ BEGIN
     RAISE EXCEPTION 'self_walkthrough_needs_own_face' USING ERRCODE = '42501';
   END IF;
   IF m.face_enrolled_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
-  PERFORM set_config('app.ops_access_rpc', 'on', true);
+  INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), p_member_id) ON CONFLICT DO NOTHING;
   UPDATE public.ops_access_members
      SET face_enrolled_at = now(), face_enrolled_by = auth.uid(), face_enrolled_by_name = public.ops_access_caller_name()
    WHERE id = p_member_id;
-  PERFORM set_config('app.ops_access_rpc', 'off', true);
+  DELETE FROM public.ops_access_rpc_ctx WHERE xid = txid_current() AND member_id = p_member_id;
 END;
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_mark_face(uuid) FROM PUBLIC, anon;

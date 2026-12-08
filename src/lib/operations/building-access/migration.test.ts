@@ -16,7 +16,7 @@ describe("486/487 building access migrations", () => {
     const schema = read("486_");
     const rls = read("487_");
     const tables = [...schema.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(7);
+    expect(tables.length).toBe(8); // 7 data tables + the r5 RPC marker table
     for (const t of tables) {
       expect(rls).toMatch(new RegExp(`ALTER TABLE public\\.${t}\\s+ENABLE ROW LEVEL SECURITY`));
       expect(rls).toContain(`public.${t}`);
@@ -70,6 +70,22 @@ describe("486/487 building access migrations", () => {
     expect(schema).not.toMatch(/INSERT INTO public\.(user_permissions|people|profiles|ops_access_members)/);
     const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
     expect(rb).toMatch(/ops_access_gates_valid/);
+  });
+
+  it("r5: the guard recognises its RPCs by an unforgeable marker, not a settable GUC", () => {
+    const schema = read("486_");
+    const rls = read("487_");
+    expect(schema).not.toMatch(/current_setting\('app\.ops_access_rpc'/);
+    expect(schema).not.toMatch(/set_config\('app\.ops_access_rpc'/);
+    expect(schema).toMatch(/CREATE TABLE IF NOT EXISTS public\.ops_access_rpc_ctx/);
+    expect(schema).toMatch(/REVOKE ALL ON public\.ops_access_rpc_ctx FROM PUBLIC, anon, authenticated, service_role/);
+    expect(schema).toMatch(/WHERE xid = txid_current\(\) AND member_id = NEW\.id/);
+    // each of the three RPCs marks, updates, and clears
+    expect(schema.match(/INSERT INTO public\.ops_access_rpc_ctx/g)?.length).toBe(3);
+    expect(schema.match(/DELETE FROM public\.ops_access_rpc_ctx/g)?.length).toBe(3);
+    expect(rls).toMatch(/REVOKE ALL ON public\.ops_access_rpc_ctx FROM PUBLIC, authenticated, service_role/);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/ops_access_rpc_ctx/);
   });
 
   it("r4: every move into approved/active/declined is a decision; the DB floors the cap; face enroller ids are not open", () => {

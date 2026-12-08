@@ -503,11 +503,17 @@ RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
 SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: not an access admin: no reinstating, even with RLS out of the way');
 SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r1'), '42501', 'r4: not an access admin: no decision either');
--- ...and no RPC can carry a decision.
+-- ...and no RPC can carry a decision (a real ctx marker, written by the owner as the RPCs do).
 SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
-SELECT set_config('app.ops_access_rpc', 'on', false);
-SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), '42501', 'r4: a decision cannot ride the RPC flag');
-SELECT set_config('app.ops_access_rpc', 'off', false);
+SELECT public.expect_error(format($s$DO $x$ BEGIN
+  INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), %L);
+  UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L;
+END $x$$s$, :'m_r2', :'m_r2'), '42501', 'r4: a decision cannot ride the RPC marker');
+-- The marker is per member: a marker for one row does not open another row's stamps.
+SELECT public.expect_error(format($s$DO $x$ BEGIN
+  INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), %L);
+  UPDATE public.ops_access_members SET walkthrough_at = now() WHERE id = %L;
+END $x$$s$, :'m_r2', :'m_r1'), '42501', 'r5: the RPC marker is scoped to its own member');
 SELECT set_config('request.jwt.claim.sub', '', false);
 
 -- (d) Service role (Slack path), every route: needs decided_by, never the person or sponsor.
@@ -582,6 +588,63 @@ DELETE FROM public.ops_access_groups WHERE id = :'g_fl';
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '', false);
 
+-- ── 6g. r5: the guard's "this is one of my RPCs" marker cannot be forged ──
+-- Up to r4 the guard read a GUC (app.ops_access_rpc) that any session can set
+-- with set_config. A signed-in user with a direct SQL session could set it,
+-- insert a forged active row with stamps, and get the alarm.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);   -- a ministry leader
+SELECT set_config('app.ops_access_rpc', 'on', false);                                          -- the old forge
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, signed_name, conditions_version,
+    walkthrough_at, walkthrough_by, walkthrough_by_name, face_enrolled_at, face_enrolled_by, face_enrolled_by_name)
+  VALUES (:'g_men', '99999999-9999-9999-9999-999999999999', 'Forge Fiona', 'active', now(), 'Forge', 'v',
+    now(), 'abababab-abab-abab-abab-abababababab', 'Other', now(), 'abababab-abab-abab-abab-abababababab', 'Other')
+  RETURNING id AS m_forge \gset
+SELECT public.expect_true(format($s$SELECT status = 'pending' AND signed_at IS NULL AND walkthrough_at IS NULL AND walkthrough_by IS NULL
+  AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_forge'),
+  'r5: a forged "active, stamped" insert (GUC set) lands pending with no stamps');
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r5: the forged row gives no alarm');
+-- An admin with the same forge cannot write stamps onto an existing row either.
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT set_config('app.ops_access_rpc', 'on', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET walkthrough_at = now(), walkthrough_by = 'abababab-abab-abab-abab-abababababab' WHERE id = %L$s$, :'m_forge'),
+  '42501', 'r5: forged GUC + stamp update is refused (walkthrough)');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET signed_at = now(), face_enrolled_at = now(), face_enrolled_by = 'abababab-abab-abab-abab-abababababab' WHERE id = %L$s$, :'m_forge'),
+  '42501', 'r5: forged GUC + stamp update is refused (signed/face)');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active', walkthrough_at = now(), walkthrough_by = 'abababab-abab-abab-abab-abababababab' WHERE id = %L$s$, :'m_forge'),
+  '42501', 'r5: forged GUC + status active + stamps is refused');
+SELECT public.expect_true(format($s$SELECT status = 'pending' AND walkthrough_at IS NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_forge'), 'r5: nothing changed');
+-- The marker table itself is closed to the app roles.
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), %L)$s$, :'m_forge'), '42501', 'r5: authenticated cannot write the marker table');
+SELECT public.expect_error($s$SELECT 1 FROM public.ops_access_rpc_ctx$s$, '42501', 'r5: authenticated cannot read the marker table');
+SELECT public.expect_error($s$DELETE FROM public.ops_access_rpc_ctx$s$, '42501', 'r5: authenticated cannot clear the marker table');
+RESET ROLE;
+SET ROLE anon;
+SELECT public.expect_error($s$SELECT 1 FROM public.ops_access_rpc_ctx$s$, '42501', 'r5: anon cannot read the marker table');
+RESET ROLE;
+SET ROLE service_role;
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), %L)$s$, :'m_forge'), '42501', 'r5: nor the service role');
+RESET ROLE;
+-- The real RPCs still work end to end, and leave no marker behind.
+SET ROLE authenticated;
+SELECT set_config('app.ops_access_rpc', 'off', false);
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_forge'), 1, 'r5: another admin approves the (pending) row');
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.ops_access_sign(:'m_forge'::uuid, 'Fiona', 'Fiona', 'v', '10.0.0.1');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.ops_access_tick_walkthrough(:'m_forge'::uuid);
+SELECT public.ops_access_mark_face(:'m_forge'::uuid);
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true(format($s$SELECT status = 'active' AND public.ops_access_alarm_allowed(auth.uid()) FROM public.ops_access_members WHERE id = %L$s$, :'m_forge'),
+  'r5: the real RPCs (sign, walkthrough, face) still onboard a person');
+RESET ROLE;
+SELECT public.expect_count('SELECT 1 FROM public.ops_access_rpc_ctx', 0, 'r5: the RPCs leave no marker behind');
+SELECT set_config('app.ops_access_rpc', 'off', false);
+SELECT set_config('request.jwt.claim.sub', '', false);
+DELETE FROM public.ops_access_members WHERE id = :'m_forge';
+
 -- ── 7. Service role (Slack buttons): no self-decide (S3) ──
 SELECT set_config('request.jwt.claim.sub', '', false);
 INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id)
@@ -653,7 +716,7 @@ SELECT public.expect_true(format($s$SELECT user_id IS NULL AND status = 'approve
 \ir ../rollbacks/486_ops_building_access.sql
 SELECT public.expect_count($q$SELECT 1 FROM pg_proc WHERE proname LIKE 'ops_access%' OR proname IN
   ('can_sponsor_ops_access', 'is_ops_access_admin', 'can_enrol_ops_access_face')$q$, 0, 'rollback drops every function');
-SELECT public.expect_count($q$SELECT 1 FROM pg_class WHERE relname LIKE 'ops_access%' AND relkind = 'r'$q$, 0, 'rollback drops every table');
+SELECT public.expect_count($q$SELECT 1 FROM pg_class WHERE relname LIKE 'ops_access%' AND relkind = 'r'$q$, 0, 'rollback drops every table (incl. the r5 marker table)');
 SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 0, 'rollback removes the keys');
 SELECT public.expect_count($q$SELECT 1 FROM public.user_permissions$q$, 0, 'rollback removes the grants first');
 
