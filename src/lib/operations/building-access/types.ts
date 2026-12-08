@@ -32,6 +32,8 @@ export type AccessMember = {
   requestType: RequestType;
   /** Does this person hold operations.access.face_enrol right now? Lets a face enroller enrol their own face. */
   personHoldsFaceEnrol: boolean;
+  /** Does this person hold operations.access.walkthrough_signoff right now? Lets a holder sign off their own walkthrough (r6). */
+  personHoldsWalkthroughSignoff: boolean;
   fullName: string;
   email: string | null;
   phone: string | null;
@@ -95,6 +97,8 @@ export type Viewer = {
   isAdmin: boolean;
   /** Marks face enrolment done: operations.access.face_enrol only (H E). Being an admin is not enough. */
   canEnrolFace: boolean;
+  /** Ticks a lockup walkthrough (anyone's, own included): operations.access.walkthrough_signoff only (r6). */
+  canSignOffWalkthrough: boolean;
   /** Staff ministries this person leads: sponsors their own people. */
   leadsMinistryIds: string[];
   /** Leads at least one staff ministry. */

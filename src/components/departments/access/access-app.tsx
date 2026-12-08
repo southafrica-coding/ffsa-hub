@@ -14,6 +14,7 @@ import {
   CONDITIONS_TITLE,
   CONDITIONS_VERSION,
   FACE_ENROLLER_NAME,
+  WALKTHROUGH_SIGNOFF_NAME,
   LOCKUP_CHECKLIST,
   LOCKUP_CHECKLIST_VERSION,
   MAIN_OPS_CONTACT,
@@ -165,7 +166,10 @@ function ListScreen({ api, base }: { api: AccessApi; base: string }) {
           <span className="font-semibold text-ink">Access admins:</span> {ACCESS_ADMIN_NAMES.join(", ")}.
         </p>
         <p>
-          <span className="font-semibold text-ink">Main OPS contact and face enrolment:</span> {MAIN_OPS_CONTACT}.
+          <span className="font-semibold text-ink">Main OPS contact:</span> {MAIN_OPS_CONTACT}. <span className="font-semibold text-ink">Face enrolment:</span> {FACE_ENROLLER_NAME}.
+        </p>
+        <p>
+          <span className="font-semibold text-ink">Walkthrough sign-off:</span> {WALKTHROUGH_SIGNOFF_NAME}.
         </p>
         <p>
           Staff hours are {STAFF_HOURS}, through Toro. Out of hours only list people open the building. Requests go to{" "}
@@ -511,12 +515,12 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
             </Step>
             <Step n="F" title="Lockup walkthrough" done={o.walkthrough} meta={m.walkthroughAt ? `Ticked off by ${m.walkthroughByName} · ${fmtWhen(m.walkthroughAt)}` : null}>
               {!o.walkthrough &&
-                (canTickWalkthrough(snap.viewer, m, snap.members) ? (
+                (canTickWalkthrough(snap.viewer, m) ? (
                   <Btn disabled={!!api.busy} onClick={() => api.act("walkthrough", { member_id: m.id }, "Walkthrough ticked off.")}>
-                    {m.userId === snap.viewer.userId ? "I did my own walkthrough" : "I walked them through it"}
+                    {m.userId === snap.viewer.userId ? "Sign off my own walkthrough" : "Sign off the walkthrough"}
                   </Btn>
                 ) : (
-                  <Hint>A list member who already has the alarm (never the person, unless they are a face enroller) walks them through lockup and ticks this off. An admin signs off the first wave.</Hint>
+                  <Hint>{WALKTHROUGH_SIGNOFF_NAME} walks the person through lockup and signs it off here. Nobody else can, admins included.</Hint>
                 ))}
             </Step>
             <Step n="G" title="Face enrolled at the side door" done={o.face} meta={m.faceEnrolledAt ? `Marked by ${m.faceEnrolledByName} · ${fmtWhen(m.faceEnrolledAt)}` : null}>
@@ -733,7 +737,7 @@ function AlarmScreen({ api }: { api: AccessApi }) {
         <Empty title="Your alarm permission isn't on">
           {me ? (
             onboarding(me).complete ? (
-              <>Your row isn&apos;t complete: it needs a linked Hub account, and your own walkthrough or face only counts if you are a face enroller. Ask an access admin.</>
+              <>Your row isn&apos;t complete: it needs a linked Hub account, and your own walkthrough only counts if you hold walkthrough sign-off, and your own face only if you are a face enroller. Ask an access admin.</>
             ) : (
               <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
             )

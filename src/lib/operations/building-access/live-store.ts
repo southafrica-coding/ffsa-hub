@@ -77,15 +77,14 @@ const toGroup = (r: GRow): AccessGroup => ({
  * self-done step was valid when it was written (the alarm check re-checks
  * live), so the screen shows it as the DB does instead of guessing.
  */
-const toMember = (r: MRow, enrollers: ReadonlySet<string>, trustStoredActive: boolean): AccessMember => ({
+const toMember = (r: MRow, enrollers: ReadonlySet<string>, signoffs: ReadonlySet<string>, trustStoredActive: boolean): AccessMember => ({
   id: r.id,
   groupId: r.group_id,
   userId: r.user_id,
   requestType: r.request_type ?? "sponsored",
-  personHoldsFaceEnrol:
-    !!r.user_id &&
-    (enrollers.has(r.user_id) ||
-      (trustStoredActive && r.status === "active" && (r.walkthrough_by === r.user_id || r.face_enrolled_by === r.user_id))),
+  personHoldsFaceEnrol: !!r.user_id && (enrollers.has(r.user_id) || (trustStoredActive && r.status === "active" && r.face_enrolled_by === r.user_id)),
+  personHoldsWalkthroughSignoff:
+    !!r.user_id && (signoffs.has(r.user_id) || (trustStoredActive && r.status === "active" && r.walkthrough_by === r.user_id)),
   fullName: r.full_name,
   email: r.email,
   phone: r.phone,
@@ -115,7 +114,7 @@ export class LiveStore implements AccessStore {
   constructor(private client: Client) {}
 
   async load(): Promise<World | null> {
-    const [groups, members, alarmLog, lockups, areas, enrollerIds, adminRes] = await Promise.all([
+    const [groups, members, alarmLog, lockups, areas, enrollerIds, adminRes, signoffIds] = await Promise.all([
       this.client.from("ops_access_groups").select("*").order("sort_order").order("name"),
       this.client.from("ops_access_members").select("*").order("requested_at", { ascending: false }),
       this.client.from("ops_access_alarm_log").select("*").order("at", { ascending: false }).limit(100),
@@ -123,10 +122,13 @@ export class LiveStore implements AccessStore {
       this.client.from("ops_access_alarm_state").select("*").order("area"),
       this.client.rpc("ops_access_face_enroller_ids"),
       this.client.rpc("is_ops_access_admin"),
+      this.client.rpc("ops_access_walkthrough_signoff_ids"),
     ]);
     // Who holds face_enrol: lets a face enroller finish their own onboarding on screen.
     // The function returns everyone to an access admin, and only the caller to anyone else.
     const viewerIsAdmin = adminRes.data === true;
+    // Same scoping for walkthrough sign-off holders (r6).
+    const signoffs = new Set<string>(Array.isArray(signoffIds.data) ? (signoffIds.data as string[]) : []);
     const enrollers = new Set<string>(Array.isArray(enrollerIds.data) ? (enrollerIds.data as string[]) : []);
     if (isMissingRelation(groups.error) || isMissingRelation(members.error)) return null;
     if (groups.error || members.error) return null;
@@ -135,7 +137,7 @@ export class LiveStore implements AccessStore {
       : ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "unknown" as const }));
     return {
       groups: ((groups.data ?? []) as GRow[]).map(toGroup),
-      members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers, !viewerIsAdmin)),
+      members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers, signoffs, !viewerIsAdmin)),
       alarmLog: ((alarmLog.data ?? []) as LRow[]).map((r) => ({
         id: r.id,
         at: r.at,

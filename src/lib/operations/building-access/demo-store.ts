@@ -1,7 +1,7 @@
 // OPS Building Access: the demo store. Changes a Snapshot in memory only.
 // Nothing here can reach the database: it has no client to reach it with.
 
-import { demoHoldsFaceEnrol, demoModeAllowed, demoUserIdForEmail } from "./demo";
+import { demoHoldsFaceEnrol, demoHoldsWalkthroughSignoff, demoModeAllowed, demoUserIdForEmail } from "./demo";
 import { HOLDS_A_PLACE, settledStatus } from "./rules";
 import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
 import type { AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, Snapshot } from "./types";
@@ -29,7 +29,7 @@ export class DemoStore implements AccessStore {
     const next = fn(this.state.members[i]);
     if (!next) return { ok: false, error: "Someone already changed this", code: "conflict" };
     const members = [...this.state.members];
-    const withFlag = { ...next, personHoldsFaceEnrol: demoHoldsFaceEnrol(next.userId) };
+    const withFlag = { ...next, personHoldsFaceEnrol: demoHoldsFaceEnrol(next.userId), personHoldsWalkthroughSignoff: demoHoldsWalkthroughSignoff(next.userId) };
     members[i] = { ...withFlag, status: settledStatus(withFlag) };
     this.state = { ...this.state, members };
     return { ok: true, id };
@@ -62,6 +62,7 @@ export class DemoStore implements AccessStore {
       ...row,
       id,
       personHoldsFaceEnrol: demoHoldsFaceEnrol(row.userId),
+      personHoldsWalkthroughSignoff: demoHoldsWalkthroughSignoff(row.userId),
       requestedAt: this.iso(),
       signedAt: null,
       signedName: null,
@@ -100,10 +101,10 @@ export class DemoStore implements AccessStore {
   }
 
   async tickWalkthrough(id: string, actor: Actor) {
+    // As 486 (r6): walkthrough sign-off holders only, for anyone, their own included.
+    if (!actor.canSignOffWalkthrough) return { ok: false as const, error: "Walkthrough sign-off only", code: "denied" as const };
     return this.patch(id, (m) => {
       if (!m.userId) return null;
-      // As 486: your own walkthrough only if you hold face_enrol, and not after someone else enrolled your face.
-      if (m.userId === actor.userId && (!actor.canEnrolFace || (m.faceEnrolledAt && m.faceEnrolledById !== m.userId))) return null;
       return { ...m, walkthroughAt: this.iso(), walkthroughByName: actor.name, walkthroughById: actor.userId };
     });
   }
@@ -112,8 +113,7 @@ export class DemoStore implements AccessStore {
     if (!actor.canEnrolFace) return { ok: false as const, error: "Face enroller only", code: "denied" as const };
     return this.patch(id, (m) => {
       if (!m.userId) return null;
-      // As 486: you may enrol your own face; after a self walkthrough only they may.
-      if (m.userId !== actor.userId && m.walkthroughById === m.userId) return null;
+      // As 486: a face enroller may enrol anyone's face, their own included.
       return { ...m, faceEnrolledAt: this.iso(), faceEnrolledByName: actor.name, faceEnrolledById: actor.userId };
     });
   }

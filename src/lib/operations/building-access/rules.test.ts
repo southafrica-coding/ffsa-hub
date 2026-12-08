@@ -94,17 +94,30 @@ describe("who may do what", () => {
     expect(canDecide(demoViewer("admin"), { ...pending, userId: "demo-u-admin" })).toBe(false);
   });
 
-  it("nobody ticks their own walkthrough; onboarded members can tick others", () => {
+  it("r6: only walkthrough sign-off holders tick a walkthrough, anyone's, their own included", () => {
     const member = demoViewer("member");
-    expect(canTickWalkthrough(member, byId("demo-m-3"), s.members)).toBe(true);
-    expect(canTickWalkthrough(member, { ...byId("demo-m-3"), userId: member.userId }, s.members)).toBe(false);
-    // A face enroller may tick their own walkthrough, but not after someone else enrolled their face.
-    const e = demoViewer("enroller");
-    const own = { ...byId("demo-m-3"), userId: e.userId, faceEnrolledAt: null, faceEnrolledById: null };
-    expect(canTickWalkthrough(e, own, s.members)).toBe(true);
-    expect(canTickWalkthrough(e, { ...own, faceEnrolledAt: "2026-12-01T00:00:00Z", faceEnrolledById: "someone-else" }, s.members)).toBe(false);
-    const stranger = { ...member, userId: "nobody" };
-    expect(canTickWalkthrough(stranger, byId("demo-m-3"), s.members)).toBe(false);
+    // A fully onboarded member is not a holder: can't sign off someone else …
+    expect(canTickWalkthrough(member, byId("demo-m-3"))).toBe(false);
+    // … nor themselves.
+    expect(canTickWalkthrough(member, { ...byId("demo-m-3"), userId: member.userId })).toBe(false);
+    // An access admin without the key can't either.
+    expect(canTickWalkthrough(demoViewer("admin"), byId("demo-m-3"))).toBe(false);
+    // Holders (H E, Gideon) can, for anyone, and for themselves (whoever enrolled the face).
+    for (const p of ["enroller", "gideon"] as const) {
+      const v = demoViewer(p);
+      expect(canTickWalkthrough(v, byId("demo-m-3"))).toBe(true);
+      expect(canTickWalkthrough(v, { ...byId("demo-m-3"), userId: v.userId, faceEnrolledById: "someone-else", faceEnrolledAt: "x" })).toBe(true);
+    }
+  });
+
+  it("r6: a self-signed walkthrough counts only while the person holds sign-off", () => {
+    const gid = { ...byId("demo-m-10"), walkthroughById: byId("demo-m-10").userId };
+    expect(gid.personHoldsWalkthroughSignoff).toBe(true);
+    expect(gatesValid(gid)).toBe(true);
+    expect(gatesValid({ ...gid, personHoldsWalkthroughSignoff: false })).toBe(false);
+    expect(alarmAllowed({ ...gid, personHoldsWalkthroughSignoff: false })).toBe(false);
+    // Walkthrough by someone else needs no key from the person.
+    expect(gatesValid({ ...byId("demo-m-2") })).toBe(true);
   });
 
   it("S2: only face enrollers mark face (not every admin); a face enroller may enrol their own", () => {
@@ -115,15 +128,15 @@ describe("who may do what", () => {
     expect(canMarkFace(demoViewer("gideon"), byId("demo-m-3"))).toBe(true);
     // Not a face enroller: never your own face.
     expect(canMarkFace(demoViewer("member"), { ...byId("demo-m-3"), userId: demoViewer("member").userId })).toBe(false);
-    // After a self walkthrough, only that person enrols the face.
-    expect(canMarkFace(demoViewer("enroller"), { ...byId("demo-m-3"), walkthroughById: byId("demo-m-3").userId })).toBe(false);
+    // r6: the face no longer depends on who did the walkthrough.
+    expect(canMarkFace(demoViewer("enroller"), { ...byId("demo-m-3"), walkthroughById: byId("demo-m-3").userId })).toBe(true);
   });
 
   it("B1: unlinked rows can't be onboarded until an admin links them", () => {
     const unlinked = byId("demo-m-9");
     expect(unlinked.userId).toBeNull();
     expect(canSign(demoViewer("admin"), unlinked)).toBe(false);
-    expect(canTickWalkthrough(demoViewer("admin"), unlinked, s.members)).toBe(false);
+    expect(canTickWalkthrough(demoViewer("enroller"), unlinked)).toBe(false);
     expect(canMarkFace(demoViewer("enroller"), unlinked)).toBe(false);
     expect(canLinkUser(demoViewer("admin"), unlinked)).toBe(true);
     expect(canLinkUser(demoViewer("sponsor"), unlinked)).toBe(false);

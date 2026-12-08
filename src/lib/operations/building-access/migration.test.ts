@@ -102,4 +102,21 @@ describe("486/487 building access migrations", () => {
     const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
     expect(rb).toMatch(/ops_access_groups_cap_floor/);
   });
+  it("r6: reinstate redoes onboarding; walkthroughs are signed off by walkthrough_signoff holders only", () => {
+    const schema = read("486_");
+    // Item 1: a decision out of revoked clears both onboarding stamps (so it lands on approved).
+    expect(schema).toMatch(/OLD\.status = 'revoked'[\s\S]{0,400}NEW\.walkthrough_at := NULL; NEW\.walkthrough_by := NULL; NEW\.walkthrough_by_name := NULL;\s+NEW\.face_enrolled_at := NULL; NEW\.face_enrolled_by := NULL; NEW\.face_enrolled_by_name := NULL;/);
+    // Item 2: the key is registered, not granted; RPC + guard + gates enforce it.
+    expect(schema).toMatch(/\('operations', 'operations\.access\.walkthrough_signoff', /);
+    expect(schema).not.toMatch(/INSERT INTO public\.(user_permissions|role_permissions)/);
+    expect(schema).toMatch(/can_signoff_ops_access_walkthrough\(\)/);
+    expect(schema).toMatch(/p_walk_by <> p_user OR public\.ops_access_holds_walkthrough_signoff\(p_user\)/);
+    expect(schema).toMatch(/ops_access_walkthrough_signoff_only/);
+    expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_holds_walkthrough_signoff\(uuid\) FROM PUBLIC, anon, authenticated/);
+    expect(schema).not.toMatch(/self_walkthrough_needs_own_face/);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_holds_walkthrough_signoff\(uuid\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.can_signoff_ops_access_walkthrough\(\)/);
+    expect(rb).toMatch(/'operations\.access\.walkthrough_signoff'\);/);
+  });
 });

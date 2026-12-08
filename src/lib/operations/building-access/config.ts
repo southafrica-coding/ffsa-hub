@@ -25,6 +25,14 @@ export const FACE_ENROLLER_NAMES = ["H E Steyn", "Gideon Botha"] as const;
 export const FACE_ENROLLER_NAME = "H E Steyn or Gideon Botha";
 
 /**
+ * r6: who signs off lockup walkthroughs (operations.access.walkthrough_signoff,
+ * granted by an admin after apply; not seeded). They may sign off anyone,
+ * themselves included. Nobody else can, admins included.
+ */
+export const WALKTHROUGH_SIGNOFF_NAMES = ["H E Steyn", "Gideon Botha", "Jack Kilman"] as const;
+export const WALKTHROUGH_SIGNOFF_NAME = "H E Steyn, Gideon Botha or Jack Kilman";
+
+/**
  * People an admin adds to a core group by default, after apply. Config and
  * documentation only: nothing is seeded, and nobody nominates themselves.
  * Gideon is also a face enroller.

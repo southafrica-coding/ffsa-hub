@@ -46,8 +46,8 @@ export function demoWithoutDbRead(env: Env = process.env): boolean {
 
 export const DEMO_PERSONAS: readonly { key: DemoPersona; label: string }[] = [
   { key: "admin", label: "Access admin" },
-  { key: "enroller", label: "Face enroller (H E)" },
-  { key: "gideon", label: "Face enroller (Gideon)" },
+  { key: "enroller", label: "Face + walkthrough sign-off (H E)" },
+  { key: "gideon", label: "Face + walkthrough sign-off (Gideon)" },
   { key: "sponsor", label: "Ministry leader" },
   { key: "school", label: "School leader (not on the list)" },
   { key: "member", label: "List member" },
@@ -84,6 +84,8 @@ const U = {
 
 /** The demo's face enrollers (H E and Gideon): the demo's version of holding operations.access.face_enrol. */
 export const demoHoldsFaceEnrol = (userId: string | null): boolean => userId === U.enroller || userId === U.gideon;
+/** The demo's walkthrough sign-off holders (H E and Gideon; Jack too in real life): the demo's version of operations.access.walkthrough_signoff. */
+export const demoHoldsWalkthroughSignoff = (userId: string | null): boolean => userId === U.enroller || userId === U.gideon;
 
 /** A demo "Hub account" for an email: fake, deterministic, never a real id. */
 export function demoUserIdForEmail(email: string): string {
@@ -92,18 +94,18 @@ export function demoUserIdForEmail(email: string): string {
 
 export function demoViewer(persona: DemoPersona): Viewer {
   if (persona === "admin")
-    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "enroller")
-    // H E is an access admin AND the face enroller.
-    return { userId: U.enroller, name: "Demo Enroller", isAdmin: true, canEnrolFace: true, leadsMinistryIds: [], isMinistryLeader: false };
+    // H E is an access admin, a face enroller and a walkthrough sign-off holder.
+    return { userId: U.enroller, name: "Demo Enroller", isAdmin: true, canEnrolFace: true, canSignOffWalkthrough: true, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "gideon")
-    // Gideon: face enroller only (not an admin), and on the OPS list.
-    return { userId: U.gideon, name: "Gideon Botha", isAdmin: false, canEnrolFace: true, leadsMinistryIds: [], isMinistryLeader: false };
+    // Gideon: face enroller and walkthrough sign-off (not an admin), and on the OPS list.
+    return { userId: U.gideon, name: "Gideon Botha", isAdmin: false, canEnrolFace: true, canSignOffWalkthrough: true, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "school")
-    return { userId: U.school, name: "Demo School-Leader", isAdmin: false, canEnrolFace: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.school, name: "Demo School-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "sponsor")
-    return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
-  return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
+  return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
 }
 
 // Every predetermined group is cap-exempt (cap null). The last group stands in
@@ -123,6 +125,7 @@ const base = (over: Partial<AccessMember> & Pick<AccessMember, "id" | "groupId" 
   userId: null,
   requestType: "sponsored",
   personHoldsFaceEnrol: false,
+  personHoldsWalkthroughSignoff: false,
   email: null,
   phone: null,
   sponsorId: null,
@@ -146,10 +149,10 @@ const base = (over: Partial<AccessMember> & Pick<AccessMember, "id" | "groupId" 
   ...over,
 });
 
-// Walkthrough by the demo admin and face by the demo enroller — except on
-// their own rows, where the other one does it (nobody does their own).
-const done = (by: string, userId: string) => {
-  const walker = userId === U.admin ? { id: U.enroller, name: "Demo Enroller" } : { id: U.admin, name: "Demo Admin" };
+// Walkthrough signed off by the demo enroller (H E, a sign-off holder) and the
+// face by the demo enroller too. (r6: only sign-off holders tick walkthroughs.)
+const done = (by: string) => {
+  const walker = { id: U.enroller, name: "Demo Enroller" };
   return {
     decidedAt: "2026-12-01T09:00:00.000Z",
     decidedByName: "Demo Admin",
@@ -168,18 +171,18 @@ const done = (by: string, userId: string) => {
 /** A fresh demo world: a few people at each stage, one group at its cap. */
 export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
   const members: AccessMember[] = [
-    base({ id: "demo-m-1", groupId: G.ops, userId: U.admin, fullName: "Demo Admin", status: "active", ...done("Demo Admin", U.admin) }),
-    base({ id: "demo-m-2", groupId: G.pw, userId: U.member, fullName: "Lee Demo-Member", status: "active", ...done("Lee Demo-Member", U.member) }),
+    base({ id: "demo-m-1", groupId: G.ops, userId: U.admin, fullName: "Demo Admin", status: "active", ...done("Demo Admin") }),
+    base({ id: "demo-m-2", groupId: G.pw, userId: U.member, fullName: "Lee Demo-Member", status: "active", ...done("Lee Demo-Member") }),
     base({ id: "demo-m-3", groupId: G.lt, userId: U.pat, fullName: "Pat Example", status: "approved", decidedAt: "2026-12-04T09:00:00.000Z", decidedByName: "Auto-approved (core group)", signedAt: "2026-12-04T10:00:00.000Z", signedName: "Pat Example", conditionsVersion: "draft-2026-12-07" }),
-    base({ id: "demo-m-4", groupId: G.men, userId: U.sponsor, fullName: "Sam Demo-Leader", status: "active", sponsorId: U.admin, sponsorName: "Demo Admin", ...done("Sam Demo-Leader", U.sponsor) }),
-    base({ id: "demo-m-5", groupId: G.men, userId: U.chris, fullName: "Chris Sample", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Sets up chairs for the Tuesday night meeting", ...done("Chris Sample", U.chris) }),
+    base({ id: "demo-m-4", groupId: G.men, userId: U.sponsor, fullName: "Sam Demo-Leader", status: "active", sponsorId: U.admin, sponsorName: "Demo Admin", ...done("Sam Demo-Leader") }),
+    base({ id: "demo-m-5", groupId: G.men, userId: U.chris, fullName: "Chris Sample", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Sets up chairs for the Tuesday night meeting", ...done("Chris Sample") }),
     base({ id: "demo-m-6", groupId: G.men, userId: "demo-u-jordan", fullName: "Jordan Placeholder", status: "pending", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", email: "jordan@example.test", phone: "000 000 0000", reason: "Locks up after the Thursday prayer meeting", requestedAt: "2026-12-07T07:45:00.000Z" }),
     base({ id: "demo-m-7", groupId: G.schools, userId: U.robin, fullName: "Robin Testcase", status: "approved", sponsorName: "Demo Admin", reason: "School leader, early prayer", seasonEnd: "2026-12-05", decidedAt: "2026-11-20T09:00:00.000Z", decidedByName: "Demo Admin" }),
-    base({ id: "demo-m-8", groupId: G.women, userId: U.alex, fullName: "Alex Mockperson", status: "revoked", sponsorId: U.admin, sponsorName: "Demo Admin", revokedAt: "2026-11-28T09:00:00.000Z", revokedReason: "failed_lockup", ...done("Alex Mockperson", U.alex) }),
+    base({ id: "demo-m-8", groupId: G.women, userId: U.alex, fullName: "Alex Mockperson", status: "revoked", sponsorId: U.admin, sponsorName: "Demo Admin", revokedAt: "2026-11-28T09:00:00.000Z", revokedReason: "failed_lockup", ...done("Alex Mockperson") }),
     // Gideon: a face enroller on the OPS list who enrolled his own face and ticked his own walkthrough.
     base({
       id: "demo-m-10", groupId: G.ops, userId: U.gideon, fullName: "Gideon Botha", status: "active", sponsorId: U.admin, sponsorName: "Demo Admin",
-      ...done("Gideon Botha", U.gideon),
+      ...done("Gideon Botha"),
       walkthroughByName: "Gideon Botha", walkthroughById: U.gideon, faceEnrolledByName: "Gideon Botha", faceEnrolledById: U.gideon,
     }),
     // The school-leader funnel: asked for themselves, no sponsor, waiting for an admin.
@@ -189,7 +192,7 @@ export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
       requestedAt: "2026-12-07T06:20:00.000Z",
     }),
     // A capped example group, at its cap.
-    base({ id: "demo-m-12", groupId: G.helpers, userId: "demo-u-quinn", fullName: "Quinn Filler", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day parking", ...done("Quinn Filler", "demo-u-quinn") }),
+    base({ id: "demo-m-12", groupId: G.helpers, userId: "demo-u-quinn", fullName: "Quinn Filler", status: "active", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day parking", ...done("Quinn Filler") }),
     base({ id: "demo-m-13", groupId: G.helpers, fullName: "Reese Filler", status: "approved", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day tea", decidedAt: "2026-12-05T09:00:00.000Z", decidedByName: "Demo Admin" }),
     base({ id: "demo-m-14", groupId: G.helpers, fullName: "Sky Filler", status: "pending", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day signs", requestedAt: "2026-12-06T10:00:00.000Z" }),
     // Unlinked: no Hub account yet, so onboarding waits for an admin to link one.
@@ -198,7 +201,7 @@ export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
   return {
     viewer: demoViewer(persona),
     groups: GROUPS.map((g) => ({ ...g })),
-    members: members.map((m) => ({ ...m, personHoldsFaceEnrol: demoHoldsFaceEnrol(m.userId) })),
+    members: members.map((m) => ({ ...m, personHoldsFaceEnrol: demoHoldsFaceEnrol(m.userId), personHoldsWalkthroughSignoff: demoHoldsWalkthroughSignoff(m.userId) })),
     alarmLog: [
       { id: "demo-l-1", at: "2026-12-06T21:40:00.000Z", actorName: "Lee Demo-Member", command: "arm", area: 1, result: "ok", detail: null, mock: true },
       { id: "demo-l-2", at: "2026-12-07T05:55:00.000Z", actorName: "Demo Admin", command: "disarm", area: 1, result: "ok", detail: null, mock: true },
@@ -240,6 +243,6 @@ export function parseDemoState(raw: unknown): Snapshot | null {
   const persona = isDemoPersona(s.demo?.persona) ? s.demo!.persona : "admin";
   // The viewer always comes from the persona, never from the payload.
   // Who holds face_enrol is the demo's own list, never the payload's.
-  const members = s.members.map((m) => ({ ...m, requestType: m.requestType ?? "sponsored", personHoldsFaceEnrol: demoHoldsFaceEnrol(m.userId ?? null) }));
+  const members = s.members.map((m) => ({ ...m, requestType: m.requestType ?? "sponsored", personHoldsFaceEnrol: demoHoldsFaceEnrol(m.userId ?? null), personHoldsWalkthroughSignoff: demoHoldsWalkthroughSignoff(m.userId ?? null) }));
   return { ...(s as Snapshot), members, viewer: demoViewer(persona), alarmControl: "mock", demo: { persona } };
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { gatesValid } from "./rules";
-import { demoModeActive, demoModeAllowed, demoSeed, demoViewer, demoWithoutDbRead, isProductionEnv, parseDemoState } from "./demo";
+import { demoHoldsWalkthroughSignoff, demoModeActive, demoModeAllowed, demoSeed, demoViewer, demoWithoutDbRead, isProductionEnv, parseDemoState } from "./demo";
 import { DemoStore } from "./demo-store";
 import { ACCESS_ADMIN_NAMES } from "./config";
 
@@ -74,7 +74,10 @@ describe("demo seed", () => {
     for (const m of demoSeed().members.filter((x) => x.status === "active")) {
       expect(m.userId).toBeTruthy();
       expect(gatesValid(m)).toBe(true);
-      if (m.walkthroughById === m.userId || m.faceEnrolledById === m.userId) expect(m.personHoldsFaceEnrol).toBe(true);
+      if (m.faceEnrolledById === m.userId) expect(m.personHoldsFaceEnrol).toBe(true);
+      // r6: a self-signed walkthrough only by a sign-off holder; every walkthrough is by a holder.
+      if (m.walkthroughById === m.userId) expect(m.personHoldsWalkthroughSignoff).toBe(true);
+      if (m.walkthroughById) expect(demoHoldsWalkthroughSignoff(m.walkthroughById)).toBe(true);
     }
   });
 

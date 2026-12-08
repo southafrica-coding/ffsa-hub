@@ -28,14 +28,14 @@ export function onboarding(m: AccessMember): Onboarding {
 /**
  * All three gates done AND valid (486's ops_access_gates_valid, same rule):
  * the row is linked to a Hub user; the walkthrough was not the person's own,
- * except a face enroller who enrolled their own face; the face was not the
+ * except a walkthrough_signoff holder (r6); the face was not the
  * person's own, except a face enroller (they may enrol their own). There is
  * no rule between the walkthrough giver and the face giver: the same other
  * person may do both.
  */
 export function gatesValid(m: AccessMember): boolean {
   if (!m.userId || !onboarding(m).complete || !m.walkthroughById || !m.faceEnrolledById) return false;
-  const walkOk = m.walkthroughById !== m.userId || (m.faceEnrolledById === m.userId && m.personHoldsFaceEnrol);
+  const walkOk = m.walkthroughById !== m.userId || m.personHoldsWalkthroughSignoff;
   const faceOk = m.faceEnrolledById !== m.userId || m.personHoldsFaceEnrol;
   return walkOk && faceOk;
 }
@@ -104,32 +104,22 @@ export function canSign(viewer: Viewer, m: AccessMember): boolean {
 }
 
 /**
- * An existing, fully onboarded list member ticks off the walkthrough, never
- * their own (a face enroller finishing their own onboarding is the one
- * exception). Admins may sign off the first wave (the one-time rule).
+ * r6: only holders of operations.access.walkthrough_signoff (H E, Gideon,
+ * Jack) tick a lockup walkthrough, for anyone, themselves included. Nobody
+ * else can: not list members, not admins without the key.
  */
-export function canTickWalkthrough(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
-  if (!ONBOARDING.includes(m.status) || !m.userId) return false;
-  if (m.userId === viewer.userId) {
-    // Your own walkthrough: only a face enroller finishing their own onboarding,
-    // and not if someone else already enrolled their face (it would never count).
-    return viewer.canEnrolFace && !(m.faceEnrolledAt && m.faceEnrolledById !== m.userId);
-  }
-  if (viewer.isAdmin) return true;
-  return alarmAllowed(ownMember(viewer, members));
+export function canTickWalkthrough(viewer: Viewer, m: AccessMember): boolean {
+  return ONBOARDING.includes(m.status) && !!m.userId && viewer.canSignOffWalkthrough;
 }
 
+/** A face enroller marks the face, anyone's, their own included. */
 export function canMarkFace(viewer: Viewer, m: AccessMember): boolean {
-  if (!ONBOARDING.includes(m.status) || !m.userId || !viewer.canEnrolFace) return false;
-  // A face enroller may enrol their own face. If the person already ticked their
-  // own walkthrough, only they may (otherwise it would never count).
-  if (m.userId !== viewer.userId && m.walkthroughById === m.userId) return false;
-  return true;
+  return ONBOARDING.includes(m.status) && !!m.userId && viewer.canEnrolFace;
 }
 
-/** Who may see a row: admins all, sponsors theirs, the person their own, active list members (to tick walkthroughs). */
+/** Who may see a row: admins, face enrollers and walkthrough sign-off holders all; sponsors theirs; the person their own; active list members. */
 export function canSeeMember(viewer: Viewer, m: AccessMember, members: readonly AccessMember[]): boolean {
-  return viewer.isAdmin || viewer.canEnrolFace || m.sponsorId === viewer.userId || m.userId === viewer.userId || alarmAllowed(ownMember(viewer, members));
+  return viewer.isAdmin || viewer.canEnrolFace || viewer.canSignOffWalkthrough || m.sponsorId === viewer.userId || m.userId === viewer.userId || alarmAllowed(ownMember(viewer, members));
 }
 
 /** Valid yyyy-mm-dd. */

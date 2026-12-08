@@ -5,7 +5,7 @@
 import type { AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, Snapshot, Viewer } from "./types";
 
 /** Who is acting. The live store ignores it (the database uses the session); the demo store uses it. */
-export type Actor = Pick<Viewer, "userId" | "name" | "canEnrolFace">;
+export type Actor = Pick<Viewer, "userId" | "name" | "canEnrolFace" | "canSignOffWalkthrough">;
 
 export type World = Omit<Snapshot, "viewer" | "demo" | "alarmControl">;
 

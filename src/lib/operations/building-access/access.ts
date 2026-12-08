@@ -1,8 +1,9 @@
 // OPS Building Access: who may open the service, and which viewer they are.
 //
-// Two permissions (migration 486):
+// Three permissions (migration 486):
 //   operations.access.admin      — the five access admins
-//   operations.access.face_enrol — H E marks face enrolment done
+//   operations.access.face_enrol — H E and Gideon mark face enrolment done
+//   operations.access.walkthrough_signoff — H E, Gideon and Jack sign off lockup walkthroughs (r6)
 // Plus is_admin() (an access admin, NOT a face enroller), and ministry leaders (staff_ministry_members.member_role =
 // 'leader') who sponsor their own people. A list member's own row also
 // opens the pages, so they can finish onboarding and use the alarm.
@@ -15,6 +16,7 @@ type Client = any;
 
 export const ACCESS_ADMIN_KEY = "operations.access.admin";
 export const ACCESS_FACE_KEY = "operations.access.face_enrol";
+export const ACCESS_WALKTHROUGH_KEY = "operations.access.walkthrough_signoff";
 
 export type Person = { id: string; first_name: string | null; last_name: string | null; preferred_name: string | null };
 
@@ -27,11 +29,12 @@ export function displayName(p: Pick<Person, "first_name" | "last_name" | "prefer
 }
 
 export async function loadViewer(client: Client, userId: string): Promise<Viewer | null> {
-  const [person, isAdmin, isAccessAdmin, canEnrolFace, leadRows] = await Promise.all([
+  const [person, isAdmin, isAccessAdmin, canEnrolFace, canSignOffWalkthrough, leadRows] = await Promise.all([
     client.from("users").select("id, first_name, last_name, preferred_name, is_active").eq("id", userId).maybeSingle(),
     hasAdminRole(client, userId),
     hasUnscopedPermission(client, userId, ACCESS_ADMIN_KEY),
     hasUnscopedPermission(client, userId, ACCESS_FACE_KEY),
+    hasUnscopedPermission(client, userId, ACCESS_WALKTHROUGH_KEY),
     client
       .from("staff_ministry_members")
       .select("staff_ministry_id, staff_ministries!inner(is_active)")
@@ -48,6 +51,8 @@ export async function loadViewer(client: Client, userId: string): Promise<Viewer
     isAdmin: isAdmin || isAccessAdmin,
     // S2: the face-enroller permission only. Admins are not enrollers by default.
     canEnrolFace,
+    // r6: the walkthrough sign-off permission only. Being an admin is not enough.
+    canSignOffWalkthrough,
     leadsMinistryIds,
     isMinistryLeader: leadsMinistryIds.length > 0,
   };
@@ -59,7 +64,7 @@ export async function loadViewer(client: Client, userId: string): Promise<Viewer
  * or active) can. Everyone else gets a 404.
  */
 export async function canOpenAccess(client: Client, viewer: Viewer): Promise<boolean> {
-  if (viewer.isAdmin || viewer.canEnrolFace || viewer.isMinistryLeader) return true;
+  if (viewer.isAdmin || viewer.canEnrolFace || viewer.canSignOffWalkthrough || viewer.isMinistryLeader) return true;
   // 486 tables may not exist yet: treat a missing-relation error as "no".
   const { data, error } = await client
     .from("ops_access_members")

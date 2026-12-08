@@ -113,7 +113,10 @@ describe("onboarding switches the alarm on only after all three", () => {
     const id = "demo-m-7"; // approved, nothing done
     expect(await svc.sign(store, admin, id, { signer_name: "Robin", typed_signature: "Robin Testcase", agreed: false }, null)).toMatchObject({ status: 400 });
     expect((await svc.sign(store, admin, id, { signer_name: "Robin", typed_signature: "Robin Testcase", agreed: true }, null)).ok).toBe(true);
-    expect((await svc.tickWalkthrough(store, demoViewer("member"), id)).ok).toBe(true);
+    // r6: only sign-off holders: a member and a key-less admin are refused.
+    expect(await svc.tickWalkthrough(store, demoViewer("member"), id)).toMatchObject({ ok: false, status: 403 });
+    expect(await svc.tickWalkthrough(store, admin, id)).toMatchObject({ ok: false, status: 403 });
+    expect((await svc.tickWalkthrough(store, demoViewer("gideon"), id)).ok).toBe(true);
     expect(store.state.members.find((m) => m.id === id)?.status).toBe("approved");
     expect(await svc.markFace(store, demoViewer("member"), id)).toMatchObject({ ok: false, status: 403 });
     // S2: an access admin who isn't the face enroller can't.
@@ -121,8 +124,34 @@ describe("onboarding switches the alarm on only after all three", () => {
     expect((await svc.markFace(store, demoViewer("enroller"), id)).ok).toBe(true);
     const row = store.state.members.find((m) => m.id === id)!;
     expect(row.status).toBe("active");
-    expect(row.walkthroughById).toBe(demoViewer("member").userId);
+    expect(row.walkthroughById).toBe(demoViewer("gideon").userId);
     expect(row.faceEnrolledById).toBe(demoViewer("enroller").userId);
+  });
+});
+
+describe("r6 walkthrough sign-off", () => {
+  it("the demo store refuses a non-holder even if the service is bypassed", async () => {
+    const store = fresh();
+    expect((await store.tickWalkthrough("demo-m-3", demoViewer("member"))).ok).toBe(false);
+    expect((await store.tickWalkthrough("demo-m-3", demoViewer("admin"))).ok).toBe(false);
+    expect(store.state.members.find((m) => m.id === "demo-m-3")?.walkthroughAt).toBeNull();
+  });
+
+  it("a holder signs off their own walkthrough and it counts", async () => {
+    const store = fresh();
+    const he = demoViewer("enroller");
+    // A fresh approved, signed row for H E himself.
+    const r = await store.insertMember({
+      groupId: "demo-g-tosca", userId: he.userId, requestType: "sponsored", sponsorId: "demo-u-admin", fullName: "Demo Enroller",
+      email: null, phone: null, sponsorName: "Demo Admin", reason: "r", seasonEnd: null, status: "approved", decidedAt: null, decidedByName: null,
+    });
+    if (!r.ok || !r.id) throw new Error("insert failed");
+    const id = r.id;
+    await store.sign(id, { signerName: "H E", typedSignature: "H E", version: "v", ip: null });
+    expect((await svc.tickWalkthrough(store, he, id)).ok).toBe(true);
+    expect((await svc.markFace(store, demoViewer("gideon"), id)).ok).toBe(true);
+    const row = store.state.members.find((m) => m.id === id)!;
+    expect(row).toMatchObject({ walkthroughById: he.userId, status: "active", personHoldsWalkthroughSignoff: true });
   });
 });
 

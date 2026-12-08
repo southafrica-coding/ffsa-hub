@@ -211,7 +211,7 @@ export async function tickWalkthrough(store: AccessStore, viewer: Viewer, member
   const m = w.members.find((x) => x.id === memberId);
   if (!m) return fail(404, "Not found.");
   if (!m.userId) return fail(409, "Link their Hub account first. Onboarding starts once the row is linked.");
-  if (!canTickWalkthrough(viewer, m, w.members)) return fail(403, "Only a fully onboarded list member (not the person themselves) or an admin can tick this.");
+  if (!canTickWalkthrough(viewer, m)) return fail(403, "Only a walkthrough sign-off holder can tick this.");
   if (m.walkthroughAt) return fail(409, "Already ticked off.");
   const res = await store.tickWalkthrough(memberId, viewer);
   return res.ok ? okay([], memberId) : fail(500, res.error);
