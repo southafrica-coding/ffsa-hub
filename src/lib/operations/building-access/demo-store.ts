@@ -95,7 +95,7 @@ export class DemoStore implements AccessStore {
     );
   }
 
-  // As 486's RPCs: unlinked rows can't be onboarded; nobody stamps their own.
+  // As 486's RPCs: unlinked rows can't be onboarded; walkthrough sign-off and face enrol are checked per step.
   async sign(id: string, sig: Signature) {
     return this.patch(id, (m) => (!m.userId ? null : { ...m, signedAt: this.iso(), signedName: sig.typedSignature, conditionsVersion: sig.version }));
   }
