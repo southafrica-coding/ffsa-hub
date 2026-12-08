@@ -27,22 +27,31 @@ import { cn } from "@/lib/utils/cn";
  * reference or email row shows a line here; the interview notes box beside it
  * stays mounted with whatever was typed.
  */
+/** The digest Next puts on redirect(), notFound() and friends. */
+export function isNextControlFlowError(error: unknown): boolean {
+  const digest = (error as { digest?: unknown } | null)?.digest;
+  return typeof digest === "string" && digest.startsWith("NEXT_");
+}
+
 export class ReviewSectionBoundary extends Component<
   { label: string; children: ReactNode },
-  { failed: boolean }
+  { failed: boolean; error: unknown }
 > {
-  state = { failed: false };
+  state: { failed: boolean; error: unknown } = { failed: false, error: null };
 
-  static getDerivedStateFromError() {
-    return { failed: true };
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, error };
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isNextControlFlowError(error)) return;
     console.error(`[hub] applicant review: ${this.props.label} failed`, error, info.componentStack);
   }
 
   render() {
     if (this.state.failed) {
+      // redirect() and notFound() are control flow, not failures: let them reach Next.
+      if (isNextControlFlowError(this.state.error)) throw this.state.error;
       return (
         <p role="alert" className="px-5 py-4 text-[13px] text-destructive">
           Could not show {this.props.label}. Your interview notes are not affected.
@@ -131,6 +140,7 @@ export function ApplicantReview({
   onInterviewOutcomeChange,
   onSaveInterview,
   onInterviewBlur,
+  interviewBlocked = false,
   interviewStatus,
   interviewSaving,
   interviewFeedback,
@@ -179,6 +189,8 @@ export function ApplicantReview({
   onSaveInterview: () => void;
   /** Leaving the notes box or the outcome select saves them. */
   onInterviewBlur?: () => void;
+  /** True while the reviewer has to choose between the Hub copy and the device copy. */
+  interviewBlocked?: boolean;
   /** Saving / saved / kept-on-this-device line and the restored-notes notice. */
   interviewStatus?: React.ReactNode;
   interviewSaving: boolean;
@@ -457,14 +469,14 @@ export function ApplicantReview({
                 "SAVE INTERVIEW NOTES",
                 interviewSaving,
                 onSaveInterview,
-                locked || interviewLoading || !interviewReady
+                locked || interviewLoading || !interviewReady || interviewBlocked
               )}
             </div>
             <label className="mb-3 block">
               <span className="mono-label mb-1.5 block">Interview outcome</span>
               <select
                 value={interviewOutcome}
-                disabled={interviewLoading || !interviewReady}
+                disabled={interviewLoading || !interviewReady || interviewBlocked}
                 onChange={(e) => onInterviewOutcomeChange(e.target.value as InterviewOutcome)}
                 onBlur={onInterviewBlur}
                 className="w-full border border-ink bg-white px-2 py-2 text-[14px] text-ink focus:outline-none disabled:opacity-50"
@@ -481,7 +493,7 @@ export function ApplicantReview({
               onChange={(e) => onInterviewNotesChange(e.target.value)}
               onBlur={onInterviewBlur}
               rows={6}
-              disabled={interviewLoading || !interviewReady}
+              disabled={interviewLoading || !interviewReady || interviewBlocked}
               placeholder="What you heard in the interview…"
               aria-label="Your interview notes"
               className="w-full resize-y border-0 border-l-[3px] border-ink bg-transparent pl-3 text-[14px] leading-[1.5] text-ink placeholder:text-[color:var(--text-tertiary)] focus:outline-none disabled:opacity-50"

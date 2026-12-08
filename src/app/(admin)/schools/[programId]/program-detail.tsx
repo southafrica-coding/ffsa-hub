@@ -69,6 +69,7 @@ import {
   emptyInterviewDraft,
   interviewFormFromReview,
   nextDraftAfterLoad,
+  ownInterviewReview,
   reconcileInterviewDraft,
   savedInterviewFor,
   type InterviewDraft,
@@ -2125,6 +2126,9 @@ function ApplicantsTab({
   const [interviewReviews, setInterviewReviews] = useState<ShownInterviewReview[]>([]);
   const [interviewLoading, setInterviewLoading] = useState(false);
   const [interviewReady, setInterviewReady] = useState(false);
+  // updated_at of this reviewer's own row as last loaded (null = no row yet).
+  // Autosave names it on every save so a stale copy cannot overwrite newer notes.
+  const [interviewUpdatedAt, setInterviewUpdatedAt] = useState<string | null>(null);
   const [interviewNotes, setInterviewNotes] = useState("");
   const [savedInterviewNotes, setSavedInterviewNotes] = useState("");
   const [interviewOutcome, setInterviewOutcome] = useState<InterviewOutcome>("pending");
@@ -2164,10 +2168,13 @@ function ApplicantsTab({
     applicationId: reviewingResponse?.id ?? null,
     ready: !!reviewingResponse && interviewReady && !interviewLoading,
     draft: interviewDraft.current,
+    serverUpdatedAt: interviewUpdatedAt,
     onRestore: (form) =>
       commitInterviewDraft({ ...interviewDraft.current, notes: form.notes, outcome: form.outcome }),
-    onSaved: (next) => {
+    onSaved: (next, review) => {
       const applicationId = next.applicationId;
+      const stamp = (review as { updated_at?: unknown } | null)?.updated_at;
+      if (typeof stamp === "string") setInterviewUpdatedAt(stamp);
       if (!applicationId || interviewDraft.current.applicationId !== applicationId) return;
       interviewAuthoritative.current = true;
       commitInterviewDraft(next);
@@ -2322,6 +2329,7 @@ function ApplicantsTab({
       };
     });
     setInterviewReviews(shown);
+    setInterviewUpdatedAt(ownInterviewReview(rows, viewerId)?.updated_at ?? null);
     interviewAuthoritative.current = true;
     const next = nextDraftAfterLoad(interviewDraft.current, rows, viewerId);
     if (next !== interviewDraft.current) commitInterviewDraft(next);
@@ -3348,6 +3356,7 @@ function ApplicantsTab({
           }}
           onSaveInterview={handleSaveInterview}
           onInterviewBlur={interviewAutosave.flush}
+          interviewBlocked={interviewAutosave.conflict !== null}
           interviewStatus={<InterviewSaveStatus autosave={interviewAutosave} />}
           interviewSaving={interviewSaving}
           interviewFeedback={interviewFeedback}

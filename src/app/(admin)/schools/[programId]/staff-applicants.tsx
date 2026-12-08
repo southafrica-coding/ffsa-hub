@@ -30,13 +30,15 @@ export type StaffApplicant = {
   answers: Array<{ label: string; answer: string }>;
   notes: string;
   interviewOutcome: InterviewOutcome;
+  /** `updated_at` of the viewer's own review row; null when there is none yet. */
+  reviewUpdatedAt: string | null;
 };
 
 // The school a staff member actually sees: the applicants assigned to them,
 // and a place to leave notes and an interview outcome. No fees, no form
 // editor, no email editor.
 function serverStamp(rows: StaffApplicant[]) {
-  return JSON.stringify(rows.map((row) => [row.id, row.interviewOutcome, row.notes]));
+  return JSON.stringify(rows.map((row) => [row.id, row.interviewOutcome, row.notes, row.reviewUpdatedAt]));
 }
 
 export function StaffApplicants({
@@ -126,10 +128,17 @@ function ApplicantReview({
     applicationId: applicant.id,
     ready: true,
     draft: view,
+    serverUpdatedAt: applicant.reviewUpdatedAt,
     onRestore: (form) => setDraft((prev) => ({ ...prev, notes: form.notes, outcome: form.outcome })),
-    onSaved: (next) => {
+    onSaved: (next, review) => {
       setDraft(next);
-      onSaved({ ...applicant, notes: next.baselineNotes, interviewOutcome: next.baselineOutcome });
+      const stamp = (review as { updated_at?: unknown } | null)?.updated_at;
+      onSaved({
+        ...applicant,
+        notes: next.baselineNotes,
+        interviewOutcome: next.baselineOutcome,
+        reviewUpdatedAt: typeof stamp === "string" ? stamp : applicant.reviewUpdatedAt,
+      });
     },
   });
   const busy = autosave.saving;
@@ -204,6 +213,7 @@ function ApplicantReview({
               setDraft({ ...view, outcome: event.target.value as InterviewOutcome })
             }
             onBlur={autosave.flush}
+            disabled={autosave.conflict !== null}
           >
             {INTERVIEW_OUTCOMES.map((value) => (
               <option key={value} value={value}>
@@ -220,6 +230,7 @@ function ApplicantReview({
             value={view.notes}
             onChange={(event) => setDraft({ ...view, notes: event.target.value })}
             onBlur={autosave.flush}
+            disabled={autosave.conflict !== null}
             rows={6}
             placeholder="What you want the leaders to know"
           />
@@ -231,7 +242,7 @@ function ApplicantReview({
           type="button"
           size="sm"
           onClick={() => void autosave.saveNow()}
-          disabled={busy || sendBack.busy}
+          disabled={busy || sendBack.busy || autosave.conflict !== null}
         >
           {busy ? "Saving…" : "Save review"}
         </Button>
