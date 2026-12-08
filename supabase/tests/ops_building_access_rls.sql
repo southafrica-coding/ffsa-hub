@@ -146,7 +146,14 @@ INSERT INTO public.user_permissions (user_id, permission_id)
     'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'abababab-abab-abab-abab-abababababab',
     '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a',
     '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d']) AS u
-   WHERE key = 'operations.access.face_enrol';
+   WHERE key = 'operations.access.face_enrol'
+  UNION ALL
+  -- r6: walkthrough sign-off holders (a1, a2, he, gid, hal, ida). Dee, Uma, Lea, Xan are not.
+  SELECT u::uuid, id FROM public.permissions, unnest(ARRAY[
+    'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'abababab-abab-abab-abab-abababababab',
+    'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d',
+    '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d']) AS u
+   WHERE key = 'operations.access.walkthrough_signoff';
 INSERT INTO public.staff_ministries (id, slug, name) VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', 'missio-men', 'Missio Men');
 INSERT INTO public.staff_ministry_members (staff_ministry_id, user_id, member_role)
   VALUES ('5e5e5e5e-5e5e-5e5e-5e5e-5e5e5e5e5e5e', '11111111-1111-1111-1111-111111111111', 'leader');
@@ -158,7 +165,7 @@ SELECT id AS g_lt  FROM public.ops_access_groups WHERE name = 'LT' \gset
 SELECT id AS g_sch FROM public.ops_access_groups WHERE name = 'Schools (seasonal)' \gset
 
 SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups', 7, 'seeded 7 groups once (re-run safe)');
-SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 2, 'two permission keys');
+SELECT public.expect_count($q$SELECT 1 FROM public.permissions WHERE key LIKE 'operations.access.%'$q$, 3, 'three permission keys (r6: + walkthrough_signoff)');
 SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups WHERE cap IS NULL', 7, 'r3: every predetermined group is cap-exempt');
 SELECT public.expect_count('SELECT 1 FROM public.ops_access_groups WHERE self_request_allowed', 1, 'r3: only the schools group takes self-requests');
 SELECT public.expect_count('SELECT 1 FROM public.ops_access_members', 0, 'r3: no people seeded');
@@ -263,12 +270,20 @@ RESET ROLE;
 ALTER TABLE public.ops_access_members ENABLE TRIGGER ops_access_members_guard;
 SELECT set_config('request.jwt.claim.sub', '', false);
 -- Self-made walkthrough or face stamps never make a row active.
+-- r6: a walkthrough stamp by a non-holder is refused outright, even for the owner.
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+  face_enrolled_at, face_enrolled_by, sponsor_id)
+  VALUES (%L, '99999999-9999-9999-9999-999999999999', 'Self Walk', 'approved', now(), now(),
+          '99999999-9999-9999-9999-999999999999', now(), 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
+          'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')$s$, :'g_ops'), '42501', 'r6: owner cannot stamp a walkthrough by a non-holder');
+ALTER TABLE public.ops_access_members DISABLE TRIGGER ops_access_members_guard;
 INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
   face_enrolled_at, face_enrolled_by, sponsor_id)
   VALUES (:'g_ops', '99999999-9999-9999-9999-999999999999', 'Self Walk', 'approved', now(), now(),
           '99999999-9999-9999-9999-999999999999', now(), 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee',
           'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
   RETURNING id AS m_selfwalk \gset
+ALTER TABLE public.ops_access_members ENABLE TRIGGER ops_access_members_guard;
 INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
   face_enrolled_at, face_enrolled_by, sponsor_id)
   VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Self Face', 'approved', now(), now(),
@@ -353,20 +368,21 @@ SELECT public.ops_access_tick_walkthrough(:'m_dee');
 SELECT public.ops_access_mark_face(:'m_dee');
 SELECT public.expect_true(format($s$SELECT status = 'active' AND walkthrough_by = face_enrolled_by FROM public.ops_access_members WHERE id = %L$s$, :'m_dee'),
   'r3: the same person may do the walkthrough and the face step');
--- Ordering: Hal's face enrolled by someone else first, then Hal's own walkthrough is refused.
+-- r6: the walkthrough no longer depends on who enrolled the face. Hal (a
+-- sign-off holder): face by someone else first, then his own walkthrough → fine.
 SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
 SELECT public.ops_access_mark_face(:'m_hal');
 SELECT set_config('request.jwt.claim.sub', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', false);
-SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_hal'), '42501', 'self walkthrough refused after someone else enrolled the face');
--- Ida ticks her own walkthrough first, then someone else may not enrol her face.
+SELECT public.ops_access_sign(:'m_hal', 'Hal Enroller', 'Hal Enroller', 'v1', NULL);
+SELECT public.ops_access_tick_walkthrough(:'m_hal');
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_hal'), 'r6: a holder may sign off their own walkthrough after someone else enrolled the face');
+-- Ida ticks her own walkthrough first, then someone else enrols her face → fine.
 SELECT set_config('request.jwt.claim.sub', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', false);
 SELECT public.ops_access_tick_walkthrough(:'m_ida');
-SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
-SELECT public.expect_error(format($s$SELECT public.ops_access_mark_face(%L)$s$, :'m_ida'), '42501', 'someone else cannot enrol the face after a self walkthrough');
-SELECT set_config('request.jwt.claim.sub', '1d1d1d1d-1d1d-1d1d-1d1d-1d1d1d1d1d1d', false);
 SELECT public.ops_access_sign(:'m_ida', 'Ida Enroller', 'Ida Enroller', 'v1', NULL);
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
 SELECT public.ops_access_mark_face(:'m_ida');
-SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_ida'), 'Ida finishes her own onboarding');
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_ida'), 'r6: someone else may enrol the face after a self walkthrough');
 RESET ROLE;
 SELECT set_config('request.jwt.claim.sub', '', false);
 -- Owner-forced rows: a self face stamp counts ONLY for someone who holds face_enrol.
@@ -375,22 +391,22 @@ INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, sig
   VALUES (:'g_lt', 'dededede-dede-dede-dede-dededededede', 'Dee Forced', 'approved', now(), now(), 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
           now(), 'dededede-dede-dede-dede-dededededede', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
   RETURNING id AS m_deeforced \gset
-INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
+SELECT public.expect_error(format($s$INSERT INTO public.ops_access_members (group_id, user_id, full_name, status, signed_at, walkthrough_at, walkthrough_by,
   face_enrolled_at, face_enrolled_by, sponsor_id)
-  VALUES (:'g_lt', '99999999-9999-9999-9999-999999999999', 'Xan Forced', 'approved', now(), now(), '99999999-9999-9999-9999-999999999999',
-          now(), '99999999-9999-9999-9999-999999999999', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')
-  RETURNING id AS m_xanforced \gset
-SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_members WHERE id IN (%L, %L) AND status = 'approved'$s$, :'m_deeforced', :'m_xanforced'), 2,
-  'self face / self walkthrough by someone who does NOT hold face_enrol never counts');
-DELETE FROM public.ops_access_members WHERE id IN (:'m_deeforced', :'m_xanforced');
+  VALUES (%L, '99999999-9999-9999-9999-999999999999', 'Xan Forced', 'approved', now(), now(), '99999999-9999-9999-9999-999999999999',
+          now(), '99999999-9999-9999-9999-999999999999', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa')$s$, :'g_lt'), '42501',
+  'r6: a self walkthrough stamp by a non-holder is refused even for the owner');
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_members WHERE id = %L AND status = 'approved'$s$, :'m_deeforced'), 1,
+  'self face by someone who does NOT hold face_enrol never counts');
+DELETE FROM public.ops_access_members WHERE id = :'m_deeforced';
 -- Losing face_enrol switches a self-enrolled row off (fail safe).
 DELETE FROM public.user_permissions WHERE user_id = '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d';
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
-SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r3: a self-enrolled row stops counting once face_enrol is revoked');
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r3: a self-enrolled row stops counting once face_enrol (and sign-off) is revoked');
 RESET ROLE;
 INSERT INTO public.user_permissions (user_id, permission_id)
-  SELECT '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', id FROM public.permissions WHERE key = 'operations.access.face_enrol';
+  SELECT '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', id FROM public.permissions WHERE key IN ('operations.access.face_enrol', 'operations.access.walkthrough_signoff');
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
 SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'and back on when it is granted again');
@@ -495,8 +511,20 @@ SELECT public.expect_true(format($s$SELECT decided_by IS DISTINCT FROM 'aaaaaaaa
   FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: decided_by / decided_by_name cannot be rewritten by hand');
 -- The other admin CAN reinstate: that is the decision, stamped from the session, revoked marks cleared.
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), 1, 'r4: another admin reinstates (revoked -> approved)');
-SELECT public.expect_true(format($s$SELECT status = 'active' AND decided_by = auth.uid() AND revoked_at IS NULL AND revoked_reason IS NULL
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND decided_by = auth.uid() AND revoked_at IS NULL AND revoked_reason IS NULL
   AND decided_by_name IS NOT NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: reinstated by the other admin, stamped, revoked marks cleared');
+-- r6: reinstating means redoing onboarding. Walkthrough and face (at, by, by_name) are cleared, the signature stays, the row is approved (not active).
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by IS NULL AND walkthrough_by_name IS NULL
+  AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL AND face_enrolled_by_name IS NULL AND signed_at IS NOT NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: reinstate clears walkthrough + face stamps and lands on approved');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: no alarm after reinstatement until both steps are redone');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+-- Redo both steps (a2 holds sign-off and face_enrol) → active again.
+SELECT public.ops_access_tick_walkthrough(:'m_r2'::uuid);
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: walkthrough alone is not enough after reinstatement');
+SELECT public.ops_access_mark_face(:'m_r2'::uuid);
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: active again once both steps are redone');
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked', revoked_reason = 'sponsor_request' WHERE id = %L$s$, :'m_r2'), 1, 'r4: removed again');
 -- Trigger-level, with RLS out of the way (table owner, session = a non-admin): only access admins decide or reinstate.
 RESET ROLE;
@@ -644,6 +672,112 @@ SELECT public.expect_count('SELECT 1 FROM public.ops_access_rpc_ctx', 0, 'r5: th
 SELECT set_config('app.ops_access_rpc', 'off', false);
 SELECT set_config('request.jwt.claim.sub', '', false);
 DELETE FROM public.ops_access_members WHERE id = :'m_forge';
+
+-- ── 6h. r6: walkthrough sign-off permission, and reinstating redoes onboarding ──
+-- Holders (seeded above): a1, a2, he, gid, hal, ida. Not: Dee, Uma, Lea, Xan.
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+INSERT INTO public.ops_access_members (group_id, user_id, full_name, sponsor_id, status)
+  VALUES (:'g_lt', '11111111-1111-1111-1111-111111111111', 'Lea R6', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'pending') RETURNING id AS m_lea \gset
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', :'m_lea'), 1, 'r6 setup: Lea approved');
+RESET ROLE;
+SET ROLE authenticated;
+-- A non-holder can't sign off their own walkthrough …
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_true($s$SELECT NOT public.can_signoff_ops_access_walkthrough()$s$, 'r6: Lea does not hold walkthrough_signoff');
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_lea'), '42501', 'r6: a non-holder self-tick is refused');
+-- … nor anyone else's, even when fully onboarded with the alarm (Uma).
+SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid()) AND NOT public.can_signoff_ops_access_walkthrough()$s$, 'r6: Uma is onboarded but not a holder');
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_lea'), '42501', 'r6: a non-holder (onboarded member) ticking someone else is refused');
+-- An access admin without the key can't either.
+RESET ROLE;
+DELETE FROM public.user_permissions WHERE user_id = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+   AND permission_id = (SELECT id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_error(format($s$SELECT public.ops_access_tick_walkthrough(%L)$s$, :'m_lea'), '42501', 'r6: an admin without walkthrough_signoff cannot sign off');
+RESET ROLE;
+INSERT INTO public.user_permissions (user_id, permission_id)
+  SELECT 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff';
+-- A holder signs off someone else.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
+SELECT public.ops_access_tick_walkthrough(:'m_lea'::uuid);
+SELECT public.expect_true(format($s$SELECT walkthrough_by = 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'::uuid FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: a holder ticks someone else');
+RESET ROLE;
+-- The guard refuses a walkthrough stamp by a non-holder on the service path too.
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET walkthrough_at = now(), walkthrough_by = %L WHERE id = %L$s$,
+  '33333333-3333-3333-3333-333333333333', :'m_lea'), '42501', 'r6: service role cannot stamp a walkthrough by a non-holder');
+RESET ROLE;
+-- A holder self-tick is allowed (Gideon, Hal above); losing the key switches a self-signed row off.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: Hal (self-signed walkthrough) has the alarm');
+SELECT public.expect_true($s$SELECT public.ops_access_walkthrough_signoff_ids() = ARRAY['4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a'::uuid]$s$, 'r6: a non-admin holder sees only their own id');
+RESET ROLE;
+DELETE FROM public.user_permissions WHERE user_id = '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a'
+   AND permission_id = (SELECT id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff');
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: revoking walkthrough_signoff switches a self-signed row off (face_enrol kept)');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+UPDATE public.ops_access_members SET reason = 'touch' WHERE id = :'m_hal';
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_hal'), 'r6: and the stored status drops to approved on the next write');
+INSERT INTO public.user_permissions (user_id, permission_id)
+  SELECT '4a4a4a4a-4a4a-4a4a-4a4a-4a4a4a4a4a4a', id FROM public.permissions WHERE key = 'operations.access.walkthrough_signoff';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_true($s$SELECT cardinality(public.ops_access_walkthrough_signoff_ids()) = 0$s$, 'r6: a plain user learns no sign-off ids');
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.expect_true($s$SELECT cardinality(public.ops_access_walkthrough_signoff_ids()) = 6$s$, 'r6: an admin sees every sign-off holder');
+RESET ROLE;
+SET ROLE anon;
+SELECT public.expect_error($s$SELECT public.ops_access_walkthrough_signoff_ids()$s$, '42501', 'r6: anon cannot list sign-off holders');
+RESET ROLE;
+
+-- Reinstating can't skip redoing onboarding, on any path.
+-- Fully onboard Lea (face by he), then remove her.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.ops_access_sign(:'m_lea'::uuid, 'Lea', 'Lea', 'v1', NULL);
+SELECT set_config('request.jwt.claim.sub', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', false);
+SELECT public.ops_access_mark_face(:'m_lea'::uuid);
+SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6 setup: Lea active');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked', revoked_reason = 'failed_lockup' WHERE id = %L$s$, :'m_lea'), 1, 'r6 setup: Lea removed');
+-- (1) admin: straight to active, with the stamps "kept" (unchanged in the UPDATE) → approved, stamps gone.
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_lea'), 1, 'r6: admin reinstate straight to active (attempt)');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by IS NULL AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: a direct UPDATE to active lands on approved with the stamps cleared');
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: no alarm control after reinstatement');
+RESET ROLE;
+-- (2) service role: reinstate to active AND write the old stamps back in the same UPDATE → still cleared.
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r6 setup: removed again');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L,
+  walkthrough_at = now(), walkthrough_by = %L, walkthrough_by_name = 'He', face_enrolled_at = now(), face_enrolled_by = %L, face_enrolled_by_name = 'He'
+  WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'m_lea'), 1,
+  'r6: service-role reinstate that tries to keep the stamps (attempt)');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by_name IS NULL AND face_enrolled_at IS NULL AND face_enrolled_by_name IS NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: the service role cannot keep the stamps on a reinstatement either');
+RESET ROLE;
+-- (3) admin passing stamps in the reinstating UPDATE is refused outright (stamps only via RPC).
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r6 setup: removed a third time');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET status = 'active', walkthrough_at = now(), walkthrough_by = auth.uid() WHERE id = %L$s$, :'m_lea'),
+  '42501', 'r6: an admin cannot reinstate with stamps written by hand');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+DELETE FROM public.ops_access_members WHERE id = :'m_lea';
 
 -- ── 7. Service role (Slack buttons): no self-decide (S3) ──
 SELECT set_config('request.jwt.claim.sub', '', false);

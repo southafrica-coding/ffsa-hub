@@ -21,10 +21,16 @@
 --   · status 'active' (alarm on) only when the row is linked to a Hub user
 --     AND signed + walkthrough + face are all stamped AND the walkthrough and
 --     the face were not done by the person themselves — computed by trigger,
---     nobody can set it by hand. The ONE exception: someone who holds
---     operations.access.face_enrol may enrol their OWN face, and (only then)
---     tick their own walkthrough. The same other person may do both steps;
---     there is no two-person rule between the walkthrough and the face;
+--     nobody can set it by hand. Exceptions: someone who holds
+--     operations.access.face_enrol may enrol their OWN face, and someone who
+--     holds operations.access.walkthrough_signoff may sign off their OWN
+--     walkthrough (r6). Lose the key and the self-done step stops counting.
+--     The same person may do both steps (no two-person rule);
+--   · only holders of operations.access.walkthrough_signoff tick a lockup
+--     walkthrough, for anyone (themselves included); nobody else can, not
+--     even admins without the key (r6; RPC AND guard trigger);
+--   · reinstating a revoked row means redoing onboarding: the walkthrough
+--     and face stamps are cleared and the row lands on approved (r6);
 --   · school leaders may request access for THEMSELVES (request_type
 --     'school_leader_self', only into a group with self_request_allowed):
 --     always pending, never auto-approved, no sponsor, decided by an admin
@@ -33,17 +39,18 @@
 --     the 487 update policy), so an unlinked row can't be onboarded and then
 --     relinked to whoever did the onboarding;
 --   · onboarding stamps only through the three SECURITY DEFINER RPCs below,
---     each checking who is calling and refusing unlinked rows; nobody can
---     tick their own walkthrough or enrol their own face; the face step is
---     the face-enroller permission only (H E), not every admin;
+--     each checking who is calling and refusing unlinked rows; the
+--     walkthrough is the walkthrough_signoff permission only, the face step
+--     the face_enrol permission only, not every admin;
 --   · nobody decides a request they are the person or the sponsor of, on
 --     any path (the Slack service-role path included);
 --   · acknowledgements and the alarm log are append-only; alarm log rows
 --     come only from ops_access_log_alarm(), which sets the actor itself.
 --
--- Two permissions (granted by Jack, not seeded to anyone):
---   operations.access.admin      — the five access admins
---   operations.access.face_enrol — H E Steyn and Gideon Botha, who enrol faces
+-- Three permissions (granted by Jack, not seeded to anyone):
+--   operations.access.admin                — the five access admins
+--   operations.access.face_enrol           — H E Steyn and Gideon Botha, who enrol faces
+--   operations.access.walkthrough_signoff  — H E Steyn, Gideon Botha and Jack Kilman, who sign off lockup walkthroughs
 -- NO grants and NO people are seeded here (previews share the production
 -- database and this only takes effect when Jack applies it). Grants are a
 -- documented post-apply admin step (see the PR body).
@@ -56,7 +63,8 @@
 
 INSERT INTO public.permissions (module, key, display_name, sort_order) VALUES
   ('operations', 'operations.access.admin', 'Building access admin: decide requests, set caps, remove people, record failed lockups', 20),
-  ('operations', 'operations.access.face_enrol', 'Building access: mark face enrolment done (side door)', 21)
+  ('operations', 'operations.access.face_enrol', 'Building access: mark face enrolment done (side door)', 21),
+  ('operations', 'operations.access.walkthrough_signoff', 'Building access: sign off a lockup walkthrough (anyone, own included)', 22)
 ON CONFLICT (key) DO NOTHING;
 
 -- ── Who decides ─────────────────────────────────────────────
@@ -97,6 +105,33 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_holds_face_enrol(uuid) FROM PUBLIC, anon, authenticated;
 
+-- r6: walkthrough sign-off is its own permission. Holders tick a lockup
+-- walkthrough for anyone, themselves included; nobody else can.
+CREATE OR REPLACE FUNCTION public.can_signoff_ops_access_walkthrough()
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT public.has_unscoped_permission('operations.access.walkthrough_signoff');
+$$;
+REVOKE ALL ON FUNCTION public.can_signoff_ops_access_walkthrough() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.can_signoff_ops_access_walkthrough() TO authenticated;
+
+-- Does THIS user hold walkthrough_signoff? Same rule as above. Internal.
+CREATE OR REPLACE FUNCTION public.ops_access_holds_walkthrough_signoff(p_user uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p_user IS NOT NULL
+    AND EXISTS (SELECT 1 FROM public.users u WHERE u.id = p_user AND u.is_active IS NOT FALSE)
+    AND (
+      EXISTS (SELECT 1 FROM public.user_permissions up JOIN public.permissions p ON p.id = up.permission_id
+               WHERE up.user_id = p_user AND p.key = 'operations.access.walkthrough_signoff' AND up.scope_type IS NULL)
+      OR EXISTS (SELECT 1 FROM public.user_roles ur
+                  JOIN public.role_permissions rp ON rp.role_id = ur.role_id
+                  JOIN public.permissions p ON p.id = rp.permission_id
+                 WHERE ur.user_id = p_user AND p.key = 'operations.access.walkthrough_signoff' AND ur.scope_type IS NULL)
+    );
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_holds_walkthrough_signoff(uuid) FROM PUBLIC, anon, authenticated;
+
 -- Who holds face_enrol (for the screen: which rows may self-enrol). Access
 -- admins and the service role get everyone who holds it; anyone else gets at
 -- most their OWN id (so a face enroller's own screen is right) and learns
@@ -110,6 +145,18 @@ AS $$
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_face_enroller_ids() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_face_enroller_ids() TO authenticated, service_role;
+
+-- Who holds walkthrough_signoff, scoped the same way (admins/service: all;
+-- anyone else: at most themselves).
+CREATE OR REPLACE FUNCTION public.ops_access_walkthrough_signoff_ids()
+RETURNS uuid[] LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT coalesce(array_agg(u.id), '{}'::uuid[]) FROM public.users u
+   WHERE public.ops_access_holds_walkthrough_signoff(u.id)
+     AND (auth.uid() IS NULL OR u.id = auth.uid() OR public.is_ops_access_admin());
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_walkthrough_signoff_ids() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ops_access_walkthrough_signoff_ids() TO authenticated, service_role;
 
 -- ── Groups ──────────────────────────────────────────────────
 -- core: only admins add people (auto-approved). sponsored: ministry leaders
@@ -255,8 +302,9 @@ CREATE TRIGGER ops_access_groups_cap_floor
 -- The one definition of "all three gates done AND valid", used by the guard
 -- (to compute 'active') and by ops_access_alarm_allowed (to re-check it).
 --   · linked to a Hub user, and signed + walkthrough + face all stamped;
---   · the walkthrough was not the person's own, EXCEPT a face enroller who
---     enrolled their own face (so they can finish their own onboarding);
+--   · the walkthrough was not the person's own, EXCEPT someone who holds
+--     operations.access.walkthrough_signoff (r6; checked live, so losing the
+--     key switches a self-signed row off);
 --   · the face was not the person's own, EXCEPT a face enroller (anyone
 --     holding operations.access.face_enrol may enrol their OWN face).
 -- There is no rule between the walkthrough giver and the face giver: the
@@ -268,7 +316,7 @@ AS $$
   SELECT p_user IS NOT NULL
     AND p_signed_at IS NOT NULL AND p_walk_at IS NOT NULL AND p_face_at IS NOT NULL
     AND p_walk_by IS NOT NULL AND p_face_by IS NOT NULL
-    AND (p_walk_by <> p_user OR (p_face_by = p_user AND public.ops_access_holds_face_enrol(p_user)))
+    AND (p_walk_by <> p_user OR public.ops_access_holds_walkthrough_signoff(p_user))
     AND (p_face_by <> p_user OR public.ops_access_holds_face_enrol(p_user));
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_gates_valid(uuid, timestamptz, timestamptz, uuid, timestamptz, uuid) FROM PUBLIC, anon, authenticated;
@@ -413,7 +461,12 @@ BEGIN
         RAISE EXCEPTION 'ops_access_no_self_decide' USING ERRCODE = '42501';
       END IF;
       IF OLD.status = 'revoked' THEN
+        -- r6: reinstating means redoing onboarding. The walkthrough and face
+        -- are cleared whatever the UPDATE says, so the row lands on approved
+        -- (no alarm) until both are done again. The signature stays.
         NEW.revoked_at := NULL; NEW.revoked_reason := NULL;
+        NEW.walkthrough_at := NULL; NEW.walkthrough_by := NULL; NEW.walkthrough_by_name := NULL;
+        NEW.face_enrolled_at := NULL; NEW.face_enrolled_by := NULL; NEW.face_enrolled_by_name := NULL;
       END IF;
     ELSIF auth.uid() IS NOT NULL THEN
       -- Not a decision: the decision record can't be rewritten by hand.
@@ -430,6 +483,20 @@ BEGIN
   -- No self-nomination: the person is never their own sponsor.
   IF NEW.user_id IS NOT NULL AND NEW.user_id = NEW.sponsor_id THEN
     RAISE EXCEPTION 'ops_access_no_self_nomination' USING ERRCODE = '42501';
+  END IF;
+
+  -- r6: a walkthrough stamp is only ever by a walkthrough_signoff holder, on
+  -- every path (the service role and the owner included); through the RPC
+  -- it is the caller's own stamp.
+  IF NEW.walkthrough_by IS NOT NULL
+     AND (TG_OP = 'INSERT' OR NEW.walkthrough_by IS DISTINCT FROM OLD.walkthrough_by
+          OR NEW.walkthrough_at IS DISTINCT FROM OLD.walkthrough_at) THEN
+    IF NOT public.ops_access_holds_walkthrough_signoff(NEW.walkthrough_by) THEN
+      RAISE EXCEPTION 'ops_access_walkthrough_signoff_only' USING ERRCODE = '42501';
+    END IF;
+    IF auth.uid() IS NOT NULL AND NEW.walkthrough_by <> auth.uid() THEN
+      RAISE EXCEPTION 'ops_access_walkthrough_signoff_only' USING ERRCODE = '42501';
+    END IF;
   END IF;
 
   -- A self-request has no sponsor, ever.
@@ -569,28 +636,20 @@ $$;
 REVOKE ALL ON FUNCTION public.ops_access_sign(uuid, text, text, text, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_sign(uuid, text, text, text, text) TO authenticated;
 
--- (F) A fully onboarded list member (never the person, unless they hold face_enrol) ticks the walkthrough.
--- First wave: an access admin may sign it off (the one-time rule).
+-- (F) r6: a walkthrough_signoff holder (H E, Gideon, Jack) ticks the lockup
+-- walkthrough, for anyone, themselves included. Nobody else can: not list
+-- members, not admins without the key.
 CREATE OR REPLACE FUNCTION public.ops_access_tick_walkthrough(p_member_id uuid)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE m public.ops_access_members;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
+  IF NOT public.can_signoff_ops_access_walkthrough() THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
   SELECT * INTO m FROM public.ops_access_members WHERE id = p_member_id FOR UPDATE;
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
   -- Unlinked rows can't be onboarded: link the Hub account first (B1).
   IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
-  IF m.user_id = auth.uid() THEN
-    -- Your own walkthrough: only a face enroller finishing their own onboarding,
-    -- and only if nobody else enrolled their face (that would never count).
-    IF NOT public.can_enrol_ops_access_face() THEN RAISE EXCEPTION 'not_your_own' USING ERRCODE = '42501'; END IF;
-    IF m.face_enrolled_at IS NOT NULL AND m.face_enrolled_by IS DISTINCT FROM m.user_id THEN
-      RAISE EXCEPTION 'self_walkthrough_needs_own_face' USING ERRCODE = '42501';
-    END IF;
-  ELSIF NOT (public.is_ops_access_admin() OR public.ops_access_alarm_allowed(auth.uid())) THEN
-    RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
-  END IF;
   IF m.walkthrough_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
   INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), p_member_id) ON CONFLICT DO NOTHING;
   UPDATE public.ops_access_members
@@ -614,11 +673,8 @@ BEGIN
   IF NOT FOUND OR m.status NOT IN ('approved', 'active') THEN RAISE EXCEPTION 'not_found' USING ERRCODE = 'P0002'; END IF;
   -- Unlinked rows can't be onboarded: link the Hub account first (B1).
   IF m.user_id IS NULL THEN RAISE EXCEPTION 'link_hub_account_first' USING ERRCODE = '42501'; END IF;
-  -- Holding face_enrol is enough to enrol your OWN face. If the person already
-  -- ticked their own walkthrough, only they may enrol the face (else it never counts).
-  IF m.user_id <> auth.uid() AND m.walkthrough_by IS NOT DISTINCT FROM m.user_id THEN
-    RAISE EXCEPTION 'self_walkthrough_needs_own_face' USING ERRCODE = '42501';
-  END IF;
+  -- Holding face_enrol is enough to enrol your OWN face (r6: the walkthrough
+  -- no longer depends on who enrolled the face).
   IF m.face_enrolled_at IS NOT NULL THEN RAISE EXCEPTION 'already_done' USING ERRCODE = 'P0001'; END IF;
   INSERT INTO public.ops_access_rpc_ctx (xid, member_id) VALUES (txid_current(), p_member_id) ON CONFLICT DO NOTHING;
   UPDATE public.ops_access_members
