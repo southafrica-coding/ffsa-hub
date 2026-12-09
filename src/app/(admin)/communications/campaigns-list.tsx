@@ -22,7 +22,7 @@ import type { CampaignStats } from "@/services/campaigns";
 type Label = { id: string; slug: string; name: string; color: string | null };
 type Identity = { id: string; display_name: string; from_email: string };
 
-type Campaign = {
+export type Campaign = {
   id: string;
   name: string;
   subject: string;
@@ -83,8 +83,11 @@ function formatScheduledSast(when: Date): string {
   })} SAST`;
 }
 
-function campaignWhen(c: Campaign): string {
-  if (c.sent_at) return `Sent ${new Date(c.sent_at).toLocaleString()}`;
+export function campaignWhen(c: Campaign): string {
+  if (c.sent_at) {
+    const when = new Date(c.sent_at);
+    if (!Number.isNaN(when.getTime())) return `Sent ${formatScheduledSast(when)}`;
+  }
   if (c.scheduled_at) {
     const when = new Date(c.scheduled_at);
     if (!Number.isNaN(when.getTime())) return `Scheduled ${formatScheduledSast(when)}`;
@@ -245,6 +248,7 @@ export function CampaignsList({
               onChange={(e) => setName(e.target.value)}
               placeholder="Email name (internal)"
               disabled={busy}
+              className="min-h-11"
             />
             <div className="grid gap-3 sm:grid-cols-2">
               {/* div, not label: a click inside a <label> is forwarded to its
@@ -314,12 +318,13 @@ export function CampaignsList({
             </div>
             {err && <p className="text-xs text-destructive">{err}</p>}
             <div className="flex gap-2">
-              <Button size="sm" onClick={create} disabled={busy}>
+              <Button size="sm" className="min-h-11" onClick={create} disabled={busy}>
                 Create &amp; open composer
               </Button>
               <Button
                 size="sm"
                 variant="outline"
+                className="min-h-11"
                 onClick={() => {
                   setCreating(false);
                   setErr(null);

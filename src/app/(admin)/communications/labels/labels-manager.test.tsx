@@ -145,4 +145,27 @@ describe("LabelsManager", () => {
     expect(host.textContent).not.toContain("duplicate key");
     expect(host.textContent).toContain(GENERIC_COPY);
   });
+
+  function buttonsNamed(re: RegExp) {
+    return Array.from(host.querySelectorAll("button")).filter((b) =>
+      re.test(b.textContent?.trim() ?? "")
+    );
+  }
+
+  it("gives managers Rename, Hide, Delete and the colour control", () => {
+    render(true);
+    expect(buttonsNamed(/^rename$/i).length).toBeGreaterThan(0);
+    expect(buttonsNamed(/^hide$/i).length).toBeGreaterThan(0);
+    expect(buttonsNamed(/^delete$/i).length).toBeGreaterThan(0);
+    expect(host.querySelectorAll('button[aria-label="Change colour"]').length).toBeGreaterThan(0);
+  });
+
+  it("shows labels read-only to viewers: no Rename, Hide, Delete or colour control", () => {
+    render(false);
+    expect(buttonsNamed(/^rename$/i)).toHaveLength(0);
+    expect(buttonsNamed(/^(hide|unhide)$/i)).toHaveLength(0);
+    expect(buttonsNamed(/^delete$/i)).toHaveLength(0);
+    expect(host.querySelectorAll('button[aria-label="Change colour"]')).toHaveLength(0);
+    expect(host.textContent).toContain("Newsletter");
+  });
 });
