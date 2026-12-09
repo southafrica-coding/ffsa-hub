@@ -16,6 +16,11 @@ export type NewMember = Pick<
 
 export type StoreResult = { ok: true; id?: string } | { ok: false; error: string; code?: "cap_reached" | "conflict" | "not_found" | "denied" };
 
+export type AlarmLogInput = Pick<AlarmLogEntry, "command" | "area" | "result" | "detail"> &
+  Partial<Pick<AlarmLogEntry, "olarmStatus" | "stateAfter" | "mock">>;
+
+export type OlarmSlot = { ok: true } | { ok: false; reason: "busy" | "user_limit" | "error"; retryAfter: number };
+
 export type Signature = { typedSignature: string; signerName: string; version: string; ip: string | null };
 
 export interface AccessStore {
@@ -33,13 +38,20 @@ export interface AccessStore {
   setSeasonEnd(id: string, seasonEnd: string | null): Promise<StoreResult>;
   /** The database's own "active + onboarded" check for the caller (486's ops_access_alarm_allowed). */
   alarmAllowedOnServer(): Promise<boolean>;
-  /** Actor and mock are set by the store/RPC from the session, never by the caller (S4). */
-  logAlarm(entry: Pick<AlarmLogEntry, "command" | "area" | "result" | "detail">, actor: Actor): Promise<StoreResult>;
+  /** Actor is set by the store/RPC from the session, never by the caller (S4). Never pass a token or PIN in detail. */
+  logAlarm(entry: AlarmLogInput, actor: Actor): Promise<StoreResult>;
+  /**
+   * r8: a slot for one Olarm call (486's ops_access_olarm_claim): alarm-allowed
+   * callers only; one call per 20 s globally; 4 attempts / 2 min per person
+   * for actions.
+   */
+  claimOlarmSlot(kind: "action" | "read"): Promise<OlarmSlot>;
   /** Hub user id for an email, or null. */
   findUserIdByEmail(email: string): Promise<string | null>;
   /** Link an unlinked, unstamped row to a Hub user (486 freezes it after any stamp). */
   linkUser(id: string, userId: string, actor: Actor): Promise<StoreResult>;
-  setAreaState(area: number, state: AlarmAreaState["state"]): Promise<void>;
+  /** Cache what Olarm last reported for an area (label: the Olarm app's name, when known). */
+  setAreaState(area: number, state: AlarmAreaState["state"], label?: string | null): Promise<void>;
   insertLockup(row: Omit<FailedLockup, "id" | "recordedAt">): Promise<StoreResult>;
 }
 

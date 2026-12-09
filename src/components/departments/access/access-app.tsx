@@ -9,7 +9,6 @@ import { Masthead, NeedsYou, KpiStrip, Kpi, SectionBar, StatusPill } from "@/com
 import { cn } from "@/lib/utils/cn";
 import {
   ACCESS_ADMIN_NAMES,
-  ALARM_AREAS,
   CONDITIONS,
   CONDITIONS_TITLE,
   CONDITIONS_VERSION,
@@ -40,7 +39,7 @@ import {
   ownMember,
   seasonEnded,
 } from "@/lib/operations/building-access/rules";
-import { REVOKE_REASONS, type AccessMember, type AlarmCommand, type RevokeReason, type Snapshot } from "@/lib/operations/building-access/types";
+import { REVOKE_REASONS, type AccessMember, type AlarmCommand, type AlarmLogEntry, type RevokeReason, type Snapshot } from "@/lib/operations/building-access/types";
 import { useAccess, type AccessApi, type AccessMode } from "./use-access";
 import { AccessTabs, Btn, DemoBanner, Empty, Msg, field, fmtDay, fmtWhen, labelCls, sastToday, type AccessScreen } from "./ui";
 
@@ -511,6 +510,13 @@ function PersonScreen({ api, base, personId }: { api: AccessApi; base: string; p
           </p>
           <ol className="divide-y divide-rule">
             <Step n="E" title="Sign the conditions" done={o.signed} meta={m.signedAt ? `Signed ${fmtWhen(m.signedAt)} as “${m.signedName}” · ${m.conditionsVersion}` : null}>
+              {!o.signed && m.reinstatedAt && (
+                <Hint>
+                  {m.userId === snap.viewer.userId
+                    ? `You were reinstated ${fmtWhen(m.reinstatedAt)}. Being removed cleared your signature, walkthrough and face, so you sign the conditions again first, then redo the walkthrough and face enrolment.`
+                    : `Reinstated ${fmtWhen(m.reinstatedAt)}. Being removed cleared the signature, walkthrough and face: they sign the conditions again first, then redo the walkthrough and face enrolment.`}
+                </Hint>
+              )}
               {!o.signed && (canSign(snap.viewer, m) ? <SignForm api={api} m={m} /> : <Hint>{m.userId ? "The person signs this themselves." : "Waiting for the Hub account link."}</Hint>)}
             </Step>
             <Step n="F" title="Lockup walkthrough" done={o.walkthrough} meta={m.walkthroughAt ? `Ticked off by ${m.walkthroughByName} · ${fmtWhen(m.walkthroughAt)}` : null}>
@@ -695,20 +701,30 @@ function AdminTools({ api, m }: { api: AccessApi; m: AccessMember }) {
   );
 }
 
-// ── Alarm (mock Olarm) ─────────────────────────────────────
+// ── Alarm (Olarm: live on production, mock on the demo) ────
+
+const ALARM_BUTTONS: { command: AlarmCommand; label: string; tone?: "outline" | "danger" }[] = [
+  { command: "arm", label: "Arm" },
+  { command: "stay", label: "Stay", tone: "outline" },
+  { command: "sleep", label: "Sleep", tone: "outline" },
+  { command: "disarm", label: "Disarm", tone: "danger" },
+];
 
 function AlarmScreen({ api }: { api: AccessApi }) {
   const { snap } = api;
   const me = ownMember(snap.viewer, snap.members);
-  const control = snap.alarmControl;
-  // Production without OPS_ACCESS_ALARM_ENABLED: no buttons at all (S5).
+  // Demo only: preview what everyone sees before the Olarm settings are in.
+  const [previewOff, setPreviewOff] = useState(false);
+  const control = api.mode === "demo" && previewOff ? "off" : snap.alarmControl;
+  const areas = control === "off" ? [] : snap.areas;
+  // Not connected: no buttons, and the server makes no Olarm call either.
   const allowed = alarmAllowed(me) && control !== "off";
   const [pending, setPending] = useState<{ command: AlarmCommand; area: number } | null>(null);
   const [ticks, setTicks] = useState<string[]>([]);
   const log = snap.viewer.isAdmin ? snap.alarmLog : snap.alarmLog.filter((l) => l.actorName === snap.viewer.name);
 
   const run = async (command: AlarmCommand, area: number) => {
-    const ok = await api.act("alarm", { command, area, confirm: command === "disarm" }, `${COMMAND_LABEL[command]}: done.`);
+    const ok = await api.act("alarm", { command, area, confirm: command === "disarm" }, `${COMMAND_LABEL[command]}: done. The alarm confirmed it.`);
     if (ok) {
       setPending(null);
       setTicks([]);
@@ -721,17 +737,39 @@ function AlarmScreen({ api }: { api: AccessApi }) {
         {control === "off" ? (
           <p className="text-[14px] text-[color:var(--text-secondary)]">
             <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Not connected</span>
-            Alarm control from the Hub isn&apos;t switched on yet. Use the keypad, or call {MAIN_OPS_CONTACT}.
+            <strong className="text-ink">Alarm not connected yet.</strong> Use the keypad, or call {MAIN_OPS_CONTACT}.
           </p>
         ) : control === "live" ? (
-          <p className="text-[14px] text-[color:var(--text-secondary)]">Every press is checked on the server and logged.</p>
+          <p className="text-[14px] text-[color:var(--text-secondary)]">
+            Every press is checked on the server and logged under your name. The Hub reads the alarm back after each press and shows what it really did.
+          </p>
         ) : (
           <p className="text-[14px] text-[color:var(--text-secondary)]">
             <span className="mr-2 border border-ink px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink">Mock alarm</span>
-            No real Olarm call is made until the token is set up. Every press is still checked on the server and logged.
+            Demo: no real Olarm call is made. Every press is still checked on the server and logged.
           </p>
         )}
+        {api.mode === "demo" && (
+          <label className="mt-2 flex min-h-11 items-center gap-3 text-[14px] text-ink">
+            <input type="checkbox" className="h-5 w-5 shrink-0" checked={previewOff} onChange={(e) => setPreviewOff(e.target.checked)} />
+            <span className="min-w-0">Preview: alarm not connected</span>
+          </label>
+        )}
       </div>
+
+      {control !== "off" && snap.alarmHealth === "needs_attention" && (
+        <div role="alert" className="border-b-2 border-destructive px-5 py-3 md:px-8">
+          <p className="text-[15px] font-semibold text-ink">Alarm connection needs attention</p>
+          <p className="mt-1 text-[14px] text-[color:var(--text-secondary)]">
+            Olarm turned the Hub&apos;s key down. Use the keypad, and tell {MAIN_OPS_CONTACT}. The state below is the last one the Hub saw.
+          </p>
+        </div>
+      )}
+      {control !== "off" && snap.alarmHealth === "unreachable" && (
+        <p className="border-b border-rule px-5 py-3 text-[14px] text-[color:var(--text-secondary)] md:px-8">
+          The alarm didn&apos;t answer just now. The state below is the last one the Hub saw.
+        </p>
+      )}
 
       {control !== "off" && !alarmAllowed(me) && (
         <Empty title="Your alarm permission isn't on">
@@ -742,13 +780,13 @@ function AlarmScreen({ api }: { api: AccessApi }) {
               <>You need all three onboarding steps done: {[!onboarding(me).signed && "sign the conditions", !onboarding(me).walkthrough && "the lockup walkthrough", !onboarding(me).face && "face enrolment"].filter(Boolean).join(", ")}.</>
             )
           ) : (
-            <>Only people on the access list, fully onboarded, can arm or disarm. Ask your ministry leader to sponsor you.</>
+            <>Only people on the access list, fully onboarded, can use the alarm. Ask your ministry leader to sponsor you.</>
           )}
         </Empty>
       )}
 
-      {snap.areas.map((a) => {
-        const label = ALARM_AREAS.find((x) => x.num === a.area)?.label ?? a.label;
+      {areas.map((a) => {
+        const label = a.label;
         const asking = pending?.area === a.area ? pending : null;
         return (
           <section key={a.area} aria-label={label}>
@@ -756,18 +794,15 @@ function AlarmScreen({ api }: { api: AccessApi }) {
             <div className="px-5 py-4 md:px-8">
               <p className="text-[15px] text-ink">
                 Now: <AreaState state={a.state} />
+                {a.updatedAt && <span className="text-[13px] text-[color:var(--text-tertiary)]"> · as of {fmtWhen(a.updatedAt)}</span>}
               </p>
               {allowed && !asking && (
-                <div className="mt-3 grid grid-cols-3 gap-2">
-                  <Btn onClick={() => setPending({ command: "arm", area: a.area })} disabled={!!api.busy}>
-                    Arm
-                  </Btn>
-                  <Btn tone="outline" onClick={() => setPending({ command: "stay", area: a.area })} disabled={!!api.busy}>
-                    Stay
-                  </Btn>
-                  <Btn tone="danger" onClick={() => setPending({ command: "disarm", area: a.area })} disabled={!!api.busy}>
-                    Disarm
-                  </Btn>
+                <div className="mt-3 grid grid-cols-2 gap-2 min-[400px]:grid-cols-4">
+                  {ALARM_BUTTONS.map((b) => (
+                    <Btn key={b.command} tone={b.tone} onClick={() => setPending({ command: b.command, area: a.area })} disabled={!!api.busy}>
+                      {b.label}
+                    </Btn>
+                  ))}
                 </div>
               )}
               {asking?.command === "disarm" && (
@@ -808,7 +843,7 @@ function AlarmScreen({ api }: { api: AccessApi }) {
                   </ul>
                   <div className="mt-2 flex flex-wrap gap-2">
                     <Btn disabled={!!api.busy} onClick={() => run(asking.command, a.area)}>
-                      {asking.command === "arm" ? "Arm now" : "Stay now"}
+                      {api.busy === "alarm" ? "Sending…" : `${COMMAND_LABEL[asking.command]} now`}
                     </Btn>
                     <Btn tone="outline" onClick={() => setPending(null)}>
                       Cancel
@@ -830,11 +865,14 @@ function AlarmScreen({ api }: { api: AccessApi }) {
           {log.slice(0, 20).map((l) => (
             <li key={l.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 py-2.5 md:px-8">
               <span className="min-w-0 text-[14px] text-ink">
-                <span className="font-semibold">{COMMAND_LABEL[l.command]}</span> · {l.actorName} · area {l.area}
+                <span className="font-semibold">{COMMAND_LABEL[l.command]}</span> · {l.actorName}
+                {l.area > 0 && <> · area {l.area}</>}
+                {l.stateAfter && <span className="text-[color:var(--text-tertiary)]"> · then {STATE_WORDS[l.stateAfter] ?? l.stateAfter}</span>}
+                {l.detail && l.result !== "ok" && <span className="block text-[13px] text-[color:var(--text-tertiary)]">{l.detail}</span>}
               </span>
               <span className="flex items-center gap-1.5 text-[13px] text-[color:var(--text-tertiary)]">
                 {fmtWhen(l.at)}
-                <StatusPill tone={l.result === "ok" ? "good" : l.result === "refused" ? "warn" : "bad"}>{l.result === "ok" ? "Done" : l.result === "refused" ? "Refused" : "Failed"}</StatusPill>
+                <StatusPill tone={RESULT_TONE[l.result]}>{RESULT_WORD[l.result]}</StatusPill>
               </span>
             </li>
           ))}
@@ -844,9 +882,27 @@ function AlarmScreen({ api }: { api: AccessApi }) {
   );
 }
 
+const RESULT_WORD: Record<AlarmLogEntry["result"], string> = { ok: "Done", refused: "Refused", error: "Failed", unconfirmed: "Check keypad" };
+const RESULT_TONE: Record<AlarmLogEntry["result"], "good" | "warn" | "bad"> = { ok: "good", refused: "warn", error: "bad", unconfirmed: "bad" };
+
+const STATE_WORDS: Record<string, string> = {
+  armed: "Armed",
+  disarmed: "Disarmed",
+  notready: "Not ready (a zone is open)",
+  stay: "Stay (perimeter)",
+  sleep: "Sleep",
+  partial: "Part-armed",
+  pending: "Counting down",
+  alarm: "IN ALARM",
+  unknown: "Unknown",
+};
+
 function AreaState({ state }: { state: string }) {
-  const words: Record<string, string> = { armed: "Armed", disarmed: "Disarmed", stay: "Stay (perimeter)", unknown: "Unknown" };
-  return <span className={cn("font-semibold", state === "disarmed" ? "text-amber" : "text-ink")}>{words[state] ?? state}</span>;
+  return (
+    <span className={cn("font-semibold", state === "disarmed" || state === "notready" ? "text-amber" : state === "alarm" ? "text-destructive" : "text-ink")}>
+      {STATE_WORDS[state] ?? state}
+    </span>
+  );
 }
 
 // ── Failed lockups ─────────────────────────────────────────

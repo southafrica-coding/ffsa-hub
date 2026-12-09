@@ -4,7 +4,7 @@
 // returns the events it caused and the route decides (slack.ts gates it).
 
 import { ALARM_AREAS, CONDITIONS_VERSION, LOCKUP_CHECKLIST, LOCKUP_CHECKLIST_VERSION } from "./config";
-import type { OlarmClient } from "./olarm";
+import { EXPECTED_AFTER, OLARM_ACTION, OLARM_READBACK_DELAY_MS, olarmFailureDetail, type AreaConfig, type OlarmClient } from "./olarm";
 import {
   alarmAllowed,
   canDecide,
@@ -19,7 +19,7 @@ import {
   selfRequestGroup,
 } from "./rules";
 import type { AccessStore, World } from "./store";
-import { ALARM_COMMANDS, REVOKE_REASONS, type AlarmCommand, type RevokeReason, type Viewer } from "./types";
+import { ALARM_COMMANDS, REVOKE_REASONS, type AlarmCommand, type AlarmHealth, type AlarmLogEntry, type AlarmState, type RevokeReason, type Viewer } from "./types";
 
 export type AccessEvent =
   | { type: "request_created"; memberId: string }
@@ -259,37 +259,68 @@ export async function setSeasonEnd(store: AccessStore, viewer: Viewer, memberId:
   return res.ok ? okay([], memberId) : fail(res.code === "not_found" ? 404 : 500, res.error);
 }
 
-// ── Alarm (Olarm, mock until phase 4) ──────────────────────
+// ── Alarm (Olarm: live on production, the mock on demo) ────
 
 const LOG_FAILED = " The attempt couldn't be logged either — tell OPS.";
 
+const STATE_WORD: Record<AlarmState, string> = {
+  armed: "armed",
+  disarmed: "disarmed",
+  notready: "not ready (a zone is open)",
+  stay: "stay",
+  sleep: "sleep",
+  partial: "part-armed",
+  pending: "counting down",
+  alarm: "IN ALARM",
+  unknown: "unknown",
+};
+
+export type AlarmOpts = {
+  /** The areas the Hub may control here (OLARM_AREAS live; the demo areas in the mock). */
+  areas?: readonly AreaConfig[];
+  /** Wait before reading the state back (tests pass 0). Default: none for the mock, ~4 s live. */
+  readbackDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+};
+
+const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 /**
- * Arm, disarm or stay. The server re-checks "active + onboarded" every
- * time, a disarm needs confirm: true, and EVERY attempt is logged —
- * unknown commands and areas, unconfirmed disarms and "alarm off" included.
- * A log that fails to save is reported, never swallowed. olarm is null when
- * alarm control is off on this deployment (production without
- * OPS_ACCESS_ALARM_ENABLED).
+ * Arm, stay, sleep or disarm one area. Every request:
+ *   · is re-checked on the server: on the list, fully onboarded (rules.ts
+ *     alarmAllowed AND 486's ops_access_alarm_allowed, i.e. gates_valid);
+ *   · needs confirm: true to disarm;
+ *   · takes an Olarm call slot (486: one call per 20 s for everyone, 4
+ *     attempts per 2 minutes per person);
+ *   · is logged, whatever happens — refusals, rate limits, Olarm errors
+ *     and "sent but the alarm shows something else" included. Olarm keeps
+ *     no per-user audit, so this log is the only record of who did what.
+ * Olarm answering 200 is not trusted: the state is read back afterwards and
+ * that is what is logged and shown. olarm is null when the alarm isn't
+ * connected on this deployment: then no call is made at all.
  */
 export async function alarmAction(
   store: AccessStore,
   viewer: Viewer,
   olarm: OlarmClient | null,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  opts: AlarmOpts = {}
 ): Promise<ActionResult> {
+  const areas = opts.areas ?? ALARM_AREAS.map((a) => ({ num: a.num, label: a.label }));
   const known = ALARM_COMMANDS.includes(body.command as AlarmCommand);
   const command: AlarmCommand | "unknown" = known ? (body.command as AlarmCommand) : "unknown";
   const rawArea = Number(body.area);
-  const areaOk = ALARM_AREAS.some((a) => a.num === rawArea);
+  const areaOk = areas.some((a) => a.num === rawArea);
   const area = areaOk ? rawArea : 0;
-  const log = async (result: "ok" | "refused" | "error", detail: string | null) =>
-    (await store.logAlarm({ command, area, result, detail }, viewer)).ok;
+  const mock = olarm?.mock ?? false;
+  const log = async (result: AlarmLogEntry["result"], detail: string | null, extra: { status?: number | null; stateAfter?: AlarmState | null } = {}) =>
+    (await store.logAlarm({ command, area, result, detail, olarmStatus: extra.status ?? null, stateAfter: extra.stateAfter ?? null, mock }, viewer)).ok;
   const refuse = async (status: number, error: string, detail: string) =>
     fail(status, (await log("refused", detail)) ? error : error + LOG_FAILED);
 
-  if (!known) return refuse(400, "Arm, disarm or stay.", "Unknown command");
+  if (!known) return refuse(400, "Arm, stay, sleep or disarm.", "Unknown command");
   if (!areaOk) return refuse(400, "Unknown area.", "Unknown area");
-  if (!olarm) return refuse(503, "Alarm control isn't switched on yet. Use the keypad, or call OPS.", "Alarm control off on this deployment");
+  if (!olarm) return refuse(503, "The alarm isn't connected to the Hub yet. Use the keypad, or call OPS.", "Alarm not connected (Olarm settings missing)");
   const w = await world(store);
   if (!isWorld(w)) return w;
 
@@ -300,19 +331,75 @@ export async function alarmAction(
       "Not on the list with all three onboarding steps done"
     );
   }
-  if (command === "disarm" && body.confirm !== true) {
+  const cmd = command as AlarmCommand;
+  if (cmd === "disarm" && body.confirm !== true) {
     return refuse(400, "Confirm the disarm first.", "Disarm not confirmed");
   }
-  const res = await olarm.action(command as AlarmCommand, area);
-  if (!res.ok) {
-    const logged = await log("error", res.error);
-    return fail(502, "The alarm didn't answer. Nothing changed. Try again or call OPS." + (logged ? "" : LOG_FAILED));
+
+  const slot = await store.claimOlarmSlot("action");
+  if (!slot.ok) {
+    if (slot.reason === "user_limit")
+      return refuse(429, "You've used the alarm a few times in a row. Wait two minutes, or use the keypad.", "Rate limited (4 attempts per 2 minutes per person)");
+    if (slot.reason === "busy")
+      return refuse(429, `The alarm was used a moment ago. Try again in ${slot.retryAfter} seconds.`, `Rate limited (one Olarm call per 20 s; retry in ${slot.retryAfter} s)`);
+    return refuse(503, "The Hub couldn't check your alarm permission just now. Nothing was sent. Try again, or use the keypad.", "Olarm slot check failed");
   }
-  await store.setAreaState(area, res.state);
-  if (!(await log("ok", null))) {
+
+  const sent = await olarm.action(cmd, area);
+  if (!sent.ok) {
+    const logged = await log("error", olarmFailureDetail(sent), { status: sent.status });
+    const tail = logged ? "" : LOG_FAILED;
+    if (sent.kind === "auth") return fail(502, "Alarm connection needs attention. Nothing was sent. Use the keypad, and tell OPS." + tail);
+    if (sent.kind === "timeout") return fail(504, "The alarm didn't answer in time. It may or may not have changed: check the keypad before trying again." + tail);
+    if (sent.kind === "rate_limited") return fail(429, "The alarm service is busy. Try again in a minute, or use the keypad." + tail);
+    return fail(502, "The alarm didn't answer. Nothing changed. Try again, or use the keypad." + tail);
+  }
+
+  // Don't trust the 200: read the real state back (part of the same slot).
+  const delay = opts.readbackDelayMs ?? (olarm.mock ? 0 : OLARM_READBACK_DELAY_MS);
+  if (delay > 0) await (opts.sleep ?? defaultSleep)(delay);
+  const read = await olarm.readState();
+  const now = read.ok ? read.areas.find((a) => a.num === area) ?? null : null;
+  if (now) await store.setAreaState(area, now.state, now.label);
+  if (!now || !EXPECTED_AFTER[cmd].includes(now.state)) {
+    const detail = now
+      ? `Olarm took ${OLARM_ACTION[cmd]} but area ${area} then showed "${now.raw}"`
+      : `Olarm took ${OLARM_ACTION[cmd]}; the state couldn't be read back (${read.ok ? "area missing" : olarmFailureDetail(read)})`;
+    const logged = await log("unconfirmed", detail, { status: sent.status, stateAfter: now?.state ?? null });
+    const msg = now
+      ? `Sent, but the alarm now shows ${STATE_WORD[now.state]}. Check the keypad${now.state === "notready" ? ": a door or window may be open" : ""}.`
+      : "Sent, but the Hub couldn't read the alarm back. Check the keypad.";
+    return fail(409, msg + (logged ? "" : LOG_FAILED));
+  }
+  if (!(await log("ok", null, { status: sent.status, stateAfter: now.state }))) {
     return fail(500, "The alarm did it, but the log didn't save. Tell OPS so it's written down.");
   }
   return okay([]);
+}
+
+/**
+ * r8: the one state fetch when the alarm page opens (no polling). Only for
+ * people the database says may use the alarm, and only when the global
+ * Olarm slot is free; otherwise the page shows the last cached state.
+ * A failed read is logged (command "read") so a broken connection shows up.
+ */
+export async function refreshAlarmState(
+  store: AccessStore,
+  viewer: Viewer,
+  olarm: OlarmClient | null,
+  members: World["members"]
+): Promise<AlarmHealth | undefined> {
+  if (!olarm || olarm.mock) return undefined;
+  if (!alarmAllowed(ownMember(viewer, members))) return "cached";
+  const slot = await store.claimOlarmSlot("read");
+  if (!slot.ok) return "cached";
+  const read = await olarm.readState();
+  if (!read.ok) {
+    await store.logAlarm({ command: "read", area: 0, result: "error", detail: olarmFailureDetail(read), olarmStatus: read.status, stateAfter: null, mock: false }, viewer);
+    return read.kind === "auth" ? "needs_attention" : "unreachable";
+  }
+  for (const a of read.areas) await store.setAreaState(a.num, a.state, a.label);
+  return "ok";
 }
 
 // ── Link a Hub account ─────────────────────────────────────

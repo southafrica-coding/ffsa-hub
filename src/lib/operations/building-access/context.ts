@@ -8,7 +8,8 @@ import "server-only";
 
 import { demoModeActive, demoSeed, demoWithoutDbRead } from "./demo";
 import { LiveStore } from "./live-store";
-import { alarmControlFor } from "./olarm";
+import { alarmAreasFor, alarmControlFor, getOlarmClient } from "./olarm";
+import { refreshAlarmState } from "./service";
 import { canOpenAccess, isMissingRelation, loadViewer } from "./access";
 import type { Snapshot, Viewer } from "./types";
 
@@ -36,7 +37,7 @@ export async function resolveAccessMode(
   client: Client,
   userId: string,
   env: NodeJS.ProcessEnv = process.env,
-  opts: { entry?: boolean } = {}
+  opts: { entry?: boolean; alarm?: boolean } = {}
 ): Promise<AccessMode> {
   if (demoWithoutDbRead(env)) return { mode: "demo", seed: demoSeed("admin") };
   const missing = await accessTablesMissing(client);
@@ -44,9 +45,29 @@ export async function resolveAccessMode(
   if (missing) return { mode: "not_set_up" };
   const viewer = await loadViewer(client, userId);
   if (!viewer || !(opts.entry || (await canOpenAccess(client, viewer)))) return { mode: "no_access" };
-  const world = await new LiveStore(client).load();
+  const store = new LiveStore(client);
+  let world = await store.load();
   if (!world) return { mode: "not_set_up" };
-  return { mode: "live", snapshot: { viewer, ...world, alarmControl: alarmControlFor(env) } };
+  const alarmControl = alarmControlFor(env);
+  // r8: the alarm page reads Olarm once on open (no polling), then reloads the cache.
+  let alarmHealth: Snapshot["alarmHealth"];
+  if (opts.alarm && alarmControl === "live") {
+    alarmHealth = await refreshAlarmState(store, viewer, getOlarmClient(undefined, env), world.members);
+    if (alarmHealth === "ok") world = (await store.load()) ?? world;
+  }
+  return { mode: "live", snapshot: { viewer, ...world, areas: liveAreas(world.areas, env), alarmControl, alarmHealth } };
+}
+
+/**
+ * Only the areas the Hub may control (OLARM_AREAS), with the cached state.
+ * Name: OLARM_AREAS's label, else the Olarm app's (cached from
+ * deviceProfile.areasLabels), else "Area n". Not connected: none.
+ */
+export function liveAreas(cached: Snapshot["areas"], env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env): Snapshot["areas"] {
+  return alarmAreasFor(env).map((c) => {
+    const row = cached.find((a) => a.area === c.num);
+    return { area: c.num, label: c.label ?? (row?.label || `Area ${c.num}`), state: row?.state ?? "unknown", updatedAt: row?.updatedAt ?? null };
+  });
 }
 
 /** For the API: demo on, or the live viewer. */

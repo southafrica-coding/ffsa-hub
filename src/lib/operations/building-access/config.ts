@@ -79,7 +79,10 @@ export const LOCKUP_CHECKLIST: readonly string[] = [
   "[Placeholder] Alarm armed and showing armed",
 ];
 
-/** Olarm areas. Placeholder until Jack says which device and area numbers (areas start at 1). */
+/**
+ * Demo / mock-only alarm areas. The live Hub never uses these: on production
+ * the areas come from OLARM_AREAS (see olarm.ts), e.g. "1:Main building,2:Offices".
+ */
 export const ALARM_AREAS: readonly { num: number; label: string }[] = [
   { num: 1, label: "Main building (placeholder)" },
 ];

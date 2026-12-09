@@ -1,7 +1,7 @@
 // OPS Building Access: the one action endpoint's dispatcher.
 // POST /api/departments/operations/access { action, ...fields }.
 
-import { getOlarmClient } from "./olarm";
+import { alarmAreasFor, getOlarmClient } from "./olarm";
 import * as svc from "./service";
 import type { ActionResult } from "./service";
 import type { AccessStore } from "./store";
@@ -51,8 +51,9 @@ export async function runAccessAction(
     case "set_season_end":
       return svc.setSeasonEnd(store, viewer, id(body.member_id), body.season_end);
     case "alarm": {
+      const env = opts.env ?? process.env;
       const initial = Object.fromEntries((opts.areas ?? []).map((a) => [a.area, a.state]));
-      return svc.alarmAction(store, viewer, getOlarmClient(initial, opts.env ?? process.env), body);
+      return svc.alarmAction(store, viewer, getOlarmClient(initial, env), body, { areas: alarmAreasFor(env) });
     }
     case "lockup":
       return svc.recordLockup(store, viewer, body);

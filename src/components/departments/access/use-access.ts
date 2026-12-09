@@ -75,6 +75,9 @@ export function useAccess({ slug, mode, initial, offline }: { slug: string; mode
         if (mode === "demo" && json.demoState) update(json.demoState as Snapshot);
         if (!res.ok) {
           setError(json.error ?? "Something went wrong. Nothing changed.");
+          // r8: an alarm press can fail after Olarm acted ("sent, but the alarm
+          // shows…"): reload so the page shows the state the server read back.
+          if (mode === "live" && action === "alarm") router.refresh();
           return false;
         }
         if (ok) setDone(ok);
@@ -93,7 +96,7 @@ export function useAccess({ slug, mode, initial, offline }: { slug: string; mode
   const setPersona = useCallback((p: DemoPersona) => update(withPersona(snap, p)), [snap, update]);
   const resetDemo = useCallback(() => update(demoSeed(snap.demo?.persona ?? "admin")), [snap, update]);
 
-  return { snap, act, busy, error, done, setError, setPersona, resetDemo };
+  return { snap, mode, act, busy, error, done, setError, setPersona, resetDemo };
 }
 
 export type AccessApi = ReturnType<typeof useAccess>;

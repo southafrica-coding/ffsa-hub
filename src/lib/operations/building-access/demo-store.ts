@@ -3,7 +3,7 @@
 
 import { demoHoldsFaceEnrol, demoHoldsWalkthroughSignoff, demoModeAllowed, demoUserIdForEmail } from "./demo";
 import { HOLDS_A_PLACE, settledStatus } from "./rules";
-import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
+import type { AccessStore, Actor, AlarmLogInput, NewMember, OlarmSlot, Signature, StoreResult, World } from "./store";
 import type { AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, Snapshot } from "./types";
 
 let seq = 0;
@@ -73,6 +73,7 @@ export class DemoStore implements AccessStore {
       faceEnrolledAt: null,
       faceEnrolledByName: null,
       faceEnrolledById: null,
+      reinstatedAt: null,
       revokedAt: null,
       revokedReason: null,
     };
@@ -145,15 +146,31 @@ export class DemoStore implements AccessStore {
     return true;
   }
 
-  /** The acting viewer and mock: true, as the RPC does. */
-  async logAlarm(entry: Pick<AlarmLogEntry, "command" | "area" | "result" | "detail">, actor: Actor): Promise<StoreResult> {
-    const row: AlarmLogEntry = { ...entry, actorName: actor.name, mock: true, id: nextId("l"), at: this.iso() };
+  /** The acting viewer, as the RPC does. */
+  async logAlarm(entry: AlarmLogInput, actor: Actor): Promise<StoreResult> {
+    const row: AlarmLogEntry = {
+      command: entry.command,
+      area: entry.area,
+      result: entry.result,
+      detail: entry.detail,
+      olarmStatus: entry.olarmStatus ?? null,
+      stateAfter: entry.stateAfter ?? null,
+      actorName: actor.name,
+      mock: entry.mock ?? true,
+      id: nextId("l"),
+      at: this.iso(),
+    };
     this.state = { ...this.state, alarmLog: [row, ...this.state.alarmLog].slice(0, 200) };
     return { ok: true, id: row.id };
   }
 
+  /** The demo makes no Olarm call, so there is nothing to throttle. */
+  async claimOlarmSlot(): Promise<OlarmSlot> {
+    return { ok: true };
+  }
+
   async setAreaState(area: number, state: AlarmAreaState["state"]) {
-    this.state = { ...this.state, areas: this.state.areas.map((a) => (a.area === area ? { ...a, state } : a)) };
+    this.state = { ...this.state, areas: this.state.areas.map((a) => (a.area === area ? { ...a, state, updatedAt: this.iso() } : a)) };
   }
 
   async insertLockup(row: Omit<FailedLockup, "id" | "recordedAt">): Promise<StoreResult> {

@@ -16,7 +16,7 @@ describe("486/487 building access migrations", () => {
     const schema = read("486_");
     const rls = read("487_");
     const tables = [...schema.matchAll(/CREATE TABLE IF NOT EXISTS public\.(\w+)/g)].map((m) => m[1]);
-    expect(tables.length).toBe(8); // 7 data tables + the r5 RPC marker table
+    expect(tables.length).toBe(9); // 7 data tables + the r5 RPC marker table + the r8 Olarm throttle
     for (const t of tables) {
       expect(rls).toMatch(new RegExp(`ALTER TABLE public\\.${t}\\s+ENABLE ROW LEVEL SECURITY`));
       expect(rls).toContain(`public.${t}`);
@@ -105,7 +105,7 @@ describe("486/487 building access migrations", () => {
   it("r6: reinstate redoes onboarding; walkthroughs are signed off by walkthrough_signoff holders only", () => {
     const schema = read("486_");
     // Item 1: a decision out of revoked clears both onboarding stamps (so it lands on approved).
-    expect(schema).toMatch(/OLD\.status = 'revoked'[\s\S]{0,400}NEW\.walkthrough_at := NULL; NEW\.walkthrough_by := NULL; NEW\.walkthrough_by_name := NULL;\s+NEW\.face_enrolled_at := NULL; NEW\.face_enrolled_by := NULL; NEW\.face_enrolled_by_name := NULL;/);
+    expect(schema).toMatch(/OLD\.status = 'revoked'[\s\S]{0,700}NEW\.walkthrough_at := NULL; NEW\.walkthrough_by := NULL; NEW\.walkthrough_by_name := NULL;\s+NEW\.face_enrolled_at := NULL; NEW\.face_enrolled_by := NULL; NEW\.face_enrolled_by_name := NULL;/);
     // Item 2: the key is registered, not granted; RPC + guard + gates enforce it.
     expect(schema).toMatch(/\('operations', 'operations\.access\.walkthrough_signoff', /);
     expect(schema).not.toMatch(/INSERT INTO public\.(user_permissions|role_permissions)/);
@@ -119,5 +119,34 @@ describe("486/487 building access migrations", () => {
     expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_holds_walkthrough_signoff\(uuid\)/);
     expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.can_signoff_ops_access_walkthrough\(\)/);
     expect(rb).toMatch(/'operations\.access\.walkthrough_signoff'\);/);
+  });
+
+  it("r8: reinstating clears the signature too; Olarm calls are throttled and fully logged", () => {
+    const schema = read("486_");
+    const rls = read("487_");
+    // Item 1: out of revoked, the signature goes as well, and reinstated_at is the guard's alone.
+    expect(schema).toMatch(/reinstated_at\s+timestamptz/);
+    expect(schema).toMatch(/OLD\.status = 'revoked'[\s\S]{0,700}NEW\.reinstated_at := now\(\);\s+NEW\.signed_at := NULL; NEW\.signed_name := NULL; NEW\.conditions_version := NULL;/);
+    expect(schema).toMatch(/NEW\.reinstated_at := OLD\.reinstated_at;/);
+    expect(schema).toMatch(/NEW\.signed_name IS DISTINCT FROM OLD\.signed_name/);
+    expect(schema).toMatch(/NEW\.conditions_version IS DISTINCT FROM OLD\.conditions_version/);
+    // r7's service-path decider check is still there.
+    expect(schema).toMatch(/NEW\.decided_by IS NULL OR NEW\.decided_by IS NOT DISTINCT FROM OLD\.decided_by/);
+    // Item 2: the log carries Olarm's status and the state read back; the claim throttles.
+    expect(schema).toMatch(/olarm_status\s+integer CHECK/);
+    expect(schema).toMatch(/state_after\s+text CHECK/);
+    expect(schema).toMatch(/'unconfirmed'/);
+    expect(schema).toMatch(/FUNCTION public\.ops_access_log_alarm\(\s*p_command text, p_area integer, p_result text, p_detail text,\s*p_olarm_status integer, p_state_after text, p_mock boolean/);
+    expect(schema).toMatch(/FUNCTION public\.ops_access_olarm_claim\(p_kind text\)/);
+    expect(schema).toMatch(/interval '20 seconds'/);
+    expect(schema).toMatch(/FROM public\.ops_access_olarm_throttle WHERE id = 1 FOR UPDATE/);
+    expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_olarm_claim\(text\) FROM PUBLIC, anon/);
+    expect(rls).toMatch(/ALTER TABLE public\.ops_access_olarm_throttle\s+ENABLE ROW LEVEL SECURITY/);
+    // Nothing secret goes to the database.
+    expect(schema).not.toMatch(/OLARM_API_TOKEN|api_key|bearer/i);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/ops_access_olarm_throttle/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_olarm_claim\(text\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_log_alarm\(text, integer, text, text, integer, text, boolean\)/);
   });
 });

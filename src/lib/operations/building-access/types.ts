@@ -59,24 +59,34 @@ export type AccessMember = {
   faceEnrolledById: string | null;
   revokedAt: string | null;
   revokedReason: RevokeReason | null;
+  /** r8: set by 486's guard when a removed person is reinstated; they sign again. */
+  reinstatedAt: string | null;
 };
 
-export type AlarmCommand = "arm" | "disarm" | "stay";
-export const ALARM_COMMANDS: readonly AlarmCommand[] = ["arm", "disarm", "stay"];
+export type AlarmCommand = "arm" | "stay" | "sleep" | "disarm";
+export const ALARM_COMMANDS: readonly AlarmCommand[] = ["arm", "stay", "sleep", "disarm"];
+
+/** An area's state as the Hub shows it (Olarm's strings are mapped in olarm.ts). */
+export type AlarmState = "armed" | "disarmed" | "notready" | "stay" | "sleep" | "partial" | "pending" | "alarm" | "unknown";
 
 export type AlarmLogEntry = {
   id: string;
   at: string;
   actorName: string;
-  /** "unknown" = a refused attempt with a command we don't know. */
-  command: AlarmCommand | "unknown";
+  /** "unknown" = a refused attempt with a command we don't know. "read" = a failed state read. */
+  command: AlarmCommand | "read" | "unknown";
   area: number;
-  result: "ok" | "refused" | "error";
+  /** "unconfirmed": Olarm took the command but the state read back isn't what was asked for. */
+  result: "ok" | "refused" | "error" | "unconfirmed";
   detail: string | null;
+  /** r8: Olarm's HTTP status, when a call was made. */
+  olarmStatus: number | null;
+  /** r8: the area's state read back after the action. */
+  stateAfter: AlarmState | null;
   mock: boolean;
 };
 
-export type AlarmAreaState = { area: number; label: string; state: "armed" | "disarmed" | "stay" | "unknown" };
+export type AlarmAreaState = { area: number; label: string; state: AlarmState; updatedAt?: string | null };
 
 export type FailedLockup = {
   id: string;
@@ -105,15 +115,18 @@ export type Viewer = {
   isMinistryLeader: boolean;
 };
 
-export type DemoPersona = "admin" | "enroller" | "gideon" | "sponsor" | "school" | "member";
+export type DemoPersona = "admin" | "enroller" | "gideon" | "sponsor" | "school" | "member" | "returner";
 
 /**
- * "mock": the in-memory mock alarm (demo, preview, local). "off": production
- * without OPS_ACCESS_ALARM_ENABLED — the buttons are hidden and the server
- * refuses. "live": production with the flag (a real Olarm client; until it
- * exists the server answers "not connected", never "done").
+ * r8, an allow-list (olarm.ts): "live" only on VERCEL_ENV=production with
+ * OLARM_API_TOKEN, OLARM_DEVICE_ID and OLARM_AREAS all valid; "mock" (the
+ * in-memory alarm) only where demo mode is allowed (preview, local dev);
+ * "off" everywhere else — "Alarm not connected yet", no buttons, no call.
  */
 export type AlarmControl = "mock" | "off" | "live";
+
+/** r8: how the last live state read went. "needs_attention" = Olarm refused the token. */
+export type AlarmHealth = "ok" | "needs_attention" | "unreachable" | "cached";
 
 export type Snapshot = {
   viewer: Viewer;
@@ -123,6 +136,8 @@ export type Snapshot = {
   lockups: FailedLockup[];
   areas: AlarmAreaState[];
   alarmControl: AlarmControl;
+  /** r8: set when the page tried a live state read. */
+  alarmHealth?: AlarmHealth;
   /** Present only in demo mode. */
   demo?: { persona: DemoPersona };
 };

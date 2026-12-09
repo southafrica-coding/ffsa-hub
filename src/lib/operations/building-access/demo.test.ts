@@ -98,3 +98,20 @@ describe("demo seed", () => {
     expect(parseDemoState({ ...s, members: Array.from({ length: 201 }, () => s.members[0]) })).toBeNull();
   });
 });
+
+describe("r8: the reinstated person signs again", () => {
+  it("the returner persona sees their own approved row with no signature, and can sign it", async () => {
+    const seed = demoSeed("returner");
+    const v = demoViewer("returner");
+    const row = seed.members.find((m) => m.userId === v.userId)!;
+    expect(row).toMatchObject({ status: "approved", signedAt: null, walkthroughAt: null, faceEnrolledAt: null });
+    expect(row.reinstatedAt).toBeTruthy();
+    expect(parseDemoState(seed)?.viewer.userId).toBe(v.userId);
+    const store = new DemoStore(seed, () => new Date("2026-12-09T08:00:00Z"), LOCAL);
+    const svc = await import("./service");
+    expect((await svc.sign(store, v, row.id, { signer_name: v.name, typed_signature: v.name, agreed: true }, null)).ok).toBe(true);
+    expect(store.state.members.find((m) => m.id === row.id)?.signedAt).toBeTruthy();
+    // Everyone else's rows carry no reinstate stamp.
+    expect(seed.members.filter((m) => m.reinstatedAt).map((m) => m.id)).toEqual([row.id]);
+  });
+});

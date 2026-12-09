@@ -2,9 +2,8 @@
 // caller's Supabase client (RLS applies). Never used on a Vercel preview
 // (demoWithoutDbRead) and never instantiated when the tables are missing.
 
-import { ALARM_AREAS } from "./config";
 import { isMissingRelation } from "./access";
-import type { AccessStore, Actor, NewMember, Signature, StoreResult, World } from "./store";
+import type { AccessStore, Actor, AlarmLogInput, NewMember, OlarmSlot, Signature, StoreResult, World } from "./store";
 import type { AccessGroup, AccessMember, AlarmAreaState, AlarmLogEntry, FailedLockup, MemberStatus, RequestType, RevokeReason } from "./types";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -46,8 +45,20 @@ type MRow = {
   face_enrolled_by: string | null;
   revoked_at: string | null;
   revoked_reason: RevokeReason | null;
+  reinstated_at?: string | null;
 };
-type LRow = { id: string; at: string; actor_name: string; command: AlarmLogEntry["command"]; area: number; result: AlarmLogEntry["result"]; detail: string | null; mock: boolean };
+type LRow = {
+  id: string;
+  at: string;
+  actor_name: string;
+  command: AlarmLogEntry["command"];
+  area: number;
+  result: AlarmLogEntry["result"];
+  detail: string | null;
+  olarm_status?: number | null;
+  state_after?: AlarmLogEntry["stateAfter"];
+  mock: boolean;
+};
 type FRow = {
   id: string;
   occurred_on: string;
@@ -59,7 +70,7 @@ type FRow = {
   recorded_by_name: string;
   recorded_at: string;
 };
-type ARow = { area: number; label: string; state: AlarmAreaState["state"] };
+type ARow = { area: number; label: string; state: AlarmAreaState["state"]; updated_at?: string | null };
 
 const toGroup = (r: GRow): AccessGroup => ({
   id: r.id,
@@ -107,6 +118,7 @@ const toMember = (r: MRow, enrollers: ReadonlySet<string>, signoffs: ReadonlySet
   faceEnrolledById: r.face_enrolled_by,
   revokedAt: r.revoked_at,
   revokedReason: r.revoked_reason,
+  reinstatedAt: r.reinstated_at ?? null,
 });
 
 export class LiveStore implements AccessStore {
@@ -132,9 +144,9 @@ export class LiveStore implements AccessStore {
     const enrollers = new Set<string>(Array.isArray(enrollerIds.data) ? (enrollerIds.data as string[]) : []);
     if (isMissingRelation(groups.error) || isMissingRelation(members.error)) return null;
     if (groups.error || members.error) return null;
-    const areaRows = ((areas.data ?? []) as ARow[]).length
-      ? ((areas.data ?? []) as ARow[])
-      : ALARM_AREAS.map((a) => ({ area: a.num, label: a.label, state: "unknown" as const }));
+    // r8: the cached Olarm state per area (RLS: admins and alarm-allowed people).
+    // Which areas show is decided by OLARM_AREAS in context.ts, not here.
+    const areaRows = (areas.data ?? []) as ARow[];
     return {
       groups: ((groups.data ?? []) as GRow[]).map(toGroup),
       members: ((members.data ?? []) as MRow[]).map((r) => toMember(r, enrollers, signoffs, !viewerIsAdmin)),
@@ -146,6 +158,8 @@ export class LiveStore implements AccessStore {
         area: r.area,
         result: r.result,
         detail: r.detail,
+        olarmStatus: r.olarm_status ?? null,
+        stateAfter: r.state_after ?? null,
         mock: r.mock,
       })),
       lockups: ((lockups.data ?? []) as FRow[]).map((r) => ({
@@ -159,7 +173,7 @@ export class LiveStore implements AccessStore {
         recordedByName: r.recorded_by_name,
         recordedAt: r.recorded_at,
       })),
-      areas: areaRows.map((r) => ({ area: r.area, label: r.label, state: r.state })),
+      areas: areaRows.map((r) => ({ area: r.area, label: r.label, state: r.state, updatedAt: r.updated_at ?? null })),
     };
   }
 
@@ -267,13 +281,16 @@ export class LiveStore implements AccessStore {
     return !error && data === true;
   }
 
-  /** Through 486's ops_access_log_alarm(): the RPC sets actor and mock (S4). */
-  async logAlarm(entry: Pick<AlarmLogEntry, "command" | "area" | "result" | "detail">): Promise<StoreResult> {
+  /** Through 486's ops_access_log_alarm(): the RPC sets the actor (S4). */
+  async logAlarm(entry: AlarmLogInput): Promise<StoreResult> {
     const { data, error } = await this.client.rpc("ops_access_log_alarm", {
       p_command: entry.command,
       p_area: entry.area,
       p_result: entry.result,
       p_detail: entry.detail,
+      p_olarm_status: entry.olarmStatus ?? null,
+      p_state_after: entry.stateAfter ?? null,
+      p_mock: entry.mock ?? false,
     });
     if (error) return { ok: false, error: error.message };
     return { ok: true, id: typeof data === "string" ? data : undefined };
@@ -302,8 +319,19 @@ export class LiveStore implements AccessStore {
     return { ok: true, id };
   }
 
-  async setAreaState(area: number, state: AlarmAreaState["state"]) {
-    await this.client.from("ops_access_alarm_state").upsert({ area, state, updated_at: new Date().toISOString() });
+  async claimOlarmSlot(kind: "action" | "read"): Promise<OlarmSlot> {
+    const { data, error } = await this.client.rpc("ops_access_olarm_claim", { p_kind: kind });
+    if (error || !data || typeof data !== "object") return { ok: false, reason: "error", retryAfter: 0 };
+    const d = data as { ok?: boolean; reason?: string; retry_after?: number };
+    if (d.ok === true) return { ok: true };
+    const retryAfter = Number.isFinite(d.retry_after) ? Math.max(1, Math.min(600, Number(d.retry_after))) : 20;
+    return { ok: false, reason: d.reason === "user_limit" ? "user_limit" : d.reason === "busy" ? "busy" : "error", retryAfter };
+  }
+
+  async setAreaState(area: number, state: AlarmAreaState["state"], label?: string | null) {
+    await this.client
+      .from("ops_access_alarm_state")
+      .upsert({ area, state, ...(label ? { label } : {}), updated_at: new Date().toISOString() });
   }
 
   async insertLockup(row: Omit<FailedLockup, "id" | "recordedAt">): Promise<StoreResult> {

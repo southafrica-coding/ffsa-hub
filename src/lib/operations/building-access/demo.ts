@@ -51,9 +51,10 @@ export const DEMO_PERSONAS: readonly { key: DemoPersona; label: string }[] = [
   { key: "sponsor", label: "Ministry leader" },
   { key: "school", label: "School leader (not on the list)" },
   { key: "member", label: "List member" },
+  { key: "returner", label: "Reinstated person (signs again)" },
 ];
 
-export const isDemoPersona = (v: unknown): v is DemoPersona => v === "admin" || v === "enroller" || v === "gideon" || v === "sponsor" || v === "school" || v === "member";
+export const isDemoPersona = (v: unknown): v is DemoPersona => v === "admin" || v === "enroller" || v === "gideon" || v === "sponsor" || v === "school" || v === "member" || v === "returner";
 
 // Fake ids and FAKE names only. None of these are real people.
 const G = {
@@ -80,6 +81,7 @@ const U = {
   pat: "demo-u-pat",
   robin: "demo-u-robin",
   alex: "demo-u-alex",
+  jamie: "demo-u-jamie",
 };
 
 /** The demo's face enrollers (H E and Gideon): the demo's version of holding operations.access.face_enrol. */
@@ -105,6 +107,9 @@ export function demoViewer(persona: DemoPersona): Viewer {
     return { userId: U.school, name: "Demo School-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "sponsor")
     return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
+  if (persona === "returner")
+    // r8: removed, then reinstated by an admin: signs the conditions again, then walkthrough and face.
+    return { userId: U.jamie, name: "Jamie Returner", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
   return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
 }
 
@@ -146,6 +151,7 @@ const base = (over: Partial<AccessMember> & Pick<AccessMember, "id" | "groupId" 
   faceEnrolledById: null,
   revokedAt: null,
   revokedReason: null,
+  reinstatedAt: null,
   ...over,
 });
 
@@ -196,6 +202,12 @@ export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
     base({ id: "demo-m-13", groupId: G.helpers, fullName: "Reese Filler", status: "approved", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day tea", decidedAt: "2026-12-05T09:00:00.000Z", decidedByName: "Demo Admin" }),
     base({ id: "demo-m-14", groupId: G.helpers, fullName: "Sky Filler", status: "pending", sponsorId: U.sponsor, sponsorName: "Sam Demo-Leader", reason: "Open day signs", requestedAt: "2026-12-06T10:00:00.000Z" }),
     // Unlinked: no Hub account yet, so onboarding waits for an admin to link one.
+    // r8: removed after a failed lockup, then reinstated by an admin. Signature,
+    // walkthrough and face were all cleared: Jamie signs again first.
+    base({
+      id: "demo-m-15", groupId: G.women, userId: U.jamie, fullName: "Jamie Returner", status: "approved", sponsorId: U.admin, sponsorName: "Demo Admin",
+      reason: "Missio Women setup", decidedAt: "2026-12-08T09:00:00.000Z", decidedByName: "Demo Admin", reinstatedAt: "2026-12-08T09:00:00.000Z",
+    }),
     base({ id: "demo-m-9", groupId: G.tosca, fullName: "Morgan Nolink", status: "approved", sponsorId: U.admin, sponsorName: "Demo Admin", decidedAt: "2026-12-06T09:00:00.000Z", decidedByName: "Auto-approved (core group)", reason: "Tosca tech, Friday nights" }),
   ];
   return {
@@ -203,8 +215,8 @@ export function demoSeed(persona: DemoPersona = "admin"): Snapshot {
     groups: GROUPS.map((g) => ({ ...g })),
     members: members.map((m) => ({ ...m, personHoldsFaceEnrol: demoHoldsFaceEnrol(m.userId), personHoldsWalkthroughSignoff: demoHoldsWalkthroughSignoff(m.userId) })),
     alarmLog: [
-      { id: "demo-l-1", at: "2026-12-06T21:40:00.000Z", actorName: "Lee Demo-Member", command: "arm", area: 1, result: "ok", detail: null, mock: true },
-      { id: "demo-l-2", at: "2026-12-07T05:55:00.000Z", actorName: "Demo Admin", command: "disarm", area: 1, result: "ok", detail: null, mock: true },
+      { id: "demo-l-1", at: "2026-12-06T21:40:00.000Z", actorName: "Lee Demo-Member", command: "arm", area: 1, result: "ok", detail: null, olarmStatus: 200, stateAfter: "armed", mock: true },
+      { id: "demo-l-2", at: "2026-12-07T05:55:00.000Z", actorName: "Demo Admin", command: "disarm", area: 1, result: "ok", detail: null, olarmStatus: 200, stateAfter: "disarmed", mock: true },
     ],
     lockups: [
       {
