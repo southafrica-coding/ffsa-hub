@@ -269,6 +269,7 @@ export function LabelsManager({
         setDeleteTarget(l);
         setDeleteErr(null);
       },
+      canManage,
     };
   }
 
@@ -301,6 +302,7 @@ export function LabelsManager({
                 onChange={(e) => setNewName(e.target.value)}
                 placeholder="Label name"
                 disabled={creating}
+                className="min-h-11"
               />
             </label>
             <Button
@@ -413,6 +415,7 @@ function LabelEditorRow({
   onRecolor,
   onToggle,
   onDelete,
+  canManage,
 }: {
   label: LabelRow;
   count: number;
@@ -429,41 +432,51 @@ function LabelEditorRow({
   onRecolor: (color: string) => void;
   onToggle: () => void;
   onDelete: () => void;
+  /** Rename, recolour, hide/unhide and delete need the comms manage permission. */
+  canManage: boolean;
 }) {
   const colors = getLabelColors(l);
   const btn =
     variant === "card" ? "min-h-11 px-3 text-xs" : "h-7 px-2 text-xs";
   const identity = (
     <div className="flex min-w-0 items-center gap-2">
-      <Popover open={recolorOpen} onOpenChange={onRecolorOpen}>
-        <PopoverTrigger asChild>
-          <button
-            type="button"
-            aria-label="Change colour"
-            disabled={busy}
-            className={
-              variant === "card"
-                ? "h-11 w-11 flex-shrink-0 border"
-                : "h-5 w-5 flex-shrink-0 border"
-            }
-            style={{ backgroundColor: colors.bg, borderColor: colors.border }}
-          />
-        </PopoverTrigger>
-        <PopoverContent className="w-auto p-2">
-          <div className="grid grid-cols-8 gap-1.5">
-            {LABEL_PALETTE.map((p) => (
-              <button
-                key={p.bg}
-                type="button"
-                aria-label={`Colour ${p.bg}`}
-                onClick={() => onRecolor(p.bg)}
-                className="h-11 w-11 border md:h-5 md:w-5"
-                style={{ backgroundColor: p.bg, borderColor: p.border }}
-              />
-            ))}
-          </div>
-        </PopoverContent>
-      </Popover>
+      {canManage ? (
+        <Popover open={recolorOpen} onOpenChange={onRecolorOpen}>
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              aria-label="Change colour"
+              disabled={busy}
+              className={
+                variant === "card"
+                  ? "h-11 w-11 flex-shrink-0 border"
+                  : "h-5 w-5 flex-shrink-0 border"
+              }
+              style={{ backgroundColor: colors.bg, borderColor: colors.border }}
+            />
+          </PopoverTrigger>
+          <PopoverContent className="w-auto p-2">
+            <div className="grid grid-cols-8 gap-1.5">
+              {LABEL_PALETTE.map((p) => (
+                <button
+                  key={p.bg}
+                  type="button"
+                  aria-label={`Colour ${p.bg}`}
+                  onClick={() => onRecolor(p.bg)}
+                  className="h-11 w-11 border md:h-5 md:w-5"
+                  style={{ backgroundColor: p.bg, borderColor: p.border }}
+                />
+              ))}
+            </div>
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <span
+          aria-hidden="true"
+          className="h-5 w-5 flex-shrink-0 border"
+          style={{ backgroundColor: colors.bg, borderColor: colors.border }}
+        />
+      )}
       {editing ? (
         <Input
           value={editName}
@@ -504,7 +517,7 @@ function LabelEditorRow({
         {busy ? "…" : "Save"}
       </Button>
     </>
-  ) : (
+  ) : canManage ? (
     <>
       <Button
         variant="ghost"
@@ -538,7 +551,7 @@ function LabelEditorRow({
         </Button>
       )}
     </>
-  );
+  ) : null;
 
   if (variant === "card") {
     return (
@@ -559,7 +572,7 @@ function LabelEditorRow({
             {l.is_active ? "Active" : "Hidden"}
           </StatusPill>
         </div>
-        <div className="mt-3 flex flex-wrap gap-2">{actions}</div>
+        {actions && <div className="mt-3 flex flex-wrap gap-2">{actions}</div>}
       </div>
     );
   }

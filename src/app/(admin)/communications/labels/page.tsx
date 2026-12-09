@@ -50,8 +50,14 @@ export default async function LabelsPage() {
           <Link href="/contacts/lists" className="underline">
             Contacts
           </Link>
-          . Rename or recolour a label, hide one you no longer use, or delete
-          it permanently.
+          .
+          {canManageLabels && (
+            <>
+              {" "}
+              Rename or recolour a label, hide one you no longer use, or
+              delete it permanently.
+            </>
+          )}
         </p>
 
         <LabelsManager
