@@ -153,10 +153,10 @@ const STATUS_ORDER: StudentStatus["key"][] = [
 ];
 
 const STATUS_CHIP: Record<StudentStatus["key"], string> = {
-  expected: "Not arrived",
+  expected: "Not enrolled",
   no_show: "No-show",
   waiting: "Waiting",
-  arrived: "Arrived",
+  arrived: "Enrolled",
   between: "Between courses",
   finished: "Finished",
   graduated: "Graduated",

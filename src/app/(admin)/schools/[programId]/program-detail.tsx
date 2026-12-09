@@ -839,7 +839,7 @@ export function ProgramDetail({
             <TabsTrigger value="grades">Grades</TabsTrigger>
             <TabsTrigger value="applicants">Applicants ({responses.length})</TabsTrigger>
             <TabsTrigger value="application">Application form</TabsTrigger>
-            <TabsTrigger value="arrival">Arrival</TabsTrigger>
+            <TabsTrigger value="arrival">Enrolment</TabsTrigger>
             <TabsTrigger value="leaders">Leaders ({leaders.length})</TabsTrigger>
             <TabsTrigger value="staff">Staff ({staff.length})</TabsTrigger>
             <TabsTrigger value="emails">Emails</TabsTrigger>
@@ -1362,12 +1362,12 @@ function ArrivalTab({
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        alert(data.error || "Failed to update arrival");
+        alert(data.error || "Failed to update enrolment");
         return;
       }
       router.refresh();
     } catch {
-      alert("Failed to update arrival");
+      alert("Failed to update enrolment");
     } finally {
       setUpdatingStatus(null);
     }
@@ -1378,7 +1378,7 @@ function ArrivalTab({
       const e = enrollments.find((x) => x.id === enrollmentId);
       const ok = confirm(
         `Dismiss ${e ? userName(e.users) : "this student"}?\n\n` +
-          "They come off the arrival list and show as Dismissed on the " +
+          "They come off the enrolment list and show as Dismissed on the " +
           "Students tab. Their Hub login is switched off (staff and admin " +
           "accounts are never touched)."
       );
@@ -1427,7 +1427,7 @@ function ArrivalTab({
             "under Removed on the Students tab, so it can be put back if you " +
             "re-link them to a new account."
         : `Remove ${name} from this school?\n\n` +
-            "They come off the arrival list and the active roster. Nothing is " +
+            "They come off the enrolment list and the active roster. Nothing is " +
             "deleted — you can put them back from the Students tab under Removed."
     );
     if (!ok) return;
@@ -1487,7 +1487,7 @@ function ArrivalTab({
     <div className="space-y-4">
       {perCourse && (
         <div className="flex flex-wrap items-center gap-2">
-          <span className="mr-1 text-[13px] text-[color:var(--text-secondary)]">Marking arrival for</span>
+          <span className="mr-1 text-[13px] text-[color:var(--text-secondary)]">Marking enrolment for</span>
           {courses.map((c) => (
             <button key={c.id} type="button" onClick={() => setCourseId(c.id)}>
               <Chip active={c.id === courseId}>{c.code}</Chip>
@@ -1495,7 +1495,7 @@ function ArrivalTab({
           ))}
           {course && (
             <span className="ml-2 text-[13px] text-[color:var(--text-secondary)]">
-              {roster.filter((e) => studentCourses[e.id]?.arrivals[course.id] === "arrived").length} of {roster.length} arrived
+              {roster.filter((e) => studentCourses[e.id]?.arrivals[course.id] === "arrived").length} of {roster.length} enrolled
             </span>
           )}
         </div>
@@ -1522,7 +1522,7 @@ function ArrivalTab({
             onChange={(e) => setArrivalSearch(e.target.value)}
             placeholder="Search name or email"
             className="h-[30px] w-56 text-xs"
-            aria-label="Search students on arrival"
+            aria-label="Search accepted and enrolled students"
           />
           <button
             type="button"
@@ -1544,7 +1544,7 @@ function ArrivalTab({
             <TableRow>
               <TableHead>Student</TableHead>
               <TableHead>Profile</TableHead>
-              <TableHead>{perCourse && course ? `Arrival · ${course.code}` : "Arrival"}</TableHead>
+              <TableHead>{perCourse && course ? `Enrolment · ${course.code}` : "Enrolment"}</TableHead>
               <TableHead>Insurance</TableHead>
               <TableHead>Details</TableHead>
               <TableHead className="text-center">Checked on arrival</TableHead>
@@ -1557,7 +1557,7 @@ function ArrivalTab({
                   {roster.length === 0
                     ? perCourse
                       ? "No students are signed up for this course."
-                      : "No students waiting for arrival or arrived yet."
+                      : "No accepted or enrolled students yet."
                     : query
                     ? `No students match \u201c${arrivalSearch.trim()}\u201d.`
                     : "No students match the current filter."}
@@ -1632,11 +1632,11 @@ function ArrivalTab({
                               ? handleStatusChange(enrollment.id, "dismissed")
                               : handleCourseArrival(enrollment.id, e.target.value)
                           }
-                          aria-label={`Arrival for ${userName(enrollment.users)}`}
+                          aria-label={`Enrolment for ${userName(enrollment.users)}`}
                           className="h-9 w-[160px]"
                         >
-                          <option value="waiting">Waiting</option>
-                          <option value="arrived">Arrived</option>
+                          <option value="waiting">Accepted</option>
+                          <option value="arrived">Enrolled</option>
                           <option value="no_show">No-show</option>
                           <option value="dismissed">Dismissed</option>
                         </select>
@@ -1654,8 +1654,8 @@ function ArrivalTab({
                           </Badge>
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="waiting_for_arrival">Waiting for Arrival</SelectItem>
-                          <SelectItem value="arrived">Arrived</SelectItem>
+                          <SelectItem value="waiting_for_arrival">Accepted</SelectItem>
+                          <SelectItem value="arrived">Enrolled</SelectItem>
                           <SelectItem value="dismissed">Dismissed</SelectItem>
                         </SelectContent>
                       </Select>

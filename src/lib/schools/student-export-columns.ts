@@ -101,8 +101,8 @@ export const STUDENT_EXPORT_COLUMN_GROUPS: {
 // Human-readable labels for enrollment status. Shared with the Enrollments tab
 // so the CSV "Status" column and the on-screen badge read identically.
 export const ENROLLMENT_STATUS_LABELS: Record<string, string> = {
-  waiting_for_arrival: "Waiting for Arrival",
-  arrived: "Arrived",
+  waiting_for_arrival: "Accepted",
+  arrived: "Enrolled",
   dismissed: "Dismissed",
   decided_to_leave: "Decided to Leave",
   did_not_graduate: "Didn’t graduate",
