@@ -121,17 +121,73 @@ async function fetchAllRows<T>(
   return all;
 }
 
-function prefsUrlFor(contactId: string, campaignId: string): string {
+/**
+ * Per-recipient unsubscribe links. Both carry the same never-expiring signed
+ * token (src/lib/tokens/unsubscribe.ts):
+ * - prefsUrl: the visible footer link — the preferences page, where one
+ *   button unsubscribes from everything.
+ * - oneClickUrl: the List-Unsubscribe header target — the RFC 8058 POST
+ *   endpoint Gmail and Yahoo call (/api/unsubscribe/one-click).
+ */
+export function unsubscribeLinksFor(contactId: string, campaignId: string) {
   const token = signPrefsToken(contactId, campaignId);
-  return `${APP_URL}/preferences?t=${encodeURIComponent(token)}`;
+  const t = encodeURIComponent(token);
+  return {
+    prefsUrl: `${APP_URL}/preferences?t=${t}`,
+    oneClickUrl: `${APP_URL}/api/unsubscribe/one-click?token=${t}`,
+  };
 }
 
-function footerHtml(prefsUrl: string): string {
+/**
+ * Why this person is getting the email, in plain words (POPIA s69(4)).
+ * Names the lists the campaign was sent to when it has any.
+ */
+export function receivingReason(orgName: string, labelNames: string[]): string {
+  const names = labelNames.map((n) => n.trim()).filter(Boolean);
+  if (names.length === 0) {
+    return `You're receiving this because you're in touch with ${orgName} and agreed to hear from us.`;
+  }
+  const list =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `You're receiving this because you're on ${orgName}'s ${list} ${
+    names.length === 1 ? "list" : "lists"
+  }.`;
+}
+
+/**
+ * The per-recipient compliance footer (POPIA s69(4), stream 0B finding F10):
+ * why they're receiving it, the word "Unsubscribe" as a link, and who sent it
+ * with a postal address. renderCampaignHtml's brand footer also shows the
+ * organisation name and address; they're repeated here on one line so this
+ * block is complete on its own, whatever the brand kit says.
+ */
+export function footerHtml(args: {
+  prefsUrl: string;
+  orgName: string;
+  orgAddress: string;
+  reason: string;
+}): string {
+  const url = escapeHtml(args.prefsUrl);
+  const address = escapeHtml(args.orgAddress).replace(/\n/g, ", ");
   return `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 <tr><td style="padding:18px 36px;font-size:12px;line-height:1.6;color:#94a3b8;text-align:center;">
-<a href="${prefsUrl}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a>
-&middot; Fire &amp; Fragrance South Africa
+${escapeHtml(args.reason)}<br/>
+<a href="${url}" style="color:#94a3b8;text-decoration:underline;">Unsubscribe</a>
+&middot; <a href="${url}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a><br/>
+${escapeHtml(args.orgName)} &middot; ${address}
 </td></tr></table>`;
+}
+
+/** Plain-text twin of footerHtml. */
+export function footerText(args: {
+  prefsUrl: string;
+  orgName: string;
+  orgAddress: string;
+  reason: string;
+}): string {
+  return `———\n${args.reason}\nUnsubscribe or manage email preferences: ${args.prefsUrl}\n${args.orgName} · ${args.orgAddress.replace(/\n/g, ", ")}`;
 }
 
 /**
@@ -143,15 +199,17 @@ function footerHtml(prefsUrl: string): string {
  * - Precedence: bulk: signals this is mass mail (filters score it correctly).
  * - X-Entity-Ref-ID: unique per-send identifier so threads don't collapse.
  */
-function deliverabilityHeaders(args: {
-  prefsUrl: string;
+export function deliverabilityHeaders(args: {
+  oneClickUrl: string;
   campaignId: string;
   fromEmail: string;
   contactId: string;
 }): Record<string, string> {
   const domain = args.fromEmail.split("@")[1] ?? "ffsahub.com";
   return {
-    "List-Unsubscribe": `<${args.prefsUrl}>`,
+    // Must be the POST endpoint: RFC 8058 clients POST here, and the
+    // preferences page has no POST handler (finding F1).
+    "List-Unsubscribe": `<${args.oneClickUrl}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "List-ID": `campaigns.${domain} <campaign-${args.campaignId}.${domain}>`,
     Precedence: "bulk",
@@ -182,7 +240,7 @@ export async function sendCampaignBatch(
   const { data: campaign, error: cErr } = await supabase
     .from("campaigns")
     .select(
-      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id), campaign_contacts(contact_id)"
+      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id, labels(name)), campaign_contacts(contact_id)"
     )
     .eq("id", campaignId)
     .maybeSingle();
@@ -285,6 +343,11 @@ export async function sendCampaignBatch(
   const fromName = campaign.sending_identities.from_name;
   const replyTo = campaign.sending_identities.reply_to;
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);
+  const reason = receivingReason(
+    brand.org_name,
+    ((campaign.campaign_labels ?? []) as { labels?: { name?: string | null } | null }[])
+      .map((cl) => cl.labels?.name ?? "")
+  );
 
   type Recipient = { contact_id: string; email: string; first_name: string | null };
   const toSend = (pending as Recipient[]).slice(0, maxRecipients);
@@ -301,7 +364,13 @@ export async function sendCampaignBatch(
     const chunk = toSend.slice(i, i + RESEND_BATCH_SIZE);
 
     const emails = chunk.map((recipient) => {
-      const prefsUrl = prefsUrlFor(recipient.contact_id, campaignId);
+      const { prefsUrl, oneClickUrl } = unsubscribeLinksFor(recipient.contact_id, campaignId);
+      const footer = {
+        prefsUrl,
+        orgName: brand.org_name,
+        orgAddress: brand.org_address,
+        reason,
+      };
       // Personalise [First Name] / {{first_name}} tokens the user dropped into
       // any block or the subject. Fall back to "there" when a contact has no
       // first name. The name is HTML-escaped before it lands in HTML so an odd
@@ -311,7 +380,7 @@ export async function sendCampaignBatch(
         renderCampaignHtml(body, {
           previewText: campaign.preview_text ?? undefined,
           brand,
-          footerHtml: footerHtml(prefsUrl),
+          footerHtml: footerHtml(footer),
         }),
         escapeHtml(firstName)
       );
@@ -326,10 +395,10 @@ export async function sendCampaignBatch(
         to: recipient.email,
         subject: substituteFirstName(campaign.subject, firstName),
         html,
-        text: `${text}\n\n———\nManage email preferences: ${prefsUrl}`,
+        text: `${text}\n\n${footerText(footer)}`,
         category: `campaign:${campaignId}`,
         headers: deliverabilityHeaders({
-          prefsUrl,
+          oneClickUrl,
           campaignId,
           fromEmail,
           contactId: recipient.contact_id,

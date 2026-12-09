@@ -93,7 +93,9 @@ function deliverabilityHeaders(args: {
   // mailing list — Precedence:bulk + List-ID push Gmail toward the Promotions
   // tab and read as marketing to the filters.
   return {
-    "List-Unsubscribe": `<${args.prefsUrl}>`,
+    // RFC 8058: the header must name the POST endpoint (same signed token),
+    // not the preferences page, which has no POST handler.
+    "List-Unsubscribe": `<${args.prefsUrl.replace("/preferences?t=", "/api/unsubscribe/one-click?token=")}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "X-Entity-Ref-ID": `workflow-${args.workflowId}:${args.contactId}`,
   };
