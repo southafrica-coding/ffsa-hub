@@ -513,18 +513,25 @@ SELECT public.expect_true(format($s$SELECT decided_by IS DISTINCT FROM 'aaaaaaaa
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved' WHERE id = %L$s$, :'m_r2'), 1, 'r4: another admin reinstates (revoked -> approved)');
 SELECT public.expect_true(format($s$SELECT status = 'approved' AND decided_by = auth.uid() AND revoked_at IS NULL AND revoked_reason IS NULL
   AND decided_by_name IS NOT NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r4: reinstated by the other admin, stamped, revoked marks cleared');
--- r6: reinstating means redoing onboarding. Walkthrough and face (at, by, by_name) are cleared, the signature stays, the row is approved (not active).
+-- r6/r8: reinstating means redoing ALL of onboarding. Signature (r8), walkthrough and face are cleared, reinstated_at is set, the row is approved (not active).
 SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by IS NULL AND walkthrough_by_name IS NULL
-  AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL AND face_enrolled_by_name IS NULL AND signed_at IS NOT NULL
-  FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: reinstate clears walkthrough + face stamps and lands on approved');
+  AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL AND face_enrolled_by_name IS NULL
+  AND signed_at IS NULL AND signed_name IS NULL AND conditions_version IS NULL AND reinstated_at IS NOT NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6/r8: admin reinstate clears signature + walkthrough + face, sets reinstated_at, lands on approved');
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_acks WHERE member_id = %L$s$, :'m_r2'), 0, 'r8 note: this fixture signed by hand, so no ack history');
 SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
 SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: no alarm after reinstatement until both steps are redone');
 SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
--- Redo both steps (a2 holds sign-off and face_enrol) → active again.
+-- Redo both steps (a2 holds sign-off and face_enrol) → still approved: the signature is missing (r8).
 SELECT public.ops_access_tick_walkthrough(:'m_r2'::uuid);
 SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: walkthrough alone is not enough after reinstatement');
 SELECT public.ops_access_mark_face(:'m_r2'::uuid);
-SELECT public.expect_true(format($s$SELECT status = 'active' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r6: active again once both steps are redone');
+SELECT public.expect_true(format($s$SELECT status = 'approved' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r8: walkthrough + face without a new signature is not enough');
+-- The person re-signs (the RPC no longer says already_signed) → active again.
+SELECT set_config('request.jwt.claim.sub', 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', false);
+SELECT public.ops_access_sign(:'m_r2'::uuid, 'Ada', 'Ada', 'v2', NULL);
+SELECT public.expect_true(format($s$SELECT status = 'active' AND conditions_version = 'v2' FROM public.ops_access_members WHERE id = %L$s$, :'m_r2'), 'r8: active again once re-signed and both steps are redone');
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked', revoked_reason = 'sponsor_request' WHERE id = %L$s$, :'m_r2'), 1, 'r4: removed again');
 -- Trigger-level, with RLS out of the way (table owner, session = a non-admin): only access admins decide or reinstate.
 RESET ROLE;
@@ -768,20 +775,65 @@ SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status 
 -- (1) admin: straight to active, with the stamps "kept" (unchanged in the UPDATE) → approved, stamps gone.
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'active' WHERE id = %L$s$, :'m_lea'), 1, 'r6: admin reinstate straight to active (attempt)');
 SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by IS NULL AND face_enrolled_at IS NULL AND face_enrolled_by IS NULL
-  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: a direct UPDATE to active lands on approved with the stamps cleared');
+  AND signed_at IS NULL AND signed_name IS NULL AND conditions_version IS NULL AND reinstated_at IS NOT NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6/r8: a direct UPDATE to active lands on approved with signature + stamps cleared');
+SELECT public.expect_count(format($s$SELECT 1 FROM public.ops_access_acks WHERE member_id = %L$s$, :'m_lea'), 1, 'r8: the old signature stays in the acks history');
 SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
 SELECT public.expect_true($s$SELECT NOT public.ops_access_alarm_allowed(auth.uid())$s$, 'r6: no alarm control after reinstatement');
 RESET ROLE;
--- (2) service role: reinstate to active AND write the old stamps back in the same UPDATE → still cleared.
+-- (2) service role: reinstate to active AND write the old stamps (signature included) back in the same UPDATE → still cleared.
+-- Lea re-signs first, so there is a signature to re-assert.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.ops_access_sign(:'m_lea'::uuid, 'Lea', 'Lea', 'v1', NULL);
+RESET ROLE;
+SELECT signed_at AS lea_signed_at, signed_name AS lea_signed_name, conditions_version AS lea_cv FROM public.ops_access_members WHERE id = :'m_lea' \gset
 SET ROLE service_role;
 SELECT set_config('request.jwt.claim.sub', '', false);
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r6 setup: removed again');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved', decided_by = %L,
+  signed_at = %L, signed_name = %L, conditions_version = %L WHERE id = %L$s$,
+  'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'lea_signed_at', :'lea_signed_name', :'lea_cv', :'m_lea'), 1,
+  'r8: service-role reinstate that re-asserts the old signature (attempt)');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND signed_at IS NULL AND signed_name IS NULL AND conditions_version IS NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r8: the service role cannot keep the signature on a reinstatement');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r8 setup: removed again');
 SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'active', decided_by = %L,
   walkthrough_at = now(), walkthrough_by = %L, walkthrough_by_name = 'He', face_enrolled_at = now(), face_enrolled_by = %L, face_enrolled_by_name = 'He'
-  WHERE id = %L$s$, 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'m_lea'), 1,
+  WHERE id = %L$s$, 'abababab-abab-abab-abab-abababababab', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', 'eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee', :'m_lea'), 1,
   'r6: service-role reinstate that tries to keep the stamps (attempt)');
 SELECT public.expect_true(format($s$SELECT status = 'approved' AND walkthrough_at IS NULL AND walkthrough_by_name IS NULL AND face_enrolled_at IS NULL AND face_enrolled_by_name IS NULL
   FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r6: the service role cannot keep the stamps on a reinstatement either');
+RESET ROLE;
+-- (2b) r8: an admin SET that re-asserts the old signature values (unchanged, so the stamp check passes) → still cleared.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.ops_access_sign(:'m_lea'::uuid, 'Lea', 'Lea', 'v1', NULL);
+RESET ROLE;
+SELECT signed_at AS lea_signed_at, signed_name AS lea_signed_name, conditions_version AS lea_cv FROM public.ops_access_members WHERE id = :'m_lea' \gset
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'abababab-abab-abab-abab-abababababab', false);
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'revoked' WHERE id = %L$s$, :'m_lea'), 1, 'r8 setup: removed again');
+SELECT public.expect_true(format($s$SELECT signed_at IS NOT NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r8 setup: revoking alone keeps the signature');
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status = 'approved',
+  signed_at = %L, signed_name = %L, conditions_version = %L WHERE id = %L$s$,
+  :'lea_signed_at', :'lea_signed_name', :'lea_cv', :'m_lea'), 1, 'r8: admin reinstate re-asserting the old signature values (attempt)');
+SELECT public.expect_true(format($s$SELECT status = 'approved' AND signed_at IS NULL AND signed_name IS NULL AND conditions_version IS NULL AND reinstated_at IS NOT NULL
+  FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r8: re-asserted signature values are cleared too');
+-- Writing a different signature by hand outside the RPC is refused (stamps only via RPC; r8 adds signed_name / conditions_version to the check).
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET signed_name = 'Forged' WHERE id = %L$s$, :'m_lea'), '42501', 'r8: signed_name is RPC-only');
+SELECT public.expect_error(format($s$UPDATE public.ops_access_members SET conditions_version = 'v0' WHERE id = %L$s$, :'m_lea'), '42501', 'r8: conditions_version is RPC-only');
+-- reinstated_at can't be written by hand, on any path.
+SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET reinstated_at = '2000-01-01' WHERE id = %L$s$, :'m_lea'), 1, 'r8: admin tries to set reinstated_at');
+RESET ROLE;
+SELECT set_config('request.jwt.claim.sub', '', false);
+UPDATE public.ops_access_members SET reinstated_at = NULL WHERE id = :'m_lea';
+SELECT public.expect_true(format($s$SELECT reinstated_at > now() - interval '1 hour' FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r8: reinstated_at is the guard''s alone (admin and owner writes ignored)');
+-- The person can re-sign (no already_signed) and the step shows for them.
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '11111111-1111-1111-1111-111111111111', false);
+SELECT public.ops_access_sign(:'m_lea'::uuid, 'Lea', 'Lea', 'v1', NULL);
+SELECT public.expect_true(format($s$SELECT signed_at IS NOT NULL FROM public.ops_access_members WHERE id = %L$s$, :'m_lea'), 'r8: the person re-signs after reinstatement');
 RESET ROLE;
 -- (3) admin passing stamps in the reinstating UPDATE is refused outright (stamps only via RPC).
 SET ROLE authenticated;
@@ -817,21 +869,80 @@ SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id,
   VALUES (auth.uid(), 'Xan', 'arm', 1, 'ok', false)$s$, '42501', 'S4: no direct INSERT into the alarm log');
 SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result)
   VALUES ('33333333-3333-3333-3333-333333333333', 'Uma', 'disarm', 1, 'ok')$s$, '42501', 'S4: cannot forge another actor');
-SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'ok', 'forged')$s$, '42501',
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'ok', 'forged', 200, 'armed', false)$s$, '42501',
   'S4: someone without alarm permission cannot log an ok');
-SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Not onboarded');
-SELECT public.ops_access_log_alarm('open-sesame', -5, 'refused', 'Unknown command');
+SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Not onboarded', NULL, NULL, true);
+SELECT public.ops_access_log_alarm('open-sesame', -5, 'refused', 'Unknown command', NULL, NULL, NULL);
 SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND mock
   AND actor_name = 'Xan Attacker'$s$, 2, 'S4: refusals logged with the real actor, mock set server-side');
 SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE command = 'unknown' AND area = 0$s$, 1,
   'unknown command logged as a refusal');
 SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
-SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL);
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'ok'$s$, 1,
-  'an onboarded person logs an ok as themselves');
+SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL, 200, 'armed', false);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'ok'
+  AND olarm_status = 200 AND state_after = 'armed' AND NOT mock$s$, 1,
+  'an onboarded person logs an ok as themselves (r8: Olarm status, state read back, live)');
+-- r8: sleep and unconfirmed are new; bad status / state values are dropped, not stored.
+SELECT public.ops_access_log_alarm('sleep', 1, 'unconfirmed', 'Asked sleep; alarm shows notready', 200, 'notready', false);
+SELECT public.ops_access_log_alarm('disarm', 1, 'error', 'Olarm said 401', 99999, 'hacked', false);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND command = 'sleep' AND result = 'unconfirmed' AND state_after = 'notready'$s$, 1,
+  'r8: sleep + unconfirmed logged with the state read back');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'error' AND olarm_status IS NULL AND state_after IS NULL$s$, 1,
+  'r8: out-of-range HTTP status and unknown states are dropped');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'maybe', NULL, NULL, NULL, false)$s$, '22023', 'r8: unknown result refused');
 SELECT public.expect_error($s$UPDATE public.ops_access_alarm_log SET result = 'refused'$s$, '42501', 'alarm log is append-only');
 SELECT public.expect_error($s$DELETE FROM public.ops_access_alarm_log$s$, '42501', 'alarm log cannot be deleted from');
 RESET ROLE;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('disarm', 1, 'unconfirmed', NULL, 200, 'disarmed', false)$s$, '42501',
+  'r8: someone without alarm permission cannot log an unconfirmed either');
+RESET ROLE;
+
+-- ── 8b. r8: Olarm call slot (global throttle + per-user limit) ──
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('action')$s$, '42501', 'r8: no Olarm slot without alarm permission');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('read')$s$, '42501', 'r8: no Olarm read slot without alarm permission either');
+SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: the throttle table is not readable');
+SELECT public.expect_error($s$UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL$s$, '42501', 'r8: the throttle cannot be reset by a user');
+SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r8 setup: Gideon has the alarm');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('reboot')$s$, '22023', 'r8: unknown slot kind refused');
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('read') ->> 'ok')::boolean$s$, 'r8: first call gets the slot');
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "busy"}'$s$, 'r8: a second call inside 20 s is refused (global)');
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('action') ->> 'retry_after')::int BETWEEN 1 AND 20$s$, 'r8: busy says how long to wait');
+RESET ROLE;
+SET ROLE service_role;
+SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: not even the service role reads the throttle');
+RESET ROLE;
+SET ROLE anon;
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('read')$s$, '42501', 'r8: anon has no Olarm slot');
+RESET ROLE;
+-- Another person is throttled by the same global slot.
+UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() - interval '5 seconds';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r8 setup: Dee has the alarm');
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "busy"}'$s$, 'r8: the throttle is global, not per user');
+RESET ROLE;
+UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() - interval '21 seconds';
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('action') ->> 'ok')::boolean$s$, 'r8: after 20 s the slot is free again');
+-- Per-user: 4 logged attempts in 2 minutes and actions stop, even with the global slot free.
+SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL, 200, 'armed', false);
+SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
+SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
+SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
+RESET ROLE;
+UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
+SET ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "user_limit"}'$s$, 'r8: per-user limit (4 attempts / 2 min)');
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('read') ->> 'ok')::boolean$s$, 'r8: the per-user limit is for actions; a state read still gets the free slot');
+RESET ROLE;
+UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
 
 -- ── 9. Caps: predetermined groups exempt; a new group defaults to 3 ──
 SET ROLE authenticated;

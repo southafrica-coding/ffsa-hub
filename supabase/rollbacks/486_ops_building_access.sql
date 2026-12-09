@@ -18,9 +18,12 @@ DROP FUNCTION IF EXISTS public.ops_access_user_link_ok(uuid, uuid);
 
 DROP TABLE IF EXISTS public.ops_access_failed_lockups, public.ops_access_lockup_checklists,
   public.ops_access_alarm_state, public.ops_access_alarm_log, public.ops_access_acks,
-  public.ops_access_members, public.ops_access_groups, public.ops_access_rpc_ctx CASCADE;
+  public.ops_access_members, public.ops_access_groups, public.ops_access_rpc_ctx,
+  public.ops_access_olarm_throttle CASCADE;
 
-DROP FUNCTION IF EXISTS public.ops_access_log_alarm(text, integer, text, text);
+DROP FUNCTION IF EXISTS public.ops_access_log_alarm(text, integer, text, text, integer, text, boolean);
+DROP FUNCTION IF EXISTS public.ops_access_log_alarm(text, integer, text, text);  -- pre-r8 signature, in case
+DROP FUNCTION IF EXISTS public.ops_access_olarm_claim(text);
 DROP FUNCTION IF EXISTS public.ops_access_face_enroller_ids();
 DROP FUNCTION IF EXISTS public.ops_access_walkthrough_signoff_ids();
 DROP FUNCTION IF EXISTS public.ops_access_holds_walkthrough_signoff(uuid);

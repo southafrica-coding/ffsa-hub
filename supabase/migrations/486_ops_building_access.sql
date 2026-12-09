@@ -29,8 +29,12 @@
 --   · only holders of operations.access.walkthrough_signoff tick a lockup
 --     walkthrough, for anyone (themselves included); nobody else can, not
 --     even admins without the key (r6; RPC AND guard trigger);
---   · reinstating a revoked row means redoing onboarding: the walkthrough
---     and face stamps are cleared and the row lands on approved (r6);
+--   · reinstating a revoked row means redoing ALL of onboarding: the
+--     signature (r8), walkthrough and face stamps are cleared, reinstated_at
+--     is set, and the row lands on approved (r6/r8). The person re-signs;
+--   · every Olarm call (r8, live arm/stay/sleep/disarm and the state read)
+--     takes a slot from ops_access_olarm_claim(): alarm-allowed callers
+--     only, one call per 20 s globally, 4 attempts per 2 min per person;
 --   · school leaders may request access for THEMSELVES (request_type
 --     'school_leader_self', only into a group with self_request_allowed):
 --     always pending, never auto-approved, no sponsor, decided by an admin
@@ -223,6 +227,9 @@ CREATE TABLE IF NOT EXISTS public.ops_access_members (
   revoked_at            timestamptz,
   revoked_reason        text CHECK (revoked_reason IS NULL OR revoked_reason IN
                           ('failed_lockup', 'season_end', 'sponsor_request', 'left_group')),
+  -- r8: set by the guard (only) when a revoked row is reinstated; the app
+  -- uses it to tell the person to sign the conditions again.
+  reinstated_at         timestamptz,
   created_by            uuid DEFAULT auth.uid() REFERENCES public.users (id) ON DELETE SET NULL,
   updated_at            timestamptz NOT NULL DEFAULT now()
 );
@@ -360,7 +367,7 @@ BEGIN
       NEW.signed_at := NULL; NEW.signed_name := NULL; NEW.conditions_version := NULL;
       NEW.walkthrough_at := NULL; NEW.walkthrough_by := NULL; NEW.walkthrough_by_name := NULL;
       NEW.face_enrolled_at := NULL; NEW.face_enrolled_by := NULL; NEW.face_enrolled_by_name := NULL;
-      NEW.revoked_at := NULL; NEW.revoked_reason := NULL;
+      NEW.revoked_at := NULL; NEW.revoked_reason := NULL; NEW.reinstated_at := NULL;
       NEW.created_by := auth.uid();
       SELECT kind, self_request_allowed INTO g_kind, g_self FROM public.ops_access_groups WHERE id = NEW.group_id;
       IF NEW.request_type = 'school_leader_self' THEN
@@ -414,6 +421,8 @@ BEGIN
     IF auth.uid() IS NOT NULL AND NOT is_rpc THEN
       -- Direct updates (admins only, by RLS) may not touch the stamps.
       IF NEW.signed_at IS DISTINCT FROM OLD.signed_at
+         OR NEW.signed_name IS DISTINCT FROM OLD.signed_name
+         OR NEW.conditions_version IS DISTINCT FROM OLD.conditions_version
          OR NEW.walkthrough_at IS DISTINCT FROM OLD.walkthrough_at
          OR NEW.walkthrough_by IS DISTINCT FROM OLD.walkthrough_by
          OR NEW.face_enrolled_at IS DISTINCT FROM OLD.face_enrolled_at
@@ -437,6 +446,8 @@ BEGIN
     --     no_self_decide, on every path, service role included;
     --   · reinstating a revoked row clears the revoked marks;
     --   · nothing moves back to pending (that is only how a row starts).
+    -- r8: reinstated_at is the guard's alone (set below on a reinstatement).
+    NEW.reinstated_at := OLD.reinstated_at;
     IF NEW.status = 'pending' AND OLD.status <> 'pending' THEN
       RAISE EXCEPTION 'ops_access_bad_status_move' USING ERRCODE = '42501';
     END IF;
@@ -465,10 +476,14 @@ BEGIN
         RAISE EXCEPTION 'ops_access_no_self_decide' USING ERRCODE = '42501';
       END IF;
       IF OLD.status = 'revoked' THEN
-        -- r6: reinstating means redoing onboarding. The walkthrough and face
-        -- are cleared whatever the UPDATE says, so the row lands on approved
-        -- (no alarm) until both are done again. The signature stays.
+        -- r6/r8: reinstating means redoing ALL of onboarding. The signature
+        -- (r8), walkthrough and face are cleared whatever the UPDATE says
+        -- (re-asserting the old values included), so the row lands on
+        -- approved (no alarm) until the person re-signs and both steps are
+        -- done again. The acks table keeps the old signature as history.
         NEW.revoked_at := NULL; NEW.revoked_reason := NULL;
+        NEW.reinstated_at := now();
+        NEW.signed_at := NULL; NEW.signed_name := NULL; NEW.conditions_version := NULL;
         NEW.walkthrough_at := NULL; NEW.walkthrough_by := NULL; NEW.walkthrough_by_name := NULL;
         NEW.face_enrolled_at := NULL; NEW.face_enrolled_by := NULL; NEW.face_enrolled_by_name := NULL;
       END IF;
@@ -546,10 +561,17 @@ CREATE TABLE IF NOT EXISTS public.ops_access_alarm_log (
   id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   actor_id   uuid DEFAULT auth.uid() REFERENCES public.users (id) ON DELETE SET NULL,
   actor_name text NOT NULL,
-  command    text NOT NULL CHECK (command IN ('arm', 'disarm', 'stay', 'unknown')),
+  -- r8: 'read' = a failed state read on page open (logged so a broken
+  -- connection shows up in the log; successful reads are not logged).
+  command    text NOT NULL CHECK (command IN ('arm', 'disarm', 'stay', 'sleep', 'read', 'unknown')),
   area       integer NOT NULL CHECK (area >= 0),   -- 0 = an unknown area (logged refusal)
-  result     text NOT NULL CHECK (result IN ('ok', 'refused', 'error')),
-  detail     text,
+  -- r8: 'unconfirmed' = Olarm took the command but the state read back
+  -- afterwards isn't what was asked for (or couldn't be read).
+  result     text NOT NULL CHECK (result IN ('ok', 'refused', 'error', 'unconfirmed')),
+  detail     text,                                 -- why / the safe error text; never a token or PIN
+  olarm_status integer CHECK (olarm_status IS NULL OR olarm_status BETWEEN 100 AND 599),
+  state_after  text CHECK (state_after IS NULL OR state_after IN
+                 ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown')),
   mock       boolean NOT NULL DEFAULT true,
   at         timestamptz NOT NULL DEFAULT now()
 );
@@ -560,9 +582,20 @@ CREATE INDEX IF NOT EXISTS ops_access_alarm_log_actor ON public.ops_access_alarm
 CREATE TABLE IF NOT EXISTS public.ops_access_alarm_state (
   area       integer PRIMARY KEY CHECK (area >= 1),
   label      text NOT NULL DEFAULT '',
-  state      text NOT NULL DEFAULT 'unknown' CHECK (state IN ('armed', 'disarmed', 'stay', 'unknown')),
+  state      text NOT NULL DEFAULT 'unknown' CHECK (state IN
+               ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown')),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- r8: ONE global throttle for every Olarm call (Olarm reportedly blocks a
+-- key that calls more often than every ~20 s). One row; only
+-- ops_access_olarm_claim() touches it. RLS on, no policies, no grants.
+CREATE TABLE IF NOT EXISTS public.ops_access_olarm_throttle (
+  id           smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+  last_call_at timestamptz
+);
+ALTER TABLE public.ops_access_olarm_throttle ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.ops_access_olarm_throttle FROM PUBLIC, anon, authenticated, service_role;
 
 -- ── Lockup checklist versions and failed lockups ────────────
 CREATE TABLE IF NOT EXISTS public.ops_access_lockup_checklists (
@@ -693,35 +726,83 @@ GRANT EXECUTE ON FUNCTION public.ops_access_mark_face(uuid) TO authenticated;
 
 -- ── Alarm log: the only way in (S4) ─────────────────────────
 -- 487 gives authenticated no INSERT on the table. The actor is the caller
--- and their Hub name; mock is set here (true until the real Olarm client
--- lands with its own migration). An "ok" can only be logged by someone the
--- database itself says may use the alarm.
-CREATE OR REPLACE FUNCTION public.ops_access_log_alarm(p_command text, p_area integer, p_result text, p_detail text)
-RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+-- and their Hub name. An "ok", "error" or "unconfirmed" can only be logged
+-- by someone the database itself says may use the alarm. r8: also the Olarm
+-- HTTP status, the state read back after the action, and whether this was
+-- the demo mock (p_mock) or the live Olarm. Bad values are dropped, never
+-- stored. Olarm keeps no per-user audit, so this is the only record of who
+-- did what.
+CREATE OR REPLACE FUNCTION public.ops_access_log_alarm(
+  p_command text, p_area integer, p_result text, p_detail text,
+  p_olarm_status integer, p_state_after text, p_mock boolean
+) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE new_id uuid;
 BEGIN
   IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
-  IF p_result NOT IN ('ok', 'refused', 'error') THEN RAISE EXCEPTION 'bad_result' USING ERRCODE = '22023'; END IF;
+  IF p_result NOT IN ('ok', 'refused', 'error', 'unconfirmed') THEN RAISE EXCEPTION 'bad_result' USING ERRCODE = '22023'; END IF;
   IF p_result <> 'refused' AND NOT public.ops_access_alarm_allowed(auth.uid()) THEN
     RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
   END IF;
-  INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, detail, mock)
+  INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, detail, olarm_status, state_after, mock)
   VALUES (
     auth.uid(),
     public.ops_access_caller_name(),
-    CASE WHEN p_command IN ('arm', 'disarm', 'stay') THEN p_command ELSE 'unknown' END,
+    CASE WHEN p_command IN ('arm', 'disarm', 'stay', 'sleep', 'read') THEN p_command ELSE 'unknown' END,
     CASE WHEN p_area >= 1 THEN p_area ELSE 0 END,
     p_result,
     left(p_detail, 500),
-    true
+    CASE WHEN p_olarm_status BETWEEN 100 AND 599 THEN p_olarm_status END,
+    CASE WHEN p_state_after IN ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown') THEN p_state_after END,
+    coalesce(p_mock, true)
   )
   RETURNING id INTO new_id;
   RETURN new_id;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.ops_access_log_alarm(text, integer, text, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.ops_access_log_alarm(text, integer, text, text) TO authenticated;
+REVOKE ALL ON FUNCTION public.ops_access_log_alarm(text, integer, text, text, integer, text, boolean) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ops_access_log_alarm(text, integer, text, text, integer, text, boolean) TO authenticated;
+
+-- ── r8: Olarm call slot (global throttle + per-user rate limit) ──
+-- Called by the server, as the signed-in user, before EVERY Olarm call
+-- ('action' = arm/stay/sleep/disarm, 'read' = the state fetch on page
+-- open). Only people the database says may use the alarm get a slot.
+--   · per user ('action' only): at most 4 logged attempts in 2 minutes
+--     (refusals count, so hammering the button locks you out for a bit);
+--   · global: at most one Olarm call slot every 20 s, across every user and
+--     server instance (the row lock makes it race-free). An action's own
+--     state read-back is part of its slot.
+-- Returns {"ok": true} or {"ok": false, "reason": "busy"|"user_limit", "retry_after": seconds}.
+CREATE OR REPLACE FUNCTION public.ops_access_olarm_claim(p_kind text)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+DECLARE
+  last_at timestamptz;
+  recent integer;
+  gap constant interval := interval '20 seconds';
+BEGIN
+  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
+  IF p_kind IS NULL OR p_kind NOT IN ('action', 'read') THEN RAISE EXCEPTION 'bad_kind' USING ERRCODE = '22023'; END IF;
+  IF NOT public.ops_access_alarm_allowed(auth.uid()) THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
+  IF p_kind = 'action' THEN
+    SELECT count(*) INTO recent FROM public.ops_access_alarm_log
+     WHERE actor_id = auth.uid() AND command <> 'read' AND at > clock_timestamp() - interval '2 minutes';
+    IF recent >= 4 THEN
+      RETURN jsonb_build_object('ok', false, 'reason', 'user_limit', 'retry_after', 120);
+    END IF;
+  END IF;
+  INSERT INTO public.ops_access_olarm_throttle (id, last_call_at) VALUES (1, NULL) ON CONFLICT (id) DO NOTHING;
+  SELECT last_call_at INTO last_at FROM public.ops_access_olarm_throttle WHERE id = 1 FOR UPDATE;
+  IF last_at IS NOT NULL AND last_at > clock_timestamp() - gap THEN
+    RETURN jsonb_build_object('ok', false, 'reason', 'busy',
+      'retry_after', greatest(1, ceil(extract(epoch FROM (last_at + gap - clock_timestamp())))::integer));
+  END IF;
+  UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() WHERE id = 1;
+  RETURN jsonb_build_object('ok', true);
+END;
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_olarm_claim(text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.ops_access_olarm_claim(text) TO authenticated;
 
 -- ============================================================
 -- Validation (after apply)

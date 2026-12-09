@@ -31,11 +31,14 @@ ALTER TABLE public.ops_access_alarm_state       ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ops_access_lockup_checklists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ops_access_failed_lockups    ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.ops_access_rpc_ctx           ENABLE ROW LEVEL SECURITY;  -- no policies, no grants: only the 486 RPCs write it
+ALTER TABLE public.ops_access_olarm_throttle    ENABLE ROW LEVEL SECURITY;  -- r8: no policies, no grants: only ops_access_olarm_claim()
 
 REVOKE ALL ON public.ops_access_groups, public.ops_access_members, public.ops_access_acks,
   public.ops_access_alarm_log, public.ops_access_alarm_state, public.ops_access_lockup_checklists,
   public.ops_access_failed_lockups, public.ops_access_rpc_ctx FROM anon;
 REVOKE ALL ON public.ops_access_rpc_ctx FROM PUBLIC, authenticated, service_role;
+-- r8: the Olarm throttle row is ops_access_olarm_claim()'s alone (RLS on, no policies).
+REVOKE ALL ON public.ops_access_olarm_throttle FROM PUBLIC, anon, authenticated, service_role;
 -- Append-only: no UPDATE or DELETE for the app role on these two.
 REVOKE UPDATE, DELETE, TRUNCATE ON public.ops_access_acks, public.ops_access_alarm_log FROM authenticated;
 -- Acks are written only by ops_access_sign(); alarm log rows only by
