@@ -74,11 +74,11 @@ export function DemoBanner({
         </span>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-2">
-        <label className="flex min-w-0 items-center gap-2 text-[13px] text-ink">
-          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em]">View as</span>
+        <label className="flex min-w-0 max-w-full items-center gap-2 text-[13px] text-ink">
+          <span className="shrink-0 font-mono text-[10px] font-bold uppercase tracking-[0.14em]">View as</span>
           <select
             aria-label="View the demo as"
-            className="min-h-11 border border-ink bg-white px-2 text-[14px]"
+            className="min-h-11 min-w-0 max-w-full border border-ink bg-white px-2 text-[14px]"
             value={persona}
             onChange={(e) => onPersona(e.target.value as DemoPersona)}
           >
