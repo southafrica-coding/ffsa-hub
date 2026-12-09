@@ -19,7 +19,10 @@ type ProgramRow = {
  * rather than an invented 0%.
  */
 export type ProgramStats = {
-  students: number;
+  /** Each person once, in their current stage (lib/training/stage-counts). */
+  applied: number;
+  accepted: number;
+  enrolled: number;
   staff: number;
   term: { pct: number; phase: string | null; week: number | null } | null;
   wrapUpHref?: string | null;
@@ -87,8 +90,18 @@ export function ProgramsTable({
               </div>
 
               <div className="w-16">
-                <Numeral size={34}>{stat?.students ?? 0}</Numeral>
-                <div className="mono-label mt-2">Students</div>
+                <Numeral size={34}>{stat?.applied ?? 0}</Numeral>
+                <div className="mono-label mt-2">Applied</div>
+              </div>
+
+              <div className="w-16">
+                <Numeral size={34}>{stat?.accepted ?? 0}</Numeral>
+                <div className="mono-label mt-2">Accepted</div>
+              </div>
+
+              <div className="w-16">
+                <Numeral size={34}>{stat?.enrolled ?? 0}</Numeral>
+                <div className="mono-label mt-2">Enrolled</div>
               </div>
 
               <div className="w-16">

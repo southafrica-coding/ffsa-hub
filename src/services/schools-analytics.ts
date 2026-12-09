@@ -4,7 +4,7 @@
 // Narrow, scoped reads backing the dashboard's schools widgets. Aggregation
 // lives in the route handler; this file only fetches.
 //
-// These select two columns and page to completion on purpose. PostgREST caps
+// These select a few narrow columns and page to completion on purpose. PostgREST caps
 // a response at ~1000 rows by default, and a silent cap here would read as a
 // real number on a dashboard — a wrong headcount is worse than a slow one.
 // ────────────────────────────────────────────────────────────
@@ -27,8 +27,15 @@ async function fetchAllPages<T>(
   }
 }
 
-export type ApplicationRow = { program_id: string; status: string };
-export type EnrollmentRow = { program_id: string; status: string };
+// user_id and applicant_email are what let the training counts recognise one
+// person across their application and their enrolment (lib/training/stage-counts).
+export type ApplicationRow = {
+  program_id: string;
+  status: string;
+  user_id: string | null;
+  applicant_email: string | null;
+};
+export type EnrollmentRow = { program_id: string; status: string; user_id: string | null };
 
 // Live applications for the given programs. Soft-removed applications
 // (migration 116) are excluded — they were withdrawn from the pipeline and
@@ -41,7 +48,7 @@ export async function getApplicationStatusRows(
   return fetchAllPages<ApplicationRow>((from, to) =>
     supabase
       .from("application_responses")
-      .select("program_id, status")
+      .select("program_id, status, user_id, applicant_email")
       .in("program_id", programIds)
       .is("removed_at", null)
       .range(from, to)
@@ -58,7 +65,7 @@ export async function getEnrollmentStatusRows(
   return fetchAllPages<EnrollmentRow>((from, to) =>
     supabase
       .from("enrollments")
-      .select("program_id, status")
+      .select("program_id, status, user_id")
       .in("program_id", programIds)
       .is("removed_at", null)
       .range(from, to)

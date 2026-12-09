@@ -8,6 +8,11 @@ import {
 } from "@/lib/schools/program-staff-access";
 import { adminNotesByResponse } from "@/lib/schools/admin-notes";
 import { getPrograms } from "@/services/schools";
+import { getApplicationStatusRows, type EnrollmentRow } from "@/services/schools-analytics";
+import {
+  APPLIED_APPLICATION_STATUSES,
+  countStagesByProgram,
+} from "@/lib/training/stage-counts";
 import { getVisaAccess } from "@/lib/visas/access";
 import {
   needsWrapUp,
@@ -25,21 +30,10 @@ const VIEWS = [
   ["archived", "Archived"],
 ] as const;
 
-// Enrolment lifecycle (migration 032), mirrored from the dashboard analytics
-// route so "students" means the same number in both places: on the roster now
-// or finished. Students who left are not counted.
-const ENROLLED_STATUSES = ["waiting_for_arrival", "arrived", "graduated"];
-
 // Applications nobody has decided on yet. These drive the page's one yellow
 // band and the pipeline column — everything else has already been actioned.
-const AWAITING_STATUSES = [
-  "submitted",
-  "waiting_for_references",
-  "references_received",
-  "interview_scheduled",
-  "changes_requested",
-  "resubmitted",
-];
+// The same set the "Applied" number uses (lib/training/stage-counts).
+const AWAITING_STATUSES: readonly string[] = APPLIED_APPLICATION_STATUSES;
 
 // How many applicants the pipeline column lists before it stops. The band
 // above it carries the true total, so the column can stay a readable length.
@@ -109,7 +103,7 @@ export default async function SchoolsPage({
   // Everything below is scoped to the programs already on screen, so no panel
   // can contradict the chosen filter — and all four reads go through the
   // RLS-scoped client, so a viewer only ever tallies schools they can see.
-  const [coursesResult, enrolResult, leadersResult, applicationsResult] =
+  const [coursesResult, enrolResult, leadersResult, applicationsResult, stageApplications] =
     await Promise.all([
       has
         ? db
@@ -122,7 +116,7 @@ export default async function SchoolsPage({
       has
         ? db
             .from("enrollments")
-            .select("program_id, status")
+            .select("program_id, status, user_id")
             .in("program_id", ids)
             .is("removed_at", null)
         : null,
@@ -145,6 +139,9 @@ export default async function SchoolsPage({
             .order("submitted_at", { ascending: true })
             .limit(PIPELINE_LIMIT)
         : null,
+      // Every live application (not just the awaiting ones), so each school's
+      // applied / accepted / enrolled numbers can count each person once.
+      has ? getApplicationStatusRows(db, ids) : null,
     ]);
 
   const courses = (coursesResult?.data ?? []) as CourseRow[];
@@ -152,14 +149,16 @@ export default async function SchoolsPage({
     rows.map((p: { id: string; name: string }) => [p.id, p.name])
   );
 
-  const students = new Map<string, number>();
+  // Applied, accepted and enrolled per school: one shared definition, each
+  // person counted once (lib/training/stage-counts).
+  const enrolRows = (enrolResult?.data ?? []) as EnrollmentRow[];
+  const stageCounts = countStagesByProgram(stageApplications?.data ?? [], enrolRows, ids);
+  // Wrap-up only concerns students marked enrolled (arrived) right now.
   const arrived = new Map<string, number>();
-  for (const row of (enrolResult?.data ?? []) as { program_id: string; status: string }[]) {
+  for (const row of enrolRows) {
     if (row.status === "arrived") {
       arrived.set(row.program_id, (arrived.get(row.program_id) ?? 0) + 1);
     }
-    if (!ENROLLED_STATUSES.includes(row.status)) continue;
-    students.set(row.program_id, (students.get(row.program_id) ?? 0) + 1);
   }
 
   const staff = new Map<string, number>();
@@ -187,8 +186,11 @@ export default async function SchoolsPage({
         href: `/schools/${program.id}?wrapup=1`,
       });
     }
+    const stages = stageCounts.get(program.id);
     stats[program.id] = {
-      students: students.get(program.id) ?? 0,
+      applied: stages?.applied ?? 0,
+      accepted: stages?.accepted ?? 0,
+      enrolled: stages?.enrolled ?? 0,
       staff: staff.get(program.id) ?? 0,
       term: termProgress(courses.filter((c) => c.program_id === program.id)),
       wrapUpHref: due ? `/schools/${program.id}?wrapup=1` : null,

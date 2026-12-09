@@ -1,10 +1,13 @@
 "use client";
 
 import Link from "next/link";
+import { STAGE_KEYS, STAGE_LABELS, type StageCounts } from "@/lib/training/stage-counts";
 import { useSchoolsAnalytics } from "./use-schools-analytics";
 import { WidgetShell, WidgetEmpty } from "./widget-shell";
 
-// "How many students have applied to each school, and how many got in."
+// "How many people are applied, accepted and enrolled at each school."
+// Each person is in one stage only (lib/training/stage-counts), so the three
+// stage numbers, plus anyone declined or withdrawn, add up to Total.
 // Self-hides for anyone the analytics endpoint refuses — the same belt-and-
 // braces the other permission-scoped cards use.
 export function SchoolsCountsCard() {
@@ -19,16 +22,17 @@ export function SchoolsCountsCard() {
       {/* Aggregate strip — only present for viewers scoped to every school. */}
       {totals && (
         <div
-          className="grid grid-cols-3"
+          className="grid grid-cols-4 gap-2"
           style={{
             padding: "1rem 1.5rem",
             borderBottom: "1px solid var(--rule)",
             background: "var(--surface-2)",
           }}
         >
-          <TotalCell label="Applications" value={totals.applications} />
-          <TotalCell label="Accepted" value={totals.accepted} accent />
-          <TotalCell label="Enrolled" value={totals.enrolled} />
+          <TotalCell label="Applied" value={totals.stages.applied} />
+          <TotalCell label="Accepted" value={totals.stages.accepted} accent />
+          <TotalCell label="Enrolled" value={totals.stages.enrolled} />
+          <TotalCell label="Total" value={totals.stages.total} />
         </div>
       )}
 
@@ -39,8 +43,8 @@ export function SchoolsCountsCard() {
             href={`/schools/${p.id}`}
             className="grid items-center transition-colors duration-150 hover:bg-[color:var(--surface-2)]"
             style={{
-              gridTemplateColumns: "1fr auto auto auto",
-              gap: "1rem",
+              gridTemplateColumns: "minmax(0, 1fr) auto auto auto auto",
+              gap: "0.6rem",
               padding: "0.85rem 1.5rem",
               borderBottom: "1px solid var(--surface-2)",
             }}
@@ -67,17 +71,30 @@ export function SchoolsCountsCard() {
                 }}
               >
                 {p.code}
-                {p.inFlight > 0 && (
+                {p.stages.applied > 0 && (
                   <span style={{ color: "var(--ink)" }}>
                     {" · "}
-                    {p.inFlight} awaiting decision
+                    {p.stages.applied} awaiting decision
                   </span>
                 )}
               </p>
+              {otherStages(p.stages) && (
+                <p
+                  style={{
+                    fontSize: "10px",
+                    color: "var(--text-tertiary)",
+                    marginTop: "2px",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  {otherStages(p.stages)}
+                </p>
+              )}
             </div>
-            <Count label="Applied" value={p.applications} />
-            <Count label="Accepted" value={p.accepted} accent />
-            <Count label="Enrolled" value={p.enrolled} />
+            <Count label="Applied" value={p.stages.applied} />
+            <Count label="Accepted" value={p.stages.accepted} accent />
+            <Count label="Enrolled" value={p.stages.enrolled} />
+            <Count label="Total" value={p.stages.total} />
           </Link>
         ))}
       </div>
@@ -85,6 +102,14 @@ export function SchoolsCountsCard() {
       {programs.length === 0 && <WidgetEmpty>No schools are active.</WidgetEmpty>}
     </WidgetShell>
   );
+}
+
+/** Declined, withdrawn and the rest, only when there are any. Not in the three headline numbers. */
+function otherStages(stages: StageCounts): string | null {
+  const parts = STAGE_KEYS.filter(
+    (key) => !["applied", "accepted", "enrolled"].includes(key) && stages[key] > 0
+  ).map((key) => `${stages[key]} ${STAGE_LABELS[key].toLowerCase()}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function Count({
@@ -97,7 +122,7 @@ function Count({
   accent?: boolean;
 }) {
   return (
-    <div style={{ textAlign: "right", minWidth: "62px" }}>
+    <div style={{ textAlign: "right", minWidth: "44px" }}>
       <p
         style={{
           fontFamily: "var(--font-condensed)", fontWeight: 900, textTransform: "uppercase",
@@ -145,7 +170,7 @@ function TotalCell({
           marginBottom: "3px",
         }}
       >
-        All schools · {label}
+        {label}
       </p>
       <p
         style={{

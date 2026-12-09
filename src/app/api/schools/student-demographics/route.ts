@@ -4,6 +4,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getSchoolsCountScopes } from "@/lib/auth/schools-count-scopes";
 import { getCountryTierMap } from "@/services/school-billing";
 import { getScopedPrograms } from "@/services/schools-analytics";
+import { enrollmentStage } from "@/lib/training/stage-counts";
 import {
   getEnrollmentPeople,
   getApplicantPeople,
@@ -24,18 +25,19 @@ import {
 
 // Fee tier / nationality / gender breakdowns for the dashboard.
 //
-// The population is ONE deduped set: every person with an accepted application
-// OR an enrollment that is awaiting arrival or arrived, counted once. Such a
-// student almost always has an accepted application row too, so we dedup per
-// (program, user) to avoid counting the same person twice. This deliberately
-// excludes rejected / waitlisted / cancelled applicants and dismissed /
-// decided_to_leave / graduated enrollments — the question is "who is accepted
-// or coming/here", not "who is on the roster" or "who ever applied".
+// The population is ONE deduped set: every person who is Accepted or Enrolled
+// by the shared training definitions (lib/training/stage-counts) — an accepted
+// application, or an enrollment that is waiting for arrival, arrived, or
+// finished — counted once. Such a student almost always has an accepted
+// application row too, so we dedup per (program, user) to avoid counting the
+// same person twice. This deliberately excludes applied / waitlisted /
+// declined / withdrawn applicants and dismissed / decided_to_leave
+// enrollments — the question is "who is accepted or enrolled", not "who is on
+// the roster" or "who ever applied".
 //
 // On the service-role client, see the note in services/schools-demographics.ts.
 // Scope is enforced here; only aggregate counts leave this handler.
 
-const ENROLLED_STATUSES = ["waiting_for_arrival", "arrived"];
 const ACCEPTED_STATUS = "accepted";
 
 export async function GET() {
@@ -96,9 +98,10 @@ export async function GET() {
     );
   }
 
-  const enrolments = (enrolResult.data as EnrollmentPerson[]).filter((e) =>
-    ENROLLED_STATUSES.includes(e.status)
-  );
+  const enrolments = (enrolResult.data as EnrollmentPerson[]).filter((e) => {
+    const stage = enrollmentStage(e.status);
+    return stage === "accepted" || stage === "enrolled";
+  });
   const applicants = (applicantResult.data as ApplicantPerson[]).filter(
     (a) => a.status === ACCEPTED_STATUS
   );
@@ -169,7 +172,7 @@ export async function GET() {
     programIds.map((id) => [id, new Set<string>()])
   );
 
-  // Enrolled (awaiting-arrival or arrived) students first — they anchor the
+  // Enrolled (waiting-for-arrival, arrived or finished) students first — they anchor the
   // dedup set.
   for (const row of enrolments) {
     const target = byProgram.get(row.program_id);
