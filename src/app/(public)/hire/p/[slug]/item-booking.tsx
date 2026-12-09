@@ -1,16 +1,19 @@
 "use client";
 
 // The booking box on the item page (46b, and 47a-3's bottom bar on a phone):
-// how many, what it comes to, the deposit. The cart itself arrives with
-// checkout, so "Add to cart" is shown but can't be pressed yet.
+// how many, what it comes to, the deposit. Until the cart arrives with
+// checkout, "Request" carries the pick to the pick list (/hire/request),
+// which sends it to the team.
 
 import { useState } from "react";
+import Link from "next/link";
 import { Minus, Plus } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
 import { rands } from "@/lib/equipment/money";
 import { quote, type QuoteProduct, type QuoteSettings } from "@/lib/equipment/pricing";
 
 export function ItemBooking({
+  slug,
   product,
   settings,
   from,
@@ -20,7 +23,11 @@ export function ItemBooking({
   rangeText,
   allFreeFrom,
   variant,
+  forHire = true,
 }: {
+  slug: string;
+  /** False: on show only. No quantity, no request, just the reason. */
+  forHire?: boolean;
   product: QuoteProduct;
   settings: QuoteSettings;
   from: string;
@@ -35,6 +42,26 @@ export function ItemBooking({
   const [qty, setQty] = useState(free > 0 ? 1 : 0);
   const q = quote([{ product, quantity: Math.max(qty, 1) }], from, to, "external", settings);
   const total = q.lines[0].lineTotalCents;
+
+  if (!forHire) {
+    const why = "This stays at our base. It's listed so you can see what we have, but it can't be hired.";
+    return variant === "bar" ? (
+      <div className="flex flex-col gap-1.5">
+        <span className="flex h-[46px] items-center justify-center rounded-[6px] bg-[color:var(--hire-surface2)] px-4 text-[15px] font-bold text-[color:var(--hire-dim)]">
+          Not for hire
+        </span>
+        <div className="text-[12px] text-[color:var(--hire-muted)]">{why}</div>
+      </div>
+    ) : (
+      <div className="flex flex-col gap-3 rounded-[8px] border border-[color:var(--hire-line-strong)] bg-[color:var(--hire-surface)] p-[18px]">
+        <span className="text-[15px] font-medium text-[color:var(--hire-ink)]">Not for hire</span>
+        <p className="text-[14px]">{why}</p>
+        <Link href="/hire/helper" className="text-[14px] font-bold text-[color:var(--hire-accent)]">
+          Tell us about your event and we&apos;ll suggest what you can hire →
+        </Link>
+      </div>
+    );
+  }
 
   const stepper = (
     <div className="flex h-[46px] items-center rounded-[6px] border border-[color:var(--hire-line-strong)] md:h-[46px]">
@@ -62,21 +89,19 @@ export function ItemBooking({
     </div>
   );
 
-  const add = (
-    <button
-      type="button"
-      disabled
-      title="Booking online opens soon"
-      className={cn(
-        "flex h-[46px] flex-1 items-center justify-center rounded-[6px] px-4 text-[15px] font-bold md:h-[46px]",
-        free > 0
-          ? "bg-[color:var(--hire-accent)] text-[color:var(--hire-on-accent)] opacity-60"
-          : "bg-[color:var(--hire-surface2)] text-[color:var(--hire-dim)]"
-      )}
-    >
-      {free > 0 ? `${variant === "bar" ? "Add" : "Add to cart"} · ${rands(total)}` : "Booked on these dates"}
-    </button>
-  );
+  const button = "flex h-[46px] flex-1 items-center justify-center rounded-[6px] px-4 text-[15px] font-bold md:h-[46px]";
+  const add =
+    free > 0 ? (
+      <Link
+        href={`/hire/request?from=${from}&to=${to}&pick=${encodeURIComponent(`${slug}:${qty}`)}`}
+        className={cn(button, "bg-[color:var(--hire-accent)] !text-[color:var(--hire-on-accent)]")}
+      >
+        {variant === "bar" ? "Request" : "Request this"} · {rands(total)}
+      </Link>
+    ) : (
+      <span className={cn(button, "bg-[color:var(--hire-surface2)] text-[color:var(--hire-dim)]")}>Booked on these dates</span>
+    );
+  const note = "You can add more on the next page, then send the list to our team.";
 
   const limitNote =
     free > 0 && qty >= free && free < stock
@@ -91,7 +116,7 @@ export function ItemBooking({
           {add}
         </div>
         <div className="text-[12px] text-[color:var(--hire-muted)]">
-          {limitNote ?? "Booking online opens soon."}
+          {limitNote ?? "Add more on the next page."}
           {product.deposit_cents > 0 && ` · deposit ${rands(product.deposit_cents)} each`}
         </div>
       </div>
@@ -118,7 +143,7 @@ export function ItemBooking({
         {free > 0 && stepper}
         {add}
       </div>
-      <div className="text-[13px] text-[color:var(--hire-muted)]">{limitNote ?? "Booking online opens soon."}</div>
+      <div className="text-[13px] text-[color:var(--hire-muted)]">{limitNote ?? note}</div>
       {product.deposit_cents > 0 && (
         <div className="flex justify-between border-t border-[color:var(--hire-line2)] pt-3 text-[13px]">
           <span>Refundable deposit</span>

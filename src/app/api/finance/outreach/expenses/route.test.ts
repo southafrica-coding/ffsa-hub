@@ -15,6 +15,7 @@ const state = vi.hoisted(() => {
     rows: [] as Record<string, unknown>[],
     insertError: null as { code?: string; message: string } | null,
     inserts: [] as Record<string, unknown>[],
+    updates: [] as { id: string | null; data: Record<string, unknown> }[],
     alerts: [] as string[],
     afterCallbacks: [] as (() => unknown)[],
     client() {
@@ -24,10 +25,15 @@ const state = vi.hoisted(() => {
         from() {
           let filterId: string | null = null;
           let pending: Record<string, unknown> | null = null;
+          let pendingUpdate: Record<string, unknown> | null = null;
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           const q: any = {
             insert: (payload: Record<string, unknown>) => {
               pending = payload;
+              return q;
+            },
+            update: (payload: Record<string, unknown>) => {
+              pendingUpdate = payload;
               return q;
             },
             select: () => q,
@@ -36,6 +42,12 @@ const state = vi.hoisted(() => {
               return q;
             },
             single: async () => {
+              if (pendingUpdate) {
+                state.updates.push({ id: filterId, data: pendingUpdate });
+                const existing = state.rows.find((r) => r.id === filterId) ?? { id: filterId, team_id: TEAM };
+                const updated = { ...existing, ...pendingUpdate };
+                return { data: updated, error: null };
+              }
               if (!pending) return { data: null, error: null };
               state.inserts.push(pending);
               if (state.insertError) return { data: null, error: state.insertError };
@@ -65,7 +77,7 @@ vi.mock("@/lib/outreach/cash-alerts", () => ({
   checkCashAlert: (teamId: string) => state.alerts.push(teamId),
 }));
 
-const { POST } = await import("./route");
+const { POST, PUT } = await import("./route");
 
 const ID = "0b6c8a62-3c1e-4d2a-9f43-5e6f7a8b9c0d";
 const TEAM = "7f1d2c3b-4a59-4e8d-8c7b-6a5f4e3d2c1b";
@@ -79,6 +91,7 @@ beforeEach(() => {
   state.rows = [];
   state.insertError = null;
   state.inserts = [];
+  state.updates = [];
   state.alerts = [];
   state.afterCallbacks = [];
 });
@@ -157,5 +170,36 @@ describe("POST /api/finance/outreach/expenses", () => {
     const res = await post(base);
     expect(res.status).toBe(500);
     expect((await res.json()).error).toBe("null value in column");
+  });
+});
+
+describe("PUT /api/finance/outreach/expenses", () => {
+  it("passes partial receipt_code edits straight through without touching FX or cash_batch_id", async () => {
+    state.rows = [
+      {
+        id: ID,
+        team_id: TEAM,
+        receipt_code: "003HXK275049",
+        zar_amount: 729.19,
+        exchange_rate: 0.7816892717,
+        cash_batch_id: "batch-1",
+      },
+    ];
+    const res = await PUT(
+      new Request("http://localhost/api/finance/outreach/expenses", {
+        method: "PUT",
+        body: JSON.stringify({ id: ID, receipt_code: "1.3" }),
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(state.updates).toEqual([{ id: ID, data: { receipt_code: "1.3" } }]);
+    const json = await res.json();
+    expect(json.data).toMatchObject({
+      id: ID,
+      receipt_code: "1.3",
+      zar_amount: 729.19,
+      exchange_rate: 0.7816892717,
+      cash_batch_id: "batch-1",
+    });
   });
 });

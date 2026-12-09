@@ -597,7 +597,7 @@ function DonorRow({
             <span className="text-[color:var(--text-tertiary)]">—</span>
           )}
           {d.emailSource && d.emailSource !== "source" && (
-            <span className="ml-1.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[#7C786C]">
+            <span className="ml-1.5 font-mono text-[9px] uppercase tracking-[0.1em] text-[color:var(--text-tertiary)]">
               {d.emailSource === "edit" ? "edited" : d.emailSource}
             </span>
           )}
@@ -647,7 +647,7 @@ function DonorRow({
             )}
             <table className="w-full max-w-3xl text-sm">
               <thead>
-                <tr className="text-left font-mono text-[9px] uppercase tracking-[0.12em] text-[#7C786C]">
+                <tr className="text-left font-mono text-[9px] uppercase tracking-[0.12em] text-[color:var(--text-tertiary)]">
                   <th className="py-1">Date</th>
                   <th>Invoice</th>
                   <th>Ministry</th>
@@ -745,7 +745,7 @@ function SetAside({ build }: { build: StatementBuild }) {
             <>
               <p className="mb-3 text-[color:var(--text-tertiary)]">
                 Never sent a statement. Whether the original gift should come off the named donor&rsquo;s statement is still
-                Allyson&rsquo;s / the bookkeeper&rsquo;s call.
+                Sample Person 3&rsquo;s / the bookkeeper&rsquo;s call.
               </p>
               <ul className="space-y-1.5">
                 {build.creditNotes.map((c) => (

@@ -131,7 +131,13 @@ export async function POST(request: Request) {
     try {
       const admin = createAdminClient();
       const hubUserId = await resolveHubUserBySlackId(admin, slackUserId);
-      const outreach = await resolveOutreachScope(admin, { hubUserId, channelId: channel, isDM });
+      const outreach = await resolveOutreachScope(admin, {
+        hubUserId,
+        channelId: channel,
+        isDM,
+        // Team members may log a receipt photo; budget questions stay leader-only.
+        purpose: files.length > 0 ? "receipts" : "ask",
+      });
 
       if (outreach.kind === "refuse") {
         await reply(outreach.reason);

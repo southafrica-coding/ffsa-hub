@@ -13,6 +13,8 @@
  *                   the default, several means "say which".
  *   team channel  → the team linked to that channel, nothing else.
  *   finance staff → may also ask about any team by name in a DM.
+ *   receipts      → team members may log a photo for their own team;
+ *                   budget questions stay owner / co-leader / finance.
  *
  * Uses the service-role client (the bot has no logged-in user), so every
  * query is filtered by the resolved team ids.
@@ -21,7 +23,8 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import { guessCategory, type BudgetCategory } from "@/lib/finance/outreach-budget";
 import { mondayOf, plannerDays, pot, shiftDate } from "@/lib/finance/outreach-plan";
-import { OUTREACH_LEADER_ROLES } from "@/lib/finance/outreach-roles";
+import { OUTREACH_LEADER_ROLES, isOutreachLogRole } from "@/lib/finance/outreach-roles";
+import { memberBudgetAskText } from "@/lib/slack/outreach/receipt-copy";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type AdminClient = any;
@@ -98,27 +101,52 @@ async function isLimitedToOwnTeams(admin: AdminClient, hubUserId: string): Promi
   return !error && (data as { limited_to_own_teams: boolean } | null)?.limited_to_own_teams === true;
 }
 
-type TeamRow = { id: string; team_name: string; country: string | null; slack_enabled: boolean };
+type TeamRow = {
+  id: string;
+  team_name: string;
+  country: string | null;
+  slack_enabled: boolean;
+  archived_at?: string | null;
+  status?: string | null;
+};
+
+/** A team the Slack bot may still log against (same bar as loggableTeams). */
+export function isOpenSlackTeam(team: {
+  archived_at?: string | null;
+  slack_enabled?: boolean | null;
+  status?: string | null;
+}): boolean {
+  return !team.archived_at && team.slack_enabled === true && team.status !== "closed";
+}
 
 /**
  * Decide whether this Slack message is an outreach conversation and, if
  * so, which teams it may touch. `none` means "not outreach — fall back to
  * the admin bot rules"; `refuse` carries a reply for the asker.
  */
+export type OutreachScopePurpose = "ask" | "receipts";
+
 export async function resolveOutreachScope(
   admin: AdminClient,
-  args: { hubUserId: string | null; channelId: string; isDM: boolean }
+  args: { hubUserId: string | null; channelId: string; isDM: boolean; purpose?: OutreachScopePurpose }
 ): Promise<OutreachResolution> {
+  const purpose: OutreachScopePurpose = args.purpose ?? "ask";
   // A channel linked to a team is ALWAYS that team's conversation.
   if (!args.isDM) {
     const { data: linked } = await admin
       .from("outreach_teams")
-      .select("id, team_name, country, slack_enabled")
+      .select("id, team_name, country, slack_enabled, archived_at, status")
       .eq("slack_channel_id", args.channelId)
       .maybeSingle();
     const team = linked as TeamRow | null;
     if (!team) return { kind: "none" };
 
+    if (team.archived_at) {
+      return { kind: "refuse", reason: `*${team.team_name}* has been archived, so I can't log expenses or answer budget questions for it.` };
+    }
+    if (team.status === "closed") {
+      return { kind: "refuse", reason: `*${team.team_name}* is closed, so I can't log expenses or answer budget questions for it.` };
+    }
     if (!team.slack_enabled) {
       return { kind: "refuse", reason: `Budget questions aren't switched on for *${team.team_name}* yet.` };
     }
@@ -128,18 +156,30 @@ export async function resolveOutreachScope(
         reason: "I don't know who you are yet — link your Slack on your Hub profile, then ask again.",
       };
     }
-    // The budget is for the team's owner and co-leaders (migration 260);
-    // plain members see the trip, not the money.
+    // Budget Q&A is for the team's owner and co-leaders (migration 260);
+    // team members may still log a receipt photo for this team.
     const memberRole = await membershipRole(admin, team.id, args.hubUserId);
-    const role = memberRole && OUTREACH_LEADER_ROLES.includes(memberRole) ? memberRole : null;
-    if (role === null && !(await isFinanceStaff(admin, args.hubUserId))) {
+    const staff = await isFinanceStaff(admin, args.hubUserId);
+    const mayAsk = !!(memberRole && OUTREACH_LEADER_ROLES.includes(memberRole)) || staff;
+    const mayLog = isOutreachLogRole(memberRole) || staff;
+    if (purpose === "receipts") {
+      if (!mayLog) {
+        return {
+          kind: "refuse",
+          reason: `This channel is for *${team.team_name}*'s expenses, and you're not on that team in the Hub.`,
+        };
+      }
+    } else if (!mayAsk) {
       return {
         kind: "refuse",
         reason: memberRole
-          ? `*${team.team_name}*'s budget is run by its owner and co-leaders, so I can't share it with team members.`
+          ? memberBudgetAskText(team.team_name)
           : `This channel is for *${team.team_name}*'s budget, and you're not on that team in the Hub.`,
       };
     }
+    const role = memberRole && (purpose === "receipts" ? isOutreachLogRole(memberRole) : OUTREACH_LEADER_ROLES.includes(memberRole))
+      ? memberRole
+      : null;
     return {
       kind: "ok",
       scope: {
@@ -156,12 +196,12 @@ export async function resolveOutreachScope(
 
   const { data: rows } = await admin
     .from("outreach_team_members")
-    .select("role, outreach_teams!inner(id, team_name, country, slack_enabled, status)")
+    .select("role, outreach_teams!inner(id, team_name, country, slack_enabled, status, archived_at)")
     .eq("user_id", args.hubUserId)
-    .in("role", OUTREACH_LEADER_ROLES)
     .eq("outreach_teams.slack_enabled", true)
-    .is("outreach_teams.archived_at", null); // migration 272
-  const mine: OutreachTeamRef[] = ((rows ?? []) as { role: string; outreach_teams: TeamRow }[]).map(
+    .is("outreach_teams.archived_at", null) // migration 272
+    .neq("outreach_teams.status", "closed");
+  const allMine: OutreachTeamRef[] = ((rows ?? []) as { role: string; outreach_teams: TeamRow }[]).map(
     (r) => ({
       id: r.outreach_teams.id,
       team_name: r.outreach_teams.team_name,
@@ -169,16 +209,30 @@ export async function resolveOutreachScope(
       role: r.role,
     })
   );
+  const mine = allMine.filter((t) =>
+    purpose === "receipts" ? isOutreachLogRole(t.role) : OUTREACH_LEADER_ROLES.includes(t.role ?? "")
+  );
 
   const staff = await isFinanceStaff(admin, args.hubUserId);
-  if (mine.length === 0 && !staff) return { kind: "none" };
+  if (mine.length === 0 && !staff) {
+    const memberTeams = allMine.filter((t) => isOutreachLogRole(t.role));
+    if (purpose === "ask" && memberTeams.length > 0) {
+      return {
+        kind: "refuse",
+        reason: memberBudgetAskText(memberTeams.length === 1 ? memberTeams[0].team_name : null),
+      };
+    }
+    return { kind: "none" };
+  }
 
   let teams = mine;
   if (staff) {
     const { data: all } = await admin
       .from("outreach_teams")
-      .select("id, team_name, country")
-      .is("archived_at", null);
+      .select("id, team_name, country, slack_enabled, status, archived_at")
+      .is("archived_at", null)
+      .eq("slack_enabled", true)
+      .neq("status", "closed");
     const mineIds = new Set(mine.map((t) => t.id));
     teams = [
       ...mine,

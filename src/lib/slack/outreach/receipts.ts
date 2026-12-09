@@ -19,24 +19,28 @@
  *   Change        ─► Slack form ─► then Log it
  *   Cancel        ─► draft cancelled, stored photo removed
  *
- * Bookkeeping guarantee: the original bytes are saved before anything else
- * happens and are never re-encoded; Claude reads a copy. If reading fails
- * the photo is still kept and the card says so.
+ * Bookkeeping guarantee: a copy is saved before Claude runs. Images are
+ * re-encoded just enough to strip EXIF/GPS (HEIC is stored as JPEG);
+ * PDFs are kept as sent. If reading fails the photo is still kept and
+ * the card says so.
  *
- * Everything runs with the service-role client, so every write re-checks
- * who may do it: logging is for the team's owner and co-leaders, and
- * finance staff.
+ * Everything runs with the service-role client (RLS is not in this path),
+ * so every write re-checks who may do it: logging is for a member of
+ * that team (owner, co-leader, or team_member) and for finance staff.
+ * A member of one team cannot log to another. Budget questions in Slack
+ * and the Hub expense form stay leader/finance-only.
  */
 
 import crypto from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
-import sharp from "sharp";
 import * as slack from "@/lib/slack/client";
 import { checkCashAlert } from "@/lib/outreach/cash-alerts";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { BudgetCategory } from "@/lib/finance/outreach-budget";
-import { OUTREACH_LEADER_ROLES } from "@/lib/finance/outreach-roles";
+import { OUTREACH_LEADER_ROLES, OUTREACH_LOG_ROLES, isOutreachLogRole } from "@/lib/finance/outreach-roles";
+import { prepareClaudeImage, stripReceiptLocationMetadata } from "./receipt-image";
+import { cannotLogClickText, cannotLogForTeamText, noLoggableTeamsText } from "./receipt-copy";
 import { currencyForCountry } from "@/lib/currencies";
 import {
   bankAmounts,
@@ -54,15 +58,16 @@ import {
   pullLine,
   type PullProposal,
 } from "./pull-logic";
-import { isFinanceStaff, pickTeam, sastDate, summarise, type OutreachScope, type OutreachTeamRef } from "@/lib/slack/assistant/outreach";
+import { isFinanceStaff, isOpenSlackTeam, pickTeam, sastDate, summarise, type OutreachScope, type OutreachTeamRef } from "@/lib/slack/assistant/outreach";
 import {
   ACTION_CANCEL,
   buildProposal,
-  CLAUDE_IMAGE_TYPES,
   changeModal,
+  sniffReceiptBytes,
   decidedBlocks,
   duplicateWarning,
   fileKind,
+  shouldSniffUnknownSlackFile,
   fmtNum,
   MAX_RECEIPT_BYTES,
   missingForLog,
@@ -119,26 +124,35 @@ async function displayName(admin: Admin, hubUserId: string | null): Promise<stri
 /** May this person log expenses for this team? */
 export async function canLog(admin: Admin, teamId: string, hubUserId: string | null): Promise<boolean> {
   if (!hubUserId) return false;
+  const { data: team } = await admin
+    .from("outreach_teams")
+    .select("archived_at, slack_enabled, status")
+    .eq("id", teamId)
+    .maybeSingle();
+  // Same bar as loggableTeams / channel scope: no archived, closed, or Slack-off teams.
+  if (!isOpenSlackTeam(team ?? {})) return false;
   const { data } = await admin
     .from("outreach_team_members")
     .select("role")
     .eq("team_id", teamId)
     .eq("user_id", hubUserId)
     .maybeSingle();
-  if (data && EDITOR_ROLES.includes(data.role)) return true;
+  if (isOutreachLogRole(data?.role)) return true;
   return isFinanceStaff(admin, hubUserId);
 }
 
 type TeamChoice = { id: string; name: string };
 
-/** Every team this person may log expenses for: all of them for finance staff, else the ones they lead. */
-async function loggableTeams(admin: Admin, hubUserId: string | null): Promise<TeamChoice[]> {
+/** Every team this person may log expenses for: all of them for finance staff, else the ones they belong to. */
+export async function loggableTeams(admin: Admin, hubUserId: string | null): Promise<TeamChoice[]> {
   if (!hubUserId) return [];
   if (await isFinanceStaff(admin, hubUserId)) {
     const { data } = await admin
       .from("outreach_teams")
       .select("id, team_name")
       .is("archived_at", null) // archived teams leave the pickers (migration 272)
+      .eq("slack_enabled", true)
+      .neq("status", "closed")
       .order("team_name");
     return ((data ?? []) as { id: string; team_name: string }[]).map((t) => ({ id: t.id, name: t.team_name }));
   }
@@ -146,10 +160,11 @@ async function loggableTeams(admin: Admin, hubUserId: string | null): Promise<Te
     .from("outreach_team_members")
     .select("outreach_teams!inner(id, team_name)")
     .eq("user_id", hubUserId)
-    .in("role", EDITOR_ROLES)
-    // Same teams the bot answers them about in a DM (resolveOutreachScope).
+    .in("role", OUTREACH_LOG_ROLES)
+    // Same teams resolveOutreachScope includes for receipt logging.
     .eq("outreach_teams.slack_enabled", true)
-    .is("outreach_teams.archived_at", null);
+    .is("outreach_teams.archived_at", null)
+    .neq("outreach_teams.status", "closed");
   return ((data ?? []) as { outreach_teams: { id: string; team_name: string } }[])
     .map((r) => ({ id: r.outreach_teams.id, name: r.outreach_teams.team_name }))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -187,30 +202,20 @@ type ClaudeBlock = Anthropic.ImageBlockParam | Anthropic.DocumentBlockParam;
 
 /** A copy Claude can read. The original is never touched. */
 async function readableCopy(file: SlackFile, original: Buffer): Promise<ClaudeBlock> {
-  if (fileKind(file) === "pdf") {
+  // Trust the bytes, not Slack's mimetype (a .HEIC or PNG may arrive as image/jpeg).
+  const sniffed = sniffReceiptBytes(original);
+  if (sniffed === "application/pdf" || (fileKind(file) === "pdf" && sniffed == null)) {
     return {
       type: "document",
       source: { type: "base64", media_type: "application/pdf", data: original.toString("base64") },
     };
   }
-  const mime = (file.mimetype ?? "").toLowerCase();
-  // Shrink big photos (Claude caps images at 5 MB); convert types it can't read.
-  if (CLAUDE_IMAGE_TYPES.has(mime) && original.length <= 3.5 * 1024 * 1024) {
-    return {
-      type: "image",
-      source: { type: "base64", media_type: mime as "image/jpeg" | "image/png" | "image/webp" | "image/gif", data: original.toString("base64") },
-    };
-  }
-  try {
-    const jpeg = await sharp(original).rotate().resize(2000, 2000, { fit: "inside", withoutEnlargement: true }).jpeg({ quality: 85 }).toBuffer();
-    return { type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpeg.toString("base64") } };
-  } catch {
-    // HEIC from iPhones isn't decodable here — read Slack's own JPEG preview.
+  return prepareClaudeImage(original, async () => {
+    // Last resort if we can't decode the original (rare once HEIC is converted).
     const thumb = file.thumb_1024 || file.thumb_720 || file.thumb_480;
     if (!thumb) throw new Error("Can't open this image type");
-    const buf = await slack.downloadFile(thumb, "outreach");
-    return { type: "image", source: { type: "base64", media_type: "image/jpeg", data: buf.toString("base64") } };
-  }
+    return slack.downloadFile(thumb, "outreach", { maxBytes: MAX_RECEIPT_BYTES });
+  });
 }
 
 async function readReceipt(block: ClaudeBlock, prompt: string): Promise<ReceiptReading> {
@@ -287,18 +292,12 @@ export async function handleIncomingReceipts(m: IncomingReceipts): Promise<void>
   const choices = await loggableTeams(admin, m.hubUserId);
   if (!team) {
     if (!choices.length) {
-      await post(m.channelId, "You're not an owner or co-leader of any outreach team, so I can't log receipts for you.", m.threadTs);
+      await post(m.channelId, noLoggableTeamsText(), m.threadTs);
       return;
     }
   } else if (!(await canLog(admin, team.id, m.hubUserId))) {
     const names = await editorNames(admin, team.id);
-    await post(
-      m.channelId,
-      names.length
-        ? `Only ${names.join(" or ")} can log ${team.team_name}'s expenses — tag them here, or send them the photo.`
-        : `Only ${team.team_name}'s owner and co-leaders can log its expenses.`,
-      m.threadTs
-    );
+    await post(m.channelId, cannotLogForTeamText(team.team_name, names), m.threadTs);
     return;
   }
   if (team && (await financeClosed(admin, team.id))) {
@@ -423,12 +422,39 @@ async function ingestFile(
   m: IncomingReceipts,
   ctx: IntakeContext
 ): Promise<Ingested | null> {
-  if (fileKind(file) === "unsupported") {
+  const kind = fileKind(file);
+  if (kind === "unsupported" && !shouldSniffUnknownSlackFile(file)) {
     await post(m.channelId, `*${file.name ?? "That file"}* isn't a photo or PDF, so I can't read it as a receipt.`, m.threadTs);
     return null;
   }
   if ((file.size ?? 0) > MAX_RECEIPT_BYTES) {
     await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+    return null;
+  }
+
+  // Download before the "reading" card so an oversized or non-image
+  // octet-stream can be turned away without a flash of "Got it".
+  const url = file.url_private_download || file.url_private;
+  if (!url) throw new Error("Slack gave no download link");
+  let original: Buffer;
+  try {
+    original = await slack.downloadFile(url, "outreach", { maxBytes: MAX_RECEIPT_BYTES });
+  } catch (err) {
+    const message = String(err instanceof Error ? err.message : err);
+    if (/exceeds .* bytes/i.test(message) || /over 20 MB/i.test(message)) {
+      await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+      return null;
+    }
+    throw err;
+  }
+  if (original.length > MAX_RECEIPT_BYTES) {
+    await post(m.channelId, `*${file.name ?? "That file"}* is over 20 MB — send a smaller photo.`, m.threadTs);
+    return null;
+  }
+
+  const sniffed = sniffReceiptBytes(original);
+  if (kind === "unsupported" && !sniffed) {
+    await post(m.channelId, `*${file.name ?? "That file"}* isn't a photo or PDF, so I can't read it as a receipt.`, m.threadTs);
     return null;
   }
 
@@ -438,19 +464,21 @@ async function ingestFile(
   const say: Say = (text, blocks) =>
     cardTs ? update(m.channelId, cardTs, text, blocks ?? decidedBlocks(text)) : post(m.channelId, text, m.threadTs, blocks);
 
-  // 1. Keep the original, before anything else can go wrong.
-  const url = file.url_private_download || file.url_private;
-  if (!url) throw new Error("Slack gave no download link");
-  const original = await slack.downloadFile(url, "outreach");
-  const sha = crypto.createHash("sha256").update(original).digest("hex");
+  // 1. Keep a location-stripped copy, before Claude runs.
+  const stored = await stripReceiptLocationMetadata(original, sniffed);
+  let name = safeFileName(file);
+  if (sniffed === "image/heic") {
+    name = name.replace(/\.hei[cf]$/i, ".jpg");
+    if (!name.toLowerCase().endsWith(".jpg")) name = `${name}.jpg`;
+  }
+  const sha = crypto.createHash("sha256").update(stored.buffer).digest("hex");
   const draftId = crypto.randomUUID();
-  const name = safeFileName(file);
   // Moved under the expense once logged, so a team-less draft can wait here.
   const storagePath = `${team?.id ?? "unassigned"}/slack/${draftId}/${name}`;
 
   const { error: upErr } = await admin.storage
     .from(BUCKET)
-    .upload(storagePath, original, { contentType: file.mimetype || "application/octet-stream", upsert: false });
+    .upload(storagePath, stored.buffer, { contentType: stored.contentType, upsert: false });
   if (upErr) throw new Error(`Storage upload failed: ${upErr.message}`);
 
   const { error: insErr } = await admin.from("outreach_receipt_drafts").insert({
@@ -464,8 +492,8 @@ async function ingestFile(
     user_note: m.userNote,
     slack_file_id: file.id,
     file_name: name,
-    mime_type: file.mimetype ?? null,
-    file_size: original.length,
+    mime_type: stored.contentType,
+    file_size: stored.buffer.length,
     file_sha256: sha,
     storage_path: storagePath,
     status: "reading",
@@ -484,7 +512,7 @@ async function ingestFile(
         userNote: m.userNote,
       })
     );
-    return { file, draftId, sha, storagePath, name, mime: file.mimetype ?? null, size: original.length, reading, say };
+    return { file, draftId, sha, storagePath, name, mime: file.mimetype ?? null, size: stored.buffer.length, reading, say };
   } catch (err) {
     await admin
       .from("outreach_receipt_drafts")
@@ -1007,7 +1035,7 @@ async function clicker(admin: Admin, slackUserId: string, draft: Draft, reply: R
   }
   if (!(await canLog(admin, draft.team_id, id))) {
     const names = await editorNames(admin, draft.team_id);
-    await reply(names.length ? `Only ${names.join(" or ")} can log this team's expenses.` : "Only the team's leaders can log expenses.");
+    await reply(cannotLogClickText(names));
     return null;
   }
   return id;

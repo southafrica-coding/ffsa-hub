@@ -66,7 +66,8 @@ export const PROGRAM_EMAIL_TYPES: ProgramEmailType[] = [
       "Sent to each referee the applicant lists, asking them to complete a reference.",
     audience: "referee",
     mergeFields: REFEREE_FIELDS,
-    defaultSubject: "Reference Request — {{program_name}}",
+    defaultSubject:
+      "{{applicant_name}} asked you to give a reference for {{program_name}}",
     defaultEyebrow: "Reference Request",
     defaultHeading: "Hi {{referee_name}}",
     defaultBody:
@@ -119,6 +120,21 @@ export const PROGRAM_EMAIL_TYPES: ProgramEmailType[] = [
       "Thank you for applying to {{program_name}}. Your application was strong, and we were impressed by what you shared.\n\n" +
       "At this stage, we have placed you on our waitlist. This means that if a spot opens up, we will reach out to you as soon as possible.\n\n" +
       "We appreciate your patience and will keep you updated on any changes. In the meantime, feel free to reach out if you have any questions.",
+  },
+  {
+    key: "application_changes_requested",
+    label: "Changes requested",
+    description:
+      "Sent when you send an application back and ask the applicant to change some details. A note, the Update my application button, and the link expiry are added automatically, below whatever you write here.",
+    audience: "applicant",
+    mergeFields: APPLICANT_FIELDS,
+    defaultSubject: "Please update your {{program_name}} application",
+    defaultEyebrow: "Update needed",
+    defaultHeading: "Please update your application",
+    defaultBody:
+      "Hi {{first_name}},\n\n" +
+      "We've looked at your application to {{program_name}} and need a couple of details changed before the team can keep reviewing it.\n\n" +
+      "Use the button below to update your application. You don't need a Hub account.",
   },
   {
     key: "interview_scheduled",

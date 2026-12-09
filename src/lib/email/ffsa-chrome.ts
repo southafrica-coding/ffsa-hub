@@ -93,7 +93,8 @@ export function feQuote(text: string, attribution?: string | null): string {
 export function feButton(
   url: string,
   label: string,
-  variant: "filled" | "outline" | "link" = "filled"
+  variant: "filled" | "outline" | "link" = "filled",
+  opts?: { block?: boolean }
 ): string {
   if (variant === "link") {
     return `<p style="margin:8px 0 16px;"><a href="${feEsc(url)}" style="font-family:${BODY};font-size:15px;font-weight:700;color:${FE.YELLOW};text-decoration:underline;text-decoration-color:${FE.YELLOW};">${feEsc(label)} &rarr;</a></p>`;
@@ -102,8 +103,17 @@ export function feButton(
   const bg = outline ? FE.BLACK : FE.YELLOW;
   const fg = outline ? FE.WHITE : FE.BLACK;
   const border = outline ? `1px solid ${FE.LINE}` : `1px solid ${FE.YELLOW}`;
-  return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:10px 0 8px;"><tr><td bgcolor="${outline ? "#000000" : FE.YELLOW}" style="background:${bg};border:${border};border-radius:12px;">
-<a href="${feEsc(url)}" style="display:inline-block;padding:15px 34px;font-family:${DISPLAY};font-size:14px;font-weight:900;letter-spacing:0.04em;text-transform:uppercase;color:${fg};text-decoration:none;">${feEsc(label)}${outline ? "" : "&nbsp;&nbsp;&rarr;"}</a>
+  const block = Boolean(opts?.block);
+  const tableOpen = block
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:10px 0 8px;width:100%;">`
+    : `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:10px 0 8px;">`;
+  const tdWidth = block ? ` width="100%"` : "";
+  const aBox = block
+    ? "display:block;padding:16px 22px;text-align:center;"
+    : "display:inline-block;padding:15px 34px;";
+  const size = block ? "15px" : "14px";
+  return `${tableOpen}<tr><td bgcolor="${outline ? "#000000" : FE.YELLOW}"${tdWidth} style="background:${bg};border:${border};border-radius:12px;">
+<a href="${feEsc(url)}" style="${aBox}font-family:${DISPLAY};font-size:${size};font-weight:900;letter-spacing:0.04em;text-transform:uppercase;color:${fg};text-decoration:none;">${feEsc(label)}${outline ? "" : "&nbsp;&nbsp;&rarr;"}</a>
 </td></tr></table>`;
 }
 

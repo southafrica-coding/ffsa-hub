@@ -1,10 +1,21 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Copy, Check, RefreshCw, Link2 } from "lucide-react";
+import { ShareLinkQr } from "@/components/share/share-link-qr";
+import { doorShareQrUrl } from "@/components/share/share-qr-png";
+
+function formatDoorExpiry(iso: string): string {
+  return new Date(iso).toLocaleDateString("en-ZA", {
+    timeZone: "Africa/Johannesburg",
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+  });
+}
 
 /**
  * The shareable door link for a welcome team with no Hub accounts.
@@ -21,10 +32,22 @@ export function ScanLinkCard({ eventId }: { eventId: string }) {
   const [busy, setBusy] = useState(false);
   const [copied, setCopied] = useState(false);
   const [confirmingRotate, setConfirmingRotate] = useState(false);
+  const [origin, setOrigin] = useState("");
 
-  const url = token
-    ? `${typeof window === "undefined" ? "" : window.location.origin}/scan/${token}`
-    : "";
+  useEffect(() => {
+    setOrigin(window.location.origin);
+  }, []);
+
+  const url = token && origin ? `${origin}/scan/${token}` : "";
+  // Same bound as resolveScanLink: the link is dead only after expires_at.
+  const expired = Boolean(expiresAt && new Date(expiresAt) < new Date());
+  const qrUrl =
+    doorShareQrUrl({
+      origin,
+      token,
+      active: isActive,
+      revoked: expired,
+    }) ?? "";
 
   type LinkPayload = {
     token: string;
@@ -129,40 +152,53 @@ export function ScanLinkCard({ eventId }: { eventId: string }) {
           </Button>
         ) : (
           <div className="mt-4 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                readOnly
-                value={busy && !token ? "Loading…" : url}
-                onFocus={(e) => e.currentTarget.select()}
-                className="h-9 min-w-0 flex-1 border border-rule-strong bg-white px-2 font-mono text-xs"
-              />
-              <Button
-                size="sm"
-                variant="outline"
-                className="gap-1.5"
-                onClick={copy}
-                disabled={!token || !isActive}
-              >
-                {copied ? (
-                  <Check className="h-3.5 w-3.5" />
-                ) : (
-                  <Copy className="h-3.5 w-3.5" />
-                )}
-                {copied ? "Copied" : "Copy"}
-              </Button>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <input
+                  readOnly
+                  value={busy && !token ? "Loading…" : url}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="h-9 min-w-0 w-full flex-1 border border-rule-strong bg-white px-2 font-mono text-xs sm:w-auto"
+                  aria-label="Welcome team door link"
+                />
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="gap-1.5"
+                  onClick={copy}
+                  disabled={!token || !isActive || expired}
+                >
+                  {copied ? (
+                    <Check className="h-3.5 w-3.5" />
+                  ) : (
+                    <Copy className="h-3.5 w-3.5" />
+                  )}
+                  {copied ? "Copied" : "Copy"}
+                </Button>
+              </div>
+              {qrUrl ? (
+                <ShareLinkQr
+                  url={qrUrl}
+                  filename={token ?? "door"}
+                  label="QR code for the welcome team door link"
+                  showCopy={false}
+                />
+              ) : null}
             </div>
 
-            {!isActive && (
+            {expired ? (
+              <p className="text-xs text-destructive">
+                Expired. Press Replace link to get a new link.
+              </p>
+            ) : !isActive ? (
               <p className="text-xs text-destructive">
                 This link is switched off — it won&apos;t open for anyone.
               </p>
-            )}
-            {isActive && expiresAt && (
+            ) : expiresAt ? (
               <p className="text-xs text-muted-foreground">
-                Stops working automatically on{" "}
-                {new Date(expiresAt).toLocaleDateString()}.
+                Stops working automatically on {formatDoorExpiry(expiresAt)}.
               </p>
-            )}
+            ) : null}
 
             <div className="flex flex-wrap items-center gap-2">
               <Button

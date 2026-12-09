@@ -7,15 +7,17 @@ import {
 import { PublicFormNotice, PublicFormShell } from "@/components/public-form-shell";
 import { PublicVehicleRequestForm } from "./public-request-form";
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 export const dynamic = "force-dynamic";
 
 // Never let a request link be indexed or previewed with real content: the
 // token IS the credential, so a crawler that finds one shouldn't hand it on.
-export const metadata: Metadata = {
-  title: "Request a vehicle · FFSA",
-  robots: { index: false, follow: false },
-};
+export const metadata: Metadata = shareMetadata(
+  "Request a vehicle · FFSA",
+  "Request a vehicle from Fire & Fragrance South Africa.",
+  { robots: { index: false, follow: false } },
+);
 
 export default async function PublicVehicleRequestPage({
   params,

@@ -78,6 +78,45 @@ describe("resolveTarget", () => {
     expect(resolveTarget("/my-schools-old")).toEqual({ kind: "web", path: "/my-schools-old" });
   });
 
+  it("OKRs: the wall and one group open in the app; the cycles manager stays on the website", () => {
+    const id = "11111111-1111-4111-8111-111111111111";
+    expect(resolveTarget("/okrs")).toEqual({ kind: "app", path: "/okrs" });
+    expect(resolveTarget("/okrs?cycle=2025")).toEqual({ kind: "app", path: "/okrs" });
+    expect(resolveTarget(`/okrs/${id}`)).toEqual({ kind: "app", path: `/okrs/${id}` });
+    expect(resolveTarget(`/okrs/${id}?cycle=2026`)).toEqual({ kind: "app", path: `/okrs/${id}` });
+    expect(resolveTarget("/okrs/cycles")).toEqual({ kind: "web", path: "/okrs/cycles" });
+    expect(resolveTarget("/okrs-archive")).toEqual({ kind: "web", path: "/okrs-archive" });
+  });
+
+  it("history items open My History", () => {
+    expect(resolveTarget("/my-history")).toEqual({ kind: "app", path: "/history" });
+    expect(resolveTarget("/my-history?from=email")).toEqual({ kind: "app", path: "/history" });
+    expect(resolveTarget("/my-history/anything")).toEqual({ kind: "app", path: "/history" });
+    expect(resolveTarget("/my-history-old")).toEqual({ kind: "web", path: "/my-history-old" });
+  });
+
+  it("ministry items open Ministries; a staff profile stays on the website", () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    expect(resolveTarget("/ministry")).toEqual({ kind: "app", path: "/ministries" });
+    expect(resolveTarget("/ministry?tab=x")).toEqual({ kind: "app", path: "/ministries" });
+    expect(resolveTarget(`/ministry/${id}`)).toEqual({ kind: "app", path: `/ministries/${id}` });
+    expect(resolveTarget(`/ministry/${id}?from=email`)).toEqual({ kind: "app", path: `/ministries/${id}` });
+    expect(resolveTarget("/ministry/staff/u1")).toEqual({ kind: "web", path: "/ministry/staff/u1" });
+    expect(resolveTarget("/ministry-old")).toEqual({ kind: "web", path: "/ministry-old" });
+  });
+
+  it("staff decisions: the list and a school's staff_decision tab open in the app; other school tabs stay on the website", () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    expect(resolveTarget("/staff-decisions")).toEqual({ kind: "app", path: "/staff-decisions" });
+    expect(resolveTarget("/staff-decisions?from=email")).toEqual({ kind: "app", path: "/staff-decisions" });
+    expect(resolveTarget(`/schools/${id}?tab=staff_decision`)).toEqual({ kind: "app", path: `/staff-decisions/${id}` });
+    expect(resolveTarget(`/schools/${id}?from=slack&tab=staff_decision`)).toEqual({ kind: "app", path: `/staff-decisions/${id}` });
+    expect(resolveTarget(`/schools/${id}?tab=staff_decision_x`)).toEqual({ kind: "web", path: `/schools/${id}?tab=staff_decision_x` });
+    expect(resolveTarget(`/schools/${id}?tab=arrival`)).toEqual({ kind: "web", path: `/schools/${id}?tab=arrival` });
+    expect(resolveTarget(`/schools/${id}`)).toEqual({ kind: "web", path: `/schools/${id}` });
+    expect(resolveTarget("/staff-decisions-old")).toEqual({ kind: "web", path: "/staff-decisions-old" });
+  });
+
   it("the browser for everything else (today's feed items all go here)", () => {
     for (const href of ["/users?filter=pending", "/prayer-room?tab=practice", "/records-library/match-queue"]) {
       expect(resolveTarget(href)).toEqual({ kind: "web", path: href });

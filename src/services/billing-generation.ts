@@ -84,6 +84,9 @@ export async function generateDueInvoices(
       "id, plan_id, charge_type, label, amount_zar, xero_item_code, xero_tracking_option, due_date, combined_group_key, scheduled_generation_date, student_billing_plans!inner(id, user_id, program_id, xero_region, users!student_billing_plans_user_id_fkey(email, first_name, last_name, preferred_name, nationality))"
     )
     .eq("status", "scheduled")
+    // A charge finance put on hold (migration 476) is never generated, approved
+    // or emailed, whatever the school's billing_emails_enabled says.
+    .eq("on_hold", false)
     .lte("scheduled_generation_date", asOf);
   if (planIds && planIds.length > 0) query = query.in("plan_id", planIds);
   const { data: rows, error: rowsError } = await query;

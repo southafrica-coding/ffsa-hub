@@ -1,4 +1,8 @@
 import { after, NextResponse } from "next/server";
+import { blockEnd } from "@/lib/vehicles/hold";
+import { loadClosures } from "@/lib/vehicles/closures-load";
+import { forSaleBlocked, forSaleError, todaySA } from "@/lib/vehicles/for-sale";
+import { driverEmail } from "@/lib/vehicles/return-day";
 import { notifyVehicleRequester } from "@/lib/vehicles/requester-notify";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -160,14 +164,21 @@ export async function POST(request: Request) {
 
   // Same clash rule as the internal form — a public requester must not be
   // able to double-book a vehicle.
-  const overlapping = await getOverlappingAssignments(admin, checkout, ret);
+  // An International Team request needs its vehicles through its hold too.
+  const closures = await loadClosures(admin);
+  const overlapping = await getOverlappingAssignments(admin, checkout, blockEnd({ purpose, return_date: ret }, closures), undefined, closures);
   const unavailable = new Set(overlapping.map((a) => a.vehicle_id));
+  // A vehicle for sale can't be booked past the next 10 days (Gideon, 1 Dec 2026).
+  const forSale = (await forSaleBlocked(admin, ret)).filter((v) => requestedIds.includes(v.id));
+  if (forSale.length > 0) {
+    return NextResponse.json({ error: forSaleError(forSale.map((v) => v.name), todaySA()), clashingVehicleIds: forSale.map((v) => v.id) }, { status: 409 });
+  }
   const clashing = requestedIds.filter((id) => unavailable.has(id));
   if (clashing.length > 0) {
     return NextResponse.json(
       {
         error:
-          "One or more of the vehicles you picked has just been booked for those dates. Please choose another.",
+          "One or more of the vehicles you picked isn’t available for those dates any more. Please choose another.",
         clashingVehicleIds: clashing,
       },
       { status: 409 }
@@ -185,6 +196,7 @@ export async function POST(request: Request) {
         user_id: null,
         name: nn(row.name),
         phone: nn(row.phone),
+        email: driverEmail(row.email),
         has_sa_license: !!row.has_sa_license,
         is_first_time: true, // unknown to us: a manager confirms before approval
         driving_test_status: "pending",

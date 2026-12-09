@@ -1,0 +1,4 @@
+Basic Latin + typographic punctuation instances of Archivo (SIL Open Font License 1.1).
+Source: official variable font Archivo[wdth,wght].ttf from github.com/google/fonts (ofl/archivo),
+itself from the Archivo project at github.com/Omnibus-Type/Archivo.
+Instances: ExtraBold 800, Bold 700, Medium 500, all at wdth=100.

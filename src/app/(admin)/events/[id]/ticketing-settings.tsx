@@ -5,6 +5,8 @@ import { useRouter } from "next/navigation";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Check, Copy, ExternalLink } from "lucide-react";
 import { EVENT_CURRENCIES, providersForCurrency } from "@/lib/currencies";
+import { ShareLinkQr } from "@/components/share/share-link-qr";
+import { ticketShareQrUrl } from "@/components/share/share-qr-png";
 
 export function TicketingSettings({
   eventId,
@@ -45,6 +47,18 @@ export function TicketingSettings({
   // The link is actually reachable once ticketing is on and the slug is saved.
   const liveUrl =
     publicSlug && ticketingEnabled ? `${origin}/e/${publicSlug}` : "";
+  // QR only for the saved slug, and only while ticketing is on. A typed-but-unsaved
+  // slug, a blank slug, or ticketing switched off would print a code for a link
+  // that does not open.
+  const ticketingOn = enabled && ticketingEnabled;
+  const qrReady = Boolean(publicSlug) && trimmedSlug === publicSlug && ticketingOn;
+  const qrUrl =
+    ticketShareQrUrl({
+      origin,
+      draftSlug: slug,
+      savedSlug: publicSlug,
+      ticketingOn,
+    }) ?? "";
 
   async function copyLink() {
     const toCopy = fullUrl || `/e/${trimmedSlug}`;
@@ -164,37 +178,53 @@ export function TicketingSettings({
             <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
               Shareable ticket link
             </p>
-            <div className="flex items-center gap-2">
-              <input
-                readOnly
-                value={fullUrl || `/e/${trimmedSlug}`}
-                onFocus={(e) => e.currentTarget.select()}
-                className="flex-1 min-w-0 border px-2 py-1.5 text-xs font-mono"
-                aria-label="Public ticket link"
-              />
-              <button
-                type="button"
-                onClick={copyLink}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-ink text-white text-xs hover:bg-[#262622] shrink-0"
-              >
-                {copied ? (
-                  <>
-                    <Check className="h-3.5 w-3.5" /> Copied
-                  </>
-                ) : (
-                  <>
-                    <Copy className="h-3.5 w-3.5" /> Copy
-                  </>
-                )}
-              </button>
-              <a
-                href={fullUrl || `/e/${trimmedSlug}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-border text-xs hover:bg-muted shrink-0"
-              >
-                <ExternalLink className="h-3.5 w-3.5" /> Open
-              </a>
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <input
+                  readOnly
+                  value={fullUrl || `/e/${trimmedSlug}`}
+                  onFocus={(e) => e.currentTarget.select()}
+                  className="min-w-0 w-full flex-1 border px-2 py-1.5 text-xs font-mono sm:w-auto"
+                  aria-label="Public ticket link"
+                />
+                <button
+                  type="button"
+                  onClick={copyLink}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-ink text-white text-xs hover:bg-[var(--ink-bg-hover)] shrink-0"
+                >
+                  {copied ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" /> Copy
+                    </>
+                  )}
+                </button>
+                <a
+                  href={fullUrl || `/e/${trimmedSlug}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 border border-border text-xs hover:bg-muted shrink-0"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Open
+                </a>
+              </div>
+              {qrReady ? (
+                <ShareLinkQr
+                  url={qrUrl}
+                  filename={publicSlug || trimmedSlug}
+                  label="QR code for the public ticket link"
+                  showCopy={false}
+                />
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {ticketingOn
+                    ? "Save the link to get a QR code."
+                    : "Turn on ticketing and save the link to get a QR code."}
+                </p>
+              )}
             </div>
             {(!enabled || dirty) && (
               <p className="text-[11px] text-amber">
@@ -216,7 +246,7 @@ export function TicketingSettings({
             type="button"
             onClick={save}
             disabled={busy || !dirty}
-            className="px-3 py-1 bg-ink text-white text-xs hover:bg-[#262622] disabled:bg-[color:var(--surface-4)]"
+            className="px-3 py-1 bg-ink text-white text-xs hover:bg-[var(--ink-bg-hover)] disabled:bg-[color:var(--surface-4)]"
           >
             {busy ? "Saving…" : "Save"}
           </button>

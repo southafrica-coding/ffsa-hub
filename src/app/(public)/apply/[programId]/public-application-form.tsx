@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,27 @@ import {
   referenceHeadsUpNote,
   referenceSubmittedNote,
 } from "@/lib/references/reference-status-copy";
+import {
+  identityGaps,
+  isValidApplicantEmail,
+  resolveApplicantIdentity,
+  type IdentityQuestion,
+} from "@/lib/applications/applicant-identity";
+import {
+  REFEREE_OTHER_PERSON_HINT,
+  selfRefereeError,
+} from "@/lib/references/self-referee";
+import {
+  confirmationSentence,
+  type ConfirmationStatus,
+} from "@/lib/applications/confirmation-notice";
+import {
+  applicationDraftKey,
+  clearApplicationDraft,
+  draftHasContent,
+  readApplicationDraft,
+  writeApplicationDraft,
+} from "@/lib/applications/application-draft";
 
 type DbQuestion = {
   id: string;
@@ -47,10 +68,12 @@ function SuccessScreen({
   programName,
   referenceLinks,
   statusUrl,
+  confirmationStatus,
 }: {
   programName: string;
   referenceLinks: ReferenceLink[];
   statusUrl: string | null;
+  confirmationStatus: ConfirmationStatus;
 }) {
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
   const hasReferences = referenceLinks.length > 0;
@@ -71,8 +94,10 @@ function SuccessScreen({
         {hasReferences ? (
           <>
             <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              Thank you for applying to {programName}. We&apos;ve sent a
-              confirmation to your email.
+              Thank you for applying to {programName}.
+              {confirmationSentence(confirmationStatus)
+                ? ` ${confirmationSentence(confirmationStatus)}`
+                : ""}
             </p>
             <p className="text-sm text-muted-foreground max-w-md mx-auto">
               {referenceSubmittedNote(referenceLinks.length)}
@@ -86,9 +111,11 @@ function SuccessScreen({
         ) : (
           <>
             <p className="text-sm text-muted-foreground max-w-md mx-auto">
-              Thank you for applying to {programName}. We&apos;ve sent a
-              confirmation to your email. Our team will review your application
-              and get back to you soon.
+              Thank you for applying to {programName}.
+              {confirmationSentence(confirmationStatus)
+                ? ` ${confirmationSentence(confirmationStatus)}`
+                : ""}{" "}
+              Our team will review your application and get back to you soon.
             </p>
             <p className="text-xs text-muted-foreground max-w-md mx-auto">
               You don&apos;t have an account yet — you&apos;ll receive an email
@@ -178,6 +205,7 @@ export function PublicApplicationForm({
   const [applicationId, setApplicationId] = useState("");
   const [referenceLinks, setReferenceLinks] = useState<ReferenceLink[]>([]);
   const [statusUrl, setStatusUrl] = useState<string | null>(null);
+  const [confirmationStatus, setConfirmationStatus] = useState<ConfirmationStatus>("failed");
   const [serverError, setServerError] = useState<string | null>(null);
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [refNames, setRefNames] = useState<Record<string, string>>({});
@@ -188,6 +216,13 @@ export function PublicApplicationForm({
   const [homeCountryError, setHomeCountryError] = useState<string | null>(null);
   const [nationality, setNationality] = useState("");
   const [nationalityError, setNationalityError] = useState<string | null>(null);
+  // Name and email are collected here when this school's questions don't
+  // already ask for them. Schools that do are left alone — no second box.
+  const gaps = useMemo(() => identityGaps(questions as IdentityQuestion[]), [questions]);
+  const [firstName, setFirstName] = useState("");
+  const [lastName, setLastName] = useState("");
+  const [email, setEmail] = useState("");
+  const [identityError, setIdentityError] = useState<string | null>(null);
   // Track selection (migration 221) — which segment(s), or the whole
   // program. Defaults to whole-program when that's on offer, otherwise to
   // no selection (a segment-only school must have the applicant choose).
@@ -262,12 +297,138 @@ export function PublicApplicationForm({
   const {
     control,
     handleSubmit,
+    reset,
+    watch,
+    getValues,
     formState: { errors, isSubmitting },
   } = useForm({
     resolver: zodResolver(schema),
     defaultValues,
     mode: "onBlur",
   });
+
+  // ── Draft on this device ────────────────────────────────────────────────
+  // Phones reload this page on pull-to-refresh and when the browser drops a
+  // background tab, which used to wipe every answer. Keep a draft in
+  // localStorage, put it back on load, and remove it once submitted.
+  const draftKey = applicationDraftKey(programId);
+  const [draftRestored, setDraftRestored] = useState(false);
+  const draftReadyRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const localStateRef = useRef({
+    refNames,
+    refEmails,
+    firstName,
+    lastName,
+    email,
+    nationality,
+    homeCountry,
+    trackMode,
+    selectedSegmentIds,
+  });
+  localStateRef.current = {
+    refNames,
+    refEmails,
+    firstName,
+    lastName,
+    email,
+    nationality,
+    homeCountry,
+    trackMode,
+    selectedSegmentIds,
+  };
+
+  const scheduleDraftSave = useCallback(() => {
+    if (!draftReadyRef.current) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      writeApplicationDraft(draftKey, {
+        v: 1,
+        savedAt: Date.now(),
+        answers: getValues() as Record<string, unknown>,
+        ...localStateRef.current,
+      });
+    }, 400);
+  }, [draftKey, getValues]);
+
+  // Restore once, after mount (localStorage isn't there during SSR).
+  useEffect(() => {
+    const draft = readApplicationDraft(draftKey);
+    if (draft && draftHasContent(draft)) {
+      // Only answers to questions that still exist on the form.
+      const answers: Record<string, unknown> = { ...defaultValues };
+      for (const id of Object.keys(defaultValues)) {
+        if (id in draft.answers) answers[id] = draft.answers[id];
+      }
+      reset(answers);
+      const slotIds = new Set(referenceSlots.map((s) => s.id));
+      const keep = (r: Record<string, string>) =>
+        Object.fromEntries(Object.entries(r ?? {}).filter(([k]) => slotIds.has(k)));
+      setRefNames(keep(draft.refNames));
+      setRefEmails(keep(draft.refEmails));
+      setFirstName(draft.firstName ?? "");
+      setLastName(draft.lastName ?? "");
+      setEmail(draft.email ?? "");
+      if (countries.includes(draft.nationality)) setNationality(draft.nationality);
+      if (countries.includes(draft.homeCountry)) setHomeCountry(draft.homeCountry);
+      if (draft.trackMode === "segments" || hasWholeProgramOption) {
+        setTrackMode(draft.trackMode);
+      }
+      const segIds = new Set(segments.map((s) => s.id));
+      setSelectedSegmentIds((draft.selectedSegmentIds ?? []).filter((id) => segIds.has(id)));
+      setDraftRestored(true);
+    }
+    draftReadyRef.current = true;
+    // Run once on mount — later prop changes must not overwrite typing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Save on every answer change (RHF fields) …
+  useEffect(() => {
+    const sub = watch(() => scheduleDraftSave());
+    return () => sub.unsubscribe();
+  }, [watch, scheduleDraftSave]);
+
+  // … and on the fields kept in local state.
+  useEffect(() => {
+    scheduleDraftSave();
+  }, [
+    scheduleDraftSave,
+    refNames,
+    refEmails,
+    firstName,
+    lastName,
+    email,
+    nationality,
+    homeCountry,
+    trackMode,
+    selectedSegmentIds,
+  ]);
+
+  useEffect(
+    () => () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    },
+    []
+  );
+
+  function startOver() {
+    if (!window.confirm("Clear all your answers and start again?")) return;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    clearApplicationDraft(draftKey);
+    reset(defaultValues);
+    setRefNames({});
+    setRefEmails({});
+    setFirstName("");
+    setLastName("");
+    setEmail("");
+    setNationality("");
+    setHomeCountry("");
+    setTrackMode(hasWholeProgramOption ? "whole_program" : "segments");
+    setSelectedSegmentIds([]);
+    setDraftRestored(false);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
 
   // Watch parent answers so follow-up visibility updates live.
   const watchedParentValues = useWatch({
@@ -297,6 +458,23 @@ export function PublicApplicationForm({
   async function onSubmit(data: Record<string, unknown>) {
     setServerError(null);
 
+    if (gaps.firstName && !firstName.trim()) {
+      setIdentityError("Please enter your first name.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (gaps.lastName && !lastName.trim()) {
+      setIdentityError("Please enter your last name.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    if (gaps.email && !isValidApplicantEmail(email)) {
+      setIdentityError("Please enter a valid email address.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+      return;
+    }
+    setIdentityError(null);
+
     if (!nationality) {
       setNationalityError("Please select your nationality.");
       window.scrollTo({ top: 0, behavior: "smooth" });
@@ -323,6 +501,27 @@ export function PublicApplicationForm({
       question_label: string;
       answer: string;
     }> = [];
+    if (gaps.firstName) {
+      answers.push({
+        question_id: "first_name",
+        question_label: "First name",
+        answer: firstName.trim(),
+      });
+    }
+    if (gaps.lastName) {
+      answers.push({
+        question_id: "last_name",
+        question_label: "Last name",
+        answer: lastName.trim(),
+      });
+    }
+    if (gaps.email) {
+      answers.push({
+        question_id: "email",
+        question_label: "Email",
+        answer: email.trim(),
+      });
+    }
     const files: Array<{
       questionId: string;
       storagePath: string;
@@ -395,6 +594,26 @@ export function PublicApplicationForm({
         referee_email: refEmails[slot.id].trim(),
       }));
 
+    const identity = resolveApplicantIdentity({
+      questions,
+      answers,
+      firstName: gaps.firstName ? firstName : undefined,
+      lastName: gaps.lastName ? lastName : undefined,
+      email: gaps.email ? email : undefined,
+    });
+    if (identity.ok) {
+      const selfReferee = selfRefereeError(
+        references,
+        [identity.identity.email],
+        referenceSlots
+      );
+      if (selfReferee) {
+        setServerError(selfReferee);
+        window.scrollTo({ top: 0, behavior: "smooth" });
+        return;
+      }
+    }
+
     if (!consentAccepted) {
       setConsentError("Please accept the Privacy & Data Processing Agreement to submit your application.");
       window.scrollTo({ top: document.body.scrollHeight, behavior: "smooth" });
@@ -412,6 +631,9 @@ export function PublicApplicationForm({
           references,
           nationality,
           home_country: homeCountry,
+          first_name: gaps.firstName ? firstName.trim() : undefined,
+          last_name: gaps.lastName ? lastName.trim() : undefined,
+          email: gaps.email ? email.trim() : undefined,
           track_choice: showTrackPicker
             ? trackMode === "whole_program"
               ? { whole_program: true, segment_ids: [] }
@@ -433,6 +655,14 @@ export function PublicApplicationForm({
       setApplicationId(result.id);
       setReferenceLinks(result.referenceLinks ?? []);
       setStatusUrl(result.statusUrl ?? null);
+      setConfirmationStatus(
+        result.confirmationStatus === "sent" || result.confirmationStatus === "skipped"
+          ? result.confirmationStatus
+          : "failed"
+      );
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+      draftReadyRef.current = false;
+      clearApplicationDraft(draftKey);
       setSubmitted(true);
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {
@@ -452,6 +682,7 @@ export function PublicApplicationForm({
         programName={programName}
         referenceLinks={referenceLinks}
         statusUrl={statusUrl}
+        confirmationStatus={confirmationStatus}
       />
     );
   }
@@ -462,6 +693,21 @@ export function PublicApplicationForm({
       className="space-y-8"
       noValidate
     >
+      {draftRestored && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-4">
+          <p className="text-sm text-foreground">
+            We kept the answers you started on this device.
+          </p>
+          <button
+            type="button"
+            onClick={startOver}
+            className="ffsa-public-btn-ghost text-sm text-muted-foreground underline underline-offset-2"
+          >
+            Start over
+          </button>
+        </div>
+      )}
+
       {serverError && (
         <div className="rounded-lg border border-destructive/50 bg-destructive/5 p-4">
           <p className="text-sm text-destructive">{serverError}</p>
@@ -470,6 +716,68 @@ export function PublicApplicationForm({
 
       {hasAttemptedSubmit && Object.keys(errors).length > 0 && (
         <ErrorSummary errors={errors} questions={allQuestions} />
+      )}
+
+      {(gaps.firstName || gaps.lastName || gaps.email) && (
+        <div className="rounded-lg border bg-card p-6 space-y-4">
+          <h2 className="font-semibold text-foreground">Your details</h2>
+          {identityError && <p className="text-sm text-destructive">{identityError}</p>}
+          {gaps.firstName && (
+            <div className="space-y-1.5">
+              <Label htmlFor="identity_first_name">
+                First name
+                <span className="text-destructive ml-0.5">*</span>
+              </Label>
+              <Input
+                id="identity_first_name"
+                autoComplete="given-name"
+                value={firstName}
+                onChange={(e) => {
+                  setFirstName(e.target.value);
+                  if (e.target.value.trim()) setIdentityError(null);
+                }}
+                required
+              />
+            </div>
+          )}
+          {gaps.lastName && (
+            <div className="space-y-1.5">
+              <Label htmlFor="identity_last_name">
+                Last name
+                <span className="text-destructive ml-0.5">*</span>
+              </Label>
+              <Input
+                id="identity_last_name"
+                autoComplete="family-name"
+                value={lastName}
+                onChange={(e) => {
+                  setLastName(e.target.value);
+                  if (e.target.value.trim()) setIdentityError(null);
+                }}
+                required
+              />
+            </div>
+          )}
+          {gaps.email && (
+            <div className="space-y-1.5">
+              <Label htmlFor="identity_email">
+                Email
+                <span className="text-destructive ml-0.5">*</span>
+              </Label>
+              <Input
+                id="identity_email"
+                type="email"
+                autoComplete="email"
+                value={email}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (isValidApplicantEmail(e.target.value)) setIdentityError(null);
+                }}
+                required
+              />
+            </div>
+          )}
+        </div>
       )}
 
       {/* Application Questions — includes the locked system fields
@@ -668,6 +976,7 @@ export function PublicApplicationForm({
                     }
                     required={slot.is_required}
                   />
+                  <p className="text-xs text-muted-foreground">{REFEREE_OTHER_PERSON_HINT}</p>
                 </div>
               </div>
             </div>

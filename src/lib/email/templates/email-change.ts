@@ -32,3 +32,62 @@ export function emailChangeConfirmHtml({
     siteUrl,
   });
 }
+
+
+export const EMAIL_CHANGE_OFFICE = "info@fireandfragrance.com";
+
+export function emailChangeRequestedNoticeHtml({
+  firstName,
+  oldEmail,
+  newEmail,
+  officeEmail = EMAIL_CHANGE_OFFICE,
+  siteUrl,
+}: {
+  firstName?: string;
+  oldEmail: string;
+  newEmail: string;
+  officeEmail?: string;
+  siteUrl?: string | null;
+}): string {
+  const greeting = firstName ? `Hi ${escapeHtml(firstName)},` : "Hi,";
+  return renderEmailShell({
+    title: "Your FFSA Hub email change was requested",
+    preheader: "A request was made to change the sign-in email on your FFSA Hub account.",
+    eyebrow: "Email Change",
+    heading: "A change was<br/>requested",
+    bodyHtml: `
+      ${bodyParagraph(greeting)}
+      ${bodyParagraph(`Someone asked to change the sign-in email on your ${emphasis("FFSA Hub")} account from ${emphasis(escapeHtml(oldEmail))} to ${emphasis(escapeHtml(newEmail))}. Your current address stays in force until the new one is confirmed.`)}
+      ${bodyParagraph(`If this wasn't you, contact the office at <a href="mailto:${escapeHtml(officeEmail)}" style="color:#F5C518;text-decoration:none;">${escapeHtml(officeEmail)}</a> and we'll help lock the account down.`)}
+    `,
+    siteUrl,
+  });
+}
+
+export function emailChangeAppliedNoticeHtml({
+  firstName,
+  oldEmail,
+  newEmail,
+  officeEmail = EMAIL_CHANGE_OFFICE,
+  siteUrl,
+}: {
+  firstName?: string;
+  oldEmail: string;
+  newEmail: string;
+  officeEmail?: string;
+  siteUrl?: string | null;
+}): string {
+  const greeting = firstName ? `Hi ${escapeHtml(firstName)},` : "Hi,";
+  return renderEmailShell({
+    title: "Your FFSA Hub sign-in email has changed",
+    preheader: "The sign-in email on your FFSA Hub account has been updated.",
+    eyebrow: "Email Change",
+    heading: "Your sign-in<br/>email changed",
+    bodyHtml: `
+      ${bodyParagraph(greeting)}
+      ${bodyParagraph(`The sign-in email on your ${emphasis("FFSA Hub")} account has been changed from ${emphasis(escapeHtml(oldEmail))} to ${emphasis(escapeHtml(newEmail))}. From now on, sign in with the new address.`)}
+      ${bodyParagraph(`If this wasn't you, contact the office at <a href="mailto:${escapeHtml(officeEmail)}" style="color:#F5C518;text-decoration:none;">${escapeHtml(officeEmail)}</a> straight away.`)}
+    `,
+    siteUrl,
+  });
+}

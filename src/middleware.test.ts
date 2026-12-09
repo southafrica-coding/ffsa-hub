@@ -28,6 +28,7 @@ vi.mock("@supabase/supabase-js", () => ({
 }));
 
 import { middleware } from "@/middleware";
+import { ACTIVITY_COOKIE, activityCookieValue, activityDay, resetMobileSeen } from "@/lib/user-activity";
 
 function jwtFor(sub: string) {
   const enc = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -38,6 +39,10 @@ function makeClient(opts: {
   token?: string | null; // access token in the cookie session
   validUserId?: string | null; // who the Auth server says the token belongs to
   inactive?: string[]; // user ids with is_active = false
+  buyers?: string[]; // user ids with no users row (Store buyers)
+  userRoles?: Record<string, string[]>; // user id -> user_roles names
+  missioRoles?: Record<string, string[]>; // user id -> org_staff_roles (Missio org)
+  failRead?: "user_roles" | "org_staff_roles"; // that read returns an error
   latencyMs?: number;
 }) {
   const fake = createFakeSupabase({
@@ -45,7 +50,18 @@ function makeClient(opts: {
     resolve: (q) => {
       if (q.table === "users") {
         const id = filterValue(q, "eq", "id") as string;
+        if ((opts.buyers ?? []).includes(id)) return { data: null };
         return { data: { is_active: !(opts.inactive ?? []).includes(id) } };
+      }
+      if (q.table === "user_roles" || q.table === "org_staff_roles") {
+        if (opts.failRead === q.table) return { error: { message: "read failed" } };
+        const id = filterValue(q, "eq", "user_id") as string;
+        if (q.table === "user_roles") {
+          return { data: (opts.userRoles?.[id] ?? []).map((name) => ({ roles: { name } })) };
+        }
+        // Only the Missio org's rows: the query must say so.
+        if (filterValue(q, "eq", "organisations.slug") !== "missio") return { data: [] };
+        return { data: (opts.missioRoles?.[id] ?? []).map((role) => ({ role, organisations: { slug: "missio" } })) };
       }
       return { data: [] };
     },
@@ -117,6 +133,57 @@ describe("middleware", () => {
     expect(loc.searchParams.get("redirect")).toBe("/finance");
   });
 
+  describe("signed out: the whole destination, query included, goes in redirect and nothing else rides on /login", () => {
+    const login = async (path: string) => {
+      const res = await middleware(req(path));
+      expect(res.status).toBe(307);
+      return location(res)!;
+    };
+
+    it("?tab=feedback round-trips inside redirect", async () => {
+      const loc = await login("/missio/sundays/volunteers?tab=feedback");
+      expect(loc.pathname).toBe("/login");
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays/volunteers?tab=feedback");
+      expect(loc.search).toBe("?redirect=%2Fmissio%2Fsundays%2Fvolunteers%3Ftab%3Dfeedback");
+    });
+
+    it("a multi-param query survives whole, in order", async () => {
+      const loc = await login("/missio/sundays/volunteers?tab=feedback&sunday=2026-11-29&team=worship");
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays/volunteers?tab=feedback&sunday=2026-11-29&team=worship");
+    });
+
+    it("an encoded value survives encoded (%20, %26, %2B, %3D, a nested URL)", async () => {
+      const q = "?q=hello%20world&amp=a%26b&plus=1%2B1&eq=x%3Dy&u=https%3A%2F%2Fexample.org%2Fa%3Fb%3Dc";
+      const loc = await login(`/finance/reports${q}`);
+      const redirect = loc.searchParams.get("redirect")!;
+      expect(redirect).toBe(`/finance/reports${q}`);
+      const back = new URL(redirect, "https://hub.test");
+      expect(back.searchParams.get("q")).toBe("hello world");
+      expect(back.searchParams.get("amp")).toBe("a&b");
+      expect(back.searchParams.get("u")).toBe("https://example.org/a?b=c");
+    });
+
+    it("no stray params land on /login: only redirect, even when the query has error, redirect or tab", async () => {
+      const loc = await login("/missio/sundays?tab=feedback&error=deactivated&redirect=/evil&x=1");
+      expect([...loc.searchParams.keys()]).toEqual(["redirect"]);
+      expect(loc.searchParams.get("redirect")).toBe("/missio/sundays?tab=feedback&error=deactivated&redirect=/evil&x=1");
+      expect(loc.searchParams.get("tab")).toBeNull();
+    });
+
+    it("a path with no query is as before", async () => {
+      const loc = await login("/finance");
+      expect(loc.search).toBe("?redirect=%2Ffinance");
+    });
+
+    it("a browser navigation to an API route keeps its query too", async () => {
+      const res = await middleware(req("/api/events/e1/attendees/export?format=csv&status=going", { accept: "text/html,application/xhtml+xml,*/*;q=0.8" }));
+      const loc = location(res)!;
+      expect(loc.pathname).toBe("/login");
+      expect([...loc.searchParams.keys()]).toEqual(["redirect"]);
+      expect(loc.searchParams.get("redirect")).toBe("/api/events/e1/attendees/export?format=csv&status=going");
+    });
+  });
+
   it("a token the Auth server rejects is treated as signed out", async () => {
     current = makeClient({ token: jwtFor("u1"), validUserId: null });
     expect(location(await middleware(req("/finance")))?.pathname).toBe("/login");
@@ -127,7 +194,9 @@ describe("middleware", () => {
     const res = await middleware(req("/finance"));
     expect(location(res)).toBeNull();
     expect(current.getUserCalls).toEqual([jwtFor("u1")]);
-    expect(current.queries.map((q) => filterValue(q, "eq", "id"))).toEqual(["u1"]);
+    expect(
+      current.queries.filter((q) => q.table === "users").map((q) => filterValue(q, "eq", "id"))
+    ).toEqual(["u1"]);
   });
 
   it("a deactivated user is sent to /login?error=deactivated", async () => {
@@ -155,6 +224,174 @@ describe("middleware", () => {
   it("signed-in users leave /login for the dashboard", async () => {
     current = makeClient({ token: jwtFor("u1"), validUserId: "u1" });
     expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+  });
+
+  describe("signed-in /login goes where the post-login rule says", () => {
+    const signedIn = (extra: Parameters<typeof makeClient>[0] = {}) =>
+      (current = makeClient({ token: jwtFor("u1"), validUserId: "u1", ...extra }));
+
+    it("a non-staff pastor with no redirect goes to /missio with no query", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const res = await middleware(req("/login?x=1"));
+      expect(res.status).toBe(307);
+      const loc = location(res)!;
+      expect(loc.pathname).toBe("/missio");
+      expect(loc.search).toBe("");
+    });
+
+    it("follows a safe same-site ?redirect=, including a query on the destination", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const loc = location(await middleware(req("/login?redirect=/missio/sundays%3Ftab%3Dfeedback&x=1")))!;
+      expect(loc.pathname).toBe("/missio/sundays");
+      expect(loc.search).toBe("?tab=feedback");
+      expect(loc.searchParams.has("redirect")).toBe(false);
+      expect(loc.searchParams.has("x")).toBe(false);
+    });
+
+    it.each(["coach", "house_church_leader", "team_leader"])("a non-staff %s goes to /missio", async (role) => {
+      signedIn({ userRoles: { u1: ["student"] }, missioRoles: { u1: [role] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/missio");
+    });
+
+    it("staff stay on /dashboard, even with a Missio role", async () => {
+      signedIn({ userRoles: { u1: ["super_admin"] }, missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("someone with no Missio roles follows a safe ?redirect=/finance, with no leftover query", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      const loc = location(await middleware(req("/login?redirect=/finance")))!;
+      expect(loc.pathname).toBe("/finance");
+      expect(loc.search).toBe("");
+    });
+
+    it("an unsafe ?redirect= falls back to the Missio-first default, and /dashboard keeps no leftover ?redirect=", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      for (const value of ["//evil.com", "/\\evil.com", "https://evil.com", "%2F%2Fevil.com", "javascript:alert(1)"]) {
+        const loc = location(await middleware(req(`/login?redirect=${value}`)))!;
+        expect(loc.pathname).toBe("/dashboard");
+        expect(loc.search).toBe("");
+        expect(loc.searchParams.has("redirect")).toBe(false);
+      }
+    });
+
+    it("a ?redirect= to /api/* or /_next/* falls back to the default, with no leftover query", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      for (const value of [
+        "/api/events/e1/attendees/export?format=csv",
+        "/_next/static/chunk.js",
+        "/%61pi",
+        "/api%2Fevents",
+        "/%5Fnext",
+        "/API",
+        "/_Next/static",
+        "/Api/x",
+        "/%2561pi",
+      ]) {
+        const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(value)}`)))!;
+        expect(loc.pathname).toBe("/dashboard");
+        expect(loc.search).toBe("");
+      }
+    });
+
+    it("a ?redirect= longer than 2048 characters falls back to the default", async () => {
+      signedIn({ userRoles: { u1: ["student"] } });
+      const over = `/${"a".repeat(2048)}`;
+      const loc = location(await middleware(req(`/login?redirect=${encodeURIComponent(over)}`)))!;
+      expect(loc.pathname).toBe("/dashboard");
+      expect(loc.search).toBe("");
+    });
+
+    it("admin-only or finance-only Missio people are not sent to Missio", async () => {
+      signedIn({ missioRoles: { u1: ["admin", "finance"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("a Store buyer still goes to the library when redirect is missing or unsafe, with no Missio read", async () => {
+      signedIn({ buyers: ["u1"], missioRoles: { u1: ["pastor"] } });
+      const loc = location(await middleware(req("/login?redirect=//evil.com")))!;
+      expect(loc.pathname).toBe("/store/library");
+      expect(loc.search).toBe("");
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it("a Store buyer follows a safe ?redirect= to a Store path", async () => {
+      signedIn({ buyers: ["u1"] });
+      const loc = location(await middleware(req("/login?redirect=/store/orders")))!;
+      expect(loc.pathname).toBe("/store/orders");
+      expect(loc.search).toBe("");
+    });
+
+    it("a Store buyer does not take a staff ?redirect= — goes to the library in one hop", async () => {
+      signedIn({ buyers: ["u1"], missioRoles: { u1: ["pastor"] } });
+      for (const value of ["/dashboard", "/finance", "/missio"]) {
+        const loc = location(await middleware(req(`/login?redirect=${value}`)))!;
+        expect(loc.pathname).toBe("/store/library");
+        expect(loc.search).toBe("");
+      }
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it("error=signout passes through, with no role reads", async () => {
+      signedIn({ missioRoles: { u1: ["pastor"] } });
+      const res = await middleware(req("/login?error=signout"));
+      expect(location(res)).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles" || q.table === "user_roles")).toBe(false);
+    });
+
+    it("a deactivated user still reaches /login, with no role reads", async () => {
+      signedIn({ inactive: ["u1"], missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+
+    it.each(["user_roles", "org_staff_roles"] as const)("a failed %s read falls back to /dashboard", async (failRead) => {
+      signedIn({ failRead, missioRoles: { u1: ["pastor"] } });
+      expect(location(await middleware(req("/login")))?.pathname).toBe("/dashboard");
+    });
+
+    it("reads only the signed-in user's own rows, both at once", async () => {
+      signedIn({ latencyMs: 25, missioRoles: { u1: ["pastor"] } });
+      const { roundTrips } = await measure(25, () => middleware(req("/login")));
+      // token + is_active in one trip, then the two role reads in a second.
+      expect(roundTrips).toBe(2);
+      const reads = current.queries.filter((q) => q.table === "user_roles" || q.table === "org_staff_roles");
+      expect(reads).toHaveLength(2);
+      for (const q of reads) expect(filterValue(q, "eq", "user_id")).toBe("u1");
+    });
+
+    it("a signed-out visit to /login is unchanged", async () => {
+      current = makeClient({});
+      const res = await middleware(req("/login"));
+      expect(location(res)).toBeNull();
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+    });
+  });
+
+  it("a signed-out visit to /login stays on /login", async () => {
+    current = makeClient({});
+    expect(location(await middleware(req("/login")))).toBeNull();
+  });
+
+  it("a cleared session can open /login?error=signout", async () => {
+    current = makeClient({});
+    const res = await middleware(req("/login?error=signout"));
+    expect(location(res)).toBeNull();
+  });
+
+  it("a still-signed-in visit to /login?error=signout is not sent to the dashboard", async () => {
+    current = makeClient({ token: jwtFor("u1"), validUserId: "u1" });
+    const res = await middleware(req("/login?error=signout"));
+    expect(location(res)).toBeNull();
+  });
+
+  it("POST /auth/sign-out is not refreshed or sent to the dashboard", async () => {
+    current = makeClient({ token: jwtFor("u1"), validUserId: "u1" });
+    const res = await middleware(
+      new NextRequest(new URL("/auth/sign-out", "https://hub.test"), { method: "POST" })
+    );
+    expect(location(res)).toBeNull();
+    expect(current.getUserCalls).toHaveLength(0);
   });
 
   it("deactivated users can still reach /login", async () => {
@@ -237,7 +474,9 @@ describe("middleware: bearer tokens (phone app)", () => {
     expect(bearer.getUserCalls).toEqual([T1]);
     expect(bearer.headersSent).toEqual([`Bearer ${T1}`]);
     // is_active read once, for the validated user, with the bearer client.
-    expect(bearer.queries.map((q) => filterValue(q, "eq", "id"))).toEqual(["u1"]);
+    expect(
+      bearer.queries.filter((q) => q.table === "users").map((q) => filterValue(q, "eq", "id"))
+    ).toEqual(["u1"]);
     expect(cookieClientsBuilt).toBe(0);
     expect(forwardedHeaders(res)).toContain("authorization");
   });
@@ -308,10 +547,121 @@ describe("middleware: bearer tokens (phone app)", () => {
     expect(current.queries).toHaveLength(0);
   });
 
+  it("cron keeps the pg_cron drip token header untouched too", async () => {
+    const res = await middleware(req("/api/cron/send-scheduled", { authorization: `Drip 1.${"a".repeat(64)}` }));
+    expect(res.status).toBe(200);
+    expect(location(res)).toBeNull();
+    expect(bearer.getUserCalls).toHaveLength(0);
+    expect(current.getUserCalls).toHaveLength(0);
+  });
+
+  it("Missio connect is public, and the neighbouring paths stay signed-in", async () => {
+    const card = await middleware(req("/connect/missio"));
+    expect(location(card)).toBeNull();
+    expect(card.status).toBe(200);
+    expect(current.getUserCalls).toHaveLength(0);
+
+    const submit = await middleware(
+      new NextRequest(new URL("/api/missio/connect", "https://hub.test"), { method: "POST" })
+    );
+    expect(submit.status).toBe(200);
+    expect(location(submit)).toBeNull();
+    expect(current.getUserCalls).toHaveLength(0);
+
+    expect(location(await middleware(req("/connect")))?.pathname).toBe("/login");
+    expect(location(await middleware(req("/connect/other")))?.pathname).toBe("/login");
+    expect(location(await middleware(req("/connect/missio-extra")))?.pathname).toBe("/login");
+
+    const followUp = await middleware(req("/api/missio/follow-up"));
+    expect(followUp.status).toBe(401);
+    expect(await followUp.json()).toMatchObject({ error: "unauthenticated" });
+    const people = await middleware(req("/api/missio/people"));
+    expect(people.status).toBe(401);
+    const prefix = await middleware(req("/api/missio/connectivity"));
+    expect(prefix.status).toBe(401);
+  });
+
+  it("the Missio WhatsApp webhook is public, and nothing else under /api/missio or /api/webhooks is", async () => {
+    const hook = await middleware(
+      new NextRequest(new URL("/api/webhooks/missio/whatsapp", "https://hub.test"), { method: "POST" })
+    );
+    expect(hook.status).toBe(200);
+    expect(location(hook)).toBeNull();
+    expect(current.getUserCalls).toHaveLength(0);
+
+    expect((await middleware(req("/api/missio/whatsapp"))).status).toBe(401);
+    expect((await middleware(req("/api/missio/whatsapp/send"))).status).toBe(401);
+    expect((await middleware(req("/api/webhooks/missio"))).status).toBe(401);
+    expect((await middleware(req("/api/webhooks/missio/whatsapp-extra"))).status).toBe(401);
+    expect(location(await middleware(req("/missio/whatsapp")))?.pathname).toBe("/login");
+  });
+
   it("/.well-known is public", async () => {
     const res = await middleware(req("/.well-known/apple-app-site-association"));
     expect(location(res)).toBeNull();
     expect(res.status).toBe(200);
     expect(current.getUserCalls).toHaveLength(0);
+  });
+});
+
+describe("middleware: daily activity (DAU / WAU)", () => {
+  const rpcCalls = (c: { queries: Array<{ table: string; rpc?: { args: unknown } }> }) =>
+    c.queries.filter((q) => q.table === "rpc:record_user_activity");
+  const flush = () => new Promise((r) => setTimeout(r, 0));
+
+  beforeEach(() => {
+    current = makeClient({ token: jwtFor("u1"), validUserId: "u1" });
+    bearer = makeBearerClient({ valid: { [jwtFor("u1")]: "u1" } });
+    cookieClientsBuilt = 0;
+    resetMobileSeen();
+  });
+
+  it("first page view of the day records once and sets the throttle cookie", async () => {
+    const res = await middleware(req("/finance"));
+    await flush();
+    expect(rpcCalls(current)).toHaveLength(1);
+    expect(rpcCalls(current)[0].rpc?.args).toEqual({ p_platform: "web" });
+    expect(res.cookies.get(ACTIVITY_COOKIE)?.value).toBe(activityCookieValue("u1", activityDay()));
+  });
+
+  it("does not record again while the cookie is current", async () => {
+    const cookie = `${ACTIVITY_COOKIE}=${activityCookieValue("u1", activityDay())}`;
+    const res = await middleware(req("/finance", { cookie }));
+    await flush();
+    expect(rpcCalls(current)).toHaveLength(0);
+    expect(res.cookies.get(ACTIVITY_COOKIE)).toBeUndefined();
+  });
+
+  it("another user on the same browser is recorded", async () => {
+    const cookie = `${ACTIVITY_COOKIE}=${activityCookieValue("someone-else", activityDay())}`;
+    await middleware(req("/finance", { cookie }));
+    await flush();
+    expect(rpcCalls(current)).toHaveLength(1);
+  });
+
+  it("prefetches, public routes and signed-out visits are not counted", async () => {
+    await middleware(req("/finance", { "next-router-prefetch": "1" }));
+    await middleware(req("/e/some-event"));
+    current = makeClient({});
+    await middleware(req("/finance"));
+    await flush();
+    expect(rpcCalls(current)).toHaveLength(0);
+  });
+
+  it("a failing write never breaks the request", async () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    (current.client as any).rpc = () => Promise.reject(new Error("db down"));
+    const res = await middleware(req("/finance"));
+    await flush();
+    expect(res.status).toBe(200);
+  });
+
+  it("the phone app is recorded as mobile, once per day per instance", async () => {
+    const headers = { authorization: `Bearer ${jwtFor("u1")}` };
+    await middleware(req("/api/me", headers));
+    await middleware(req("/api/me", headers));
+    await flush();
+    expect(rpcCalls(bearer)).toHaveLength(1);
+    expect(rpcCalls(bearer)[0].rpc?.args).toEqual({ p_platform: "mobile" });
   });
 });

@@ -18,10 +18,57 @@ import { resolveCategory } from "@/lib/slack/assistant/outreach";
 // Files
 // ────────────────────────────────────────────────────────────
 
-/** Image types Claude reads directly. Anything else image-ish (HEIC…) is
- *  read from Slack's JPEG thumbnail, but the ORIGINAL is what's stored. */
+/** Image types Claude reads directly. HEIC and anything else is converted
+ *  to JPEG first (see receipt-image.ts). The ORIGINAL is what's stored. */
 export const CLAUDE_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
 export const MAX_RECEIPT_BYTES = 20 * 1024 * 1024;
+/** Send a photo to Claude as-is only when it's under this size. */
+export const CLAUDE_DIRECT_IMAGE_MAX_BYTES = 3.5 * 1024 * 1024;
+/** Refuse to run libheif on a HEIC whose ispe box is larger than this (decompression-bomb cap). */
+export const HEIC_MAX_DECODE_PIXELS = 20_000_000;
+
+export type SniffedReceiptType =
+  | "image/jpeg"
+  | "image/png"
+  | "image/webp"
+  | "image/gif"
+  | "image/heic"
+  | "application/pdf";
+
+/**
+ * What the file really is, from its first bytes. Slack's mimetype is not
+ * trusted — iPhone HEICs often arrive labelled image/jpeg, and a PNG can
+ * be labelled the same way.
+ */
+export function sniffReceiptBytes(head: Uint8Array): SniffedReceiptType | null {
+  const at = (offset: number, bytes: number[]) => bytes.every((b, i) => head[offset + i] === b);
+  const ascii = (offset: number, text: string) => at(offset, [...text].map((c) => c.charCodeAt(0)));
+  if (ascii(0, "%PDF-")) return "application/pdf";
+  if (at(0, [0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (at(0, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (ascii(0, "RIFF") && ascii(8, "WEBP")) return "image/webp";
+  if (ascii(0, "GIF8")) return "image/gif";
+  if (ascii(4, "ftyp") && ["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1"].some((b) => ascii(8, b))) {
+    return "image/heic";
+  }
+  return null;
+}
+
+/** Claude-accepted media type for a sniffed image, or null if it must be converted. */
+export function claudeDirectMediaType(
+  sniffed: SniffedReceiptType | null
+): "image/jpeg" | "image/png" | "image/webp" | "image/gif" | null {
+  if (sniffed && CLAUDE_IMAGE_TYPES.has(sniffed)) {
+    return sniffed as "image/jpeg" | "image/png" | "image/webp" | "image/gif";
+  }
+  return null;
+}
+
+/** Send the original bytes to Claude only when the sniff matches a type it reads and the file is small enough. */
+export function canSendImageDirectly(buf: Uint8Array): "image/jpeg" | "image/png" | "image/webp" | "image/gif" | null {
+  const media = claudeDirectMediaType(sniffReceiptBytes(buf));
+  return media && buf.length <= CLAUDE_DIRECT_IMAGE_MAX_BYTES ? media : null;
+}
 
 export type SlackFile = {
   id: string;
@@ -45,6 +92,86 @@ export function fileKind(f: SlackFile): "image" | "pdf" | "unsupported" {
     return "image";
   }
   return "unsupported";
+}
+
+/**
+ * Slack sometimes labels a HEIC as application/octet-stream (or omits the
+ * type). Those still deserve a magic-byte sniff after download, rather than
+ * being turned away by fileKind. Spreadsheets and other named binaries do not.
+ */
+export function shouldSniffUnknownSlackFile(f: SlackFile): boolean {
+  if (fileKind(f) !== "unsupported") return false;
+  const mime = (f.mimetype ?? "").toLowerCase().split(";")[0].trim();
+  if (mime === "application/octet-stream" || mime === "") return true;
+  const names = [f.name, f.title, f.filetype].filter(Boolean).map((s) => String(s).toLowerCase());
+  return names.some((n) => n === "heic" || n === "heif" || n.endsWith(".heic") || n.endsWith(".heif"));
+}
+
+function u32be(buf: Uint8Array, offset: number): number {
+  return ((buf[offset] << 24) | (buf[offset + 1] << 16) | (buf[offset + 2] << 8) | buf[offset + 3]) >>> 0;
+}
+
+function u64be(buf: Uint8Array, offset: number): number {
+  const hi = u32be(buf, offset);
+  const lo = u32be(buf, offset + 4);
+  // Bigger than we will ever walk; treat as invalid.
+  if (hi > 0x1fffff) return Number.POSITIVE_INFINITY;
+  return hi * 0x100000000 + lo;
+}
+
+/**
+ * Largest width×height advertised in an `ispe` box, or null if the header
+ * has none we can read. Used to refuse a decompression-bomb HEIC before
+ * libheif allocates a bitmap.
+ */
+export function heicMaxPixelsFromHeader(head: Uint8Array): number | null {
+  let max: number | null = null;
+  const visit = (width: number, height: number) => {
+    const pixels = width * height;
+    if (Number.isFinite(pixels) && pixels > 0) max = Math.max(max ?? 0, pixels);
+  };
+  walkIsoBoxes(head, 0, head.length, visit, 0);
+  return max;
+}
+
+const HEIC_CONTAINER_TYPES = new Set(["moov", "meta", "iprp", "ipco", "dinf", "ipro", "meco"]);
+
+function walkIsoBoxes(
+  buf: Uint8Array,
+  start: number,
+  end: number,
+  onIspe: (width: number, height: number) => void,
+  depth: number
+): void {
+  if (depth > 32) return;
+  let offset = start;
+  let steps = 0;
+  while (offset + 8 <= end && steps++ < 10_000) {
+    const size32 = u32be(buf, offset);
+    const type = String.fromCharCode(buf[offset + 4], buf[offset + 5], buf[offset + 6], buf[offset + 7]);
+    let header = 8;
+    let boxSize = size32;
+    if (size32 === 1) {
+      if (offset + 16 > end) break;
+      boxSize = u64be(buf, offset + 8);
+      header = 16;
+    } else if (size32 === 0) {
+      boxSize = end - offset;
+    }
+    if (!Number.isFinite(boxSize) || boxSize < header || offset + boxSize > end) break;
+    const payloadStart = offset + header;
+    const payloadEnd = offset + boxSize;
+    if (type === "ispe" && payloadEnd - payloadStart >= 12) {
+      // version (1) + flags (3) + width (4) + height (4)
+      onIspe(u32be(buf, payloadStart + 4), u32be(buf, payloadStart + 8));
+    }
+    if (HEIC_CONTAINER_TYPES.has(type)) {
+      // `meta` starts with a FullBox version/flags dword.
+      const nest = type === "meta" ? payloadStart + 4 : payloadStart;
+      if (nest < payloadEnd) walkIsoBoxes(buf, nest, payloadEnd, onIspe, depth + 1);
+    }
+    offset += boxSize;
+  }
 }
 
 /** A storage-safe file name that still reads like the original. */

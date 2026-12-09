@@ -1,3 +1,23 @@
+import { gradeToPoints } from "@/lib/schools/grade-points";
+import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
+import {
+  REFERENCE_REQUEST_COLUMN_LIST,
+  REFERENCE_REQUEST_WITH_SLOT,
+} from "@/lib/references/reference-request-columns";
+import {
+  isSelfReferee,
+  loadApplicantEmails,
+  SELF_REFEREE_MESSAGE,
+} from "@/lib/references/self-referee";
+import { redactInterviewNotesForViewer } from "@/lib/schools/interview-review-form";
+import {
+  copyApplicationAssigneeToEnrollment,
+  type StaffAssignment,
+} from "@/lib/schools/staff-assignment-sync";
+
+// Re-exported for server callers; client code imports lib/schools/grade-points.
+export { gradeToPoints };
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
 
@@ -243,10 +263,66 @@ export async function updateEnrollmentStatus(
   completedAt?: string | null
 ) {
   const data: Record<string, unknown> = { status };
-  if (status === "graduated" || status === "completed") {
+  if (
+    status === "graduated" ||
+    status === "completed" ||
+    status === "decided_to_leave" ||
+    status === "did_not_graduate"
+  ) {
     data.completed_at = completedAt ?? new Date().toISOString();
   }
   return supabase.from("enrollments").update(data).eq("id", id).select().single();
+}
+
+export type WrapUpSchoolResult =
+  | { ok: true; updated: number; completedAt: string }
+  | { ok: false; status: 400 | 409 | 500; error: string };
+
+/**
+ * Record outcomes for every student who arrived, and stamp the school as
+ * wrapped up, in one transaction (migration 430 wrap_up_school RPC).
+ * Call with the service-role client after the manage-program gate has passed.
+ */
+export async function wrapUpSchool(
+  supabase: Client,
+  input: {
+    programId: string;
+    outcomes: Array<{ id: string; status: string }>;
+    completedAt: string;
+    wrappedUpBy: string;
+  }
+): Promise<WrapUpSchoolResult> {
+  const { data, error } = await supabase.rpc("wrap_up_school", {
+    p_program_id: input.programId,
+    p_outcomes: input.outcomes,
+    p_completed_at: input.completedAt,
+    p_wrapped_up_by: input.wrappedUpBy,
+  });
+  if (error) {
+    const msg = String(error.message ?? "");
+    if (msg.includes("already_wrapped_up")) {
+      return { ok: false, status: 409, error: "This school has already been wrapped up." };
+    }
+    if (msg.includes("school_has_not_ended")) {
+      return { ok: false, status: 400, error: "This school has not ended yet." };
+    }
+    if (
+      msg.includes("invalid_outcomes") ||
+      msg.includes("invalid_status") ||
+      msg.includes("outcomes_must_cover_arrived") ||
+      msg.includes("invalid_enrollment") ||
+      msg.includes("program_not_found")
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        error: "Outcomes must include every student who arrived, and only those students.",
+      };
+    }
+    return { ok: false, status: 500, error: msg || "Failed to wrap up this school." };
+  }
+  const updated = typeof data?.updated === "number" ? data.updated : input.outcomes.length;
+  return { ok: true, updated, completedAt: input.completedAt };
 }
 
 /**
@@ -344,20 +420,64 @@ export async function removeEnrollmentForApplicant(
  * A public application carries no user_id, so we resolve the account by email
  * first — case-insensitively, because a self-registered address rarely matches
  * the typed one exactly — and link the application to it. If there is still no
- * account we stop: creating one means invites and acceptance emails, which is
- * the Accept route's job, not a status change's.
+ * account we stop and write nothing: creating one means invites and acceptance
+ * emails, which is the Accept route's job. Callers must not persist
+ * status = accepted when the outcome is no_account.
  *
  * Returns { enrollmentId, outcome } so the caller can tell the difference
- * between "already fine", "created", "restored" and "no account to enrol".
- * Call with the service-role client.
+ * between "already fine", "created", "restored", "no account to enrol" and
+ * "the enrolment write failed". A database error is enroll_failed, never
+ * no_account. Call with the service-role client.
+ *
+ * When this call creates or restores the enrolment and the application has
+ * an Assigned staff member, it is copied onto Walking with
+ * (copyApplicationAssigneeToEnrollment). Callers have checked
+ * userCanManageProgram on this program, the enrolment assign route's
+ * permission. An enrolment that was already live keeps its Walking with:
+ * the assign routes keep the two in step, and re-saving "accepted" must not
+ * undo a later change.
  */
 export async function ensureEnrollmentForApplicant(
+  supabase: Client,
+  response: {
+    id: string;
+    user_id: string | null;
+    program_id: string;
+    applicant_email: string | null;
+  } & Partial<StaffAssignment>,
+  actorId: string
+): Promise<{
+  enrollmentId: string | null;
+  outcome: "existing" | "created" | "restored" | "no_account" | "enroll_failed";
+}> {
+  const result = await findOrCreateEnrollmentForApplicant(supabase, response, actorId);
+  if (
+    result.enrollmentId &&
+    (result.outcome === "created" || result.outcome === "restored") &&
+    response.assigned_staff_id
+  ) {
+    // Best effort: a failed copy is logged and never undoes the acceptance.
+    await copyApplicationAssigneeToEnrollment(supabase, {
+      enrollmentId: result.enrollmentId,
+      programId: response.program_id,
+      application: {
+        assigned_staff_id: response.assigned_staff_id,
+        staff_assigned_at: response.staff_assigned_at ?? null,
+        staff_assigned_by: response.staff_assigned_by ?? null,
+      },
+      actorId,
+    });
+  }
+  return result;
+}
+
+async function findOrCreateEnrollmentForApplicant(
   supabase: Client,
   response: { id: string; user_id: string | null; program_id: string; applicant_email: string | null },
   actorId: string
 ): Promise<{
   enrollmentId: string | null;
-  outcome: "existing" | "created" | "restored" | "no_account";
+  outcome: "existing" | "created" | "restored" | "no_account" | "enroll_failed";
 }> {
   let userId = response.user_id;
 
@@ -365,12 +485,29 @@ export async function ensureEnrollmentForApplicant(
     const email = response.applicant_email?.trim();
     if (!email) return { enrollmentId: null, outcome: "no_account" };
 
-    const { data: account } = await supabase
+    let pattern: string;
+    try {
+      pattern = applicantEmailIlikePattern(email);
+    } catch {
+      // `*` cannot be escaped in a PostgREST filter (a backslash does not
+      // stop it acting as a wildcard). Refuse the lookup rather than risk
+      // linking the wrong account. Callers treat this like no account.
+      return { enrollmentId: null, outcome: "no_account" };
+    }
+
+    const { data: account, error: accountError } = await supabase
       .from("users")
       .select("id")
-      .ilike("email", email)
+      .ilike("email", pattern)
       .maybeSingle();
 
+    if (accountError) {
+      console.error(
+        "[schools] failed to look up an account for an accepted applicant:",
+        accountError.message
+      );
+      return { enrollmentId: null, outcome: "enroll_failed" };
+    }
     if (!account) return { enrollmentId: null, outcome: "no_account" };
     userId = account.id as string;
 
@@ -380,12 +517,20 @@ export async function ensureEnrollmentForApplicant(
       .eq("id", response.id);
   }
 
-  const { data: existing } = await supabase
+  const { data: existing, error: existingError } = await supabase
     .from("enrollments")
     .select("id, removed_at")
     .eq("user_id", userId)
     .eq("program_id", response.program_id)
     .maybeSingle();
+
+  if (existingError) {
+    console.error(
+      "[schools] failed to read enrollment for accepted applicant:",
+      existingError.message
+    );
+    return { enrollmentId: null, outcome: "enroll_failed" };
+  }
 
   if (existing) {
     // (user_id, program_id) is unique, so a re-accepted applicant reuses the
@@ -403,7 +548,7 @@ export async function ensureEnrollmentForApplicant(
         "[schools] failed to restore enrollment for accepted applicant:",
         error.message
       );
-      return { enrollmentId: null, outcome: "no_account" };
+      return { enrollmentId: null, outcome: "enroll_failed" };
     }
     return { enrollmentId: existing.id as string, outcome: "restored" };
   }
@@ -424,7 +569,7 @@ export async function ensureEnrollmentForApplicant(
       "[schools] failed to create enrollment for accepted applicant:",
       error.message
     );
-    return { enrollmentId: null, outcome: "no_account" };
+    return { enrollmentId: null, outcome: "enroll_failed" };
   }
   return { enrollmentId: created.id as string, outcome: "created" };
 }
@@ -488,18 +633,6 @@ export async function bulkUpsertGrades(supabase: Client, grades: Array<{
 // ────────────────────────────────────────────────────────────
 // GPA CALCULATION (client-side helper)
 // ────────────────────────────────────────────────────────────
-
-const GRADE_POINTS: Record<string, number> = {
-  "A": 4.0, "A-": 3.7,
-  "B+": 3.3, "B": 3.0, "B-": 2.7,
-  "C+": 2.3, "C": 2.0, "C-": 1.7,
-  "D+": 1.3, "D": 1.0, "D-": 0.7,
-  "F": 0.0,
-};
-
-export function gradeToPoints(grade: string): number | null {
-  return GRADE_POINTS[grade] ?? null;
-}
 
 export function calculateGPA(
   grades: Array<{ letter_grade: string | null; credit_hours: number }>
@@ -793,10 +926,12 @@ export async function getResponseByEmailAndProgram(
   email: string,
   programId: string
 ) {
+  // ILIKE, not eq: stored applicant emails are mixed-case, and a lowercased
+  // new value would miss them. Wildcards in the address are escaped.
   return supabase
     .from("application_responses")
     .select("id, status")
-    .eq("applicant_email", email)
+    .ilike("applicant_email", applicantEmailIlikePattern(email))
     .eq("program_id", programId)
     .is("user_id", null)
     .maybeSingle();
@@ -822,14 +957,62 @@ export async function updateResponseStatus(
     reviewed_by: reviewedBy,
     reviewed_at: new Date().toISOString(),
   };
-  if (adminNotes !== undefined) updateData.admin_notes = adminNotes;
-
-  return supabase
+  const result = await supabase
     .from("application_responses")
     .update(updateData)
     .eq("id", id)
     .select()
     .single();
+
+  if (result.error || adminNotes === undefined) return result;
+
+  const programId = (result.data as { program_id?: string } | null)?.program_id;
+  if (!programId) {
+    return {
+      data: result.data,
+      error: { message: "Could not save the note: the application has no school." },
+    };
+  }
+  const notesWrite = await supabase.from("application_admin_notes").upsert(
+    {
+      application_response_id: id,
+      program_id: programId,
+      notes: adminNotes,
+      updated_by: reviewedBy,
+    },
+    { onConflict: "application_response_id" }
+  );
+  if (notesWrite.error) {
+    return { data: result.data, error: notesWrite.error };
+  }
+  return result;
+}
+
+/**
+ * Leader scratch note only. Writes application_admin_notes and does not
+ * touch application_responses, so status, reviewed_at, and email stay put.
+ * program_id is stored for the NOT NULL column; the row trigger overwrites
+ * it from the application.
+ */
+export async function saveApplicationAdminNote(
+  supabase: Client,
+  input: {
+    applicationResponseId: string;
+    programId: string;
+    notes: string | null;
+    updatedBy: string;
+  }
+) {
+  return supabase.from("application_admin_notes").upsert(
+    {
+      application_response_id: input.applicationResponseId,
+      program_id: input.programId,
+      notes: input.notes,
+      updated_by: input.updatedBy,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: "application_response_id" }
+  );
 }
 
 // ────────────────────────────────────────────────────────────
@@ -895,13 +1078,32 @@ export async function deleteReferenceSlot(supabase: Client, id: string) {
 // REFERENCE REQUESTS
 // ────────────────────────────────────────────────────────────
 
+function referenceWriteRefusal(message: string) {
+  return {
+    data: null,
+    error: { message, details: "", hint: "", code: "self_referee" },
+  };
+}
+
 export async function createReferenceRequest(supabase: Client, data: {
   application_id: string;
   slot_id: string;
   referee_name: string;
   referee_email: string;
 }) {
-  return supabase.from("reference_requests").insert(data).select().single();
+  const loaded = await loadApplicantEmails(supabase, data.application_id);
+  if (loaded.error) return referenceWriteRefusal(loaded.error);
+  if (isSelfReferee(data.referee_email, loaded.emails)) {
+    return referenceWriteRefusal(SELF_REFEREE_MESSAGE);
+  }
+  // The column default generates token. RETURNING it requires SELECT on token,
+  // which only service_role still has. A user client fails closed here.
+  // Callers are the admin invite paths and they email this token.
+  return supabase
+    .from("reference_requests")
+    .insert(data)
+    .select("id, application_id, slot_id, referee_name, referee_email, status, token")
+    .single();
 }
 
 // Update a reference request's contact details (and, when the email is being
@@ -921,12 +1123,26 @@ export async function updateReferenceRequest(
     reminder_sent_at?: string | null;
   }
 ) {
+  if (typeof data.referee_email === "string") {
+    const { data: row, error: rowError } = await supabase
+      .from("reference_requests")
+      .select("application_id")
+      .eq("id", id)
+      .maybeSingle();
+    if (rowError) return { data: null, error: rowError };
+    if (!row?.application_id) return referenceWriteRefusal("Application not found.");
+    const loaded = await loadApplicantEmails(supabase, row.application_id);
+    if (loaded.error) return referenceWriteRefusal(loaded.error);
+    if (isSelfReferee(data.referee_email, loaded.emails)) {
+      return referenceWriteRefusal(SELF_REFEREE_MESSAGE);
+    }
+  }
   return supabase
     .from("reference_requests")
     .update(data)
     .eq("id", id)
     .eq("status", "pending")
-    .select()
+    .select(REFERENCE_REQUEST_COLUMN_LIST)
     .single();
 }
 
@@ -934,22 +1150,55 @@ export async function getReferenceRequestSummaries(supabase: Client, application
   if (applicationIds.length === 0) return { data: [], error: null };
   return supabase
     .from("reference_requests")
-    .select("id, application_id, status, submitted_at, reminder_sent_at")
+    .select("id, application_id, slot_id, status, submitted_at, reminder_sent_at")
     .in("application_id", applicationIds);
+}
+
+/**
+ * Interview rows for the applicants tab. Every reviewer's outcome is included
+ * for the pipeline badge. Notes are limited to `viewerId`; other authors'
+ * notes are nulled before the rows leave this function.
+ */
+export async function getInterviewReviewSummaries(
+  supabase: Client,
+  applicationIds: string[],
+  viewerId?: string | null
+) {
+  if (applicationIds.length === 0) return { data: [], error: null };
+  const rows: Array<{
+    application_response_id: string;
+    author_id: string | null;
+    notes: string | null;
+    interview_outcome: string | null;
+    updated_at: string | null;
+  }> = [];
+  for (let i = 0; i < applicationIds.length; i += 150) {
+    const { data, error } = await supabase
+      .from("application_staff_reviews")
+      .select("application_response_id, author_id, notes, interview_outcome, updated_at")
+      .in("application_response_id", applicationIds.slice(i, i + 150));
+    if (error) return { data: redactInterviewNotesForViewer(rows, viewerId), error };
+    rows.push(...(data ?? []));
+  }
+  return { data: redactInterviewNotesForViewer(rows, viewerId), error: null };
 }
 
 export async function getReferenceRequestsByApplication(supabase: Client, applicationId: string) {
   return supabase
     .from("reference_requests")
-    .select("*, reference_slots(label, description)")
+    .select(REFERENCE_REQUEST_WITH_SLOT)
     .eq("application_id", applicationId)
     .order("created_at", { ascending: true });
 }
 
 export async function getReferenceRequestByToken(supabase: Client, token: string) {
+  // Filter is the invite secret. Authenticated cannot use that column;
+  // callers pass the service-role client.
   return supabase
     .from("reference_requests")
-    .select("*, reference_slots(label, description), application_responses(id, program_id, user_id, applicant_email, applicant_info, programs(name, code))")
+    .select(
+      `${REFERENCE_REQUEST_COLUMN_LIST}, reference_slots(label, description), application_responses(id, program_id, user_id, applicant_email, applicant_info, programs(name, code))`
+    )
     .eq("token", token)
     .single();
 }
@@ -968,7 +1217,7 @@ export async function submitReference(
     })
     .eq("token", token)
     .eq("status", "pending")
-    .select()
+    .select(REFERENCE_REQUEST_COLUMN_LIST)
     .single();
 }
 
@@ -1004,7 +1253,9 @@ export async function createApplicationTemplate(
 }
 
 export async function deleteApplicationTemplate(supabase: Client, id: string) {
-  return supabase.from("application_templates").delete().eq("id", id);
+  // select so a filtered (zero-row) delete is visible to the route. Without
+  // it PostgREST returns no error and the caller cannot tell nothing changed.
+  return supabase.from("application_templates").delete().eq("id", id).select("id");
 }
 
 export async function createTemplateQuestions(

@@ -60,11 +60,12 @@ export function ConfirmAccessDialog({
           )}
         </DialogHeader>
         <DialogFooter>
-          <Button variant="outline" onClick={onCancel} disabled={busy}>
+          <Button variant="outline" className="min-h-11" onClick={onCancel} disabled={busy}>
             Cancel
           </Button>
           <Button
             variant={destructive ? "destructive" : "default"}
+            className="min-h-11"
             onClick={onConfirm}
             disabled={busy}
           >

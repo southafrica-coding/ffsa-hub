@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createReferenceRequest } from "@/services/schools";
 import { sendReferenceInvite } from "@/lib/email/send-reference-invite";
+import { referenceSendConfirmed } from "@/lib/email/reference-email";
+import { isSelfReferee, loadApplicantEmails, REFEREE_CHECK_FAILED, SELF_REFEREE_MESSAGE } from "@/lib/references/self-referee";
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -87,6 +89,15 @@ export async function POST(request: Request) {
     );
   }
 
+  const loaded = await loadApplicantEmails(supabase, application.id);
+  if (loaded.error) {
+    console.error("[references/add] applicant email lookup failed", loaded.error);
+    return NextResponse.json({ error: REFEREE_CHECK_FAILED }, { status: 500 });
+  }
+  if (isSelfReferee(refereeEmail, loaded.emails)) {
+    return NextResponse.json({ error: SELF_REFEREE_MESSAGE }, { status: 400 });
+  }
+
   const { data: refRequest, error } = await createReferenceRequest(supabase, {
     application_id: application.id,
     slot_id,
@@ -95,15 +106,18 @@ export async function POST(request: Request) {
   });
 
   if (error || !refRequest) {
+    if (error?.message === SELF_REFEREE_MESSAGE) {
+      return NextResponse.json({ error: SELF_REFEREE_MESSAGE }, { status: 400 });
+    }
     return NextResponse.json(
       { error: "Couldn't save your reference. Please try again." },
       { status: 500 }
     );
   }
 
-  // Send the standard referee invite and stamp email_sent_at, mirroring the
-  // application-submission flow. A send failure doesn't undo the saved row —
-  // the applicant can re-send by editing the referee from the status page.
+  // Send the standard referee invite. email_sent_at is stamped only when the
+  // provider returns a message id. A failed send doesn't undo the saved row —
+  // the applicant can correct the address from the status page.
   const applicantInfo = application.applicant_info as Record<string, string> | null;
   const applicantName =
     [applicantInfo?.first_name, applicantInfo?.last_name].filter(Boolean).join(" ") ||
@@ -113,19 +127,23 @@ export async function POST(request: Request) {
 
   let emailed = false;
   try {
-    await sendReferenceInvite({
+    const sent = await sendReferenceInvite({
       toEmail: refereeEmail,
       refereeName,
       applicantName,
       programName,
       slotLabel: slot.label,
       token: refRequest.token,
+      programId: application.program_id,
+      referenceRequestId: refRequest.id,
     });
-    await supabase
-      .from("reference_requests")
-      .update({ email_sent_at: new Date().toISOString() })
-      .eq("id", refRequest.id);
-    emailed = true;
+    if (referenceSendConfirmed(sent)) {
+      await supabase
+        .from("reference_requests")
+        .update({ email_sent_at: new Date().toISOString() })
+        .eq("id", refRequest.id);
+      emailed = true;
+    }
   } catch {
     emailed = false;
   }

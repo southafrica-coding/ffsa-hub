@@ -26,6 +26,7 @@ import { excludedProfileFields, applyListOptions } from "@/lib/users/profile-fie
 import { INSURANCE_PROVIDERS } from "@/lib/profile/options";
 import { getAllListOptions, activeSets } from "@/services/list-options";
 import { listActiveMinistries } from "@/services/ministries";
+import { selfServiceDepartmentOptions } from "@/lib/users/self-department";
 import { Chip } from "@/components/ffsa";
 import { StaffCvCard, type CvEntry } from "@/components/profile/staff-cv-card";
 import type { CvEntryCategory } from "@/lib/users/cv-entry-types";
@@ -39,6 +40,9 @@ import { listUserMinistries } from "@/services/staff-cv";
 import { ProfileTabs } from "@/components/profile/profile-tabs";
 import { PROFILE_TABS, type ProfileTab } from "@/components/profile/profile-tab-keys";
 import { canHaveSpouse } from "@/lib/users/marital-status";
+import { AppearanceCard } from "@/components/profile/appearance-card";
+import { isColorScheme } from "@/lib/theme";
+import { getPendingEmailChange } from "@/lib/users/apply-email-change";
 
 export default async function ProfilePage({
   searchParams,
@@ -145,17 +149,17 @@ export default async function ProfilePage({
   // Admin-editable dropdown vocabularies (gender/insurance/relationship) plus
   // Department, which is sourced live from the Ministry tab (staff_ministries)
   // and overrides any list_options department rows.
+  const row = user as Record<string, unknown>;
+
   const { data: lists } = await getAllListOptions(supabase);
   const sets = activeSets(lists);
   const { data: mins } = await listActiveMinistries(supabase);
   if (mins?.length) {
-    sets.department = mins.map((m: { slug: string; name: string }) => ({
-      value: m.slug,
-      label: m.name,
-    }));
+    sets.department = selfServiceDepartmentOptions(
+      mins as { slug: string; name: string }[],
+      row.department
+    );
   }
-
-  const row = user as Record<string, unknown>;
   const roles = user.user_roles ?? [];
 
   // Same derivation the admin Users badge uses, so "what's missing" matches
@@ -222,17 +226,7 @@ export default async function ProfilePage({
 
   const avatarName = user.first_name ?? user.email ?? "?";
 
-  // Email is auth-managed, so it rides along as a read-only row in the
-  // Contact card rather than as an editable field.
-  const readOnlyRowsById: Record<string, { label: string; value: string; hint?: string }[]> = {
-    contact: [
-      {
-        label: "Email",
-        value: user.email ?? "—",
-        hint: "To change your email, use Account settings.",
-      },
-    ],
-  };
+  const pendingEmail = await getPendingEmailChange(createAdminClient(), user.id);
 
   return (
     <div className="ffsa-screen">
@@ -305,7 +299,14 @@ export default async function ProfilePage({
                           row.health_insurance_confirmed_at ?? ""
                         ).slice(0, 10),
                       }}
-                      readOnlyRows={readOnlyRowsById[section.id]}
+                      emailChange={
+                        section.id === "contact"
+                          ? {
+                              currentEmail: user.email ?? "",
+                              pendingEmail,
+                            }
+                          : undefined
+                      }
                       footer={
                         section.id === "insurance" ? (
                           <InsuranceHistory
@@ -363,6 +364,14 @@ export default async function ProfilePage({
                   }}
                 />
               </div>
+            </section>
+
+            <section id="appearance" className="scroll-mt-20 space-y-3 px-5 pb-6 md:px-8 md:pb-7">
+              <div>
+                <p className="page-eyebrow">HUB SETTINGS</p>
+                <h2 className="text-xl font-semibold">Appearance</h2>
+              </div>
+              <AppearanceCard saved={isColorScheme(row.color_scheme) ? row.color_scheme : null} />
             </section>
 
             <section className="space-y-3 px-5 pb-6 md:px-8 md:pb-7">

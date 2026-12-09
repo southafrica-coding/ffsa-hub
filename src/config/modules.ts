@@ -19,9 +19,13 @@ import {
   MessageSquare,
   SlidersHorizontal,
   Scale,
+  FileText,
   Target,
   Megaphone,
   UserCheck,
+  Car,
+  ClipboardList,
+  ShoppingBag,
   type LucideIcon,
 } from "lucide-react";
 
@@ -77,12 +81,49 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     requiredRoles: ["super_admin", "admin", "events_admin"],
   },
   {
+    // Hub Forms: forms with no event, plus a list of every event form.
+    // Same rule as /api/forms/[id] for forms with no event: admins, and
+    // comms_admin via sidebar-access.ts. Event forms stay on their event.
+    id: "forms",
+    label: "Forms",
+    href: "/forms",
+    icon: ClipboardList,
+    description: "Build forms, route answers, share links and read responses",
+    requiredRoles: ["super_admin", "admin", "comms_admin"],
+  },
+  {
     id: "bookings",
     label: "Bookings",
     href: "/bookings",
     icon: Building2,
     description: "Space bookings, vehicle reservations and equipment hire",
     requiredRoles: ["super_admin", "admin"], // others via bookings.* permissions
+  },
+  {
+    // Vehicle inspections, km and workshop visits (vehicles-module/HUB-PLAN.md).
+    // Shown to admins and to anyone with a fleet.* permission (the Vehicle
+    // Coordinator role), not to everyone who can book a vehicle.
+    id: "fleet",
+    label: "Fleet",
+    href: "/bookings/vehicles/fleet",
+    icon: Car,
+    description: "Vehicle inspections, km readings and workshop visits",
+    requiredRoles: ["super_admin", "admin"], // others via fleet.* permissions
+  },
+  {
+    // The Hub Store's staff side: products, PDF uploads, orders, fulfilment.
+    // Run by the Media team. Admins see it; anyone else needs store.manage
+    // or store.view (migration 412, module 'store').
+    // TODO(services): when Departments/Services lands, register this as
+    // service_key "store", owned("store", "media"), and move the nav entry
+    // into the Services panel instead of a second ownership model here.
+    // Buyers never get this: they have no users row or roles.
+    id: "store",
+    label: "Store",
+    href: "/store/admin",
+    icon: ShoppingBag,
+    description: "Products, reviews and merch, orders and fulfilment",
+    requiredRoles: ["super_admin", "admin"], // others via store.manage / store.view
   },
   {
     id: "schools",
@@ -156,7 +197,7 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     href: "/staff-decisions",
     icon: UserCheck,
     description: "Leadership Track: who is accepted onto staff",
-    requiredRoles: ["leadership_team"], // role-only — see ROLE_ONLY_MODULES
+    requiredRoles: ["leadership_team"], // role-only (+ super_admin) — see ROLE_ONLY_MODULES
   },
   {
     id: "brand-kit",
@@ -180,7 +221,8 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     label: "Evangelism",
     href: "/evangelism",
     icon: Megaphone,
-    description: "In progress — super admins and admins for now",
+    description:
+      "Staff share testimonies; publishers approve or withhold them. Admins, or any evangelism.* permission",
     requiredRoles: ["super_admin", "admin"],
   },
 ];
@@ -202,6 +244,17 @@ export const SYSTEM_MODULES: ModuleDefinition[] = [
     icon: Scale,
     description: "Who signed which policy",
     requiredRoles: ["super_admin", "admin", "legal_admin"],
+  },
+  {
+    // Shown only to people on the legal_access list (see ACCESS_LIST_MODULES).
+    id: "legal-documents",
+    // Not just "Documents" (Jack's review, 30 Nov 2026): it sits beside
+    // other modules that also hold documents.
+    label: "Legal papers",
+    href: "/legal-documents",
+    icon: FileText,
+    description: "Legal papers, expiry dates and applications",
+    requiredRoles: [],
   },
   {
     id: "roles",
@@ -285,11 +338,20 @@ export const SUPER_ADMIN_ONLY_MODULES = new Set(["records-library"]);
 /**
  * Modules shown by role alone — admins don't get them for free and no
  * permission grant unlocks them. Staff decisions (migration 247) are for the
- * Leadership Team only, admin or not.
+ * Leadership Team, plus super_admin — a plain `admin` does not get them.
  */
 export const ROLE_ONLY_MODULES: Record<string, string> = {
   "staff-decisions": "leadership_team",
 };
+
+/**
+ * Modules behind a named access list instead of roles. No role reaches
+ * them — super_admin included — and getSidebarAccess adds the id to
+ * permittedModules only for people on the list. Legal → Documents holds
+ * the legal officer's own papers and she is herself a super admin, so a
+ * role rule would show it to every admin (migration 446).
+ */
+export const ACCESS_LIST_MODULES = new Set(["legal-documents"]);
 
 /**
  * Pages that are still only a "Not built yet" placeholder. They stay
@@ -297,7 +359,7 @@ export const ROLE_ONLY_MODULES: Record<string, string> = {
  * empty page; a direct visit redirects to the dashboard. The pages and their
  * permissions are kept — delete an id here once its page is real.
  */
-export const HIDDEN_FROM_NAV = new Set(["teams", "mission", "evangelism", "my-mission"]);
+export const HIDDEN_FROM_NAV = new Set(["teams", "mission", "my-mission"]);
 
 /** True for a placeholder page that should not be reachable yet. */
 export function isHiddenFromNav(id: string): boolean {
@@ -329,8 +391,10 @@ export function getAccessibleModules(
   return modules.filter((mod) => {
     // Unbuilt placeholders are hidden from everyone, super_admin included.
     if (HIDDEN_FROM_NAV.has(mod.id)) return false;
+    // Named-list modules: the list alone decides, for every role.
+    if (ACCESS_LIST_MODULES.has(mod.id)) return permittedModules?.has(mod.id) ?? false;
     const onlyRole = ROLE_ONLY_MODULES[mod.id];
-    if (onlyRole) return userRoles.includes(onlyRole);
+    if (onlyRole) return isSuperAdmin || userRoles.includes(onlyRole);
     // Always open (dashboard, prayer room)
     if (mod.requiredRoles.length === 0) return true;
     // Admins see everything — except the super-admin-only carve-outs

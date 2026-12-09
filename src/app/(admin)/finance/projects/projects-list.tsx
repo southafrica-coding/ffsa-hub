@@ -12,7 +12,7 @@ import {
   type FinanceOrg,
   type FinanceProject,
   type FinanceProjectType,
-} from "@/lib/finance/orgs";
+} from "@/lib/finance/org-shared";
 
 /** Where a project stands against Xero. Names and status come from Xero. */
 function xeroState(p: FinanceProject): { tone: "good" | "warn" | "quiet" | "bad"; label: string } {

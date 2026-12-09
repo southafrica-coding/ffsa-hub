@@ -1,20 +1,18 @@
-import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
 // into, so pulling the applicant's or recipient's name in here would
 // leak them to everyone in the room.
-export const metadata: Metadata = {
-  title: "Your application status",
-  description: "Check where your Fire & Fragrance South Africa application has got to.",
-  openGraph: {
-    title: "Your application status",
-    description: "Check where your Fire & Fragrance South Africa application has got to.",
-    type: "website",
+export const metadata = shareMetadata(
+  "Your application status",
+  "Check where your Fire & Fragrance South Africa application has got to.",
+  {
+    openGraph: { type: "website" },
+    // Personal link — never index it.
+    robots: { index: false, follow: false },
   },
-  // Personal link — never index it.
-  robots: { index: false, follow: false },
-};
+);
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { notFound } from "next/navigation";
@@ -24,6 +22,9 @@ import {
 } from "@/components/public-form-shell";
 import { ReferenceEditor, type EditableReference } from "./reference-editor";
 import { ReferenceStatusBanner } from "./reference-status-banner";
+import { annotateReferenceDelivery } from "@/lib/references/reference-delivery";
+import { loadApplicantEmails } from "@/lib/references/self-referee";
+import { requiredReferenceProgress } from "@/lib/schools/applicant-pipeline-stage";
 
 const T = PUBLIC_SHELL_TOKENS;
 
@@ -63,6 +64,8 @@ const STATUS_ORDER: Record<string, number> = {
   rejected: 3,
   waitlisted: 3,
   cancelled: 3,
+  changes_requested: 0,
+  resubmitted: 0,
 };
 
 function StatusBadge({ status }: { status: string }) {
@@ -76,6 +79,8 @@ function StatusBadge({ status }: { status: string }) {
     rejected: { bg: "hsl(0 50% 14%)", fg: "hsl(0 75% 70%)", border: "hsl(0 50% 30%)" },
     waitlisted: { bg: "hsl(28 60% 14%)", fg: "hsl(28 95% 70%)", border: "hsl(28 60% 30%)" },
     cancelled: { bg: "hsl(215 15% 16%)", fg: "hsl(215 15% 70%)", border: "hsl(215 15% 32%)" },
+    changes_requested: { bg: "hsl(42 80% 14%)", fg: "hsl(42 95% 65%)", border: "hsl(42 80% 30%)" },
+    resubmitted: { bg: "hsl(210 60% 14%)", fg: "hsl(210 80% 70%)", border: "hsl(210 60% 30%)" },
   };
   const p = palettes[status] ?? palettes.submitted;
   return (
@@ -118,51 +123,73 @@ export default async function ApplicationStatusPage({
     notFound();
   }
 
+  const applicantEmails = (await loadApplicantEmails(supabase, response.id)).emails;
+
+  type RawRef = {
+    id: string;
+    slot_id: string;
+    status: string;
+    referee_name: string | null;
+    referee_email: string | null;
+    email_sent_at: string | null;
+    reference_slots: { label: string } | null;
+  };
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: refs } = await (supabase as any)
+  const { data: refData } = await (supabase as any)
     .from("reference_requests")
-    .select("id, slot_id, status, referee_name, referee_email, reference_slots(label)")
+    .select("id, slot_id, status, referee_name, referee_email, email_sent_at, reference_slots(label)")
     .eq("application_id", response.id);
+  const refs = (refData ?? []) as RawRef[];
 
-  // The program's reference slots — used to surface any REQUIRED reference the
-  // applicant never supplied (older applications submitted before references
-  // were enforced), so they can add it here.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data: slots } = await (supabase as any)
-    .from("reference_slots")
-    .select("id, label, is_required, sort_order")
-    .eq("program_id", response.program_id)
-    .order("sort_order", { ascending: true });
+  const deliveryRows = refs.map((r) => ({
+    id: r.id,
+    status: r.status,
+    referee_email: r.referee_email ?? "",
+    email_sent_at: r.email_sent_at ?? null,
+    application_id: response.id,
+    slot_label: r.reference_slots?.label ?? "Reference",
+    referee_name: r.referee_name ?? "",
+  }));
 
-  const totalRefs = refs?.length ?? 0;
-  const submittedRefs =
-    refs?.filter((r: { status: string }) => r.status === "submitted").length ??
-    0;
-
-  const filledSlotIds = new Set(
-    (refs ?? []).map((r: { slot_id: string }) => r.slot_id)
-  );
-  const missingRequiredSlots: { id: string; label: string }[] = (slots ?? [])
-    .filter(
-      (s: { id: string; is_required: boolean }) =>
-        s.is_required && !filledSlotIds.has(s.id)
-    )
-    .map((s: { id: string; label: string }) => ({ id: s.id, label: s.label }));
-
-  const editableRefs: EditableReference[] = (refs ?? []).map(
+  // Slots and delivery state don't depend on each other.
+  const [{ data: slotData }, annotatedRefs] = await Promise.all([
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    (r: any) => ({
-      id: r.id,
-      status: r.status,
-      referee_name: r.referee_name ?? "",
-      referee_email: r.referee_email ?? "",
-      slot_label: r.reference_slots?.label ?? "Reference",
-    })
+    (supabase as any)
+      .from("reference_slots")
+      .select("id, label, is_required, sort_order")
+      .eq("program_id", response.program_id)
+      .order("sort_order", { ascending: true }),
+    annotateReferenceDelivery(supabase, response.id, deliveryRows),
+  ]);
+  const slots = (slotData ?? []) as Array<{
+    id: string;
+    label: string;
+    is_required: boolean;
+  }>;
+
+  const totalRefs = refs.length;
+  const referenceProgress = requiredReferenceProgress(
+    slots,
+    refs.map((r) => ({ slotId: r.slot_id, status: r.status }))
   );
 
-  // Nothing advances `status` when references arrive (staff set it by hand), so
-  // light up the References step as soon as they're actually all in.
-  const allReferencesIn = totalRefs > 0 && submittedRefs === totalRefs;
+  const filledSlotIds = new Set(refs.map((r) => r.slot_id));
+  const missingRequiredSlots: { id: string; label: string }[] = slots
+    .filter((s) => s.is_required && !filledSlotIds.has(s.id))
+    .map((s) => ({ id: s.id, label: s.label }));
+  const editableRefs: EditableReference[] = annotatedRefs.map((r) => ({
+    id: r.id,
+    status: r.status,
+    referee_name: r.referee_name,
+    referee_email: r.referee_email,
+    slot_label: r.slot_label,
+    email_problem: r.email_problem,
+  }));
+
+  // Same required-slot rule as the pipeline and the staff "refs complete"
+  // email. An optional request does not count, and a required slot with
+  // no request row does not count as in.
+  const allReferencesIn = referenceProgress.complete;
   const currentStep = Math.max(
     STATUS_ORDER[response.status] ?? 0,
     allReferencesIn ? 1 : 0
@@ -199,6 +226,16 @@ export default async function ApplicationStatusPage({
       title: "This application has been cancelled.",
       body: "If you believe this is a mistake, please contact us.",
     },
+    changes_requested: {
+      tone: "orange",
+      title: "We've asked you to update some details.",
+      body: "Check your email for a link to make the changes. That link is just for this application and does not need a Hub account.",
+    },
+    resubmitted: {
+      tone: "green",
+      title: "We've received your updates.",
+      body: "The team is reviewing your application again and will be in touch.",
+    },
   };
   const msg = statusMessages[response.status];
   const toneColor: Record<string, string> = {
@@ -222,8 +259,8 @@ export default async function ApplicationStatusPage({
 
       {!SUPPRESS_REFERENCE_BANNER.has(response.status) && (
         <ReferenceStatusBanner
-          total={totalRefs}
-          submitted={submittedRefs}
+          total={referenceProgress.required}
+          submitted={referenceProgress.received}
           missingLabels={missingRequiredSlots.map((s) => s.label)}
         />
       )}
@@ -314,7 +351,7 @@ export default async function ApplicationStatusPage({
             })}
           </span>
         </div>
-        {totalRefs > 0 && (
+        {referenceProgress.required > 0 && (
           <div
             className="flex justify-between items-center py-2.5"
             style={{ borderBottom: `1px solid ${T.border}`, fontSize: 14 }}
@@ -322,13 +359,10 @@ export default async function ApplicationStatusPage({
             <span style={{ color: T.textDim }}>References</span>
             <span
               style={{
-                color:
-                  submittedRefs === totalRefs
-                    ? T.green
-                    : "hsl(42 95% 65%)",
+                color: allReferencesIn ? T.green : "hsl(42 95% 65%)",
               }}
             >
-              {submittedRefs} of {totalRefs} received
+              {referenceProgress.received} of {referenceProgress.required} received
             </span>
           </div>
         )}
@@ -339,6 +373,7 @@ export default async function ApplicationStatusPage({
           statusToken={token}
           references={editableRefs}
           missingSlots={missingRequiredSlots}
+          applicantEmails={applicantEmails}
         />
       )}
 

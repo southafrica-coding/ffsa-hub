@@ -1,0 +1,262 @@
+/* Missio-only FormBuilder skin. Scoped to .root so /forms is unchanged. */
+
+.root {
+  font-family: var(--body, var(--font-missio-body), Archivo, system-ui, sans-serif);
+  color: var(--ink, #1c1b17);
+  min-width: 0;
+}
+
+.root :global(button),
+.root :global(input),
+.root :global(textarea),
+.root :global(select),
+.root :global(label) {
+  font-family: var(--body, var(--font-missio-body), Archivo, system-ui, sans-serif) !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+
+.nameBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 8px;
+  min-width: 0;
+}
+
+.nameLabel {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: var(--ink-2, #5b574d) !important;
+}
+
+.nameInput {
+  box-sizing: border-box;
+  width: 100%;
+  height: 48px;
+  padding: 0 14px;
+  background: var(--panel, #fbf9f4);
+  border: 1px solid var(--rule-strong, #cfc8b6);
+  border-radius: 10px;
+  font-size: 16px !important;
+  font-weight: 500 !important;
+  color: var(--ink, #1c1b17) !important;
+}
+
+.hint {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--ink-3, #6e685b);
+}
+
+.section {
+  margin-top: 16px;
+  overflow: hidden;
+  background: var(--panel, #fbf9f4);
+  border: 1px solid var(--rule, #ddd7c8);
+  border-radius: var(--radius-md, 14px);
+  box-shadow: 0 1px 2px rgba(28, 27, 23, 0.05);
+  min-width: 0;
+}
+
+.sectionBar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  background: transparent;
+  color: var(--ink, #1c1b17);
+  min-width: 0;
+}
+
+.sectionTitle {
+  font-family: var(--display, var(--font-missio-display), Fraunces, Georgia, serif) !important;
+  font-size: 20px !important;
+  font-weight: 560 !important;
+  letter-spacing: -0.3px !important;
+  text-transform: none !important;
+  color: var(--ink, #1c1b17) !important;
+  background: transparent !important;
+  border: 0 !important;
+  border-bottom: 1px solid transparent !important;
+  border-radius: 0 !important;
+  padding: 0 !important;
+  min-width: 0;
+  flex: 1;
+  outline: none;
+}
+
+.sectionTitle:focus {
+  border-bottom-color: var(--ink, #1c1b17) !important;
+}
+
+.sectionMeta {
+  font-family: var(--body, var(--font-missio-body), Archivo, system-ui, sans-serif) !important;
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  color: var(--ink-3, #6e685b);
+  flex: none;
+}
+
+.fields {
+  padding: 0 0 8px;
+}
+
+.list {
+  border-top: 1px solid var(--rule, #ddd7c8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.btn,
+.btnPrimary,
+.btnQuiet {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 18px;
+  border-radius: 10px;
+  font-size: 15px !important;
+  font-weight: 600 !important;
+  line-height: 1;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  border: 1px solid transparent;
+  box-sizing: border-box;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+}
+
+.btn {
+  background: var(--panel, #fbf9f4);
+  color: var(--ink, #1c1b17);
+  border-color: var(--rule-strong, #cfc8b6);
+}
+
+.btnPrimary {
+  background: var(--terra, #b4532e);
+  color: #fff;
+  border-color: var(--terra, #b4532e);
+}
+
+.btnQuiet {
+  background: transparent;
+  color: var(--link, #2f5d50);
+  border-color: transparent;
+  padding: 0 10px;
+}
+
+.questionHead {
+  padding: 20px 20px 16px;
+  border-bottom: 1px solid var(--rule, #ddd7c8);
+}
+
+.questionKicker {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink-2, #5b574d);
+  margin: 8px 0 4px;
+}
+
+.questionTitle {
+  font-family: var(--display, var(--font-missio-display), Fraunces, Georgia, serif);
+  font-size: 22px;
+  font-weight: 560;
+  letter-spacing: -0.3px;
+  line-height: 28px;
+  color: var(--ink, #1c1b17);
+  text-transform: none;
+}
+
+.foot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 16px 20px 20px;
+}
+
+@media (max-width: 767px) {
+  .nameInput {
+    font-size: 16px !important;
+  }
+}
+
+.row {
+  border-top: 1px solid var(--rule, #ddd7c8);
+  margin: 0;
+  min-width: 0;
+}
+
+.rowBtn {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 52px;
+  padding: 14px 20px;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  font-family: inherit !important;
+  color: inherit;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  box-sizing: border-box;
+}
+
+.rowBtn:hover {
+  background: color-mix(in srgb, var(--page, #f3f0e8) 85%, #fff);
+}
+
+.rowCopy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.rowLabel {
+  font-size: 16px !important;
+  font-weight: 500 !important;
+  line-height: 22px;
+  min-width: 0;
+  color: var(--ink, #1c1b17);
+}
+
+.rowProblem {
+  font-size: 12px !important;
+  font-weight: 600 !important;
+  line-height: 16px;
+  color: var(--terra, #b4532e);
+}
+
+.rowMeta {
+  font-size: 13px !important;
+  font-weight: 500 !important;
+  line-height: 18px;
+  color: var(--ink-3, #6e685b);
+  flex: none;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.rowNested .rowBtn {
+  padding-left: 36px;
+}
+
+.empty {
+  padding: 14px 20px;
+  font-size: 13px;
+  color: var(--ink-3, #6e685b);
+}
