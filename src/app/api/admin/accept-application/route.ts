@@ -10,13 +10,87 @@ import {
 import { setupProgramBillingOnAcceptance } from "@/services/billing-generation";
 import { sendTransactional } from "@/lib/email/send-transactional";
 import { applicationAcceptedEmailHtml } from "@/lib/email/templates/application-accepted";
-import { enrollmentConfirmationEmailHtml } from "@/lib/email/templates/enrollment-confirmation";
+import { sendAcceptanceToLinkedAccount } from "@/lib/schools/acceptance-email";
 import { userCanManageProgram } from "@/lib/auth/check-schools-access";
 import { userCanReadApplication, APPLICATIONS_EXPIRED_MESSAGE } from "@/lib/auth/application-expiry";
 import {
   substitutePlaceholders,
   plainTextToEmailHtml,
 } from "@/lib/email/placeholders";
+import { applicantEmailIlikePattern } from "@/lib/applications/applicant-identity";
+import { copyApplicationAssigneeToEnrollment } from "@/lib/schools/staff-assignment-sync";
+
+type EnrollmentLookup = {
+  from: (table: string) => {
+    select: (columns: string) => {
+      ilike: (
+        column: string,
+        value: string
+      ) => {
+        maybeSingle: () => PromiseLike<{
+          data: { id?: string } | null;
+          error: { message: string } | null;
+        }>;
+      };
+      eq: (
+        column: string,
+        value: string
+      ) => {
+        eq: (
+          column: string,
+          value: string
+        ) => {
+          maybeSingle: () => PromiseLike<{
+            data: { id?: string } | null;
+            error: { message: string } | null;
+          }>;
+        };
+      };
+    };
+  };
+};
+
+// An application already marked accepted can still be finished when no
+// enrolment exists (the status dropdown used to save "accepted" and stop).
+// An enrolment row — including a soft-removed one — means Accept must stop,
+// or a second click would enrol, bill, and email again.
+async function acceptedApplicantAlreadyEnrolled(
+  admin: EnrollmentLookup,
+  app: {
+    user_id: string | null;
+    program_id: string;
+    applicant_email: string | null;
+  }
+): Promise<"yes" | "no" | "error"> {
+  let userId = app.user_id;
+  if (!userId) {
+    const email = app.applicant_email;
+    if (!email) return "no";
+    let pattern: string;
+    try {
+      pattern = applicantEmailIlikePattern(email);
+    } catch {
+      return "no";
+    }
+    const { data: account, error } = await admin
+      .from("users")
+      .select("id")
+      .ilike("email", pattern)
+      .maybeSingle();
+    if (error) return "error";
+    if (!account?.id) return "no";
+    userId = account.id as string;
+  }
+
+  const { data: enrollment, error: enrollmentError } = await admin
+    .from("enrollments")
+    .select("id")
+    .eq("user_id", userId)
+    .eq("program_id", app.program_id)
+    .maybeSingle();
+  if (enrollmentError) return "error";
+  return enrollment?.id ? "yes" : "no";
+}
 
 
 export async function POST(request: Request) {
@@ -85,10 +159,33 @@ export async function POST(request: Request) {
   }
 
   if (appResponse.status === "accepted") {
-    return NextResponse.json(
-      { error: "This application has already been accepted" },
-      { status: 400 }
-    );
+    const infoEmail =
+      appResponse.applicant_info &&
+      typeof appResponse.applicant_info === "object" &&
+      "email" in appResponse.applicant_info &&
+      typeof appResponse.applicant_info.email === "string"
+        ? appResponse.applicant_info.email
+        : null;
+    const alreadyEnrolled = await acceptedApplicantAlreadyEnrolled(adminSupabase, {
+      user_id: appResponse.user_id,
+      program_id: appResponse.program_id,
+      applicant_email: appResponse.applicant_email ?? infoEmail,
+    });
+    if (alreadyEnrolled === "error") {
+      return NextResponse.json(
+        { error: "Could not check whether this applicant is already enrolled." },
+        { status: 500 }
+      );
+    }
+    if (alreadyEnrolled === "yes") {
+      return NextResponse.json(
+        {
+          error: "This application has already been accepted",
+          code: "already_enrolled",
+        },
+        { status: 400 }
+      );
+    }
   }
 
   const applicantInfo = appResponse.applicant_info as {
@@ -128,16 +225,106 @@ export async function POST(request: Request) {
     );
   }
 
-  // Update response status to accepted
-  await adminSupabase
+  // Remember where we started: if creating the account fails below, the
+  // application goes back to this status so the admin can retry. Leaving it
+  // "accepted" made Accept refuse ("already accepted") and stranded the
+  // applicant with no account, no enrolment and no email.
+  const previousStatus = appResponse.status;
+  const revertStatus = () =>
+    adminSupabase
+      .from("application_responses")
+      .update({ status: previousStatus })
+      .eq("id", response_id);
+  // Applied while signed in (or linked earlier): the account already exists,
+  // so none of the account-creation branches below run — the acceptance email
+  // is sent after enrolment instead.
+  const wasPreLinked = !!appResponse.user_id;
+
+  // Same rule as the public duplicate check: ILIKE is case-insensitive, `_`
+  // and `%` are escaped, and `*` is refused. PostgREST treats `*` as a
+  // wildcard a backslash cannot escape, so matching on it could attach this
+  // application to the wrong account.
+  let applicantEmailPattern: string;
+  try {
+    applicantEmailPattern = applicantEmailIlikePattern(applicantEmail);
+  } catch {
+    return NextResponse.json(
+      { error: "This applicant's email can't be matched safely." },
+      { status: 400 }
+    );
+  }
+
+  // Compare-and-set claim. Two Accepts can both see "no enrolment" and both
+  // pass the check above; only the update that still matches the status we
+  // read is allowed to create an account, send mail, enrol, or bill.
+  //
+  // A finish of an already-accepted row also holds a 5-minute lease on
+  // reviewed_at. Matching only the value this request read is not enough: the
+  // second request can load the reviewed_at the first one just wrote, before
+  // that first request inserts the enrolment, and then its claim matches.
+  // The lease refuses a recent reviewed_at before any write, and the update
+  // itself only matches when reviewed_at is still null or older than the lease.
+  const ACCEPT_LEASE_MS = 5 * 60 * 1000;
+  const reviewedAt = (appResponse as { reviewed_at?: string | null }).reviewed_at ?? null;
+  const nowMs = Date.now();
+  const leaseCutoff = new Date(nowMs - ACCEPT_LEASE_MS).toISOString();
+  if (previousStatus === "accepted" && reviewedAt) {
+    const reviewedMs = Date.parse(reviewedAt);
+    if (!Number.isNaN(reviewedMs) && reviewedMs > nowMs - ACCEPT_LEASE_MS) {
+      return NextResponse.json(
+        {
+          error:
+            "This application was accepted moments ago. If it didn't finish, try again in a few minutes.",
+        },
+        { status: 409 }
+      );
+    }
+  }
+  const claimedAt = new Date().toISOString();
+  const claimBase = adminSupabase
     .from("application_responses")
     .update({
       status: "accepted",
       reviewed_by: authUser.id,
-      reviewed_at: new Date().toISOString(),
-      ...(admin_notes !== undefined ? { admin_notes } : {}),
+      reviewed_at: claimedAt,
     })
-    .eq("id", response_id);
+    .eq("id", response_id)
+    .eq("status", previousStatus);
+  const claim =
+    previousStatus === "accepted"
+      ? (reviewedAt == null
+          ? claimBase.is("reviewed_at", null)
+          : claimBase.eq("reviewed_at", reviewedAt)
+        ).or(`reviewed_at.is.null,reviewed_at.lt.${leaseCutoff}`)
+      : claimBase;
+  const { data: claimed, error: claimError } = await claim.select("id");
+  if (claimError) {
+    return NextResponse.json({ error: claimError.message }, { status: 500 });
+  }
+  if (!claimed || claimed.length === 0) {
+    return NextResponse.json(
+      { error: "This application is already being accepted. Refresh and check." },
+      { status: 409 }
+    );
+  }
+
+  if (admin_notes !== undefined) {
+    // Table is newer than the generated Database types.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error: notesError } = await (adminSupabase as any).from("application_admin_notes").upsert(
+      {
+        application_response_id: response_id,
+        program_id: appResponse.programs.id,
+        notes: admin_notes,
+        updated_by: authUser.id,
+      },
+      { onConflict: "application_response_id" }
+    );
+    if (notesError) {
+      await revertStatus();
+      return NextResponse.json({ error: notesError.message }, { status: 500 });
+    }
+  }
 
   let userId = appResponse.user_id;
 
@@ -150,11 +337,14 @@ export async function POST(request: Request) {
     const siteUrl =
       process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
 
-    // Check if a user with this email already exists
+    // Check if a user with this email already exists. Case-insensitive: auth
+    // stores addresses lowercased, so an applicant who typed "Name@Gmail.com"
+    // with an existing account would miss an exact match, then fail in
+    // createUser ("already registered") after the status was set.
     const { data: existingUser } = await adminSupabase
       .from("users")
       .select("id, first_name")
-      .eq("email", applicantEmail)
+      .ilike("email", applicantEmailPattern)
       .maybeSingle();
 
     if (existingUser) {
@@ -166,48 +356,12 @@ export async function POST(request: Request) {
         .update({ user_id: userId })
         .eq("id", response_id);
 
-      // Send enrollment confirmation email (no invite link - user already has an account)
-      const firstName =
-        (existingUser as { first_name?: string | null }).first_name ||
-        applicantInfo?.first_name ||
-        "there";
-
-      const placeholders = {
-        first_name: firstName,
-        program_name: appResponse.programs.name,
-      };
-      const customSubject = appResponse.programs.acceptance_email_subject
-        ? substitutePlaceholders(
-            appResponse.programs.acceptance_email_subject,
-            placeholders
-          )
-        : null;
-      const customBodyHtml = appResponse.programs.acceptance_email_body
-        ? plainTextToEmailHtml(
-            substitutePlaceholders(
-              appResponse.programs.acceptance_email_body,
-              placeholders
-            )
-          )
-        : null;
-
-      await sendTransactional({
-        to: applicantEmail,
-        subject: customSubject ?? `You're enrolled in ${appResponse.programs.name}`,
-        html: enrollmentConfirmationEmailHtml({
-          firstName,
-          programName: appResponse.programs.name,
-          siteUrl,
-          customBodyHtml,
-        }),
-        category: "enrollment_confirmation",
-        sourceType: "school_application",
-        sourceId: response_id,
-        programDocuments: {
-          programId: appResponse.program_id,
-          emailType: "application_accepted",
-        },
+      // Send enrollment confirmation email (no invite link - user already
+      // has an account). A failed send used to be ignored here.
+      const sent = await sendAcceptanceToLinkedAccount(adminSupabase, response_id, {
+        siteUrl,
       });
+      emailWarning = sent.warning;
     } else {
       // Create the auth user directly (no password yet). The applicant sets
       // their password via the 30-day onboarding setup link emailed below —
@@ -226,6 +380,7 @@ export async function POST(request: Request) {
         });
 
       if (createError || !created?.user?.id) {
+        await revertStatus();
         return NextResponse.json(
           { error: createError?.message || "Failed to create user account" },
           { status: 500 }
@@ -259,6 +414,7 @@ export async function POST(request: Request) {
       });
 
       if (userError) {
+        await revertStatus();
         return NextResponse.json(
           { error: `Failed to create user record: ${userError.message}` },
           { status: 500 }
@@ -386,7 +542,8 @@ export async function POST(request: Request) {
   // and newly-created accounts.
   await ensureStudentRole(adminSupabase, userId, authUser.id);
 
-  // Create enrollment
+  // Create enrollment. insertedThisRequest is false when the unique pair
+  // already existed, so billing must not rebuild a schedule that is there.
   const { data: enrollRow, error: enrollError } = await adminSupabase
     .from("enrollments")
     .insert({
@@ -396,6 +553,7 @@ export async function POST(request: Request) {
     })
     .select("id")
     .single();
+  const insertedThisRequest = Boolean(enrollRow?.id);
 
   if (enrollError && !enrollError.message.includes("duplicate")) {
     return NextResponse.json(
@@ -406,6 +564,7 @@ export async function POST(request: Request) {
 
   // Resolve the enrolment id (new, or existing if it was a duplicate).
   let enrollmentId: string | null = enrollRow?.id ?? null;
+  let restoredThisRequest = false;
   if (!enrollmentId) {
     const { data: existing } = await adminSupabase
       .from("enrollments")
@@ -423,7 +582,29 @@ export async function POST(request: Request) {
         .from("enrollments")
         .update({ removed_at: null, removed_by: null })
         .eq("id", enrollmentId);
+      restoredThisRequest = true;
     }
+  }
+
+  // Assigned on the application becomes Walking with on the enrolment this
+  // request created or restored. No assignment email: that went out when
+  // Assigned was set. A failed copy never blocks acceptance.
+  if (enrollmentId && (insertedThisRequest || restoredThisRequest)) {
+    const assignment = appResponse as unknown as {
+      assigned_staff_id?: string | null;
+      staff_assigned_at?: string | null;
+      staff_assigned_by?: string | null;
+    };
+    await copyApplicationAssigneeToEnrollment(adminSupabase, {
+      enrollmentId,
+      programId: appResponse.program_id,
+      application: {
+        assigned_staff_id: assignment.assigned_staff_id ?? null,
+        staff_assigned_at: assignment.staff_assigned_at ?? null,
+        staff_assigned_by: assignment.staff_assigned_by ?? null,
+      },
+      actorId: authUser.id,
+    });
   }
 
   // Carry the applicant's chosen track (migration 221) onto the new
@@ -457,13 +638,35 @@ export async function POST(request: Request) {
 
   // Auto-set up the full-program billing schedule and generate the deposit
   // invoice. Non-throwing — never blocks acceptance if billing isn't configured.
-  if (enrollmentId) {
+  // replaceScheduledRows rewrites the whole schedule, so a second call can
+  // send a second deposit. Bill only for the row this request inserted, or
+  // when that enrolment has no plan yet.
+  let billingAlreadyExists = false;
+  if (enrollmentId && !insertedThisRequest) {
+    // student_billing_plans predates the generated Database types, same as
+    // the segment tables above.
+    const planDb = adminSupabase as any; // eslint-disable-line @typescript-eslint/no-explicit-any
+    const { data: plan, error: planError } = await planDb
+      .from("student_billing_plans")
+      .select("id")
+      .eq("enrollment_id", enrollmentId)
+      .maybeSingle();
+    if (planError || plan?.id) billingAlreadyExists = true;
+  }
+  if (enrollmentId && !billingAlreadyExists) {
     const billing = await setupProgramBillingOnAcceptance(
       adminSupabase,
       enrollmentId,
       authUser.id
     );
     console.log("[accept-application] billing setup:", billing);
+  }
+
+  // Pre-linked applicants (applied while signed in) never went through either
+  // email branch above, so they were accepted and enrolled in silence.
+  if (wasPreLinked) {
+    const sent = await sendAcceptanceToLinkedAccount(adminSupabase, response_id);
+    emailWarning = sent.warning;
   }
 
   // Audit log
@@ -476,6 +679,7 @@ export async function POST(request: Request) {
       applicant_email: applicantEmail,
       program_id: appResponse.program_id,
       new_user_id: userId,
+      email_warning: emailWarning,
     },
   });
 

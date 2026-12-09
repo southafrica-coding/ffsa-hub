@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { resolveScanLink } from "@/services/event-scan-links";
 import { PublicFormNotice } from "@/components/public-form-shell";
@@ -8,10 +9,11 @@ export const dynamic = "force-dynamic";
 
 // Never let a door link be indexed or previewed with real content: the token
 // IS the credential, so a crawler that finds one shouldn't hand it on.
-export const metadata: Metadata = {
-  title: "Ticket scanner · FFSA",
-  robots: { index: false, follow: false },
-};
+export const metadata: Metadata = shareMetadata(
+  "Ticket scanner · FFSA",
+  "Scan tickets for a Fire & Fragrance event.",
+  { robots: { index: false, follow: false } },
+);
 
 export default async function PublicScanPage({
   params,

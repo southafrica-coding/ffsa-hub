@@ -1,3 +1,5 @@
+import { grantCounts } from "@/lib/auth/grant-scope";
+import { getAccessibleSchoolsProgramIds } from "@/lib/auth/schools-program-access";
 import { getPermissionRowsForRoles } from "@/services/permissions";
 
 export interface SidebarAccess {
@@ -79,13 +81,45 @@ export async function getSidebarAccess(
   // 2) Load roles + permitted modules. If this fails for an authenticated user,
   //    flag it so the sidebar shows a refresh prompt, not a phantom empty menu.
   try {
-    // role_id rides along so the role-bundle lookup below can start straight
-    // away instead of re-reading user_roles.
-    const roleRows = await readOrThrow<
-      Array<{ role_id?: string; roles: { name: string } | { name: string }[] | null }>
-    >(() => supabase.from("user_roles").select("role_id, roles(name)").eq("user_id", userId));
+    // The account flag and the role rows are independent. A deactivated
+    // account (is_active = false) counts for nothing. NULL stays active.
+    // Global nav keeps unscoped assignments. A program-scoped schools grant
+    // still lights Training; other modules stay unscoped.
+    const [userRow, roleRows, legal] = await Promise.all([
+      readOrThrow<{ is_active: boolean | null } | null>(() =>
+        supabase.from("users").select("is_active").eq("id", userId).maybeSingle()
+      ),
+      readOrThrow<
+        Array<{
+          role_id?: string;
+          scope_type?: string | null;
+          scope_id?: string | null;
+          roles: { name: string } | { name: string }[] | null;
+        }>
+      >(() =>
+        supabase
+          .from("user_roles")
+          .select("role_id, scope_type, scope_id, roles(name)")
+          .eq("user_id", userId)
+      ),
+      // Best-effort, in the same round trip: before migration 446 the
+      // function doesn't exist, and a failure must not flag the menu.
+      Promise.resolve()
+        .then(() => supabase.rpc("legal_any_access"))
+        .catch(() => null) as Promise<{ data: unknown; error: unknown } | null>,
+    ]);
 
-    result.userRoles = (roleRows ?? [])
+    if (!userRow || userRow.is_active === false) return result;
+
+    // Legal → Documents goes by its own named list, for every role (see
+    // ACCESS_LIST_MODULES).
+    if (legal && !legal.error && legal.data === true) result.permittedModules.add("legal-documents");
+
+    const unscopedRoles = (roleRows ?? []).filter((row) =>
+      grantCounts(row.scope_type, row.scope_id, undefined)
+    );
+
+    result.userRoles = unscopedRoles
       .map((r) => {
         const role = Array.isArray(r.roles) ? r.roles[0] : r.roles;
         return role?.name ?? null;
@@ -101,12 +135,14 @@ export async function getSidebarAccess(
     if (!isSuperAdmin) {
       // Direct grants and role-bundle grants are independent reads — fetch
       // them together.
-      const roleIds = (roleRows ?? [])
+      const roleIds = unscopedRoles
         .map((r) => r.role_id)
         .filter((id): id is string => typeof id === "string");
-      const [permRows, roleDerived] = await Promise.all([
+      const [permRows, roleDerived, staffSeat, schoolsAccess] = await Promise.all([
         readOrThrow<
           Array<{
+            scope_type?: string | null;
+            scope_id?: string | null;
             permissions:
               | { module: string; key: string }
               | { module: string; key: string }[]
@@ -115,31 +151,59 @@ export async function getSidebarAccess(
         >(() =>
           supabase
             .from("user_permissions")
-            .select("permissions(module, key)")
+            .select("scope_type, scope_id, permissions(module, key)")
             .eq("user_id", userId)
         ),
         // Best-effort, as before: a failed bundle read contributes nothing
         // rather than flagging the whole menu.
         getPermissionRowsForRoles(supabase, roleIds).catch(() => []),
+        // program_staff (migration 304) is not a schools.* grant. A missing
+        // table, before the migration is applied, must not blank the menu.
+        supabase
+          .from("program_staff")
+          .select("id")
+          .eq("user_id", userId)
+          .limit(1)
+          .then((res: { data: { id: string }[] | null; error: unknown }) =>
+            res.error ? [] : res.data ?? []
+          )
+          .catch(() => [] as { id: string }[]),
+        // Program-scoped schools grants light Training without opening every module.
+        getAccessibleSchoolsProgramIds(supabase, userId),
       ]);
 
       for (const row of permRows ?? []) {
         const perm = Array.isArray(row.permissions) ? row.permissions[0] : row.permissions;
-        if (perm?.module) result.permittedModules.add(perm.module);
+        if (!perm?.module || !grantCounts(row.scope_type, row.scope_id, undefined, perm.key)) continue;
+        // Training itself is decided by getAccessibleSchoolsProgramIds, so a
+        // lone schools.assignable_as_contact grant cannot light the entry.
+        if (perm.module !== "schools") result.permittedModules.add(perm.module);
         // Users with schools.manage can delegate the assignable-contact
         // permission, so they need access to the Users page.
         if (perm?.key === "schools.manage") result.permittedModules.add("users");
         // Rent a Vehicle and Equipment hire live under the Bookings hub — their
         // permissions must light up the single "Bookings" sidebar item.
         if (perm?.module === "vehicles" || perm?.module === "equipment") result.permittedModules.add("bookings");
+        // One way into Fleet (Gideon, 24 Nov 2026): Rent a Vehicle no longer has its own
+        // Fleet button, so a vehicle manager without Fleet access gets the sidebar's
+        // Fleet entry, which lands them on Fleet → Settings (the bookable vehicle list).
+        if (perm?.key === "vehicles.manage") result.permittedModules.add("fleet");
       }
 
       // Also count modules reachable through assigned roles' bundles.
       for (const perm of roleDerived) {
-        result.permittedModules.add(perm.module);
+        if (perm.module !== "schools") result.permittedModules.add(perm.module);
         if (perm.key === "schools.manage") result.permittedModules.add("users");
         if (perm.module === "vehicles" || perm.module === "equipment") result.permittedModules.add("bookings");
+        if (perm.key === "vehicles.manage") result.permittedModules.add("fleet");
       }
+
+      // Forms has no permission module of its own: an unscoped comms_admin
+      // manages Hub forms (canManageHubForms), so the role lights it.
+      if (result.userRoles.includes("comms_admin")) result.permittedModules.add("forms");
+
+      if (schoolsAccess === "all" || schoolsAccess.length > 0) result.permittedModules.add("schools");
+      if (staffSeat.length > 0) result.permittedModules.add("schools");
     }
   } catch {
     // Authenticated, but we couldn't load access. Don't render a misleading

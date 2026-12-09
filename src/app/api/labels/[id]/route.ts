@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import {
   getLabelById,
   updateLabel,
@@ -116,12 +117,17 @@ export async function DELETE(
     );
   }
 
+  // Count through the service role (the caller is already authorised above):
+  // forms RLS (458) shows a communications.manage_labels user who isn't
+  // admin/comms_admin only some forms, so a session count would under-count
+  // and fall through to the generic FK message below.
+  const admin = createAdminClient();
   const [{ count: formCount }, { count: campaignCount }] = await Promise.all([
-    supabase
+    admin
       .from("forms")
       .select("id", { count: "exact", head: true })
       .eq("label_id", id),
-    supabase
+    admin
       .from("campaign_labels")
       .select("label_id", { count: "exact", head: true })
       .eq("label_id", id),

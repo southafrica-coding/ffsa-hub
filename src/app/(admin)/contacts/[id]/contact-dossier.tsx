@@ -28,6 +28,7 @@ import type {
   DossierEmail,
   DossierForm,
 } from "@/services/contact-dossier";
+import { enrollmentStatusDisplay } from "@/lib/schools/wrap-up";
 
 const GOLD = "#0A0A0A";
 
@@ -254,8 +255,16 @@ export function ContactDossier({ dossier }: { dossier: ContactDossier }) {
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <StatusPill
-                    label={e.status.replace(/_/g, " ")}
-                    tone={e.status === "active" ? "accent" : e.status === "completed" ? "good" : e.status === "withdrawn" ? "bad" : "neutral"}
+                    label={enrollmentStatusDisplay(e.status)}
+                    tone={
+                      e.status === "graduated" || e.status === "completed" || e.status === "arrived"
+                        ? "good"
+                        : e.status === "dismissed" || e.status === "withdrawn"
+                          ? "bad"
+                          : e.status === "waiting_for_arrival" || e.status === "active"
+                            ? "accent"
+                            : "neutral"
+                    }
                   />
                   <span className="text-xs text-muted-foreground">{fmtDate(e.completedAt ?? e.enrolledAt)}</span>
                 </div>
@@ -367,7 +376,7 @@ function Stat({ n, label, icon }: { n: number; label: string; icon: ReactNode })
       style={{
         borderColor: active ? GOLD : undefined,
         background: active ? "var(--yellow-dim)" : undefined,
-        color: active ? undefined : "#45423B",
+        color: active ? undefined : "var(--text-secondary)",
       }}
     >
       <span style={{ color: active ? GOLD : "inherit" }}>{icon}</span>

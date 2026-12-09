@@ -4,7 +4,7 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
@@ -246,8 +246,7 @@ export function CloseoutTab({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-xl">
           <div>
             <Label>Cash Remaining (ZAR)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min="0"
               step="0.01"
               value={cashRemaining}
@@ -260,8 +259,7 @@ export function CloseoutTab({
           </div>
           <div>
             <Label>Funds Returned to FFSA (ZAR)</Label>
-            <Input
-              type="number"
+            <NumberInput
               min="0"
               step="0.01"
               value={fundsReturned}

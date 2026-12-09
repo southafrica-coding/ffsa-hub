@@ -1,6 +1,11 @@
 "use client";
 
 import { useState } from "react";
+import {
+  REFEREE_OTHER_PERSON_HINT,
+  SELF_REFEREE_MESSAGE,
+  isSelfReferee,
+} from "@/lib/references/self-referee";
 
 // Dark-shell palette (mirrors PUBLIC_SHELL_TOKENS — kept local so this client
 // component doesn't pull the server shell module into the browser bundle).
@@ -16,12 +21,19 @@ const C = {
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const PROBLEM_COPY: Record<"bounced" | "not_sent", string> = {
+  bounced: "This email bounced. Please check the address and correct it.",
+  not_sent: "We couldn't email this address. Please check it and try again.",
+};
+
 export type EditableReference = {
   id: string;
   status: string;
   referee_name: string;
   referee_email: string;
   slot_label: string;
+  /** Set when the invite hard-bounced or never confirmed a send. */
+  email_problem?: "bounced" | "not_sent" | null;
 };
 
 export type MissingSlot = {
@@ -33,10 +45,12 @@ export function ReferenceEditor({
   statusToken,
   references,
   missingSlots = [],
+  applicantEmails = [],
 }: {
   statusToken: string;
   references: EditableReference[];
   missingSlots?: MissingSlot[];
+  applicantEmails?: Array<string | null | undefined>;
 }) {
   const [rows, setRows] = useState<EditableReference[]>(references);
   const [pendingSlots, setPendingSlots] = useState<MissingSlot[]>(missingSlots);
@@ -62,6 +76,10 @@ export function ReferenceEditor({
     }
     if (!EMAIL_RE.test(trimmedEmail)) {
       setAddError((prev) => ({ ...prev, [slot.id]: "Please enter a valid email address." }));
+      return;
+    }
+    if (isSelfReferee(trimmedEmail, applicantEmails)) {
+      setAddError((prev) => ({ ...prev, [slot.id]: SELF_REFEREE_MESSAGE }));
       return;
     }
     setAddingSlotId(slot.id);
@@ -94,6 +112,7 @@ export function ReferenceEditor({
           referee_name: trimmedName,
           referee_email: trimmedEmail,
           slot_label: slot.label,
+          email_problem: data.emailed ? null : "not_sent",
         },
       ]);
       setPendingSlots((prev) => prev.filter((s) => s.id !== slot.id));
@@ -138,6 +157,10 @@ export function ReferenceEditor({
       setError("Please enter a valid email address.");
       return;
     }
+    if (isSelfReferee(trimmedEmail, applicantEmails)) {
+      setError(SELF_REFEREE_MESSAGE);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -159,7 +182,16 @@ export function ReferenceEditor({
       setRows((prev) =>
         prev.map((r) =>
           r.id === refId
-            ? { ...r, referee_name: trimmedName, referee_email: trimmedEmail }
+            ? {
+                ...r,
+                referee_name: trimmedName,
+                referee_email: trimmedEmail,
+                email_problem: data.email_changed
+                  ? data.emailed
+                    ? null
+                    : "not_sent"
+                  : r.email_problem,
+              }
             : r
         )
       );
@@ -258,6 +290,11 @@ export function ReferenceEditor({
                       {ref.referee_name} · {ref.referee_email}
                     </p>
                   )}
+                  {!submitted && ref.email_problem && (
+                    <p role="status" style={{ fontSize: 12, color: "hsl(0 75% 70%)", marginTop: 6, lineHeight: 1.45 }}>
+                      {PROBLEM_COPY[ref.email_problem]}
+                    </p>
+                  )}
                 </div>
                 {submitted ? (
                   <span
@@ -316,6 +353,7 @@ export function ReferenceEditor({
                       style={inputStyle}
                     />
                   </label>
+                  <p style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{REFEREE_OTHER_PERSON_HINT}</p>
 
                   <p style={{ fontSize: 11, color: C.faint, marginTop: 8 }}>
                     Changing the email sends a fresh request to the new address;
@@ -419,6 +457,7 @@ export function ReferenceEditor({
                         style={inputStyle}
                       />
                     </label>
+                    <p style={{ fontSize: 11, color: C.faint, marginTop: 6 }}>{REFEREE_OTHER_PERSON_HINT}</p>
 
                     {addError[slot.id] && (
                       <p style={{ fontSize: 12, color: "hsl(0 75% 70%)", marginTop: 6 }}>

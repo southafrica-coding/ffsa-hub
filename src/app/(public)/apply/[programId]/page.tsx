@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { applyShareMetadata } from "@/lib/apply/apply-share";
+import { publicApplyListing } from "@/lib/apply/public-visibility";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getProgramPublicInfo, getQuestionsByProgram, getReferenceSlotsByProgram } from "@/services/schools";
 import { getCountryTiers } from "@/services/school-fees";
@@ -20,20 +22,7 @@ export async function generateMetadata({
   const { programId } = await params;
   const supabase = createAdminClient();
   const { data: program } = await getProgramPublicInfo(supabase, programId);
-
-  if (!program) return { title: "Programme not found" };
-
-  const title = `Apply · ${program.name}`;
-  const description = program.application_open
-    ? `Applications are open for ${program.name}. Start your application.`
-    : `Applications for ${program.name} are currently closed.`;
-
-  return {
-    title,
-    description,
-    openGraph: { title, description, type: "website" },
-    twitter: { card: "summary_large_image", title, description },
-  };
+  return applyShareMetadata(program);
 }
 
 export default async function PublicApplyPage({
@@ -44,18 +33,18 @@ export default async function PublicApplyPage({
   const { programId } = await params;
   const supabase = createAdminClient();
 
-  const { data: program } = await getProgramPublicInfo(supabase, programId);
+  const { data: fetched } = await getProgramPublicInfo(supabase, programId);
 
-  // Check if deadline has passed
-  const deadlinePassed = program?.application_deadline
-    ? new Date(program.application_deadline) < new Date()
-    : false;
-
-  if (!program || program.status !== "active" || !program.application_open || deadlinePassed) {
+  // Same visibility check as generateMetadata and the OG image.
+  const listing = publicApplyListing(fetched);
+  if (listing.kind === "hidden") {
+    const deadlinePassed = fetched?.application_deadline
+      ? new Date(fetched.application_deadline) < new Date()
+      : false;
     const body = deadlinePassed
-      ? `The application deadline for ${program.name} has passed.`
-      : program
-        ? `Applications for ${program.name} are currently closed. Please check back later.`
+      ? `The application deadline for ${fetched.name} has passed.`
+      : fetched
+        ? `Applications for ${fetched.name} are currently closed. Please check back later.`
         : "This program was not found or is no longer available.";
     return (
       <PublicFormNotice
@@ -65,6 +54,8 @@ export default async function PublicApplyPage({
       />
     );
   }
+
+  const program = listing.program;
 
   const { data: questions } = await getQuestionsByProgram(supabase, programId);
   const { data: referenceSlots } = await getReferenceSlotsByProgram(supabase, programId);

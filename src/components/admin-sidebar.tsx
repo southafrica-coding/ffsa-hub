@@ -13,14 +13,15 @@
  * Module data still comes from src/config/modules.ts — unchanged.
  */
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname, useRouter } from "next/navigation";
-import { createClient } from "@/lib/supabase/client";
 import { cn } from "@/lib/utils/cn";
+import { ThemeQuickSwitch } from "@/components/theme-switch";
 import { LogOut, Menu, KeyRound, RefreshCw, Briefcase, User, Settings } from "lucide-react";
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
+import { OrgSwitcherMount } from "@/components/missio/org-switcher-mount";
 import {
   ADMIN_MODULES,
   SYSTEM_MODULES,
@@ -46,19 +47,29 @@ interface AdminSidebarProps {
 }
 
 /* ── 74px black rail ── */
+function SignOutForm({ className, children }: { className?: string; children: React.ReactNode }) {
+  return (
+    <form action="/auth/sign-out" method="post">
+      <button type="submit" title="Sign out" className={className}>
+        {children}
+      </button>
+    </form>
+  );
+}
+
 function Rail({
   area,
   setArea,
   initials,
-  onSignOut,
 }: {
   area: AreaId;
   setArea: (a: AreaId) => void;
   initials: string;
-  onSignOut: () => void;
 }) {
   return (
-    <div className="hidden md:flex w-[74px] shrink-0 flex-col items-center bg-ink py-[18px] gap-1.5">
+    // theme-light: the rail is black in both modes.
+    <div data-shell-rail className="theme-light hidden md:flex w-[74px] shrink-0 flex-col items-center bg-ink py-[18px] gap-1.5">
+      <OrgSwitcherMount compact />
       <Link href="/dashboard" className="mb-3.5 block">
         <Image src="/brand/ff-mark-white.png" alt="Fire & Fragrance" width={34} height={34}
                style={{ objectFit: "contain" }} priority />
@@ -87,10 +98,9 @@ function Rail({
             className="flex h-[34px] w-[34px] items-center justify-center bg-bone-2 font-display text-[13px] font-black text-ink">
         {initials}
       </Link>
-      <button onClick={onSignOut} title="Sign out"
-              className="mt-2 flex h-[34px] w-[34px] items-center justify-center hover:bg-[#1C1C1A]">
+      <SignOutForm className="mt-2 flex h-[34px] w-[34px] items-center justify-center hover:bg-[#1C1C1A]">
         <LogOut className="h-[17px] w-[17px] text-[#8E8A7C]" />
-      </button>
+      </SignOutForm>
     </div>
   );
 }
@@ -105,7 +115,6 @@ function ModulePanel({
   onRefresh,
   inDrawer = false,
   initials,
-  onSignOut,
 }: {
   area: AreaId;
   modules: { id: string; label: string; href: string; icon: React.ComponentType<{ className?: string }> }[];
@@ -116,7 +125,6 @@ function ModulePanel({
   /** In the phone drawer the panel is the whole sheet, not a 212px column. */
   inDrawer?: boolean;
   initials?: string;
-  onSignOut?: () => void;
 }) {
   const title = AREAS.find((a) => a.id === area)?.label ?? "";
 
@@ -135,7 +143,7 @@ function ModulePanel({
 
       {menuLoadFailed && onRefresh && (
         <div className="mx-2.5 mt-2.5 border border-amber-border bg-yellow-dim px-3 py-2.5">
-          <p className="text-xs leading-snug text-[#45423B]">
+          <p className="text-xs leading-snug text-[color:var(--text-secondary)]">
             We couldn&apos;t load your menu just now — usually a momentary hiccup, not a change to your access.
           </p>
           <button onClick={onRefresh} className="mono-label mt-2 inline-flex items-center gap-1.5 !text-ink">
@@ -160,7 +168,7 @@ function ModulePanel({
               data-active={active ? "" : undefined}
               className={cn(
                 "flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-semibold transition-colors",
-                active ? "bg-ink text-white" : "text-[#2A2822] hover:bg-bone-3"
+                active ? "bg-ink text-white" : "text-[color:var(--text-strong)] hover:bg-bone-3"
               )}
             >
               <mod.icon className="h-[15px] w-[15px] shrink-0" />
@@ -172,32 +180,31 @@ function ModulePanel({
 
       {area === "personal" && (
         <Link href="/account/security" onClick={onNavClick}
-              className="flex items-center gap-2.5 border-t border-ink px-[18px] py-3 text-[13px] font-semibold text-[#2A2822] hover:bg-bone-3">
-          <KeyRound className="h-[15px] w-[15px]" /> Change password
+              className="flex items-center gap-2.5 border-t border-ink px-[18px] py-3 text-[13px] font-semibold text-[color:var(--text-strong)] hover:bg-bone-3">
+          <KeyRound className="h-[15px] w-[15px]" /> Password & email
         </Link>
       )}
 
-      {inDrawer && onSignOut && (
+      {area === "personal" && !inDrawer && (
+        <ThemeQuickSwitch className="border-t border-ink px-[18px] py-3.5" />
+      )}
+
+      {inDrawer && (
         <div className="mt-auto border-t border-ink">
+          <ThemeQuickSwitch className="px-[18px] py-3.5" />
           <Link
             href="/profile"
             onClick={onNavClick}
-            className="flex items-center gap-2.5 px-[18px] py-3 text-[13px] font-semibold text-[#2A2822] hover:bg-bone-3"
+            className="flex items-center gap-2.5 border-t border-rule px-[18px] py-3 text-[13px] font-semibold text-[color:var(--text-strong)] hover:bg-bone-3"
           >
             <span className="flex h-[26px] w-[26px] shrink-0 items-center justify-center bg-ink font-display text-[11px] font-black text-white">
               {initials || "\u00B7"}
             </span>
             My profile
           </Link>
-          <button
-            onClick={() => {
-              onNavClick?.();
-              onSignOut();
-            }}
-            className="flex w-full items-center gap-2.5 border-t border-rule px-[18px] py-3.5 text-[13px] font-semibold text-[#2A2822] hover:bg-bone-3"
-          >
+          <SignOutForm className="flex w-full items-center gap-2.5 border-t border-rule px-[18px] py-3.5 text-[13px] font-semibold text-[color:var(--text-strong)] hover:bg-bone-3">
             <LogOut className="h-[15px] w-[15px]" /> Sign out
-          </button>
+          </SignOutForm>
         </div>
       )}
     </aside>
@@ -207,7 +214,6 @@ function ModulePanel({
 export function AdminSidebar({ userRoles, permittedModules, menuLoadFailed, initials }: AdminSidebarProps) {
   const pathname = usePathname();
   const router = useRouter();
-  const supabase = createClient();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const visibleModules = getAccessibleModules(ADMIN_MODULES, userRoles, permittedModules);
@@ -220,11 +226,19 @@ export function AdminSidebar({ userRoles, permittedModules, menuLoadFailed, init
     : "operations";
   const [area, setArea] = useState<AreaId>(initialArea);
 
-  async function handleSignOut() {
-    await supabase.auth.signOut();
-    router.push("/login");
-    router.refresh();
-  }
+  // Tailwind `md` is 768px — the same query as `md:hidden` / `hidden md:flex`.
+  // Crossing it shows the desktop rail, so a phone drawer must not stay open.
+  useEffect(() => {
+    if (typeof window.matchMedia !== "function") return;
+    const query = window.matchMedia("(min-width: 768px)");
+    const closeOnDesktop = () => {
+      if (query.matches) setMobileOpen(false);
+    };
+    closeOnDesktop();
+    if (typeof query.addEventListener !== "function") return;
+    query.addEventListener("change", closeOnDesktop);
+    return () => query.removeEventListener("change", closeOnDesktop);
+  }, []);
 
   const modules =
     area === "operations" ? visibleModules
@@ -232,8 +246,8 @@ export function AdminSidebar({ userRoles, permittedModules, menuLoadFailed, init
     : getVisiblePortalTabs().map((t) => ({ ...t, icon: t.icon }));
 
   return (
-    <>
-      <Rail area={area} setArea={setArea} initials={initials || "·"} onSignOut={handleSignOut} />
+    <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
+      <Rail area={area} setArea={setArea} initials={initials || "·"} />
       <div className="hidden md:flex">
         <ModulePanel
           area={area}
@@ -245,44 +259,46 @@ export function AdminSidebar({ userRoles, permittedModules, menuLoadFailed, init
       </div>
 
       {/* ── Mobile: black top bar + drawer ── */}
-      <div className="fixed left-0 right-0 top-0 z-50 flex h-14 items-center justify-between bg-ink px-4 md:hidden">
-        <Image src="/brand/ff-wordmark-white.png" alt="Fire & Fragrance" width={120} height={14}
-               style={{ objectFit: "contain" }} priority />
-        <button onClick={() => setMobileOpen(true)} aria-label="Open menu" className="flex h-11 w-11 items-center justify-center text-white">
-          <Menu className="h-5 w-5" />
-        </button>
+      <div data-shell-topbar className="theme-light fixed left-0 right-0 top-0 z-50 flex h-14 items-center justify-between bg-ink px-4 md:hidden">
+        <span className="flex min-w-0 items-center gap-2">
+          <OrgSwitcherMount compact />
+          <Image src="/brand/ff-wordmark-white.png" alt="Fire & Fragrance" width={120} height={14}
+                 style={{ objectFit: "contain" }} priority />
+        </span>
+        <SheetTrigger asChild>
+          <button type="button" aria-label="Open menu" className="flex h-11 w-11 items-center justify-center text-white">
+            <Menu className="h-5 w-5" />
+          </button>
+        </SheetTrigger>
       </div>
 
-      <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-        <SheetContent side="left" data-shell-panel className="w-[280px] border-r border-ink bg-bone p-0">
-          <SheetTitle className="sr-only">Navigation</SheetTitle>
-          <div className="flex h-full flex-col">
-            {/* pr-14 keeps System clear of the sheet's close button. */}
-            <div className="flex gap-1 bg-ink p-2 pr-14">
-              {AREAS.map((a) => (
-                <button key={a.id} onClick={() => setArea(a.id)}
-                  className={cn(
-                    "flex-1 py-2.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em]",
-                    a.id === area ? "bg-yellow text-ink" : "text-[#8E8A7C]"
-                  )}>
-                  {a.label}
-                </button>
-              ))}
-            </div>
-            <ModulePanel
-              area={area}
-              modules={modules}
-              pathname={pathname}
-              onNavClick={() => setMobileOpen(false)}
-              menuLoadFailed={menuLoadFailed}
-              onRefresh={() => router.refresh()}
-              inDrawer
-              initials={initials}
-              onSignOut={handleSignOut}
-            />
+      <SheetContent side="left" data-shell-panel aria-describedby={undefined} className="w-[280px] border-r border-ink bg-bone p-0">
+        <SheetTitle className="sr-only">Navigation</SheetTitle>
+        <div className="flex h-full flex-col">
+          {/* pr-14 keeps System clear of the sheet's close button. */}
+          <div className="flex gap-1 bg-ink p-2 pr-14">
+            {AREAS.map((a) => (
+              <button key={a.id} onClick={() => setArea(a.id)}
+                className={cn(
+                  "flex-1 py-2.5 font-mono text-[9px] font-bold uppercase tracking-[0.14em]",
+                  a.id === area ? "bg-yellow text-ink" : "text-[#8E8A7C]"
+                )}>
+                {a.label}
+              </button>
+            ))}
           </div>
-        </SheetContent>
-      </Sheet>
-    </>
+          <ModulePanel
+            area={area}
+            modules={modules}
+            pathname={pathname}
+            onNavClick={() => setMobileOpen(false)}
+            menuLoadFailed={menuLoadFailed}
+            onRefresh={() => router.refresh()}
+            inDrawer
+            initials={initials}
+          />
+        </div>
+      </SheetContent>
+    </Sheet>
   );
 }

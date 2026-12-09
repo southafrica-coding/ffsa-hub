@@ -15,7 +15,7 @@
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Initials, SectionBar } from "@/components/ffsa";
-import { gradeToPoints } from "@/services/schools";
+import { gradeToPoints } from "@/lib/schools/grade-points";
 import { cn } from "@/lib/utils/cn";
 
 export const LETTER_GRADES = [
@@ -158,9 +158,14 @@ export function GradesMatrix({
     return (
       <div className="border border-ink">
         <SectionBar title={`${programCode} · grades`} />
-        <p className="mono-label px-6 py-12 text-center">
-          Add courses on the Courses tab before grading
-        </p>
+        <div className="space-y-3 px-6 py-12 text-center">
+          <p className="mono-label">
+            Add billing courses on the Courses tab first
+          </p>
+          <p className="mono-label">
+            Classroom courses don&apos;t create grade columns
+          </p>
+        </div>
       </div>
     );
   }
@@ -209,7 +214,7 @@ export function GradesMatrix({
             return (
               <div
                 key={s.enrollmentId}
-                className="grid items-stretch border-b border-rule hover:bg-[#F7F5EE]"
+                className="grid items-stretch border-b border-rule hover:bg-[var(--surface-hover)]"
                 style={{ gridTemplateColumns: cols }}
               >
                 <div className="flex min-w-0 items-center gap-3 px-5 py-2.5">
@@ -280,7 +285,7 @@ export function GradesMatrix({
             type="button"
             onClick={() => setShowTranscripts((v) => !v)}
             aria-expanded={showTranscripts}
-            className="bg-ink px-3.5 py-2 font-mono text-[9.5px] font-bold tracking-[0.12em] text-white hover:bg-[#262622]"
+            className="bg-ink px-3.5 py-2 font-mono text-[9.5px] font-bold tracking-[0.12em] text-white hover:bg-[var(--ink-bg-hover)]"
           >
             PRINT TRANSCRIPTS
           </button>
@@ -302,7 +307,7 @@ export function GradesMatrix({
                     href={`/api/schools/transcript?userId=${s.userId}&programId=${programId}`}
                     target="_blank"
                     rel="noreferrer"
-                    className="block border-b border-rule px-3 py-2 text-[13px] font-semibold text-ink hover:bg-[#F7F5EE]"
+                    className="block border-b border-rule px-3 py-2 text-[13px] font-semibold text-ink hover:bg-[var(--surface-hover)]"
                   >
                     {s.name}
                   </a>

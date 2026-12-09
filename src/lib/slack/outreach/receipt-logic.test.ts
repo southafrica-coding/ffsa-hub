@@ -5,6 +5,9 @@ import {
   currencyMenu,
   duplicateWarning,
   fileKind,
+  shouldSniffUnknownSlackFile,
+  heicMaxPixelsFromHeader,
+  HEIC_MAX_DECODE_PIXELS,
   fmtNum,
   logButtonText,
   missingForLog,
@@ -63,6 +66,14 @@ describe("files", () => {
     expect(fileKind({ id: "1", mimetype: "image/heic", filetype: "heic" })).toBe("image");
     expect(fileKind({ id: "1", mimetype: "application/pdf" })).toBe("pdf");
     expect(fileKind({ id: "1", mimetype: "application/vnd.ms-excel", filetype: "xls" })).toBe("unsupported");
+  });
+
+  it("still sniffs a HEIC that Slack labelled as application/octet-stream", () => {
+    expect(shouldSniffUnknownSlackFile({ id: "1", mimetype: "application/octet-stream", name: "IMG_2041.HEIC" })).toBe(true);
+    expect(shouldSniffUnknownSlackFile({ id: "1", mimetype: "application/octet-stream" })).toBe(true);
+    expect(shouldSniffUnknownSlackFile({ id: "1", name: "slip.heif" })).toBe(true);
+    expect(shouldSniffUnknownSlackFile({ id: "1", mimetype: "application/vnd.ms-excel", filetype: "xls" })).toBe(false);
+    expect(shouldSniffUnknownSlackFile({ id: "1", mimetype: "image/jpeg" })).toBe(false);
   });
 
   it("makes storage-safe names that still read like the original", () => {
@@ -345,5 +356,54 @@ describe("currencyMenu", () => {
   it("always offers the usual outreach currencies", () => {
     const codes = currencyMenu(null).map((c) => c.code);
     for (const c of ["ZMW", "SZL", "LSL", "USD"]) expect(codes).toContain(c);
+  });
+});
+
+function u32b(n: number): Uint8Array {
+  return Uint8Array.from([(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255]);
+}
+
+function box(type: string, payload: Uint8Array): Uint8Array {
+  const buf = new Uint8Array(8 + payload.length);
+  const size = buf.length;
+  buf.set(u32b(size), 0);
+  buf.set(Uint8Array.from([...type].map((c) => c.charCodeAt(0))), 4);
+  buf.set(payload, 8);
+  return buf;
+}
+
+function concat(...parts: Uint8Array[]): Uint8Array {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    out.set(p, o);
+    o += p.length;
+  }
+  return out;
+}
+
+describe("heicMaxPixelsFromHeader", () => {
+  it("reads width and height from a nested ispe box", () => {
+    const ispe = box("ispe", concat(new Uint8Array(4), u32b(4000), u32b(3000)));
+    const ipco = box("ipco", ispe);
+    const iprp = box("iprp", ipco);
+    const meta = box("meta", concat(new Uint8Array(4), iprp));
+    const file = concat(box("ftyp", Uint8Array.from([..."heic"].map((c) => c.charCodeAt(0)))), meta);
+    expect(heicMaxPixelsFromHeader(file)).toBe(4000 * 3000);
+  });
+
+  it("flags a decompression-bomb ispe as over the decode cap", () => {
+    const ispe = box("ispe", concat(new Uint8Array(4), u32b(30000), u32b(30000)));
+    const ipco = box("ipco", ispe);
+    const iprp = box("iprp", ipco);
+    const meta = box("meta", concat(new Uint8Array(4), iprp));
+    const pixels = heicMaxPixelsFromHeader(meta);
+    expect(pixels).toBe(30000 * 30000);
+    expect(pixels).toBeGreaterThan(HEIC_MAX_DECODE_PIXELS);
+  });
+
+  it("returns null when there is no ispe box", () => {
+    expect(heicMaxPixelsFromHeader(Uint8Array.from([0, 0, 0, 0]))).toBeNull();
+    expect(heicMaxPixelsFromHeader(new Uint8Array(0))).toBeNull();
   });
 });

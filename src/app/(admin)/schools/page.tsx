@@ -1,8 +1,20 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { redirect } from "next/navigation";
-import { requireModuleAccess } from "@/lib/require-permission";
+import { canCreateProgram } from "@/lib/auth/schools-program-access";
+import {
+  canOpenSchools,
+  programsVisibleOnSchoolsHome,
+} from "@/lib/schools/program-staff-access";
+import { adminNotesByResponse } from "@/lib/schools/admin-notes";
 import { getPrograms } from "@/services/schools";
+import { getVisaAccess } from "@/lib/visas/access";
+import {
+  needsWrapUp,
+  schoolEndDate,
+  todayInJohannesburg,
+  wrapUpNeedsYouCopy,
+} from "@/lib/schools/wrap-up";
 import { Masthead, NeedsYou, NeedsYouAction, Chip } from "@/components/ffsa";
 import { ProgramsTable, type ProgramStats } from "./programs-table";
 import { ApplicantPipeline, type NextIntake, type PipelineRow } from "./applicant-pipeline";
@@ -25,6 +37,8 @@ const AWAITING_STATUSES = [
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
 ];
 
 // How many applicants the pipeline column lists before it stops. The band
@@ -62,18 +76,26 @@ export default async function SchoolsPage({
   const params = await searchParams;
   const statusFilter = params.status || "active";
 
-  // Permission check + programs fetch are independent — run together.
-  const [, programsResult] = await Promise.all([
-    requireModuleAccess(supabase, user.id, "schools"),
+  // Module access, or a program_staff seat (migration 304). Staff with no
+  // other schools grant only see the schools they staff.
+  const [access, programsResult, visaAccess] = await Promise.all([
+    canOpenSchools(supabase, user.id),
     getPrograms(supabase, { status: statusFilter }),
+    getVisaAccess(supabase, user.id),
   ]);
+  // Visa-only staff (legal, say) reach Training through their visas.* grant.
+  if (!access.open) redirect(visaAccess.open ? "/schools/visas" : "/dashboard");
   const { data: programs, error, count } = programsResult;
 
   if (error) {
     console.error("getPrograms error:", JSON.stringify(error, null, 2));
   }
 
-  const rows = programs ?? [];
+  // getPrograms is untyped (`Client = any`). Passing that array straight into
+  // a `{ id: string }` generic collapses the row and the table stops compiling.
+  const allPrograms = (programs ?? []) as Array<{ id: string }>;
+  const rows = programsVisibleOnSchoolsHome(allPrograms, access) as typeof programs;
+  const shownCount = access.hasModuleAccess ? (count ?? rows.length) : rows.length;
   const ids: string[] = rows.map((p: { id: string }) => p.id);
   const has = ids.length > 0;
 
@@ -111,7 +133,7 @@ export default async function SchoolsPage({
         ? db
             .from("application_responses")
             .select(
-              "id, program_id, status, submitted_at, admin_notes, applicant_email, applicant_info, " +
+              "id, program_id, status, submitted_at, applicant_email, applicant_info, " +
                 "users!application_responses_user_id_fkey(first_name, last_name, preferred_name)",
               { count: "exact" }
             )
@@ -131,7 +153,11 @@ export default async function SchoolsPage({
   );
 
   const students = new Map<string, number>();
+  const arrived = new Map<string, number>();
   for (const row of (enrolResult?.data ?? []) as { program_id: string; status: string }[]) {
+    if (row.status === "arrived") {
+      arrived.set(row.program_id, (arrived.get(row.program_id) ?? 0) + 1);
+    }
     if (!ENROLLED_STATUSES.includes(row.status)) continue;
     students.set(row.program_id, (students.get(row.program_id) ?? 0) + 1);
   }
@@ -141,38 +167,57 @@ export default async function SchoolsPage({
     staff.set(row.program_id, (staff.get(row.program_id) ?? 0) + 1);
   }
 
+  const today = todayInJohannesburg();
+  const wrapUps: Array<{ id: string; name: string; text: string; href: string }> = [];
   const stats: Record<string, ProgramStats> = {};
-  for (const id of ids) {
-    stats[id] = {
-      students: students.get(id) ?? 0,
-      staff: staff.get(id) ?? 0,
-      term: termProgress(courses.filter((c) => c.program_id === id)),
+  for (const program of rows as Array<{ id: string; name: string; wrapped_up_at?: string | null }>) {
+    const endDate = schoolEndDate(courses.filter((c) => c.program_id === program.id));
+    const arrivedCount = arrived.get(program.id) ?? 0;
+    const due = needsWrapUp({
+      endDate,
+      wrappedUpAt: program.wrapped_up_at ?? null,
+      arrivedCount,
+      today,
+    });
+    if (due && endDate) {
+      wrapUps.push({
+        id: program.id,
+        name: program.name,
+        text: wrapUpNeedsYouCopy({ endDate, arrivedCount }),
+        href: `/schools/${program.id}?wrapup=1`,
+      });
+    }
+    stats[program.id] = {
+      students: students.get(program.id) ?? 0,
+      staff: staff.get(program.id) ?? 0,
+      term: termProgress(courses.filter((c) => c.program_id === program.id)),
+      wrapUpHref: due ? `/schools/${program.id}?wrapup=1` : null,
     };
   }
 
   const awaiting = applicationsResult?.count ?? 0;
-  const pipeline: PipelineRow[] = (applicationsResult?.data ?? []).map(
-    (r: {
-      id: string;
-      program_id: string;
-      status: string;
-      submitted_at: string | null;
-      admin_notes: string | null;
-      applicant_email: string | null;
-      applicant_info: ApplicantInfo;
-      // The embedded join is nulled by RLS for viewers who can't read other
-      // users' rows; applicant_info/applicant_email carry public applicants.
-      users: UserIdentity | UserIdentity[] | null;
-    }) => ({
-      id: r.id,
-      programId: r.program_id,
-      programName: programNames.get(r.program_id) ?? "—",
-      name: applicantName(r),
-      status: r.status,
-      note: r.admin_notes,
-      submittedAt: r.submitted_at,
-    })
+  const applicationRows = (applicationsResult?.data ?? []) as Array<{
+    id: string;
+    program_id: string;
+    status: string;
+    submitted_at: string | null;
+    applicant_email: string | null;
+    applicant_info: ApplicantInfo;
+    users: UserIdentity | UserIdentity[] | null;
+  }>;
+  const leaderNotes = await adminNotesByResponse(
+    db,
+    applicationRows.map((row) => row.id)
   );
+  const pipeline: PipelineRow[] = applicationRows.map((r) => ({
+    id: r.id,
+    programId: r.program_id,
+    programName: programNames.get(r.program_id) ?? "—",
+    name: applicantName(r),
+    status: r.status,
+    note: leaderNotes.get(r.id) ?? null,
+    submittedAt: r.submitted_at,
+  }));
 
   // Only offer a "review" destination when the band and the column are looking
   // at exactly the same, single school — with more schools in play (or more
@@ -186,21 +231,39 @@ export default async function SchoolsPage({
   return (
     <div className="ffsa-screen">
       <Masthead
-        context={`Operations · ${count ?? rows.length} ${
+        context={`Operations · ${shownCount} ${
           statusFilter === "archived" ? "archived " : ""
-        }${(count ?? rows.length) === 1 ? "school" : "schools"}`}
+        }${shownCount === 1 ? "school" : "schools"}`}
         title="Training"
-        actions={<CreateProgramForm />}
+        actions={canCreateProgram(access.schools) ? <CreateProgramForm /> : undefined}
       />
 
-      {/* The page's ONE yellow band. Never add a second. */}
-      {awaiting > 0 && (
+      {/* The page's ONE yellow band. Never add a second. Wrap-up and
+          waiting applications share it when both are due. */}
+      {(wrapUps.length > 0 || awaiting > 0) && (
         <NeedsYou
-          action={reviewHref && <NeedsYouAction href={reviewHref}>Review</NeedsYouAction>}
+          action={
+            wrapUps.length === 1 ? (
+              <NeedsYouAction href={wrapUps[0].href}>Wrap up this school</NeedsYouAction>
+            ) : reviewHref ? (
+              <NeedsYouAction href={reviewHref}>Review</NeedsYouAction>
+            ) : undefined
+          }
         >
-          {awaiting === 1
-            ? "1 application is waiting on a decision"
-            : `${awaiting} applications are waiting on a decision`}
+          {[
+            wrapUps.length === 1
+              ? wrapUps[0].text
+              : wrapUps.length > 1
+                ? `${wrapUps.length} schools ended and still need outcomes recorded.`
+                : null,
+            awaiting > 0
+              ? awaiting === 1
+                ? "1 application is waiting on a decision"
+                : `${awaiting} applications are waiting on a decision`
+              : null,
+          ]
+            .filter(Boolean)
+            .join(" ")}
         </NeedsYou>
       )}
 
@@ -210,6 +273,11 @@ export default async function SchoolsPage({
             <Chip active={statusFilter === key}>{label}</Chip>
           </Link>
         ))}
+        {visaAccess.open && (
+          <Link href="/schools/visas" className="ml-auto">
+            <Chip>Visas</Chip>
+          </Link>
+        )}
       </div>
 
       <div className="px-5 py-6 md:px-8 md:py-7">

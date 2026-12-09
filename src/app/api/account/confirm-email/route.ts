@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyEmailChangeToken } from "@/lib/tokens/email-change";
+import { applyConfirmedEmailChange } from "@/lib/users/apply-email-change";
+import { emailChangeAppliedNoticeHtml } from "@/lib/email/templates/email-change";
+import { getResend } from "@/lib/email/resend";
 
 export async function POST(request: Request) {
   const body = await request.json().catch(() => ({}));
@@ -15,42 +18,38 @@ export async function POST(request: Request) {
   }
 
   const admin = createAdminClient();
-
-  // Guard against the address being claimed by someone else in the meantime.
-  const { data: taken } = await admin
-    .from("users")
-    .select("id")
-    .ilike("email", result.newEmail)
-    .neq("id", result.userId)
-    .maybeSingle();
-  if (taken) {
-    return NextResponse.json(
-      { error: "That email is now in use by another account." },
-      { status: 409 }
-    );
+  const applied = await applyConfirmedEmailChange(admin, {
+    userId: result.userId,
+    newEmail: result.newEmail,
+    issuedAt: result.issuedAt,
+  });
+  if (!applied.ok) {
+    return NextResponse.json({ error: applied.error }, { status: applied.status });
   }
 
-  // Update the auth identity, then mirror it onto the app users row.
-  const { error: authErr } = await admin.auth.admin.updateUserById(result.userId, {
-    email: result.newEmail,
-    email_confirm: true,
-  });
-  if (authErr) {
-    return NextResponse.json(
-      { error: "Couldn't update your email. It may already be in use." },
-      { status: 409 }
-    );
+  if (applied.from && applied.from !== applied.email) {
+    try {
+      const { data: profile } = await admin
+        .from("users")
+        .select("first_name")
+        .eq("id", result.userId)
+        .maybeSingle();
+      const fromEmail = (process.env.RESEND_FROM_EMAIL || "noreply@ffsahub.com").trim();
+      await getResend().emails.send({
+        from: `Fire & Fragrance SA <${fromEmail}>`,
+        to: applied.from,
+        subject: "Your FFSA Hub sign-in email has changed",
+        html: emailChangeAppliedNoticeHtml({
+          firstName: profile?.first_name || undefined,
+          oldEmail: applied.from,
+          newEmail: applied.email,
+        }),
+      });
+    } catch {
+      // The login email is already changed. Don't fail the confirmation
+      // if the notice to the old address can't go out.
+    }
   }
 
-  await admin.from("users").update({ email: result.newEmail }).eq("id", result.userId);
-
-  await admin.from("audit_logs").insert({
-    user_id: result.userId,
-    action: "email_changed",
-    resource_type: "users",
-    resource_id: result.userId,
-    changes: { to: result.newEmail },
-  });
-
-  return NextResponse.json({ ok: true, email: result.newEmail });
+  return NextResponse.json({ ok: true, email: applied.email });
 }

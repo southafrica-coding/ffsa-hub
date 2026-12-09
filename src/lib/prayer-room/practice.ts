@@ -11,6 +11,8 @@
  * Practice is never coverage: none of this touches prayer_room_sets.
  */
 
+import type { RoomClosure } from "./room-closure";
+
 export type PracticeSettings = {
   start_time: string;
   end_time: string;
@@ -67,6 +69,8 @@ export type PracticeWeek = {
   settings: PracticeSettings;
   stations: PracticeStation[];
   bookings: PracticeBooking[];
+  /** Approved auditorium bookings and block-outs covering this week. */
+  closures: RoomClosure[];
   /** Mon–Fri ISO dates of the week asked for. */
   days: string[];
   /** When the week asked for opens / opened, "YYYY-MM-DDTHH:MM" SAST. */
@@ -208,7 +212,7 @@ export function practisingPhrase(n: number): string {
   return `${n} ${n === 1 ? "person" : "people"} already practising`;
 }
 
-/** First names on a station booking: "Thabo", or "Grace +2" for a group. */
+/** First names on a station booking: "Sample", or "Person +2" for a group. */
 export function bookingNames(b: PracticeBooking): string {
   if (b.people.length === 0) return "Someone";
   const first = b.people[0].first_name;

@@ -105,6 +105,7 @@ export const ENROLLMENT_STATUS_LABELS: Record<string, string> = {
   arrived: "Arrived",
   dismissed: "Dismissed",
   decided_to_leave: "Decided to Leave",
+  did_not_graduate: "Didn’t graduate",
   graduated: "Graduated",
 };
 

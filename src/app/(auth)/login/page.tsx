@@ -9,6 +9,8 @@ import { Label } from "@/components/ui/label";
 import Image from "next/image";
 import Link from "next/link";
 import { FFSA_TAGLINE } from "@/lib/brand/ffsa";
+import { loginErrorFromParam } from "./login-error";
+import { readMissioRoleNames, resolvePostLoginPath, resolvePostLoginTarget } from "@/lib/auth/post-login";
 
 // The tagline sets as a stacked poster headline on the black panel. Derived from
 // the brand constant rather than retyped, so a wording change follows automatically.
@@ -29,10 +31,13 @@ export default function LoginPage() {
   // the middleware would redirect back to /dashboard on the next navigation.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (params.get("error") === "deactivated") {
-      setError(
-        "Your account has been deactivated. Please contact the admin team to restore access."
-      );
+    const code = params.get("error");
+    const message = loginErrorFromParam(code);
+    if (message) setError(message);
+    // A deactivated account still has a session. Clear it here so the next
+    // click is not bounced back to the dashboard. A failed sign-out has
+    // already cleared what it could; signing out again is not useful.
+    if (code === "deactivated") {
       supabase.auth.signOut().catch(() => {});
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -85,18 +90,23 @@ export default function LoginPage() {
 
     setFailCount(0);
 
-    const { data: userRoles } = await supabase
-      .from("user_roles")
-      .select("roles(name)")
-      .eq("user_id", (await supabase.auth.getUser()).data.user?.id ?? "");
+    const userId = (await supabase.auth.getUser()).data.user?.id ?? "";
+    // FFSA staff land on /dashboard; someone who can open Missio lands on
+    // /missio; everyone else on /profile. A failed Missio read (null) falls
+    // back to the old FFSA-only answer.
+    const [{ data: userRoles }, missioRoles] = await Promise.all([
+      supabase.from("user_roles").select("roles(name)").eq("user_id", userId),
+      readMissioRoleNames(supabase, userId),
+    ]);
 
-    const adminRoles = ["super_admin", "admin", "events_admin", "program_leader", "team_leader", "staff", "finance_admin", "comms_admin", "mission_leader"];
     const roles = (userRoles ?? []).flatMap((ur: any) =>
       Array.isArray(ur.roles) ? ur.roles.map((r: any) => r.name) : ur.roles ? [ur.roles.name] : []
     );
-    const isAdmin = roles.some((r: string) => adminRoles.includes(r));
 
-    router.push(isAdmin ? "/dashboard" : "/profile");
+    // A deep link the middleware remembered (/login?redirect=/x?tab=y) wins when
+    // it is a safe same-site path; otherwise the role-based landing above.
+    const fallback = resolvePostLoginPath({ roleNames: roles, missioRoles });
+    router.push(resolvePostLoginTarget(new URLSearchParams(window.location.search).get("redirect"), fallback));
     router.refresh();
   }
 
@@ -119,7 +129,7 @@ export default function LoginPage() {
         />
 
         <div>
-          <div className="font-mono text-[9px] font-bold uppercase tracking-[0.28em] text-[#9A9689]">
+          <div className="font-mono text-[9px] font-bold uppercase tracking-[0.28em] text-[color:var(--text-quiet)]">
             South Africa · Hub
           </div>
           <p className="mt-5 font-display text-[clamp(2.75rem,4.2vw,4.25rem)] font-black uppercase leading-[0.9] tracking-[-0.01em] text-white">

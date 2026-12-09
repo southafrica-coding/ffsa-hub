@@ -22,7 +22,7 @@ jest.mock("expo-router", () => ({ useRouter: () => mockRouter }));
 jest.mock("expo-web-browser", () => ({ openBrowserAsync: jest.fn().mockResolvedValue({ type: "dismiss" }) }));
 jest.mock("expo-constants", () => ({ __esModule: true, default: { expoConfig: { version: "1.2.3" } } }));
 
-const mockProfileRow = { current: { data: { first_name: "Johanna", last_name: "Smit", phone: "+27 82 000 0000" }, error: null as unknown } };
+const mockProfileRow = { current: { data: { first_name: "Sample", last_name: "Person", phone: "+27 82 000 0000" }, error: null as unknown } };
 jest.mock("@/lib/supabase", () => ({
   supabase: {
     auth: { signOut: jest.fn().mockResolvedValue({ error: null }) },
@@ -41,7 +41,7 @@ beforeEach(() => {
   openBrowser.mockClear();
   Object.values(mockRouter).forEach((f) => f.mockClear());
   (supabase.auth.signOut as jest.Mock).mockClear();
-  mockProfileRow.current = { data: { first_name: "Johanna", last_name: "Smit", phone: "+27 82 000 0000" }, error: null };
+  mockProfileRow.current = { data: { first_name: "Sample", last_name: "Person", phone: "+27 82 000 0000" }, error: null };
 });
 
 describe("Me", () => {
@@ -61,9 +61,16 @@ describe("Me", () => {
   it("success: name, email, readable roles, version", async () => {
     mockFetch.mockImplementation(apiRoutes({ "/api/me": ME }));
     await render(wrap(<MeScreen />));
-    expect(await screen.findByRole("header", { name: "Johanna Smit" })).toBeTruthy();
-    expect(screen.getByText("jo@example.org")).toBeTruthy();
-    expect(screen.getByText("Staff · Team leader")).toBeTruthy();
+    expect(await screen.findByRole("header", { name: "Sample Person" })).toBeTruthy();
+    // In two pieces, so a long address wraps before the "@" (QA pass 2); read as one.
+    expect(screen.getByText("sample")).toBeTruthy();
+    expect(screen.getByText("@example.org")).toBeTruthy();
+    expect(screen.getByLabelText(/sample@example\.org/)).toBeTruthy();
+    expect(screen.getByText("FFSA Hub · Me")).toBeTruthy();
+    // Roles are quiet word-only chips, read together as one line.
+    expect(screen.getByLabelText("Roles: Staff, Team leader")).toBeTruthy();
+    expect(screen.getByText("Staff")).toBeTruthy();
+    expect(screen.getByText("Team leader")).toBeTruthy();
     expect(screen.getByLabelText("App version: 1.2.3")).toBeTruthy();
     expect(screen.getByText("Match phone (now light)")).toBeTruthy();
   });
@@ -80,7 +87,7 @@ describe("Me", () => {
     await render(wrap(<MeScreen />));
     expect(await screen.findByText("Couldn't load your profile")).toBeTruthy();
     await fireEvent.press(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("header", { name: "Johanna Smit" })).toBeTruthy();
+    expect(await screen.findByRole("header", { name: "Sample Person" })).toBeTruthy();
   });
 
   it("permission denied on /api/me: says so, with retry", async () => {
@@ -92,7 +99,7 @@ describe("Me", () => {
   it("web links open in the in-app browser and say so", async () => {
     mockFetch.mockImplementation(apiRoutes({ "/api/me": ME }));
     await render(wrap(<MeScreen />));
-    await fireEvent.press(await screen.findByRole("link", { name: "Open full profile on the web. Opens in browser" }));
+    await fireEvent.press(await screen.findByRole("link", { name: "More on the website. Opens in browser" }));
     await fireEvent.press(screen.getByRole("link", { name: "Privacy policy. Opens in browser" }));
     expect(openBrowser.mock.calls.map((c) => c[0])).toEqual([
       "https://hub.example.test/profile",
@@ -118,6 +125,24 @@ describe("Me", () => {
     expect(mockRouter.push.mock.calls).toEqual([["/me/edit"], ["/me/notifications"], ["/me/appearance"]]);
   });
 
+  it("documents: native rows for household, licence, passport and insurance push their screens", async () => {
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": ME }));
+    await render(wrap(<MeScreen />));
+    await fireEvent.press(await screen.findByRole("button", { name: "Household" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Driver's licence" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Passport photo" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Health insurance" }));
+    await fireEvent.press(screen.getByRole("button", { name: "About your role" }));
+    expect(mockRouter.push.mock.calls).toEqual([["/me/household"], ["/me/licence"], ["/me/passport"], ["/me/insurance"], ["/me/cv"]]);
+  });
+
+  it("documents: the staff CV row is for staff only (students don't see it)", async () => {
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe({ roles: [{ name: "student", scopeType: null, scopeId: null }] }) }));
+    await render(wrap(<MeScreen />));
+    expect(await screen.findByRole("button", { name: "Household" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "About your role" })).toBeNull();
+  });
+
   it("sign out keeps the Appearance choice (it's per phone, not personal)", async () => {
     await AsyncStorage.setItem("ffsa:appearance:v1", "dark");
     mockFetch.mockImplementation(apiRoutes({ "/api/me": ME }));
@@ -125,6 +150,16 @@ describe("Me", () => {
     await fireEvent.press(await screen.findByRole("button", { name: "Sign out" }));
     expect(supabase.auth.signOut).toHaveBeenCalled();
     expect(await AsyncStorage.getItem("ffsa:appearance:v1")).toBe("dark");
+  });
+
+  it("sign out is one tap (no confirm) and says in words that it's this phone only", async () => {
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": ME }));
+    await render(wrap(<MeScreen />));
+    const hint = "Signs you out on this phone only. You stay signed in on the website.";
+    expect(await screen.findByText(hint, { includeHiddenElements: true })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sign out" }).props.accessibilityHint).toBe(hint);
+    await fireEvent.press(screen.getByRole("button", { name: "Sign out" }));
+    expect(supabase.auth.signOut).toHaveBeenCalledTimes(1);
   });
 
   it("sign out: this device only, and the saved Home feed is wiped", async () => {
@@ -138,6 +173,22 @@ describe("Me", () => {
 });
 
 describe("Edit profile", () => {
+  it("is a pushed screen: its name in the bar, back to Me, and the phone hint", async () => {
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe() }));
+    await render(wrap(<EditProfileScreen />));
+    expect(screen.getByRole("header", { name: "Edit profile" })).toBeTruthy();
+    expect(await screen.findByText("Include the country code, for example +27 82 123 4567.")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Back to Me" }));
+    expect(mockRouter.back).toHaveBeenCalled();
+  });
+
+  it("loading: skeleton while the details load", async () => {
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe() }));
+    mockProfileRow.current = new Promise(() => {}) as never;
+    await render(wrap(<EditProfileScreen />));
+    expect(screen.getByLabelText("Loading your details")).toBeTruthy();
+  });
+
   it("loads the current values, validates, and saves through PUT /api/profile/update", async () => {
     const saved: unknown[] = [];
     mockFetch.mockImplementation(
@@ -151,17 +202,17 @@ describe("Edit profile", () => {
     );
     await render(wrap(<EditProfileScreen />));
     const first = await screen.findByLabelText("First name");
-    expect(first.props.value).toBe("Johanna");
+    expect(first.props.value).toBe("Sample");
 
     await fireEvent.changeText(first, "  ");
     await fireEvent.press(screen.getByRole("button", { name: "Save" }));
     expect(screen.getByText("Enter your first name.")).toBeTruthy();
     expect(saved).toHaveLength(0);
 
-    await fireEvent.changeText(screen.getByLabelText("First name"), "Jo ");
+    await fireEvent.changeText(screen.getByLabelText("First name"), "Sam ");
     await fireEvent.changeText(screen.getByLabelText("Phone"), "");
     await fireEvent.press(screen.getByRole("button", { name: "Save" }));
-    expect(saved).toEqual([{ method: "PUT", body: { first_name: "Jo", last_name: "Smit", phone: null } }]);
+    expect(saved).toEqual([{ method: "PUT", body: { first_name: "Sam", last_name: "Person", phone: null } }]);
     expect(mockRouter.back).toHaveBeenCalled();
   });
 
@@ -223,10 +274,11 @@ describe("Notification settings", () => {
     await render(<NotificationPrefsScreen />);
     const sw = await screen.findByRole("switch", { name: "Prayer Room" });
     expect(sw.props.value).toBe(true);
-    expect(screen.getByText("On")).toBeTruthy();
+    // The words sit beside the switch; the switch itself carries the state for screen readers.
+    expect(screen.getByText("On", { includeHiddenElements: true })).toBeTruthy();
     await fireEvent(sw, "valueChange", false);
     expect(puts).toEqual([{ mutedModules: ["prayer_room"] }]);
-    expect(await screen.findByText("Off")).toBeTruthy();
+    expect(await screen.findByText("Off", { includeHiddenElements: true })).toBeTruthy();
   });
 
   it("a failed save puts the switch back and explains", async () => {

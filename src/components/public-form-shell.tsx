@@ -233,9 +233,11 @@ export function PublicFormShell({
             ? MISSIO_FONT_FAMILY
             : "var(--font-condensed, 'Arial Narrow', sans-serif)";
 
+  // theme-light: the brand shell keeps its own fixed palette in both Hub
+  // modes, and pins the global input/label styles to it too.
   return (
     <div
-      className="min-h-screen px-4 py-10 sm:py-12"
+      className="theme-light min-h-screen px-4 py-10 sm:py-12"
       style={{
         background: tk.bg,
         color: tk.text,
@@ -251,8 +253,18 @@ export function PublicFormShell({
       <div className="mx-auto" style={{ maxWidth }}>
         <BrandLockup brand={brand} />
 
+        {/*
+          Do not put overflow:hidden on this card. That property makes
+          the card a scroll container, and on iOS Safari a focused field
+          then traps touch-scroll inside it — even though the card is
+          taller than the screen and has nothing to scroll *inside*.
+          Referees filling the long school reference form reported they
+          could not scroll down any further. The top rail is clipped
+          with its own radii so the rounded corners still look right.
+        */}
         <div
-          className={flatCard || isMissio ? "overflow-hidden" : "rounded-2xl overflow-hidden"}
+          data-slot="public-form-card"
+          className={flatCard || isMissio ? undefined : "rounded-2xl"}
           style={cardStyle}
         >
           {/* Top accent rail — F&F: soft gradient gold; SEND: solid gold
@@ -302,6 +314,8 @@ export function PublicFormShell({
             </div>
           ) : isMissio ? null : (
             <div
+              className="overflow-hidden rounded-t-2xl"
+              aria-hidden="true"
               style={{
                 height: 3,
                 background: `linear-gradient(90deg, transparent, ${tk.yellow}, transparent)`,
@@ -886,6 +900,28 @@ function adminChromeReclaim(
   .ffsa-public [data-slot="button"][data-variant="outline"]:hover,
   .ffsa-public [data-slot="button"][data-variant="ghost"]:hover {
     background: ${tk.cardElev} !important;
+  }
+  /* Yes/No answers. Their selected look is bg-primary, and --primary is
+     near-black in the light theme — on a dark card a chosen "Yes" was
+     rgb(10,10,10) against an unchosen rgb(0,0,0). The answer was recorded but
+     looked untouched, so applicants on phones (no focus ring after a tap)
+     reported the Yes/No questions "won't choose". Paint the chosen one in
+     the brand accent. The attribute selector out-ranks the label rule above. */
+  .ffsa-public label[data-slot="yes-no-option"] {
+    border: 1px solid ${tk.borderSoft} !important;
+    background: ${tk.cardElev} !important;
+    color: ${tk.text} !important;
+  }
+  .ffsa-public label[data-slot="yes-no-option"][data-state="checked"] {
+    border-color: ${tk.yellow} !important;
+    background: ${tk.yellow} !important;
+    color: ${tk.bg} !important;
+  }
+  /* Pull-to-refresh reloads the page and used to wipe a half-filled form.
+     The draft survives it now, but don't trigger it by accident either. */
+  html:has(.ffsa-public form),
+  body:has(.ffsa-public form) {
+    overscroll-behavior-y: none;
   }
   .ffsa-public .border,
   .ffsa-public .border-t,

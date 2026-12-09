@@ -88,6 +88,12 @@ export default async function ProgramStudentsPage({
             >
               Match to Xero
             </Link>
+            <Link
+              href={`/finance/school-fees/${programId}/approve-email`}
+              className="inline-block border border-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em]"
+            >
+              Approve and email
+            </Link>
             <RefreshPaymentsButton programId={programId} />
           </div>
         }

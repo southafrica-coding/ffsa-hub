@@ -7,6 +7,8 @@ import {
   retryAfterSeconds,
   type RateLimiter,
 } from "@/lib/rate-limit";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 const OPTS = { limit: 3, windowSeconds: 60 };
 

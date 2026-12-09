@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import { AccessibilityInfo } from "react-native";
 
 import { MeProvider } from "@/features/shell";
-import { auditTappables } from "@/lib/a11y/testing";
+import { auditTappables, largeTextProblems } from "@/lib/a11y/testing";
 import { ApiError } from "@/lib/api";
 import { apiFetch } from "@/lib/api-client";
 import { supabase } from "@/lib/supabase";
@@ -30,7 +30,7 @@ jest.mock("@/lib/supabase", () => ({
     auth: { signOut: jest.fn().mockResolvedValue({ error: null }), signInWithPassword: jest.fn() },
     from: () => ({
       select: () => ({
-        eq: () => ({ maybeSingle: async () => ({ data: { first_name: "Johanna", last_name: "Smit", phone: "" }, error: null }) }),
+        eq: () => ({ maybeSingle: async () => ({ data: { first_name: "Sample", last_name: "Person", phone: "" }, error: null }) }),
       }),
     }),
   },
@@ -51,6 +51,11 @@ beforeEach(() => {
   Object.values(mockRouter).forEach((f) => f.mockClear());
 });
 
+// The largest accessibility text size on a 360pt-wide phone (design-spec §6).
+function atLargestText() {
+  return jest.spyOn(jest.requireActual<typeof import("react-native")>("react-native"), "useWindowDimensions").mockReturnValue({ width: 360, height: 780, scale: 3, fontScale: 3.1 });
+}
+
 describe("Sign-in", () => {
   it("names every control once; the brand tick is hidden; the wordmark is a labelled image", async () => {
     await render(<SignInScreen />);
@@ -64,6 +69,14 @@ describe("Sign-in", () => {
     expect(audit()).toEqual([]);
   });
 
+  it("largest text: nothing on Sign-in is capped or clipped", async () => {
+    const dims = atLargestText();
+    await render(<SignInScreen />);
+    expect(largeTextProblems(screen.container as never)).toEqual([]);
+    expect(audit()).toEqual([]);
+    dims.mockRestore();
+  });
+
   it("announces the first field to fix", async () => {
     await render(<SignInScreen />);
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
@@ -73,7 +86,7 @@ describe("Sign-in", () => {
   it("announces a failed sign-in", async () => {
     signIn.mockResolvedValue({ data: {}, error: { status: 400, message: "Invalid login credentials" } });
     await render(<SignInScreen />);
-    await fireEvent.changeText(screen.getByLabelText("Email"), "jo@example.org");
+    await fireEvent.changeText(screen.getByLabelText("Email"), "sample@example.org");
     await fireEvent.changeText(screen.getByLabelText("Password"), "nope");
     await fireEvent.press(screen.getByRole("button", { name: "Sign in" }));
     expect(screen.getByRole("alert")).toBeTruthy();
@@ -85,13 +98,23 @@ describe("Me", () => {
   it("success: email and roles read as label + value; every row named", async () => {
     mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe() }));
     await render(wrap(<MeScreen />));
-    expect(await screen.findByLabelText("Email: jo@example.org")).toBeTruthy();
+    expect(await screen.findByLabelText("Email: sample@example.org")).toBeTruthy();
     expect(screen.getByLabelText(/^Roles: /)).toBeTruthy();
     for (const name of ["Profile", "Settings", "About"]) expect(screen.getByRole("header", { name })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Edit name and phone" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Appearance" }).props.accessibilityHint).toMatch(/Match phone/);
     expect(screen.getByRole("button", { name: "Sign out" }).props.accessibilityHint).toMatch(/this phone only/);
     expect(audit()).toEqual([]);
+  });
+
+  it("largest text: nothing on Me is capped or clipped", async () => {
+    const dims = atLargestText();
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe() }));
+    await render(wrap(<MeScreen />));
+    expect(await screen.findByLabelText("Email: sample@example.org")).toBeTruthy();
+    expect(largeTextProblems(screen.container as never)).toEqual([]);
+    expect(audit()).toEqual([]);
+    dims.mockRestore();
   });
 
   it("error: announced, retry is a named button", async () => {
@@ -145,7 +168,8 @@ describe("Notification settings", () => {
     const sw = await screen.findByRole("switch", { name: "Prayer Room" });
     expect(sw.props.accessibilityHint).toBe("Block-outs and devo set relocations.");
     expect(sw.props.accessibilityState).toMatchObject({ checked: true });
-    expect(screen.getByText("On")).toBeTruthy();
+    // The words sit beside the switch; the switch itself carries the state for screen readers.
+    expect(screen.getByText("On", { includeHiddenElements: true })).toBeTruthy();
     expect(audit()).toEqual([]);
   });
 

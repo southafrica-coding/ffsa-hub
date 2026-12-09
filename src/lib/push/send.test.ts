@@ -11,6 +11,8 @@ import {
   sendPush,
   unregisteredTokens,
 } from "./send";
+// lib/supabase/admin.ts is server-only; vitest has no react-server condition.
+vi.mock("server-only", () => ({}));
 
 // The push sender: who gets a push, what it says, how it's batched, and that
 // it never throws into the request that called it.

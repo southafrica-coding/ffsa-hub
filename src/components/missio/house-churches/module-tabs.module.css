@@ -1,0 +1,64 @@
+/* Sub-nav for House churches: Houses | Weekly feedback | Feedback form. */
+
+.tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0;
+  padding: 4px;
+  width: fit-content;
+  max-width: 100%;
+  min-width: 0;
+  background: var(--subtle, #eeeadf);
+  border-radius: 12px;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink-2, #5b574d);
+  white-space: nowrap;
+  text-decoration: none;
+  min-width: 0;
+}
+
+.tab:hover {
+  color: var(--ink, #1c1b17);
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--link, #2f5d50);
+  outline-offset: 2px;
+}
+
+.on {
+  background: var(--panel, #fbf9f4);
+  color: var(--ink, #1c1b17);
+  box-shadow: 0 1px 2px rgba(28, 27, 23, 0.05);
+}
+
+@media (max-width: 767px) {
+  .tabs {
+    width: 100%;
+    padding: 2px;
+    background: color-mix(in srgb, var(--subtle, #eeeadf) 50%, var(--page, #f3f0e8));
+    border-radius: 10px;
+  }
+
+  .tab {
+    flex: 1;
+    height: 36px;
+    padding: 0 8px;
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .on {
+    box-shadow: none;
+  }
+}

@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { userCanManageProgram } from "@/lib/auth/check-schools-access";
+import { adminNotesByResponse } from "@/lib/schools/admin-notes";
+import { REFERENCE_REQUEST_WITH_SLOT } from "@/lib/references/reference-request-columns";
 
 function escapeHtml(text: string): string {
   return text
@@ -104,7 +107,7 @@ export async function GET(request: Request) {
   // Fetch reference requests with full data
   const { data: refRequests } = await (supabase as any)
     .from("reference_requests")
-    .select("*, reference_slots(label, description)")
+    .select(REFERENCE_REQUEST_WITH_SLOT)
     .eq("application_id", responseId)
     .order("created_at", { ascending: true });
 
@@ -121,7 +124,15 @@ export async function GET(request: Request) {
     answersMap.set(a.question_id, a.answer);
   }
 
-  const adminNotes = (response as any).admin_notes ?? "";
+  // select("*") above still returns admin_notes. This PDF does not print
+  // that column. Leaders' notes are loaded below from application_admin_notes,
+  // and only for someone who can manage the program. The column stays
+  // populated until the follow-up SQL in docs/program-staff.md.
+  let adminNotes = "";
+  if (await userCanManageProgram(supabase, user.id, response.program_id)) {
+    const notes = await adminNotesByResponse(supabase, [responseId]);
+    adminNotes = notes.get(responseId) ?? "";
+  }
   const submittedDate = response.submitted_at
     ? new Date(response.submitted_at).toLocaleDateString("en-ZA", {
         year: "numeric",
@@ -138,6 +149,8 @@ export async function GET(request: Request) {
     submitted: "background:#dbeafe;color:#1e40af;",
     references_received: "background:#e0e7ff;color:#3730a3;",
     interview_scheduled: "background:#f3e8ff;color:#6b21a8;",
+    changes_requested: "background:#fff4d9;color:#8a6400;",
+    resubmitted: "background:#eef6ea;color:#2f6620;",
     accepted: "background:#d1fae5;color:#065f46;",
     rejected: "background:#fee2e2;color:#991b1b;",
     waitlisted: "background:#fef3c7;color:#92400e;",
