@@ -27,6 +27,8 @@ const IN_FLIGHT_STATUSES = [
   "waiting_for_references",
   "references_received",
   "interview_scheduled",
+  "changes_requested",
+  "resubmitted",
 ];
 
 type ProgramRow = { id: string; name: string; code: string };

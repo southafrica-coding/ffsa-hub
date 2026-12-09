@@ -1,5 +1,5 @@
 import { ImageResponse } from "next/og";
-import { readFile } from "node:fs/promises";
+import { readBundledAsset } from "@/lib/og/asset-cache";
 import path from "node:path";
 
 // The link-preview card every shared Hub link gets.
@@ -42,7 +42,7 @@ const FONT_PATH = path.join(
 
 async function condensedFont(): Promise<Buffer | null> {
   try {
-    return await readFile(FONT_PATH);
+    return await readBundledAsset(FONT_PATH);
   } catch {
     return null;
   }

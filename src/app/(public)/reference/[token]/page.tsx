@@ -1,20 +1,18 @@
-import type { Metadata } from "next";
+import { shareMetadata } from "@/lib/og/share-metadata";
 
 // The link preview says what this link IS. It deliberately names no
 // person: a preview card renders in whatever chat the link was pasted
 // into, so pulling the applicant's or recipient's name in here would
 // leak them to everyone in the room.
-export const metadata: Metadata = {
-  title: "Reference request",
-  description: "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
-  openGraph: {
-    title: "Reference request",
-    description: "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
-    type: "website",
+export const metadata = shareMetadata(
+  "Reference request",
+  "A short, confidential reference form for a Fire & Fragrance South Africa school applicant.",
+  {
+    openGraph: { type: "website" },
+    // Personal link — never index it.
+    robots: { index: false, follow: false },
   },
-  // Personal link — never index it.
-  robots: { index: false, follow: false },
-};
+);
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
@@ -57,8 +55,14 @@ export default async function ReferencePage({
     );
   }
 
-  const app = refRequest.application_responses as any;
-  const slot = refRequest.reference_slots as any;
+  type RefApplication = {
+    program_id?: string | null;
+    applicant_info?: { first_name?: string | null; last_name?: string | null } | null;
+    programs?: { name?: string | null } | null;
+  };
+  type RefSlot = { label?: string | null; description?: string | null };
+  const app = refRequest.application_responses as RefApplication | null;
+  const slot = refRequest.reference_slots as RefSlot | null;
 
   const applicantName = app?.applicant_info
     ? [app.applicant_info.first_name, app.applicant_info.last_name].filter(Boolean).join(" ") || "the applicant"

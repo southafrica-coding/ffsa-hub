@@ -14,6 +14,7 @@ import { PermissionManager } from "../permission-manager";
 import { RoleAssignment, type AssignedRole } from "../role-assignment";
 import { AdvancedAccess } from "../advanced-access";
 import { OutreachRestriction } from "../outreach-restriction";
+import { MissioAccess } from "../missio-access";
 import {
   getOutreachRestriction,
   getRolePermissionsWithKeys,
@@ -212,6 +213,10 @@ export default async function UserPermissionsPage({
         lockedNote={targetLocked ? SUPER_ADMIN_LOCKED_NOTE : undefined}
         personName={personName}
       />
+
+      {/* Missio org roles (org_staff_roles). Admins only; the admin API is
+          the gate and refuses self-edits, so it's read-only on your own page. */}
+      {isAdmin && <MissioAccess userId={id} personName={personName} isSelf={isSelf} />}
 
       {isAdmin && (
         <OutreachRestriction

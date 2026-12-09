@@ -2,6 +2,18 @@
 
 import { personSchema, spaceBookingSchema, vehicleBookingSchema, type Person, type SpaceBooking, type VehicleBooking } from "../types";
 
+/**
+ * A YYYY-MM-DD date `n` days from today (local time). Screen tests run against
+ * the real clock, so anything that must be "in the future" or "about to
+ * expire" is written relative to today: a fixed date eventually goes stale.
+ */
+export function daysFromToday(n: number): string {
+  const d = new Date();
+  d.setDate(d.getDate() + n);
+  const pad = (x: number) => String(x).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 export function spaceBooking(over: Record<string, unknown> = {}): SpaceBooking {
   return spaceBookingSchema.parse({
     id: "sb1",
@@ -14,7 +26,7 @@ export function spaceBooking(over: Record<string, unknown> = {}): SpaceBooking {
     end_time: "21:00:00",
     status: "pending",
     requested_by: "user-1",
-    requester_name: "Jo Smit",
+    requester_name: "Sample Person",
     venue: { id: "v1", name: "Main hall", building: "Base", requires_approval: true },
     ministry: null,
     ...over,
@@ -32,7 +44,7 @@ export function vehicleBooking(over: Record<string, unknown> = {}): VehicleBooki
     return_date: "2026-11-12",
     status: "pending",
     requested_by: "user-1",
-    requester_name: "Jo Smit",
+    requester_name: "Sample Person",
     assignments: [],
     drivers: [],
     ...over,

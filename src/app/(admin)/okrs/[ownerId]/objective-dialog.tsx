@@ -9,6 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import type { OkrObjective } from "@/types/okrs";
+import { failureFromStatus, failureMessage } from "./dept-model";
 
 /** Create or edit one objective. `objective` null means create. */
 export function ObjectiveDialog({
@@ -29,7 +30,6 @@ export function ObjectiveDialog({
   const [title, setTitle] = useState(objective?.title ?? "");
   const [description, setDescription] = useState(objective?.description ?? "");
   const [timeline, setTimeline] = useState(objective?.timeline ?? "");
-  const [ownerNote, setOwnerNote] = useState(objective?.owner_note ?? "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,7 +49,8 @@ export function ObjectiveDialog({
       title: title.trim(),
       description: description.trim() || null,
       timeline: timeline.trim() || null,
-      owner_note: ownerNote.trim() || null,
+      // owner_note is not sent: the department owns its objectives, so the
+      // page no longer asks "who is carrying it". A stored note is left as is.
       ...(objective
         ? {}
         : {
@@ -75,7 +76,7 @@ export function ObjectiveDialog({
     setSaving(false);
 
     if (!res.ok) {
-      setError((await res.json().catch(() => ({}))).error ?? "Could not save that objective");
+      setError(failureMessage(failureFromStatus(res.status), "that objective"));
       return;
     }
     onClose();
@@ -113,25 +114,14 @@ export function ObjectiveDialog({
             />
           </div>
 
-          <div className="grid gap-4 sm:grid-cols-2">
-            <div>
-              <Label htmlFor="objective-timeline">Timeline</Label>
-              <Input
-                id="objective-timeline"
-                value={timeline}
-                onChange={(e) => setTimeline(e.target.value)}
-                placeholder="Optional — e.g. by Q3"
-              />
-            </div>
-            <div>
-              <Label htmlFor="objective-owner">Who is carrying it</Label>
-              <Input
-                id="objective-owner"
-                value={ownerNote}
-                onChange={(e) => setOwnerNote(e.target.value)}
-                placeholder="Optional — a name or a team"
-              />
-            </div>
+          <div>
+            <Label htmlFor="objective-timeline">Timeline</Label>
+            <Input
+              id="objective-timeline"
+              value={timeline}
+              onChange={(e) => setTimeline(e.target.value)}
+              placeholder="Optional — e.g. by Q3"
+            />
           </div>
 
           {!objective && (
@@ -157,7 +147,7 @@ export function ObjectiveDialog({
               <button
                 type="button"
                 onClick={() => setKeyResults((prev) => [...prev, ""])}
-                className="mt-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[#55524A] underline hover:text-ink"
+                className="mt-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-muted)] underline hover:text-ink"
               >
                 + Add another
               </button>

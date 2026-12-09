@@ -142,7 +142,11 @@ export function postMessage(args: {
 // content type is checked rather than trusting the status.
 // ────────────────────────────────────────────────────────────
 
-export async function downloadFile(url: string, bot: SlackBotId = "hub"): Promise<Buffer> {
+export async function downloadFile(
+  url: string,
+  bot: SlackBotId = "hub",
+  opts?: { maxBytes?: number }
+): Promise<Buffer> {
   const token = botToken(bot);
   if (!token) throw new Error(`Slack bot token for "${bot}" not configured`);
   const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
@@ -150,7 +154,39 @@ export async function downloadFile(url: string, bot: SlackBotId = "hub"): Promis
   if ((res.headers.get("content-type") ?? "").startsWith("text/html")) {
     throw new Error("Slack returned a web page instead of the file — is files:read granted?");
   }
-  return Buffer.from(await res.arrayBuffer());
+  return readResponseBody(res, opts?.maxBytes);
+}
+
+/** Read a fetch body, optionally aborting once it grows past maxBytes. */
+export async function readResponseBody(res: Response, maxBytes?: number): Promise<Buffer> {
+  if (maxBytes == null) return Buffer.from(await res.arrayBuffer());
+  const declared = Number(res.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+    return buf;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      try {
+        await reader.cancel();
+      } catch {
+        /* already over the cap */
+      }
+      throw new Error(`Slack file exceeds ${maxBytes} bytes`);
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks, total);
 }
 
 // ────────────────────────────────────────────────────────────
@@ -268,6 +304,25 @@ export function listUsers(cursor?: string) {
 }
 
 // ────────────────────────────────────────────────────────────
+// conversations.history (bot token)
+// ------------------------------------------------------------
+// Recent messages in a DM the bot is part of (needs im:history). The
+// Hub assistant reads the last few so a reply like "the second one"
+// keeps its context.
+// ────────────────────────────────────────────────────────────
+
+export function conversationHistory(
+  args: { channel: string; latest?: string; limit?: number },
+  bot?: SlackBotId
+) {
+  return callSlack<{ messages?: SlackHistoryMessage[] }>(
+    "conversations.history",
+    { channel: args.channel, latest: args.latest, limit: args.limit ?? 10 },
+    bot
+  );
+}
+
+// ────────────────────────────────────────────────────────────
 // Acting as a person (user token)
 // ------------------------------------------------------------
 // With a user token the message is theirs: it appears in their own
@@ -295,6 +350,7 @@ export function postMessageAs(
 export type SlackHistoryMessage = {
   ts: string;
   user?: string;
+  bot_id?: string;
   text?: string;
   subtype?: string;
 };

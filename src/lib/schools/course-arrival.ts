@@ -37,6 +37,7 @@ export type StudentStatus = {
     | "finished"
     | "graduated"
     | "left"
+    | "didnt_graduate"
     | "dismissed";
   label: string;
   tone: StatusTone;
@@ -82,6 +83,7 @@ export function arrivalsFor(
 const TERMINAL: Record<string, StudentStatus> = {
   graduated: { key: "graduated", label: "Graduated", tone: "done" },
   decided_to_leave: { key: "left", label: "Left early", tone: "gone" },
+  did_not_graduate: { key: "didnt_graduate", label: "Didn’t graduate", tone: "gone" },
   dismissed: { key: "dismissed", label: "Dismissed", tone: "gone" },
 };
 

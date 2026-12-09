@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { NumberInput } from "@/components/ui/number-input";
 import { DateInput } from "@/components/ui/date-input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -267,8 +268,7 @@ function FundReleasesSection({
                 </div>
                 <div>
                   <Label>Amount (ZAR) *</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     required
@@ -629,8 +629,7 @@ function CashBatchesSection({
                 </div>
                 <div className="col-span-2">
                   <Label>Cash you got *</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     required
@@ -641,8 +640,7 @@ function CashBatchesSection({
                 </div>
                 <div>
                   <Label>Rand that left the account *</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     required
@@ -653,8 +651,7 @@ function CashBatchesSection({
                 </div>
                 <div>
                   <Label>Of that, bank fee</Label>
-                  <Input
-                    type="number"
+                  <NumberInput
                     min="0"
                     step="0.01"
                     value={form.bank_fee}

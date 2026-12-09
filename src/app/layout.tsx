@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Roboto, Roboto_Condensed, Roboto_Mono, Bebas_Neue, Anton, Space_Mono } from "next/font/google";
+import { DEFAULT_OG_DESCRIPTION, DEFAULT_OG_IMAGE, DEFAULT_OG_TITLE, publicSiteUrl } from "@/lib/og/defaults";
 import { Toaster } from "@/components/ui/sonner";
+import { NO_FLASH_SCRIPT } from "@/lib/theme/no-flash-script";
 import "./globals.css";
 
 const roboto = Roboto({
@@ -44,22 +46,25 @@ const spaceMono = Space_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL ||
-      process.env.NEXT_PUBLIC_APP_URL ||
-      "http://localhost:3000"
-  ),
+  metadataBase: new URL(publicSiteUrl()),
   title: {
-    default: "FFSA Hub",
+    default: DEFAULT_OG_TITLE,
     template: "%s · FFSA Hub",
   },
-  description: "Fire & Fragrance South Africa — Internal Operations Platform",
+  description: DEFAULT_OG_DESCRIPTION,
   applicationName: "FFSA Hub",
   openGraph: {
-    title: "FFSA Hub",
-    description: "Fire & Fragrance South Africa — Internal Operations Platform",
+    title: DEFAULT_OG_TITLE,
+    description: DEFAULT_OG_DESCRIPTION,
     siteName: "FFSA Hub",
-    images: ["/brand/ff-wordmark-black.png"],
+    type: "website",
+    images: [DEFAULT_OG_IMAGE],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: DEFAULT_OG_TITLE,
+    description: DEFAULT_OG_DESCRIPTION,
+    images: [DEFAULT_OG_IMAGE],
   },
 };
 
@@ -69,7 +74,18 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" className={`${roboto.variable} ${robotoCondensed.variable} ${robotoMono.variable} ${bebasNeue.variable} ${anton.variable} ${spaceMono.variable}`}>
+    // suppressHydrationWarning: the script below adds the `dark` class to
+    // <html> before React hydrates, so the server and client class lists
+    // legitimately differ on this one element.
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${roboto.variable} ${robotoCondensed.variable} ${robotoMono.variable} ${bebasNeue.variable} ${anton.variable} ${spaceMono.variable}`}
+    >
+      <head>
+        {/* Light / Dark, applied before first paint on every page. */}
+        <script dangerouslySetInnerHTML={{ __html: NO_FLASH_SCRIPT }} />
+      </head>
       <body className={roboto.className}>
         {children}
         <Toaster />

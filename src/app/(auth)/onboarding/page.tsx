@@ -1,5 +1,7 @@
 "use client";
 
+import { AGREEMENTS_UNAVAILABLE_MESSAGE } from "@/lib/consent/unavailable";
+import { ReloadPageButton } from "@/components/profile/reload-page-button";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
@@ -128,6 +130,9 @@ export default function OnboardingPage() {
       accepted_at: string | null;
     }[]
   >([]);
+  // A required policy is published but this account can't read it
+  // (GET /api/consent/required → unreadable[]). Fail closed: block finishing.
+  const [agreementsUnavailable, setAgreementsUnavailable] = useState(false);
   const [consentChecked, setConsentChecked] = useState<Record<string, boolean>>({});
   // Set once everything has saved: shows the confirmation and moves on.
   const [completed, setCompleted] = useState(false);
@@ -235,7 +240,10 @@ export default function OnboardingPage() {
       try {
         const res = await fetch("/api/consent/required");
         if (res.ok) {
-          const { agreements } = await res.json();
+          const { agreements, unreadable } = await res.json();
+          if (Array.isArray(unreadable) && unreadable.length > 0) {
+            setAgreementsUnavailable(true);
+          }
           if (Array.isArray(agreements)) {
             setRequiredAgreements(agreements);
             setConsentChecked(
@@ -348,6 +356,8 @@ export default function OnboardingPage() {
 
   async function handleFinish() {
     if (!userId || saving) return;
+    // The step-7 alert already shows the message; don't repeat it as an error.
+    if (agreementsUnavailable) return;
     if (requiredAgreements.length === 0) {
       setError("Unable to load the required agreements. Please refresh and try again.");
       return;
@@ -1061,6 +1071,18 @@ export default function OnboardingPage() {
               {/* ── Step 7: Consent ── */}
               {step === 7 && (
                 <>
+                  {agreementsUnavailable && (
+                    <div
+                      role="alert"
+                      className="rounded-xl p-4 space-y-3"
+                      style={{ border: "1px solid var(--surface-4)", background: "var(--surface-1)" }}
+                    >
+                      <p style={{ fontSize: "13px", color: "var(--text-primary)", lineHeight: 1.55 }}>
+                        {AGREEMENTS_UNAVAILABLE_MESSAGE}
+                      </p>
+                      <ReloadPageButton />
+                    </div>
+                  )}
                   <p style={{ fontSize: "13px", color: "var(--text-secondary)", lineHeight: 1.55 }}>
                     Before you join FFSA Hub, please read and agree to the following
                     {requiredAgreements.length === 1 ? " policy" : " policies"}. Open
@@ -1173,7 +1195,7 @@ export default function OnboardingPage() {
                   {step === 1 && !passwordSet ? (saving ? "Setting…" : "Set Password & Continue") : "Continue"}
                 </Button>
               ) : (
-                <Button onClick={handleFinish} disabled={saving}>
+                <Button onClick={handleFinish} disabled={saving || agreementsUnavailable}>
                   {saving ? "Saving…" : error ? "Try again" : "Complete Setup"}
                 </Button>
               )}

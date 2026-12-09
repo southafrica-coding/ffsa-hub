@@ -15,6 +15,8 @@ export interface InvoiceNowCharge {
   id: string;
   status: string;
   plan_id: string;
+  /** Finance hold (migration 476): never invoiced now, whatever its status. */
+  on_hold?: boolean | null;
 }
 
 export interface InvoiceNowUpdate {
@@ -27,14 +29,24 @@ export interface InvoiceNowUpdate {
 /** Only charges with no invoice yet can be invoiced now. */
 export const INVOICEABLE = new Set(["scheduled", "needs_decision"]);
 
+/** Not invoiced yet and not on hold. */
+export const canInvoiceNow = (c: { status: string; on_hold?: boolean | null }) =>
+  INVOICEABLE.has(c.status) && c.on_hold !== true;
+
 export function planInvoiceNow(
   charges: InvoiceNowCharge[],
   opts: { together: boolean; today: string; key: string }
 ): { updates: InvoiceNowUpdate[]; skipped: string[]; error: string | null } {
-  const ok = charges.filter((c) => INVOICEABLE.has(c.status));
-  const skipped = charges.filter((c) => !INVOICEABLE.has(c.status)).map((c) => c.id);
+  const ok = charges.filter(canInvoiceNow);
+  const skipped = charges.filter((c) => !canInvoiceNow(c)).map((c) => c.id);
   if (ok.length === 0) {
-    return { updates: [], skipped, error: "None of those charges can be invoiced now — they're already invoiced, paid or cancelled." };
+    return {
+      updates: [],
+      skipped,
+      error: charges.some((c) => c.on_hold === true && INVOICEABLE.has(c.status))
+        ? "Those charges are on hold. Lift the hold first."
+        : "None of those charges can be invoiced now — they're already invoiced, paid or cancelled.",
+    };
   }
   // One invoice can only belong to one billing plan (one Xero contact/org).
   if (opts.together && new Set(ok.map((c) => c.plan_id)).size > 1) {

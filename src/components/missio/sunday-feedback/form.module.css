@@ -1,0 +1,444 @@
+/* Option B — clean and crisp. Scoped to this public form, not the Sundays board. */
+
+.page {
+  --page: #f2f3f1;
+  --panel: #ffffff;
+  --subtle: #e6e8e6;
+  --rule: #d4d7d4;
+  --rule-strong: #767d78;
+  --ink: #1d2520;
+  --ink-2: #4f5551;
+  --ink-3: #5a605c;
+  --link: #1d2520;
+  --accent: #1d2520;
+  --accent-soft: #e6e8e6;
+  --accent-ink: #f3efe4;
+  --frame: #1d2520;
+  --frame-ink: #f3efe4;
+  --frame-ink-2: #c4c8be;
+  --accent-on-frame: #f3efe4;
+  --display: var(--font-missio-display), Fraunces, Georgia, serif;
+  --body: var(--font-missio-body), Archivo, system-ui, sans-serif;
+  --sub: var(--ink-2);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-height: 100dvh;
+  margin: 0;
+  padding: 12px 20px 36px;
+  background: var(--page);
+  color: var(--ink);
+  font-family: var(--body);
+  font-size: 15px;
+  line-height: 1.6;
+  overflow-x: hidden;
+  color-scheme: light;
+}
+
+.column {
+  width: 100%;
+  max-width: 28rem;
+  margin: 0 auto;
+  min-width: 0;
+}
+
+.mark {
+  display: block;
+  width: 100px;
+  max-width: 100%;
+  height: auto;
+  margin: 4px 0 24px;
+}
+
+.eyebrow {
+  margin: 0 0 8px;
+  font-family: var(--body);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.page h1,
+.title {
+  font-family: var(--display), Fraunces, Georgia, serif !important;
+  font-weight: 560 !important;
+  font-optical-sizing: auto;
+  font-size: 36px !important;
+  line-height: 40px !important;
+  letter-spacing: -0.01em !important;
+  text-transform: none !important;
+  color: var(--ink) !important;
+  margin: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.lede {
+  margin: 14px 0 0;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--sub);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-top: 16px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  margin-top: 22px;
+  min-width: 0;
+}
+
+.field,
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.page label:not(.score),
+.fieldLabel {
+  margin: 0;
+  font-family: var(--body) !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  line-height: 20px;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  color: var(--ink) !important;
+  overflow-wrap: anywhere;
+}
+
+.optional {
+  font-weight: 400;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.help {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+
+.page input:not([type="radio"]),
+.page select,
+.page textarea {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0 !important;
+  height: 48px;
+  padding: 0 14px !important;
+  border: 1px solid var(--rule-strong) !important;
+  border-radius: 10px !important;
+  background: var(--panel) !important;
+  color: var(--ink) !important;
+  font-family: var(--body) !important;
+  font-size: 16px !important;
+  font-weight: 400 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  line-height: 1.5 !important;
+}
+
+/* Same left padding as the inputs, and our own chevron with room to its right (the native one sat tight to the border). */
+.page select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding: 0 44px 0 14px !important;
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8' fill='none'%3E%3Cpath d='M1 1.5 6 6.5l5-5' stroke='%231d2520' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 16px center / 12px 8px !important;
+}
+
+.page textarea {
+  height: 96px;
+  padding: 12px 14px !important;
+  resize: vertical;
+}
+
+.page input:not([type="radio"]):focus,
+.page select:focus,
+.page textarea:focus {
+  border-color: var(--accent) !important;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.page input.invalid,
+.page select.invalid,
+.page textarea.invalid,
+.scale.invalid .score {
+  border-color: #9b2c2c !important;
+}
+
+.page textarea::placeholder,
+.page input::placeholder {
+  color: var(--ink-3);
+}
+
+.scale {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.score {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  margin: 0;
+  padding: 0;
+  border: 1.5px solid var(--rule-strong);
+  border-radius: 12px;
+  background: var(--panel);
+  cursor: pointer;
+  font-family: var(--body) !important;
+  font-size: 18px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  color: var(--ink) !important;
+}
+
+.scoreOn {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: none;
+  color: var(--accent-ink) !important;
+}
+
+.score input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.score:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.scaleEnds {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 2px 0 0;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-3);
+}
+
+.scaleEnds span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.team {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  margin: 2px 0 0;
+  padding-top: 22px;
+  border-top: 1px solid var(--rule);
+  min-width: 0;
+}
+
+.teamHeading {
+  margin: 0;
+  font-family: var(--display), Fraunces, Georgia, serif;
+  font-weight: 560;
+  font-optical-sizing: auto;
+  font-size: 22px;
+  line-height: 26px;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.sendBlock {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+.page button,
+.send {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 54px;
+  padding: 12px 16px !important;
+  font-family: var(--body) !important;
+  font-weight: 600 !important;
+  font-size: 16px !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+  border-radius: 10px !important;
+  background: var(--accent) !important;
+  border: 1px solid var(--accent) !important;
+  color: var(--accent-ink) !important;
+  cursor: pointer;
+}
+
+.send:focus-visible,
+.page button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.send[aria-busy="true"] {
+  cursor: progress;
+}
+
+.send:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.thanksPage {
+  display: flex;
+  align-items: center;
+  padding: 28px;
+  background: var(--frame);
+  color: var(--frame-ink);
+  min-height: 100dvh;
+}
+
+.thanksColumn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 18px;
+  min-width: 0;
+  max-width: 28rem;
+}
+
+.thanksMark {
+  display: block;
+  width: auto;
+  max-width: 100%;
+  height: 22px;
+}
+
+.thanksPage .title,
+.thanksPage h1 {
+  margin: 24px 0 0 !important;
+  font-size: 52px !important;
+  line-height: 54px !important;
+  color: var(--frame-ink) !important;
+}
+
+.thanksBody {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.5;
+  color: #dcd8cc;
+  overflow-wrap: anywhere;
+}
+
+.thanksRule {
+  width: 48px;
+  height: 3px;
+  margin: 8px 0;
+  border-radius: 2px;
+  background: var(--accent-on-frame);
+}
+
+.thanksSmall {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.6;
+  color: var(--frame-ink-2);
+  overflow-wrap: anywhere;
+}
+
+.banner {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: #f4e4e1;
+  color: #6b1d1d;
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.usedBanner {
+  margin: 0 0 4px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--subtle);
+  color: var(--ink-2);
+  font-size: 14px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.fieldError {
+  margin: 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: #9b2c2c;
+  overflow-wrap: anywhere;
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Open link: spam trap, off-screen and out of the tab order. */
+.honeypot {
+  position: absolute;
+  left: -10000px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+@media (min-width: 800px) {
+  .thanksColumn {
+    margin-left: 8vw;
+  }
+}

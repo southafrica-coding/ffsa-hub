@@ -3,7 +3,7 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { canManageFinance } from "@/lib/api-auth";
 import { createAuditLog } from "@/services/audit";
-import { planInvoiceNow, INVOICEABLE } from "@/lib/finance/invoice-now";
+import { planInvoiceNow, INVOICEABLE, canInvoiceNow } from "@/lib/finance/invoice-now";
 import { generateDueInvoices } from "@/services/billing-generation";
 import { chooseTemplate, type StoredTemplate } from "@/services/invoice-email-delivery";
 
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const { data: rows, error } = await admin
     .from("student_billing_schedule")
     .select(
-      "id, status, plan_id, label, amount_zar, due_date, student_billing_plans!inner(enrollment_id, program_id, xero_region)"
+      "id, status, on_hold, plan_id, label, amount_zar, due_date, student_billing_plans!inner(enrollment_id, program_id, xero_region)"
     )
     .in("id", chargeIds)
     .eq("student_billing_plans.enrollment_id", enrollmentId);
@@ -49,6 +49,7 @@ export async function POST(request: Request) {
   const mine = (rows ?? []) as Array<{
     id: string;
     status: string;
+    on_hold: boolean | null;
     plan_id: string;
     label: string;
     amount_zar: number;
@@ -79,7 +80,7 @@ export async function POST(request: Request) {
     region,
     region === "us" ? school.email_template_us_id : school.email_template_za_id
   );
-  const chosen = mine.filter((c) => INVOICEABLE.has(c.status));
+  const chosen = mine.filter(canInvoiceNow);
   const total = chosen.reduce((s, c) => s + Number(c.amount_zar), 0);
   const willEmail = school.billing_emails_enabled === true;
 
@@ -99,6 +100,7 @@ export async function POST(request: Request) {
       .from("student_billing_schedule")
       .update({ status: u.status, scheduled_generation_date: u.scheduled_generation_date, combined_group_key: u.combined_group_key })
       .eq("id", u.id)
+      .eq("on_hold", false) // a charge put on hold meanwhile is left alone
       .in("status", [...INVOICEABLE]); // a charge invoiced meanwhile is left alone
     if (upErr) return NextResponse.json({ error: upErr.message }, { status: 500 });
   }

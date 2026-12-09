@@ -3,6 +3,7 @@
 // day (equipment_free_by_day). A phone gets a week strip and a bottom bar.
 
 import type { Metadata } from "next";
+import { DEFAULT_OG_IMAGE } from "@/lib/og/defaults";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft } from "lucide-react";
@@ -41,8 +42,8 @@ import {
 import { photoUrl } from "@/lib/equipment/photos";
 import { randsShort } from "@/lib/equipment/money";
 import { periodForDates } from "@/lib/equipment/pricing";
-import { DEFAULT_SETTINGS, loadStore, withDates } from "@/lib/equipment/storefront";
-import { DateBar, ItemCard, Photo } from "../../_components/store-ui";
+import { DEFAULT_SETTINGS, isForHire, loadStore, withDates } from "@/lib/equipment/storefront";
+import { DateBar, ItemCard, NOT_FOR_HIRE, Photo } from "../../_components/store-ui";
 import { ItemBooking } from "./item-booking";
 
 type Search = { from?: string; to?: string; month?: string; photo?: string };
@@ -53,7 +54,14 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
   const { data } = await getProductBySlug(supabase, slug);
   if (!data) return {};
   const make = [data.brand, data.model].filter(Boolean).join(" ");
-  return { title: `${make ? `${make} ${data.name.toLowerCase()}` : data.name} · Hire · Fire & Fragrance` };
+  const title = `${make ? `${make} ${data.name.toLowerCase()}` : data.name} · Hire · Fire & Fragrance`;
+  const description = "Hire from Fire & Fragrance South Africa. Pick your dates and see what's free.";
+  return {
+    title,
+    description,
+    openGraph: { title, description, images: [DEFAULT_OG_IMAGE] },
+    twitter: { card: "summary_large_image", title, description, images: [DEFAULT_OG_IMAGE] },
+  };
 }
 
 const WEEK = ["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"];
@@ -102,6 +110,9 @@ export default async function ItemPage({
     const { data: units } = await listUnits(supabase, { productId: product.id });
     stock = ((units ?? []) as { status: string }[]).filter((u) => u.status === "available").length;
   }
+  // On show but not for hire: it stays in the building, or every unit is in a
+  // room that doesn't allow hire (migration 400). Nothing below lets anyone pick it.
+  const forHire = isForHire(product, stock);
   const perDay = new Map(((daysRes.data ?? []) as { day: string; free: number }[]).map((d) => [d.day, d.free]));
 
   const allFreeFromIso = free < stock ? (await freeFrom(supabase, product.id, addDays(range.to, 1), stock)).data : null;
@@ -256,8 +267,18 @@ export default async function ItemPage({
           <div className="flex flex-col gap-2 md:hidden">
             <div className="flex justify-between text-[14px]">
               <span className="text-[color:var(--hire-ink)]">{rangeLabel(range.from, range.to)}</span>
-              <span className={free === 0 ? "text-[color:var(--hire-ink)]" : free < stock ? "text-[color:var(--hire-accent)]" : "text-[color:var(--hire-ok)]"}>
-                {free === 0 ? "Booked" : free < stock ? `${free} of ${stock} free` : `${free} free`}
+              <span
+                className={
+                  !forHire
+                    ? "text-[color:var(--hire-muted)]"
+                    : free === 0
+                      ? "text-[color:var(--hire-ink)]"
+                      : free < stock
+                        ? "text-[color:var(--hire-accent)]"
+                        : "text-[color:var(--hire-ok)]"
+                }
+              >
+                {!forHire ? NOT_FOR_HIRE : free === 0 ? "Booked" : free < stock ? `${free} of ${stock} free` : `${free} free`}
               </span>
             </div>
             <div className="grid grid-cols-7 gap-1">
@@ -285,6 +306,8 @@ export default async function ItemPage({
 
           <div className="hidden md:block">
             <ItemBooking
+              slug={product.slug}
+              forHire={forHire}
               variant="box"
               product={quoteProduct}
               settings={qSettings}
@@ -440,6 +463,8 @@ export default async function ItemPage({
         style={{ bottom: "calc(58px + max(10px, env(safe-area-inset-bottom, 0px)))" }}
       >
         <ItemBooking
+          slug={product.slug}
+          forHire={forHire}
           variant="bar"
           product={quoteProduct}
           settings={qSettings}

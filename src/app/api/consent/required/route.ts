@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
-import { getRequiredConsentStatus } from "@/services/consent";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { checkRequiredConsents } from "@/services/consent";
 import { userIsStaff } from "@/lib/users/is-staff";
 
 // GET /api/consent/required — every policy the CALLER must sign, and whether
@@ -25,7 +26,11 @@ export async function GET() {
     .maybeSingle();
 
   const isStaff = await userIsStaff(supabase, user.id, row ?? {});
-  const status = await getRequiredConsentStatus(supabase, user.id, isStaff);
+  // Fail closed like the profile-completion gate: `unreadable` lists policies
+  // that are published but this caller can't read.
+  const { status, unreadable } = await checkRequiredConsents(supabase, user.id, isStaff, {
+    admin: createAdminClient,
+  });
 
   return NextResponse.json({
     agreements: status.map((s) => ({
@@ -35,5 +40,6 @@ export async function GET() {
       accepted: s.accepted,
       accepted_at: s.accepted_at,
     })),
+    unreadable,
   });
 }

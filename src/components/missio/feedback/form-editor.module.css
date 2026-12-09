@@ -1,0 +1,108 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-x: clip;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+
+.headText {
+  min-width: 0;
+  flex: 1 1 240px;
+}
+
+/* On a phone the Missio top bar already says House churches. */
+@media (max-width: 767px) {
+  .headText .title {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+  }
+}
+
+@media (min-width: 768px) {
+  .page {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 16px;
+    row-gap: 16px;
+    align-items: start;
+  }
+
+  .head {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .saveRow {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .page > :not(.head):not(.saveRow) {
+    grid-column: 1 / -1;
+  }
+}
+
+.title {
+  margin: 0;
+  font-size: 32px;
+  line-height: 38px;
+}
+
+.lede {
+  margin: 4px 0 0;
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--ink-2, #5b574d);
+  max-width: 640px;
+}
+
+.save {
+  flex: none;
+}
+
+/* On a phone, Save sits just above the editor (after the share card), not
+   up in the page header. Desktop keeps it on the title row. */
+.saveRow {
+  display: flex;
+  justify-content: flex-end;
+  min-width: 0;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 28px 16px;
+  border: 1.5px dashed var(--rule-strong, #cfc8b6);
+  border-radius: var(--radius-lg, 20px);
+  text-align: center;
+  align-items: center;
+}
+
+.empty p {
+  max-width: 440px;
+  margin: 0;
+  color: var(--ink-2, #5b574d);
+}
+
+.emptyTitle {
+  margin: 6px 0 0;
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 560;
+  line-height: 28px;
+}

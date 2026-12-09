@@ -12,6 +12,7 @@ import {
   type PromoKind,
   type WaivedQuestionRef,
 } from "@/lib/ticketing/promo-codes";
+import { formatSaDateTime } from "@/lib/format/sa-time";
 
 type TicketTypeLite = {
   id: string;
@@ -492,7 +493,7 @@ export function PromoCodesManager({
           type="button"
           onClick={save}
           disabled={busy}
-          className="px-3 py-1 bg-ink text-white text-xs hover:bg-[#262622] disabled:bg-[color:var(--surface-4)]"
+          className="px-3 py-1 bg-ink text-white text-xs hover:bg-[var(--ink-bg-hover)] disabled:bg-[color:var(--surface-4)]"
         >
           Save code
         </button>
@@ -563,10 +564,10 @@ export function PromoCodesManager({
                       <p className="text-xs text-muted-foreground">
                         Valid:
                         {p.valid_from
-                          ? ` from ${new Date(p.valid_from).toLocaleString()}`
+                          ? ` from ${formatSaDateTime(p.valid_from)}`
                           : ""}
                         {p.valid_until
-                          ? ` until ${new Date(p.valid_until).toLocaleString()}`
+                          ? ` until ${formatSaDateTime(p.valid_until)}`
                           : ""}
                       </p>
                     )}

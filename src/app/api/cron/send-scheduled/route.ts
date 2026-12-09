@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { sendScheduledAuthorized } from "@/lib/cron-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { sendCampaignBatch } from "@/services/campaign-send";
 
@@ -13,10 +14,10 @@ export const maxDuration = 60;
 // with scheduled_at in the past) or already 'sending' (resume). Large
 // campaigns drain over successive cron runs.
 export async function GET(request: Request) {
-  const cronSecret = process.env.CRON_SECRET;
-  const auth = request.headers.get("authorization");
-  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`.
-  if (cronSecret && auth !== `Bearer ${cronSecret}`) {
+  // Vercel Cron sends `Authorization: Bearer <CRON_SECRET>`; the Supabase
+  // pg_cron drip job sends a 5-minute HMAC (`Drip <w>.<hex>`) so the shared
+  // secret never sits in pg_net's queue. Fails closed without CRON_SECRET.
+  if (!sendScheduledAuthorized(request)) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 

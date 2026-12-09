@@ -1,4 +1,5 @@
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { ProfileCompletionForm } from "./profile-completion-form";
 import { RequiredAgreementsForm } from "./required-agreements-form";
 import { InsuranceExpiryBanner } from "./insurance-expiry-banner";
@@ -17,9 +18,12 @@ import {
 } from "@/lib/users/profile-fields";
 import { getAllListOptions, activeSets } from "@/services/list-options";
 import { listActiveMinistries } from "@/services/ministries";
+import { selfServiceDepartmentOptions } from "@/lib/users/self-department";
 import { getHouseholdMembers, getHousehold } from "@/services/household";
 import { getHouseholdLinkState } from "@/services/household-link";
-import { getOutstandingConsents } from "@/services/consent";
+import { getConsentGate } from "@/services/consent";
+import { AGREEMENTS_UNAVAILABLE_MESSAGE } from "@/lib/consent/unavailable";
+import { ReloadPageButton } from "./profile/reload-page-button";
 import { userIsStaff } from "@/lib/users/is-staff";
 import { familyGatePlan } from "@/lib/users/marital-status";
 
@@ -40,6 +44,21 @@ function BlockingOverlay({
       </div>
       <GateOverlay>{panel}</GateOverlay>
     </>
+  );
+}
+
+// Consent gate fails closed: a published policy this account can't read.
+function AgreementsUnavailablePanel() {
+  return (
+    <div role="alert" className="mx-auto max-w-md rounded-lg border bg-background p-6 text-center shadow-sm">
+      <h2 className="text-base font-semibold">Agreements unavailable</h2>
+      <p className="mt-2 text-sm text-muted-foreground">
+        {AGREEMENTS_UNAVAILABLE_MESSAGE}
+      </p>
+      <div className="mt-4 flex justify-center">
+        <ReloadPageButton />
+      </div>
+    </div>
   );
 }
 
@@ -124,8 +143,9 @@ export async function ProfileCompletionGate({
     const sets = activeSets(lists);
     const { data: mins } = await listActiveMinistries(supabase);
     if (mins?.length) {
-      sets.department = mins.map(
-        (m: { slug: string; name: string }) => ({ value: m.slug, label: m.name })
+      sets.department = selfServiceDepartmentOptions(
+        mins as { slug: string; name: string }[],
+        row.department
       );
     }
     const fields = applyListOptions(block.fields, sets);
@@ -180,8 +200,8 @@ export async function ProfileCompletionGate({
   // Everything below is a read, so fetch it together and then apply the gates
   // in their usual order. The consent check is needed by everyone who gets
   // past the children gate; the household reads only by staff.
-  const [outstanding, householdResult, householdMembersResult] = await Promise.all([
-    getOutstandingConsents(supabase, user.id, isStaff),
+  const [consentGate, householdResult, householdMembersResult] = await Promise.all([
+    getConsentGate(supabase, user.id, isStaff, { admin: createAdminClient }),
     isStaff ? getHousehold(supabase, user.id) : null,
     isStaff
       ? getHouseholdMembers(supabase, user.id, { excludeLinkedUserId: user.id })
@@ -234,6 +254,16 @@ export async function ProfileCompletionGate({
   //    Each is version-keyed, so a NEW policy (or a new version) re-prompts
   //    the right people automatically. Fail-open if nothing is outstanding.
   //    (`outstanding` was fetched above, alongside the household reads.)
+  //    Fail closed: a policy that is published but this user can't read
+  //    blocks with a clear message instead of being skipped.
+  const { outstanding, unreadable } = consentGate;
+  if (unreadable.length > 0) {
+    return (
+      <BlockingOverlay panel={<AgreementsUnavailablePanel />}>
+        {children}
+      </BlockingOverlay>
+    );
+  }
   if (outstanding.length > 0) {
     return (
       <BlockingOverlay
