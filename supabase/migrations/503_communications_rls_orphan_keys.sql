@@ -1,5 +1,5 @@
 -- ============================================================
--- FFSA Hub — Migration 302: Communications RLS orphan keys,
+-- FFSA Hub — Migration 503: Communications RLS orphan keys,
 --            and public reads for email image buckets
 -- ============================================================
 --
@@ -41,7 +41,9 @@
 --       → campaigns.read
 --     Read of the delivery ledger, written beside events.view and
 --     contacts.view. campaigns.read is the seeded "View campaigns
---     + analytics" key (048).
+--     + analytics" key (048). The policy is the CURRENT one from migration
+--     314 (event-scoped reads via permitted_event_ids / event_id_of_order are
+--     kept); only the dead communications.view key is swapped.
 --
 --   consent_events SELECT "Staff can read consent events"
 --     communications.view
@@ -92,14 +94,7 @@
 DROP POLICY IF EXISTS "Staff can read email messages" ON public.email_messages;
 CREATE POLICY "Staff can read email messages"
   ON public.email_messages FOR SELECT
-  USING (
-    public.is_admin()
-    OR public.has_role('events_admin')
-    OR public.has_role('finance_admin')
-    OR public.has_permission('events.view')
-    OR public.has_permission('campaigns.read')
-    OR public.has_permission('contacts.view')
-  );
+  USING ((SELECT public.is_admin() OR public.has_role('events_admin') OR public.has_role('finance_admin') OR public.has_event_permission('events.view', NULL) OR public.has_permission('campaigns.read') OR public.has_permission('contacts.view')) OR event_id IN (SELECT public.permitted_event_ids('events.view')) OR (event_id IS NULL AND public.event_id_of_order(order_id) IN (SELECT public.permitted_event_ids('events.view'))));
 
 -- ────────────────────────────────────────────────────────────
 -- 2. consent_events — replace communications.view / .send
