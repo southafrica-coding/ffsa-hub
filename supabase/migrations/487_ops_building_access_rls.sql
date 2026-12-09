@@ -157,15 +157,14 @@ CREATE POLICY ops_access_alarm_log_select ON public.ops_access_alarm_log
   FOR SELECT TO authenticated USING (public.is_ops_access_admin() OR actor_id = auth.uid());
 DROP POLICY IF EXISTS ops_access_alarm_log_insert ON public.ops_access_alarm_log;
 
--- ── Alarm state: onboarded members and admins read; onboarded members write ──
+-- ── Alarm state: onboarded members and admins read. Nobody writes through
+-- the API (r9, Review S1): only the server, via 486's
+-- ops_access_set_area_state() with the service role.
 DROP POLICY IF EXISTS ops_access_alarm_state_select ON public.ops_access_alarm_state;
 CREATE POLICY ops_access_alarm_state_select ON public.ops_access_alarm_state
   FOR SELECT TO authenticated USING (public.is_ops_access_admin() OR public.ops_access_alarm_allowed(auth.uid()));
 DROP POLICY IF EXISTS ops_access_alarm_state_write ON public.ops_access_alarm_state;
-CREATE POLICY ops_access_alarm_state_write ON public.ops_access_alarm_state
-  FOR ALL TO authenticated
-  USING (public.ops_access_alarm_allowed(auth.uid()))
-  WITH CHECK (public.ops_access_alarm_allowed(auth.uid()));
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public.ops_access_alarm_state FROM authenticated;
 
 -- ── Checklists: everyone signed in reads, admins add versions ──
 DROP POLICY IF EXISTS ops_access_lockup_checklists_select ON public.ops_access_lockup_checklists;

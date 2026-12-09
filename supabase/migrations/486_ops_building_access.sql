@@ -33,8 +33,12 @@
 --     signature (r8), walkthrough and face stamps are cleared, reinstated_at
 --     is set, and the row lands on approved (r6/r8). The person re-signs;
 --   · every Olarm call (r8, live arm/stay/sleep/disarm and the state read)
---     takes a slot from ops_access_olarm_claim(): alarm-allowed callers
---     only, one call per 20 s globally, 4 attempts per 2 min per person;
+--     takes a slot from ops_access_olarm_claim(): alarm-allowed people
+--     only; presses one per 20 s globally and 4 per 2 min per person; reads
+--     on their own budget (r9) so opening the page never blocks a press;
+--   · the alarm log, the call slot and the cached alarm state are written
+--     ONLY by the Hub server with the service role (r9): anon and
+--     authenticated can't execute those functions or write the state;
 --   · school leaders may request access for THEMSELVES (request_type
 --     'school_leader_self', only into a group with self_request_allowed):
 --     always pending, never auto-approved, no sponsor, decided by an admin
@@ -49,7 +53,7 @@
 --   · nobody decides a request they are the person or the sponsor of, on
 --     any path (the Slack service-role path included);
 --   · acknowledgements and the alarm log are append-only; alarm log rows
---     come only from ops_access_log_alarm(), which sets the actor itself.
+--     come only from ops_access_log_alarm() (server-only since r9).
 --
 -- Three permissions (granted by Jack, not seeded to anyone):
 --   operations.access.admin                — the five access admins
@@ -564,7 +568,7 @@ CREATE TABLE IF NOT EXISTS public.ops_access_alarm_log (
   -- r8: 'read' = a failed state read on page open (logged so a broken
   -- connection shows up in the log; successful reads are not logged).
   command    text NOT NULL CHECK (command IN ('arm', 'disarm', 'stay', 'sleep', 'read', 'unknown')),
-  area       integer NOT NULL CHECK (area >= 0),   -- 0 = an unknown area (logged refusal)
+  area       integer NOT NULL CHECK (area BETWEEN 0 AND 8),   -- 0 = no / an unknown area (r9: never above 8)
   -- r8: 'unconfirmed' = Olarm took the command but the state read back
   -- afterwards isn't what was asked for (or couldn't be read).
   result     text NOT NULL CHECK (result IN ('ok', 'refused', 'error', 'unconfirmed')),
@@ -580,19 +584,25 @@ CREATE INDEX IF NOT EXISTS ops_access_alarm_log_actor ON public.ops_access_alarm
 -- No PIN, no token: none is ever stored.
 
 CREATE TABLE IF NOT EXISTS public.ops_access_alarm_state (
-  area       integer PRIMARY KEY CHECK (area >= 1),
+  area       integer PRIMARY KEY CHECK (area BETWEEN 1 AND 8),
   label      text NOT NULL DEFAULT '',
   state      text NOT NULL DEFAULT 'unknown' CHECK (state IN
                ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown')),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
--- r8: ONE global throttle for every Olarm call (Olarm reportedly blocks a
--- key that calls more often than every ~20 s). One row; only
--- ops_access_olarm_claim() touches it. RLS on, no policies, no grants.
+-- r8/r9: the Olarm call budget (Olarm reportedly blocks a key that calls
+-- more often than every ~20 s). r9 (Review S2): one row per KIND, so a
+-- page-open state read never takes the slot a press needs: 'action' = one
+-- arm/stay/sleep/disarm (plus its own read-back) per 20 s for everyone;
+-- 'read' = at most one shared state refresh per 20 s, and none while the
+-- cached state is under 20 s old. r9 (S1): records who took the slot and
+-- when. Only ops_access_olarm_claim() touches it. RLS on, no policies, no
+-- grants.
 CREATE TABLE IF NOT EXISTS public.ops_access_olarm_throttle (
-  id           smallint PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-  last_call_at timestamptz
+  kind         text PRIMARY KEY CHECK (kind IN ('action', 'read')),
+  last_call_at timestamptz,
+  last_by      uuid REFERENCES public.users (id) ON DELETE SET NULL
 );
 ALTER TABLE public.ops_access_olarm_throttle ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON public.ops_access_olarm_throttle FROM PUBLIC, anon, authenticated, service_role;
@@ -620,10 +630,12 @@ CREATE TABLE IF NOT EXISTS public.ops_access_failed_lockups (
 CREATE INDEX IF NOT EXISTS ops_access_failed_lockups_on ON public.ops_access_failed_lockups (occurred_on DESC);
 
 -- ── Server check for the alarm route ────────────────────────
-CREATE OR REPLACE FUNCTION public.ops_access_alarm_allowed(p_user uuid)
+-- r9: the rule itself, for any user id. Not executable by any API role: only
+-- the definer functions below (and ops_access_alarm_allowed) call it.
+CREATE OR REPLACE FUNCTION public.ops_access_alarm_allowed_for(p_user uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
 AS $$
-  SELECT p_user IS NOT NULL AND p_user = auth.uid() AND EXISTS (
+  SELECT p_user IS NOT NULL AND EXISTS (
     SELECT 1 FROM public.ops_access_members m
      JOIN public.users u ON u.id = m.user_id
      WHERE m.user_id = p_user
@@ -631,6 +643,14 @@ AS $$
        AND public.ops_access_gates_valid(m.user_id, m.signed_at, m.walkthrough_at, m.walkthrough_by,
                                           m.face_enrolled_at, m.face_enrolled_by)
        AND u.is_active IS NOT FALSE);
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_alarm_allowed_for(uuid) FROM PUBLIC, anon, authenticated, service_role;
+
+-- The session's own check (the app asks "may I use the alarm?").
+CREATE OR REPLACE FUNCTION public.ops_access_alarm_allowed(p_user uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT p_user IS NOT NULL AND p_user = auth.uid() AND public.ops_access_alarm_allowed_for(p_user);
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_alarm_allowed(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_alarm_allowed(uuid) TO authenticated;
@@ -643,6 +663,15 @@ AS $$
     FROM public.users u WHERE u.id = auth.uid();
 $$;
 REVOKE ALL ON FUNCTION public.ops_access_caller_name() FROM PUBLIC, anon, authenticated;
+
+-- r9: the same name for a given user (the server-only alarm functions).
+CREATE OR REPLACE FUNCTION public.ops_access_user_name(p_user uuid)
+RETURNS text LANGUAGE sql STABLE SECURITY DEFINER SET search_path = ''
+AS $$
+  SELECT coalesce(nullif(trim(u.preferred_name), ''), nullif(trim(concat_ws(' ', u.first_name, u.last_name)), ''), 'Someone')
+    FROM public.users u WHERE u.id = p_user;
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_user_name(uuid) FROM PUBLIC, anon, authenticated, service_role;
 
 -- (E) The person signs the conditions (an admin may capture it in person).
 CREATE OR REPLACE FUNCTION public.ops_access_sign(
@@ -724,34 +753,50 @@ REVOKE ALL ON FUNCTION public.ops_access_mark_face(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.ops_access_mark_face(uuid) TO authenticated;
 
 
--- ── Alarm log: the only way in (S4) ─────────────────────────
--- 487 gives authenticated no INSERT on the table. The actor is the caller
--- and their Hub name. An "ok", "error" or "unconfirmed" can only be logged
--- by someone the database itself says may use the alarm. r8: also the Olarm
--- HTTP status, the state read back after the action, and whether this was
--- the demo mock (p_mock) or the live Olarm. Bad values are dropped, never
--- stored. Olarm keeps no per-user audit, so this is the only record of who
--- did what.
+-- ── Alarm log, call slot and cached state: SERVER-ONLY (r9, Review S1) ──
+-- Before r9 an onboarded person could call these through PostgREST with
+-- their own session and write a "real-looking" log row, spoof the cached
+-- state or burn the shared Olarm slot. Now none of them is executable by
+-- anon or authenticated. Only the Hub server calls them, with the service
+-- role, passing the actor id from the session it has verified
+-- (getAuthedUser). 487 drops the alarm_state write policy too. Every check
+-- that matters is repeated here against p_actor: the user must exist, and
+-- anything other than a refusal needs ops_access_alarm_allowed_for(p_actor).
+-- Olarm keeps no per-user audit, so this log is the only record.
+
+-- Log one attempt. Refusals are capped per person (20 per 10 minutes;
+-- beyond that the row is dropped and NULL comes back, no error), detail is
+-- capped at 200 characters, areas outside 0–8 become 0 (the server already
+-- maps anything outside OLARM_AREAS to 0: the database can't see the env).
 CREATE OR REPLACE FUNCTION public.ops_access_log_alarm(
-  p_command text, p_area integer, p_result text, p_detail text,
+  p_actor uuid, p_command text, p_area integer, p_result text, p_detail text,
   p_olarm_status integer, p_state_after text, p_mock boolean
 ) RETURNS uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
-DECLARE new_id uuid;
+DECLARE
+  new_id uuid;
+  refusals integer;
 BEGIN
-  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
-  IF p_result NOT IN ('ok', 'refused', 'error', 'unconfirmed') THEN RAISE EXCEPTION 'bad_result' USING ERRCODE = '22023'; END IF;
-  IF p_result <> 'refused' AND NOT public.ops_access_alarm_allowed(auth.uid()) THEN
+  IF p_actor IS NULL OR NOT EXISTS (SELECT 1 FROM public.users WHERE id = p_actor) THEN
+    RAISE EXCEPTION 'unknown_actor' USING ERRCODE = '22023';
+  END IF;
+  IF p_result IS NULL OR p_result NOT IN ('ok', 'refused', 'error', 'unconfirmed') THEN RAISE EXCEPTION 'bad_result' USING ERRCODE = '22023'; END IF;
+  IF p_result <> 'refused' AND NOT public.ops_access_alarm_allowed_for(p_actor) THEN
     RAISE EXCEPTION 'denied' USING ERRCODE = '42501';
+  END IF;
+  IF p_result = 'refused' THEN
+    SELECT count(*) INTO refusals FROM public.ops_access_alarm_log
+     WHERE actor_id = p_actor AND result = 'refused' AND at > clock_timestamp() - interval '10 minutes';
+    IF refusals >= 20 THEN RETURN NULL; END IF;
   END IF;
   INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, detail, olarm_status, state_after, mock)
   VALUES (
-    auth.uid(),
-    public.ops_access_caller_name(),
+    p_actor,
+    public.ops_access_user_name(p_actor),
     CASE WHEN p_command IN ('arm', 'disarm', 'stay', 'sleep', 'read') THEN p_command ELSE 'unknown' END,
-    CASE WHEN p_area >= 1 THEN p_area ELSE 0 END,
+    CASE WHEN p_area BETWEEN 1 AND 8 THEN p_area ELSE 0 END,
     p_result,
-    left(p_detail, 500),
+    left(p_detail, 200),
     CASE WHEN p_olarm_status BETWEEN 100 AND 599 THEN p_olarm_status END,
     CASE WHEN p_state_after IN ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown') THEN p_state_after END,
     coalesce(p_mock, true)
@@ -760,49 +805,81 @@ BEGIN
   RETURN new_id;
 END;
 $$;
-REVOKE ALL ON FUNCTION public.ops_access_log_alarm(text, integer, text, text, integer, text, boolean) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.ops_access_log_alarm(text, integer, text, text, integer, text, boolean) TO authenticated;
+REVOKE ALL ON FUNCTION public.ops_access_log_alarm(uuid, text, integer, text, text, integer, text, boolean) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.ops_access_log_alarm(uuid, text, integer, text, text, integer, text, boolean) TO service_role;
 
--- ── r8: Olarm call slot (global throttle + per-user rate limit) ──
--- Called by the server, as the signed-in user, before EVERY Olarm call
--- ('action' = arm/stay/sleep/disarm, 'read' = the state fetch on page
--- open). Only people the database says may use the alarm get a slot.
---   · per user ('action' only): at most 4 logged attempts in 2 minutes
---     (refusals count, so hammering the button locks you out for a bit);
---   · global: at most one Olarm call slot every 20 s, across every user and
---     server instance (the row lock makes it race-free). An action's own
---     state read-back is part of its slot.
--- Returns {"ok": true} or {"ok": false, "reason": "busy"|"user_limit", "retry_after": seconds}.
-CREATE OR REPLACE FUNCTION public.ops_access_olarm_claim(p_kind text)
+-- The Olarm call budget. Called by the server before EVERY Olarm call.
+--   'action' (arm/stay/sleep/disarm, plus its own read-back):
+--     · per person: at most 4 presses that reached Olarm in 2 minutes. A
+--       press refused here (busy, limit) is not counted (r9, S2);
+--     · global: one every 20 s, for everyone, on every server instance
+--       (the row lock makes it race-free). Reads never take this slot.
+--   'read' (the shared state refresh when the alarm page opens):
+--     · 'fresh' when the cached state is under 20 s old (everyone shares
+--       the cache, so no call is needed);
+--     · global: one every 20 s, on its own row, so it never blocks a press.
+-- Records who took the slot. Returns {"ok": true} or {"ok": false,
+-- "reason": "busy"|"user_limit"|"fresh", "retry_after": seconds}.
+CREATE OR REPLACE FUNCTION public.ops_access_olarm_claim(p_actor uuid, p_kind text)
 RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
 AS $$
 DECLARE
   last_at timestamptz;
   recent integer;
+  fresh_at timestamptz;
   gap constant interval := interval '20 seconds';
 BEGIN
-  IF auth.uid() IS NULL THEN RAISE EXCEPTION 'not_authenticated' USING ERRCODE = '42501'; END IF;
   IF p_kind IS NULL OR p_kind NOT IN ('action', 'read') THEN RAISE EXCEPTION 'bad_kind' USING ERRCODE = '22023'; END IF;
-  IF NOT public.ops_access_alarm_allowed(auth.uid()) THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
+  IF NOT public.ops_access_alarm_allowed_for(p_actor) THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
   IF p_kind = 'action' THEN
     SELECT count(*) INTO recent FROM public.ops_access_alarm_log
-     WHERE actor_id = auth.uid() AND command <> 'read' AND at > clock_timestamp() - interval '2 minutes';
+     WHERE actor_id = p_actor AND command IN ('arm', 'disarm', 'stay', 'sleep')
+       AND result <> 'refused' AND at > clock_timestamp() - interval '2 minutes';
     IF recent >= 4 THEN
       RETURN jsonb_build_object('ok', false, 'reason', 'user_limit', 'retry_after', 120);
     END IF;
+  ELSE
+    SELECT max(updated_at) INTO fresh_at FROM public.ops_access_alarm_state;
+    IF fresh_at IS NOT NULL AND fresh_at > clock_timestamp() - gap THEN
+      RETURN jsonb_build_object('ok', false, 'reason', 'fresh',
+        'retry_after', greatest(1, ceil(extract(epoch FROM (fresh_at + gap - clock_timestamp())))::integer));
+    END IF;
   END IF;
-  INSERT INTO public.ops_access_olarm_throttle (id, last_call_at) VALUES (1, NULL) ON CONFLICT (id) DO NOTHING;
-  SELECT last_call_at INTO last_at FROM public.ops_access_olarm_throttle WHERE id = 1 FOR UPDATE;
+  INSERT INTO public.ops_access_olarm_throttle (kind, last_call_at) VALUES (p_kind, NULL) ON CONFLICT (kind) DO NOTHING;
+  SELECT last_call_at INTO last_at FROM public.ops_access_olarm_throttle WHERE kind = p_kind FOR UPDATE;
   IF last_at IS NOT NULL AND last_at > clock_timestamp() - gap THEN
     RETURN jsonb_build_object('ok', false, 'reason', 'busy',
       'retry_after', greatest(1, ceil(extract(epoch FROM (last_at + gap - clock_timestamp())))::integer));
   END IF;
-  UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() WHERE id = 1;
+  UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp(), last_by = p_actor WHERE kind = p_kind;
   RETURN jsonb_build_object('ok', true);
 END;
 $$;
-REVOKE ALL ON FUNCTION public.ops_access_olarm_claim(text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.ops_access_olarm_claim(text) TO authenticated;
+REVOKE ALL ON FUNCTION public.ops_access_olarm_claim(uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.ops_access_olarm_claim(uuid, text) TO service_role;
+
+-- Cache what Olarm reported for one area (after a press's read-back or the
+-- page-open read). Areas 1–8 only (the server passes only OLARM_AREAS ones);
+-- the actor must be alarm-allowed. The label is only replaced when given.
+CREATE OR REPLACE FUNCTION public.ops_access_set_area_state(p_actor uuid, p_area integer, p_state text, p_label text)
+RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = ''
+AS $$
+BEGIN
+  IF NOT public.ops_access_alarm_allowed_for(p_actor) THEN RAISE EXCEPTION 'denied' USING ERRCODE = '42501'; END IF;
+  IF p_area IS NULL OR p_area NOT BETWEEN 1 AND 8 THEN RAISE EXCEPTION 'bad_area' USING ERRCODE = '22023'; END IF;
+  IF p_state IS NULL OR p_state NOT IN ('armed', 'disarmed', 'notready', 'stay', 'sleep', 'partial', 'pending', 'alarm', 'unknown') THEN
+    RAISE EXCEPTION 'bad_state' USING ERRCODE = '22023';
+  END IF;
+  INSERT INTO public.ops_access_alarm_state (area, label, state, updated_at)
+  VALUES (p_area, coalesce(left(nullif(trim(p_label), ''), 60), ''), p_state, clock_timestamp())
+  ON CONFLICT (area) DO UPDATE
+    SET state = EXCLUDED.state,
+        updated_at = EXCLUDED.updated_at,
+        label = CASE WHEN nullif(trim(p_label), '') IS NULL THEN public.ops_access_alarm_state.label ELSE EXCLUDED.label END;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.ops_access_set_area_state(uuid, integer, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.ops_access_set_area_state(uuid, integer, text, text) TO service_role;
 
 -- ============================================================
 -- Validation (after apply)

@@ -862,85 +862,177 @@ SELECT public.expect_rows(format($s$UPDATE public.ops_access_members SET status 
   'abababab-abab-abab-abab-abababababab', :'m_xan'), 1, 'service role records another admin declining');
 RESET ROLE;
 
--- ── 8. Alarm log: only through ops_access_log_alarm() (S4) ──
+-- ── 8. Alarm log: only through ops_access_log_alarm(), and only the server (S4, r9 S1) ──
 SET ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
 SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result, mock)
   VALUES (auth.uid(), 'Xan', 'arm', 1, 'ok', false)$s$, '42501', 'S4: no direct INSERT into the alarm log');
 SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result)
   VALUES ('33333333-3333-3333-3333-333333333333', 'Uma', 'disarm', 1, 'ok')$s$, '42501', 'S4: cannot forge another actor');
-SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'ok', 'forged', 200, 'armed', false)$s$, '42501',
-  'S4: someone without alarm permission cannot log an ok');
-SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Not onboarded', NULL, NULL, true);
-SELECT public.ops_access_log_alarm('open-sesame', -5, 'refused', 'Unknown command', NULL, NULL, NULL);
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND mock
-  AND actor_name = 'Xan Attacker'$s$, 2, 'S4: refusals logged with the real actor, mock set server-side');
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE command = 'unknown' AND area = 0$s$, 1,
-  'unknown command logged as a refusal');
+-- r9 S1.4 (Review repro): a signed-in user not on the list could insert unlimited refused rows.
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'arm', 1, 'refused', repeat('x', 500), 403, 'alarm', false)
+  FROM generate_series(1, 50)$s$, '42501', 'r9 S1.4: an outsider cannot write refused rows through the API');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'refused', 'spam', 403, 'alarm', false)$s$, NULL,
+  'r9 S1.4: the r8 7-argument log function is gone');
+-- r9 S1.1 (Review repro): an onboarded person wrote a "real-looking" ok row for themselves.
 SELECT set_config('request.jwt.claim.sub', '33333333-3333-3333-3333-333333333333', false);
-SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL, 200, 'armed', false);
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'ok'
-  AND olarm_status = 200 AND state_after = 'armed' AND NOT mock$s$, 1,
-  'an onboarded person logs an ok as themselves (r8: Olarm status, state read back, live)');
--- r8: sleep and unconfirmed are new; bad status / state values are dropped, not stored.
-SELECT public.ops_access_log_alarm('sleep', 1, 'unconfirmed', 'Asked sleep; alarm shows notready', 200, 'notready', false);
-SELECT public.ops_access_log_alarm('disarm', 1, 'error', 'Olarm said 401', 99999, 'hacked', false);
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND command = 'sleep' AND result = 'unconfirmed' AND state_after = 'notready'$s$, 1,
-  'r8: sleep + unconfirmed logged with the state read back');
-SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = auth.uid() AND result = 'error' AND olarm_status IS NULL AND state_after IS NULL$s$, 1,
-  'r8: out-of-range HTTP status and unknown states are dropped');
-SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'maybe', NULL, NULL, NULL, false)$s$, '22023', 'r8: unknown result refused');
+SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r9 setup: Uma has the alarm');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL, 200, 'armed', false)$s$, NULL,
+  'r9 S1.1: the old self-log call no longer exists');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm(auth.uid(), 'arm', 1, 'ok', NULL, 200, 'armed', false)$s$, '42501',
+  'r9 S1.1: an onboarded person cannot log an ok for themselves');
+SELECT public.expect_error($s$SELECT public.ops_access_alarm_allowed_for('33333333-3333-3333-3333-333333333333')$s$, '42501',
+  'r9: the internal allowed-for check is not callable by users');
+SELECT public.expect_error($s$SELECT public.ops_access_user_name('33333333-3333-3333-3333-333333333333')$s$, '42501',
+  'r9: the internal name lookup is not callable by users');
+-- r9 S1.2 (Review repro): an onboarded person spoofed the cached alarm state.
+SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_state (area, label, state, updated_at)
+  VALUES (1, 'Main (spoofed)', 'armed', now() + interval '1 day')
+  ON CONFLICT (area) DO UPDATE SET state = 'armed', label = 'Main (spoofed)', updated_at = now() + interval '1 day'$s$, '42501',
+  'r9 S1.2: no direct write to the cached alarm state');
+SELECT public.expect_error($s$UPDATE public.ops_access_alarm_state SET state = 'armed'$s$, '42501', 'r9 S1.2: no direct update of the cached state');
+SELECT public.expect_error($s$DELETE FROM public.ops_access_alarm_state$s$, '42501', 'r9 S1.2: no direct delete of the cached state');
+SELECT public.expect_error($s$SELECT public.ops_access_set_area_state(auth.uid(), 1, 'armed', 'Main (spoofed)')$s$, '42501',
+  'r9 S1.2: the state RPC is server-only');
+SELECT public.expect_count($q$SELECT 1 FROM pg_policies WHERE tablename = 'ops_access_alarm_state' AND cmd <> 'SELECT'$q$, 0,
+  'r9 S1.2: no write policy on the cached state');
 SELECT public.expect_error($s$UPDATE public.ops_access_alarm_log SET result = 'refused'$s$, '42501', 'alarm log is append-only');
 SELECT public.expect_error($s$DELETE FROM public.ops_access_alarm_log$s$, '42501', 'alarm log cannot be deleted from');
 RESET ROLE;
-SET ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
-SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('disarm', 1, 'unconfirmed', NULL, 200, 'disarmed', false)$s$, '42501',
-  'r8: someone without alarm permission cannot log an unconfirmed either');
+SET ROLE anon;
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'arm', 1, 'refused', NULL, NULL, NULL, NULL)$s$, '42501',
+  'r9: anon cannot log');
 RESET ROLE;
 
--- ── 8b. r8: Olarm call slot (global throttle + per-user limit) ──
+-- The server (service role, no session) logs with the actor it verified.
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'arm', 1, 'ok', 'forged', 200, 'armed', false)$s$, '42501',
+  'S4: someone without alarm permission cannot have an ok logged, even by the server');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm(NULL, 'arm', 1, 'refused', NULL, NULL, NULL, false)$s$, '22023', 'r9: the actor is required');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('12121212-1212-1212-1212-121212121212'::uuid, 'arm', 1, 'refused', NULL, NULL, NULL, false)$s$, '22023',
+  'r9: the actor must be a Hub user');
+SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'disarm', 1, 'refused', 'Not onboarded', NULL, NULL, true);
+SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'open-sesame', -5, 'refused', 'Unknown command', NULL, NULL, NULL);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '99999999-9999-9999-9999-999999999999' AND mock
+  AND actor_name = 'Xan Attacker'$s$, 2, 'S4: refusals logged with the verified actor and their Hub name');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE command = 'unknown' AND area = 0$s$, 1,
+  'unknown command logged as a refusal');
+SELECT public.ops_access_log_alarm('33333333-3333-3333-3333-333333333333'::uuid, 'arm', 1, 'ok', NULL, 200, 'armed', false);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '33333333-3333-3333-3333-333333333333' AND result = 'ok'
+  AND olarm_status = 200 AND state_after = 'armed' AND NOT mock AND actor_name = 'Uma Person'$s$, 1,
+  'the server logs an ok for an onboarded person (Olarm status, state read back, live)');
+SELECT public.ops_access_log_alarm('33333333-3333-3333-3333-333333333333'::uuid, 'sleep', 1, 'unconfirmed', 'Asked sleep; alarm shows notready', 200, 'notready', false);
+SELECT public.ops_access_log_alarm('33333333-3333-3333-3333-333333333333'::uuid, 'disarm', 1, 'error', 'Olarm said 401', 99999, 'hacked', false);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '33333333-3333-3333-3333-333333333333' AND command = 'sleep' AND result = 'unconfirmed' AND state_after = 'notready'$s$, 1,
+  'r8: sleep + unconfirmed logged with the state read back');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '33333333-3333-3333-3333-333333333333' AND result = 'error' AND olarm_status IS NULL AND state_after IS NULL$s$, 1,
+  'r8: out-of-range HTTP status and unknown states are dropped');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('33333333-3333-3333-3333-333333333333'::uuid, 'arm', 1, 'maybe', NULL, NULL, NULL, false)$s$, '22023', 'r8: unknown result refused');
+SELECT public.expect_error($s$SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'disarm', 1, 'unconfirmed', NULL, 200, 'disarmed', false)$s$, '42501',
+  'r8: someone without alarm permission cannot have an unconfirmed logged either');
+-- N4: areas outside 1–8 are stored as 0 (the server maps anything outside OLARM_AREAS to 0 first).
+SELECT public.ops_access_log_alarm('33333333-3333-3333-3333-333333333333'::uuid, 'arm', 99, 'refused', 'Unknown area', NULL, NULL, false);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '33333333-3333-3333-3333-333333333333' AND area > 8$s$, 0,
+  'r9 N4: area 99 is never stored');
+SELECT public.expect_error($s$INSERT INTO public.ops_access_alarm_log (actor_id, actor_name, command, area, result) VALUES (NULL, 'x', 'arm', 9, 'refused')$s$, '23514',
+  'r9 N4: the table itself refuses area 9');
+-- S1.4: refusals are capped per person (20 per 10 minutes) and detail at 200 characters.
+SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'arm', 1, 'refused', repeat('x', 500), 403, 'alarm', false)
+  FROM generate_series(1, 50);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE actor_id = '99999999-9999-9999-9999-999999999999' AND result = 'refused'$s$, 20,
+  'r9 S1.4: 50 refusals in a row store 20 (cap per person per 10 minutes)');
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_log WHERE length(detail) > 200$s$, 0, 'r9 S1.4: detail capped at 200 characters');
+SELECT public.expect_true($s$SELECT public.ops_access_log_alarm('99999999-9999-9999-9999-999999999999'::uuid, 'arm', 1, 'refused', NULL, NULL, NULL, false) IS NULL$s$,
+  'r9 S1.4: over the cap the row is dropped quietly (NULL, no error)');
+-- The cached state: server-only, areas 1–8, alarm-allowed actor, label kept unless given.
+SELECT public.expect_error($s$SELECT public.ops_access_set_area_state('99999999-9999-9999-9999-999999999999'::uuid, 1, 'armed', 'X')$s$, '42501',
+  'r9: the state is only cached for an alarm-allowed actor');
+SELECT public.expect_error($s$SELECT public.ops_access_set_area_state('33333333-3333-3333-3333-333333333333'::uuid, 9, 'armed', NULL)$s$, '22023', 'r9 N4: area 9 refused');
+SELECT public.expect_error($s$SELECT public.ops_access_set_area_state('33333333-3333-3333-3333-333333333333'::uuid, 1, 'hacked', NULL)$s$, '22023', 'r9: unknown state refused');
+SELECT public.ops_access_set_area_state('33333333-3333-3333-3333-333333333333'::uuid, 1, 'armed', 'Main hall');
+SELECT public.ops_access_set_area_state('33333333-3333-3333-3333-333333333333'::uuid, 1, 'disarmed', NULL);
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_alarm_state WHERE area = 1 AND state = 'disarmed' AND label = 'Main hall'
+  AND updated_at <= clock_timestamp()$s$, 1, 'r9: the server caches the state; the label stays when none is given');
+RESET ROLE;
+DELETE FROM public.ops_access_alarm_state;
+DELETE FROM public.ops_access_alarm_log WHERE actor_id = '99999999-9999-9999-9999-999999999999' AND detail LIKE 'xxx%';
+
+-- ── 8b. r8/r9: Olarm call budget (server-only; reads on their own budget) ──
 SET ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', '99999999-9999-9999-9999-999999999999', false);
-SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('action')$s$, '42501', 'r8: no Olarm slot without alarm permission');
-SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('read')$s$, '42501', 'r8: no Olarm read slot without alarm permission either');
-SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: the throttle table is not readable');
-SELECT public.expect_error($s$UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL$s$, '42501', 'r8: the throttle cannot be reset by a user');
 SELECT set_config('request.jwt.claim.sub', '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d', false);
 SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r8 setup: Gideon has the alarm');
-SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('reboot')$s$, '22023', 'r8: unknown slot kind refused');
-SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('read') ->> 'ok')::boolean$s$, 'r8: first call gets the slot');
-SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "busy"}'$s$, 'r8: a second call inside 20 s is refused (global)');
-SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('action') ->> 'retry_after')::int BETWEEN 1 AND 20$s$, 'r8: busy says how long to wait');
-RESET ROLE;
-SET ROLE service_role;
-SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: not even the service role reads the throttle');
+-- r9 S1.3 (Review repro): an onboarded person called claim('read') every 20 s and starved every press, untraced.
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('read')$s$, NULL, 'r9 S1.3: the r8 1-argument claim is gone');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim(auth.uid(), 'read')$s$, '42501', 'r9 S1.3: users cannot take a slot through the API');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim(auth.uid(), 'action')$s$, '42501', 'r9 S1.3: nor an action slot');
+SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: the throttle table is not readable');
+SELECT public.expect_error($s$UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL$s$, '42501', 'r8: the throttle cannot be reset by a user');
 RESET ROLE;
 SET ROLE anon;
-SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('read')$s$, '42501', 'r8: anon has no Olarm slot');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid, 'read')$s$, '42501', 'r8: anon has no Olarm slot');
 RESET ROLE;
--- Another person is throttled by the same global slot.
-UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() - interval '5 seconds';
-SET ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
-SELECT public.expect_true($s$SELECT public.ops_access_alarm_allowed(auth.uid())$s$, 'r8 setup: Dee has the alarm');
-SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "busy"}'$s$, 'r8: the throttle is global, not per user');
+SET ROLE service_role;
+SELECT set_config('request.jwt.claim.sub', '', false);
+SELECT public.expect_error($s$SELECT * FROM public.ops_access_olarm_throttle$s$, '42501', 'r8: not even the service role reads the throttle directly');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('99999999-9999-9999-9999-999999999999'::uuid, 'action')$s$, '42501', 'r8: no Olarm slot without alarm permission');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('99999999-9999-9999-9999-999999999999'::uuid, 'read')$s$, '42501', 'r8: no read slot without alarm permission either');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim(NULL, 'read')$s$, '42501', 'r9: no actor, no slot');
+SELECT public.expect_error($s$SELECT public.ops_access_olarm_claim('9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid, 'reboot')$s$, '22023', 'r8: unknown slot kind refused');
+-- r9 S2 (Review repro O3): read, then a press 1 s later. r8 said busy; now the press goes straight through.
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid, 'read') ->> 'ok')::boolean$s$, 'r9 S2: page-open read gets a read slot');
+SELECT pg_sleep(1);
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'::uuid, 'action') ->> 'ok')::boolean$s$,
+  'r9 S2: a press right after the same person''s page-open read is NOT blocked');
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'read') @> '{"ok": false, "reason": "busy"}'$s$,
+  'r9 S2: a second read inside 20 s is refused (shared read budget)');
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') @> '{"ok": false, "reason": "busy"}'$s$,
+  'r8: a second press inside 20 s is refused (global action slot)');
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') ->> 'retry_after')::int BETWEEN 1 AND 20$s$, 'r8: busy says how long to wait');
+RESET ROLE;
+-- S1.3: the throttle records who took each slot.
+SELECT public.expect_count($s$SELECT 1 FROM public.ops_access_olarm_throttle WHERE last_by = '9d9d9d9d-9d9d-9d9d-9d9d-9d9d9d9d9d9d'
+  AND last_call_at IS NOT NULL$s$, 2, 'r9 S1.3: both slots record Gideon as the last caller');
+-- S2: a fresh cached state means no read is needed (shared cache).
+UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
+SET ROLE service_role;
+SELECT public.ops_access_set_area_state('dededede-dede-dede-dede-dededededede'::uuid, 1, 'armed', NULL);
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'read') @> '{"ok": false, "reason": "fresh"}'$s$,
+  'r9 S2: the cache was refreshed under 20 s ago, so no read is made');
+RESET ROLE;
+UPDATE public.ops_access_alarm_state SET updated_at = clock_timestamp() - interval '25 seconds';
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'read') ->> 'ok')::boolean$s$,
+  'r9 S2: an older cache gets refreshed');
+-- Global: the action slot is shared by everyone.
+RESET ROLE;
+UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() - interval '5 seconds' WHERE kind = 'action';
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') @> '{"ok": false, "reason": "busy"}'$s$, 'r8: the action slot is global, not per user');
 RESET ROLE;
 UPDATE public.ops_access_olarm_throttle SET last_call_at = clock_timestamp() - interval '21 seconds';
-SET ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
-SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('action') ->> 'ok')::boolean$s$, 'r8: after 20 s the slot is free again');
--- Per-user: 4 logged attempts in 2 minutes and actions stop, even with the global slot free.
-SELECT public.ops_access_log_alarm('arm', 1, 'ok', NULL, 200, 'armed', false);
-SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
-SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
-SELECT public.ops_access_log_alarm('disarm', 1, 'refused', 'Rate limited', NULL, NULL, false);
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') ->> 'ok')::boolean$s$, 'r8: after 20 s the slot is free again');
+-- r9 S2: presses that were refused (busy, limit) don't count against the person; presses that reached Olarm do.
+SELECT public.ops_access_log_alarm('dededede-dede-dede-dede-dededededede'::uuid, 'disarm', 1, 'refused', 'Rate limited', NULL, NULL, false) FROM generate_series(1, 6);
 RESET ROLE;
 UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
-SET ROLE authenticated;
-SELECT set_config('request.jwt.claim.sub', 'dededede-dede-dede-dede-dededededede', false);
-SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('action') @> '{"ok": false, "reason": "user_limit"}'$s$, 'r8: per-user limit (4 attempts / 2 min)');
-SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('read') ->> 'ok')::boolean$s$, 'r8: the per-user limit is for actions; a state read still gets the free slot');
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') ->> 'ok')::boolean$s$,
+  'r9 S2: six blocked presses do not use up the person''s limit');
+SELECT public.ops_access_log_alarm('dededede-dede-dede-dede-dededededede'::uuid, 'arm', 1, 'ok', NULL, 200, 'armed', false);
+SELECT public.ops_access_log_alarm('dededede-dede-dede-dede-dededededede'::uuid, 'disarm', 1, 'error', 'timeout', NULL, NULL, false);
+SELECT public.ops_access_log_alarm('dededede-dede-dede-dede-dededededede'::uuid, 'stay', 1, 'unconfirmed', 'notready', 200, 'notready', false);
+SELECT public.ops_access_log_alarm('dededede-dede-dede-dede-dededededede'::uuid, 'arm', 1, 'ok', NULL, 200, 'armed', false);
+RESET ROLE;
+UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'action') @> '{"ok": false, "reason": "user_limit"}'$s$,
+  'r8/r9: per-person limit: 4 presses that reached Olarm in 2 minutes');
+RESET ROLE;
+DELETE FROM public.ops_access_alarm_state;
+SET ROLE service_role;
+SELECT public.expect_true($s$SELECT (public.ops_access_olarm_claim('dededede-dede-dede-dede-dededededede'::uuid, 'read') ->> 'ok')::boolean$s$, 'r8: the per-person limit is for presses; a read still gets its slot');
 RESET ROLE;
 UPDATE public.ops_access_olarm_throttle SET last_call_at = NULL;
 
