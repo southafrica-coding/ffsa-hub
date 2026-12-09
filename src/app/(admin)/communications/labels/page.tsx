@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { requireModuleAccess } from "@/lib/require-permission";
+import { canManageComms } from "@/lib/api-auth";
 import { getLabels } from "@/services/labels";
 import { Masthead } from "@/components/ffsa";
 import { LabelsManager, type LabelRow } from "./labels-manager";
@@ -15,6 +16,13 @@ export default async function LabelsPage() {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
   await requireModuleAccess(supabase, user.id, "communications");
+
+  // Same gate as the label write routes (PATCH/DELETE /api/labels/[id], and
+  // POST /api/labels once draft #520 lands): comms_admin, admin, super_admin,
+  // or the communications.manage_labels grant.
+  const canManageLabels = await canManageComms(supabase, user.id, [
+    "communications.manage_labels",
+  ]);
 
   // All labels (active + hidden), plus a per-label contact count in one round
   // trip — reduce the join table's label_id column in JS (same technique as
@@ -46,7 +54,11 @@ export default async function LabelsPage() {
           it permanently.
         </p>
 
-        <LabelsManager initialLabels={labels} counts={counts} />
+        <LabelsManager
+          initialLabels={labels}
+          counts={counts}
+          canManage={canManageLabels}
+        />
       </div>
     </div>
   );
