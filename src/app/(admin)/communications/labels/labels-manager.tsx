@@ -27,6 +27,10 @@ import {
 } from "@/components/ui/dialog";
 import { SectionBar, StatusPill } from "@/components/ffsa";
 import { LABEL_PALETTE, getLabelColors } from "@/lib/label-color";
+import {
+  commsErrorCopy,
+  statusOf,
+} from "@/app/(admin)/communications/_lib/error-copy";
 
 export type LabelRow = {
   id: string;
@@ -63,9 +67,15 @@ function sortLabels(list: LabelRow[]): LabelRow[] {
 export function LabelsManager({
   initialLabels,
   counts,
+  canManage,
 }: {
   initialLabels: LabelRow[];
   counts: Record<string, number>;
+  /**
+   * Whether the signed-in person may create labels (the same comms manage
+   * check POST /api/labels uses). The Create label form is hidden otherwise.
+   */
+  canManage: boolean;
 }) {
   const router = useRouter();
   const [labels, setLabels] = useState<LabelRow[]>(sortLabels(initialLabels));
@@ -81,6 +91,10 @@ export function LabelsManager({
   const [deleting, setDeleting] = useState(false);
   const [newName, setNewName] = useState("");
   const [creating, setCreating] = useState(false);
+  // Hidden for people without the manage permission, and also after the
+  // server answers a create with 403 (the permission changed meanwhile).
+  const [createForbidden, setCreateForbidden] = useState(false);
+  const showCreate = canManage && !createForbidden;
   const phone = usePhoneLayout();
   // Pick up server fields (the assigned colour, a rename from refresh) once
   // the in-progress edit is closed.
@@ -105,15 +119,16 @@ export function LabelsManager({
     setErr(null);
     setMsg(null);
     setBusyId(id);
-    const res = await fetch(`/api/labels/${id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+    const { res, status } = await statusOf(
+      fetch(`/api/labels/${id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      })
+    );
     setBusyId(null);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setErr(d.error ?? "Update failed");
+    if (!res || !res.ok) {
+      setErr(commsErrorCopy(status, "update-label"));
       return null;
     }
     const data = (await res.json()) as { label: LabelRow };
@@ -168,20 +183,26 @@ export function LabelsManager({
     setErr(null);
     setMsg(null);
     setCreating(true);
-    const res = await fetch("/api/labels", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
+    const { res, status } = await statusOf(
+      fetch("/api/labels", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      })
+    );
     setCreating(false);
+    if (!res || !res.ok) {
+      setErr(commsErrorCopy(status, "create-label"));
+      if (status === 403) setCreateForbidden(true);
+      return;
+    }
     const data = (await res.json().catch(() => ({}))) as {
       id?: string;
       name?: string;
       slug?: string;
-      error?: string;
     };
-    if (!res.ok || !data.id || !data.name || !data.slug) {
-      setErr(data.error ?? "Could not create label");
+    if (!data.id || !data.name || !data.slug) {
+      setErr(commsErrorCopy(0, "create-label"));
       return;
     }
     const existed = labels.some((l) => l.id === data.id);
@@ -213,13 +234,14 @@ export function LabelsManager({
     if (!deleteTarget) return;
     setDeleteErr(null);
     setDeleting(true);
-    const res = await fetch(`/api/labels/${deleteTarget.id}`, {
-      method: "DELETE",
-    });
+    const { res, status } = await statusOf(
+      fetch(`/api/labels/${deleteTarget.id}`, {
+        method: "DELETE",
+      })
+    );
     setDeleting(false);
-    if (!res.ok) {
-      const d = (await res.json().catch(() => ({}))) as { error?: string };
-      setDeleteErr(d.error ?? "Delete failed");
+    if (!res || !res.ok) {
+      setDeleteErr(commsErrorCopy(status, "delete-label"));
       return;
     }
     setLabels((list) => list.filter((l) => l.id !== deleteTarget.id));
@@ -264,33 +286,35 @@ export function LabelsManager({
               : ""
           }`}
         />
-        <form
-          className="flex flex-col gap-2 border-b border-rule bg-bone px-4 py-3 sm:flex-row sm:items-end"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void createLabel();
-          }}
-        >
-          <label className="block min-w-0 flex-1">
-            <span className="mono-label mb-1 block">New label</span>
-            <Input
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder="Label name"
-              disabled={creating}
-            />
-          </label>
-          <Button
-            type="submit"
-            disabled={creating || !newName.trim()}
-            className="min-h-11"
+        {showCreate && (
+          <form
+            className="flex flex-col gap-2 border-b border-rule bg-bone px-4 py-3 sm:flex-row sm:items-end"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void createLabel();
+            }}
           >
-            {creating ? "Creating…" : "Create label"}
-          </Button>
-        </form>
+            <label className="block min-w-0 flex-1">
+              <span className="mono-label mb-1 block">New label</span>
+              <Input
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                placeholder="Label name"
+                disabled={creating}
+              />
+            </label>
+            <Button
+              type="submit"
+              disabled={creating || !newName.trim()}
+              className="min-h-11"
+            >
+              {creating ? "Creating…" : "Create label"}
+            </Button>
+          </form>
+        )}
         {labels.length === 0 ? (
           <p className="px-4 py-10 text-center text-xs tracking-[0.05em] text-[color:var(--text-tertiary)]">
-            No labels yet. Create one above.
+            {showCreate ? "No labels yet. Create one above." : "No labels yet."}
           </p>
         ) : phone ? (
           <div>

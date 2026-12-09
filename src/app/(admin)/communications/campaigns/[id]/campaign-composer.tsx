@@ -74,6 +74,10 @@ import { RichText } from "@/components/communications/rich-text";
 import { ImageCropDialog } from "@/components/communications/image-crop-dialog";
 import { EmailCanvas } from "./canvas/EmailCanvas";
 import { SendDialog, type SendPhase } from "./send-dialog";
+import {
+  commsErrorCopy,
+  statusOf,
+} from "@/app/(admin)/communications/_lib/error-copy";
 
 type Label = { id: string; slug: string; name: string };
 type Identity = { id: string; display_name: string; from_email: string };
@@ -886,15 +890,16 @@ export function CampaignComposer({
     setErr(null);
     setMsg(null);
     setBusy(true);
-    const res = await fetch(`/api/campaigns/${campaign.id}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "draft", scheduled_at: null }),
-    });
+    const { res, status } = await statusOf(
+      fetch(`/api/campaigns/${campaign.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "draft", scheduled_at: null }),
+      })
+    );
     setBusy(false);
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      return setErr(data.error ?? "Could not unschedule");
+    if (!res || !res.ok) {
+      return setErr(commsErrorCopy(status, "unschedule"));
     }
     setScheduleAt("");
     setMsg("Unscheduled. This email is a draft again and will not send.");
