@@ -3,6 +3,7 @@ import { demoSeed, demoViewer } from "./demo";
 import { DemoStore } from "./demo-store";
 import { alarmAreasFor, alarmControlFor, createMockOlarmClient, getOlarmClient, type OlarmClient } from "./olarm";
 import * as svc from "./service";
+import type { OlarmSlot } from "./store";
 import type { AlarmState, DemoPersona } from "./types";
 
 const ENV = { NODE_ENV: "development" };
@@ -262,7 +263,8 @@ function scripted(send: Awaited<ReturnType<OlarmClient["action"]>>, after: Alarm
   };
   return { client, calls };
 }
-const LIVE_OPTS = { areas: [{ num: 1, label: "Main building" }], readbackDelayMs: 0 };
+const AREA1 = [{ num: 1, label: "Main building" }];
+const LIVE_OPTS = { areas: AREA1, readbackDelayMs: 0 };
 
 describe("r8: live Olarm flow (scripted client, never the real API)", () => {
   it("reads the state back after a 200 and logs what the alarm really did", async () => {
@@ -330,20 +332,55 @@ describe("r8: live Olarm flow (scripted client, never the real API)", () => {
     const store = fresh();
     const members = store.state.members;
     const ok = scripted({ ok: true, status: 200 }, "armed");
-    expect(await svc.refreshAlarmState(store, demoViewer("member"), ok.client, members)).toBe("ok");
+    expect(await svc.refreshAlarmState(store, demoViewer("member"), ok.client, members, AREA1)).toBe("ok");
     expect(ok.calls).toEqual(["GET"]);
     expect(store.state.areas[0].state).toBe("armed");
-    expect(await svc.refreshAlarmState(store, demoViewer("school"), ok.client, members)).toBe("cached");
+    expect(await svc.refreshAlarmState(store, demoViewer("school"), ok.client, members, AREA1)).toBe("cached");
     expect(await svc.refreshAlarmState(store, demoViewer("member"), createMockOlarmClient(), members)).toBeUndefined();
     expect(await svc.refreshAlarmState(store, demoViewer("member"), null, members)).toBeUndefined();
     expect(ok.calls).toEqual(["GET"]);
     store.claimOlarmSlot = async () => ({ ok: false, reason: "busy", retryAfter: 5 });
-    expect(await svc.refreshAlarmState(store, demoViewer("member"), ok.client, members)).toBe("cached");
+    expect(await svc.refreshAlarmState(store, demoViewer("member"), ok.client, members, AREA1)).toBe("cached");
     expect(ok.calls).toEqual(["GET"]);
     store.claimOlarmSlot = async () => ({ ok: true });
     const denied: OlarmClient = { mock: false, action: async () => ({ ok: true, status: 200 }), readState: async () => ({ ok: false, kind: "auth", status: 403 }) };
-    expect(await svc.refreshAlarmState(store, demoViewer("member"), denied, members)).toBe("needs_attention");
+    expect(await svc.refreshAlarmState(store, demoViewer("member"), denied, members, AREA1)).toBe("needs_attention");
     expect(store.state.alarmLog[0]).toMatchObject({ command: "read", area: 0, result: "error", olarmStatus: 403 });
+  });
+});
+
+describe("r9: Review S1/S2/N4/N5 in the app layer", () => {
+  it("S2: a page-open read that finds the cache fresh makes no call, and never blocks the press", async () => {
+    const store = fresh();
+    const kinds: string[] = [];
+    store.claimOlarmSlot = async (kind: "action" | "read"): Promise<OlarmSlot> => (kinds.push(kind), kind === "read" ? { ok: false, reason: "fresh", retryAfter: 12 } : { ok: true });
+    const { client, calls } = scripted({ ok: true, status: 200 }, "armed");
+    expect(await svc.refreshAlarmState(store, demoViewer("member"), client, store.state.members, AREA1)).toBe("cached");
+    expect(calls).toEqual([]);
+    expect((await svc.alarmAction(store, demoViewer("member"), client, { command: "arm", area: 1 }, LIVE_OPTS)).ok).toBe(true);
+    expect(kinds).toEqual(["read", "action"]);
+    expect(calls).toEqual(["POST arm 1", "GET"]);
+  });
+
+  it("N4: the page-open read caches only OLARM_AREAS areas; a press outside them is logged as area 0", async () => {
+    const store = fresh();
+    const set: number[] = [];
+    store.setAreaState = async (area) => void set.push(area);
+    const two: OlarmClient = {
+      mock: false,
+      action: async () => ({ ok: true, status: 200 }),
+      readState: async () => ({ ok: true, status: 200, areas: [1, 2, 3].map((n) => ({ num: n, state: "armed" as const, raw: "arm", label: null })) }),
+    };
+    expect(await svc.refreshAlarmState(store, demoViewer("member"), two, store.state.members, AREA1)).toBe("ok");
+    expect(set).toEqual([1]);
+    expect(await svc.alarmAction(store, demoViewer("member"), two, { command: "arm", area: 2 }, LIVE_OPTS)).toMatchObject({ status: 400 });
+    expect(store.state.alarmLog[0]).toMatchObject({ area: 0, result: "refused", detail: "Unknown area" });
+  });
+
+  it("N5: on an unconfigured Hub a crafted press says 'not connected', not 'unknown area'", async () => {
+    const store = fresh();
+    const r = await svc.alarmAction(store, demoViewer("member"), null, { command: "arm", area: 7 }, { areas: [] });
+    expect(r).toMatchObject({ ok: false, status: 503 });
   });
 });
 

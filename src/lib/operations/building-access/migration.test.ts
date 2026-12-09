@@ -136,17 +136,44 @@ describe("486/487 building access migrations", () => {
     expect(schema).toMatch(/olarm_status\s+integer CHECK/);
     expect(schema).toMatch(/state_after\s+text CHECK/);
     expect(schema).toMatch(/'unconfirmed'/);
-    expect(schema).toMatch(/FUNCTION public\.ops_access_log_alarm\(\s*p_command text, p_area integer, p_result text, p_detail text,\s*p_olarm_status integer, p_state_after text, p_mock boolean/);
-    expect(schema).toMatch(/FUNCTION public\.ops_access_olarm_claim\(p_kind text\)/);
+    expect(schema).toMatch(/FUNCTION public\.ops_access_log_alarm\(\s*p_actor uuid, p_command text, p_area integer, p_result text, p_detail text,\s*p_olarm_status integer, p_state_after text, p_mock boolean/);
+    expect(schema).toMatch(/FUNCTION public\.ops_access_olarm_claim\(p_actor uuid, p_kind text\)/);
     expect(schema).toMatch(/interval '20 seconds'/);
-    expect(schema).toMatch(/FROM public\.ops_access_olarm_throttle WHERE id = 1 FOR UPDATE/);
-    expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_olarm_claim\(text\) FROM PUBLIC, anon/);
+    expect(schema).toMatch(/FROM public\.ops_access_olarm_throttle WHERE kind = p_kind FOR UPDATE/);
     expect(rls).toMatch(/ALTER TABLE public\.ops_access_olarm_throttle\s+ENABLE ROW LEVEL SECURITY/);
     // Nothing secret goes to the database.
     expect(schema).not.toMatch(/OLARM_API_TOKEN|api_key|bearer/i);
     const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
     expect(rb).toMatch(/ops_access_olarm_throttle/);
-    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_olarm_claim\(text\)/);
-    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_log_alarm\(text, integer, text, text, integer, text, boolean\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_olarm_claim\(uuid, text\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_log_alarm\(uuid, text, integer, text, text, integer, text, boolean\)/);
+  });
+
+  it("r9: the alarm log, Olarm slot and cached state are server-only; reads have their own budget", () => {
+    const schema = read("486_");
+    const rls = read("487_");
+    // S1: no API role but service_role executes the three writers; the internals are nobody's.
+    for (const sig of ["ops_access_log_alarm\\(uuid, text, integer, text, text, integer, text, boolean\\)", "ops_access_olarm_claim\\(uuid, text\\)", "ops_access_set_area_state\\(uuid, integer, text, text\\)"]) {
+      expect(schema).toMatch(new RegExp(`REVOKE ALL ON FUNCTION public\\.${sig} FROM PUBLIC, anon, authenticated;`));
+      expect(schema).toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${sig} TO service_role;`));
+      expect(schema).not.toMatch(new RegExp(`GRANT EXECUTE ON FUNCTION public\\.${sig} TO authenticated`));
+    }
+    expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_alarm_allowed_for\(uuid\) FROM PUBLIC, anon, authenticated, service_role/);
+    expect(schema).toMatch(/REVOKE ALL ON FUNCTION public\.ops_access_user_name\(uuid\) FROM PUBLIC, anon, authenticated, service_role/);
+    expect(rls).not.toMatch(/CREATE POLICY ops_access_alarm_state_write/);
+    expect(rls).toMatch(/REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON public\.ops_access_alarm_state FROM authenticated/);
+    // S1: who took the slot; refusals capped; detail capped; N4 areas 0–8.
+    expect(schema).toMatch(/last_by\s+uuid REFERENCES public\.users/);
+    expect(schema).toMatch(/IF refusals >= 20 THEN RETURN NULL; END IF;/);
+    expect(schema).toMatch(/left\(p_detail, 200\)/);
+    expect(schema).toMatch(/area\s+integer NOT NULL CHECK \(area BETWEEN 0 AND 8\)/);
+    // S2: a row per kind; reads skip a fresh cache; refused presses don't count.
+    expect(schema).toMatch(/kind\s+text PRIMARY KEY CHECK \(kind IN \('action', 'read'\)\)/);
+    expect(schema).toMatch(/'reason', 'fresh'/);
+    expect(schema).toMatch(/result <> 'refused' AND at > clock_timestamp\(\) - interval '2 minutes'/);
+    const rb = readFileSync(join(process.cwd(), "supabase/rollbacks/486_ops_building_access.sql"), "utf8");
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_set_area_state\(uuid, integer, text, text\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_alarm_allowed_for\(uuid\)/);
+    expect(rb).toMatch(/DROP FUNCTION IF EXISTS public\.ops_access_user_name\(uuid\)/);
   });
 });

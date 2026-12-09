@@ -165,7 +165,8 @@ export class DemoStore implements AccessStore {
   }
 
   /** The demo makes no Olarm call, so there is nothing to throttle. */
-  async claimOlarmSlot(): Promise<OlarmSlot> {
+  async claimOlarmSlot(_kind?: "action" | "read"): Promise<OlarmSlot> {
+    void _kind;
     return { ok: true };
   }
 

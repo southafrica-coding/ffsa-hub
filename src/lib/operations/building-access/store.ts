@@ -19,7 +19,8 @@ export type StoreResult = { ok: true; id?: string } | { ok: false; error: string
 export type AlarmLogInput = Pick<AlarmLogEntry, "command" | "area" | "result" | "detail"> &
   Partial<Pick<AlarmLogEntry, "olarmStatus" | "stateAfter" | "mock">>;
 
-export type OlarmSlot = { ok: true } | { ok: false; reason: "busy" | "user_limit" | "error"; retryAfter: number };
+/** "fresh" (reads only): the shared cached state is under 20 s old, so no Olarm call is needed. */
+export type OlarmSlot = { ok: true } | { ok: false; reason: "busy" | "user_limit" | "fresh" | "error"; retryAfter: number };
 
 export type Signature = { typedSignature: string; signerName: string; version: string; ip: string | null };
 
@@ -41,9 +42,11 @@ export interface AccessStore {
   /** Actor is set by the store/RPC from the session, never by the caller (S4). Never pass a token or PIN in detail. */
   logAlarm(entry: AlarmLogInput, actor: Actor): Promise<StoreResult>;
   /**
-   * r8: a slot for one Olarm call (486's ops_access_olarm_claim): alarm-allowed
-   * callers only; one call per 20 s globally; 4 attempts / 2 min per person
-   * for actions.
+   * r8/r9: a slot for one Olarm call (486's ops_access_olarm_claim, server-only):
+   * alarm-allowed people only. Presses: one per 20 s for everyone, 4 that
+   * reached Olarm per 2 min per person. Reads: their own budget (one per
+   * 20 s, none while the shared cache is under 20 s old), so a page-open
+   * read never blocks a press.
    */
   claimOlarmSlot(kind: "action" | "read"): Promise<OlarmSlot>;
   /** Hub user id for an email, or null. */

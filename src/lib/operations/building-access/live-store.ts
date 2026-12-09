@@ -1,6 +1,12 @@
 // OPS Building Access: the live store. Talks to the 486 tables through the
 // caller's Supabase client (RLS applies). Never used on a Vercel preview
 // (demoWithoutDbRead) and never instantiated when the tables are missing.
+//
+// r9 (Review S1): the alarm log, the Olarm call slot and the cached alarm
+// state are server-only in the database (no EXECUTE / write for anon or
+// authenticated). They go through `server`: a service-role client plus the
+// actor id the route took from the session it verified (getAuthedUser).
+// Never the caller's word for who they are.
 
 import { isMissingRelation } from "./access";
 import type { AccessStore, Actor, AlarmLogInput, NewMember, OlarmSlot, Signature, StoreResult, World } from "./store";
@@ -121,9 +127,29 @@ const toMember = (r: MRow, enrollers: ReadonlySet<string>, signoffs: ReadonlySet
   reinstatedAt: r.reinstated_at ?? null,
 });
 
+/** The server-only side: a service-role client (made lazily) and the verified actor. */
+export type AlarmServer = { actorId: string; client: () => Client };
+
 export class LiveStore implements AccessStore {
   readonly mode = "live" as const;
-  constructor(private client: Client) {}
+  private serverClient: Client | null = null;
+  constructor(
+    private client: Client,
+    private server: AlarmServer | null = null
+  ) {}
+
+  /** The service-role client, or null (then every alarm write fails closed). */
+  private admin(): Client | null {
+    if (!this.server) return null;
+    if (!this.serverClient) {
+      try {
+        this.serverClient = this.server.client();
+      } catch {
+        return null;
+      }
+    }
+    return this.serverClient;
+  }
 
   async load(): Promise<World | null> {
     const [groups, members, alarmLog, lockups, areas, enrollerIds, adminRes, signoffIds] = await Promise.all([
@@ -281,9 +307,16 @@ export class LiveStore implements AccessStore {
     return !error && data === true;
   }
 
-  /** Through 486's ops_access_log_alarm(): the RPC sets the actor (S4). */
-  async logAlarm(entry: AlarmLogInput): Promise<StoreResult> {
-    const { data, error } = await this.client.rpc("ops_access_log_alarm", {
+  /**
+   * Through 486's ops_access_log_alarm() (r9: server-only). The actor is the
+   * verified session's user; the DB looks up their name. A refusal over the
+   * per-person cap is dropped by the DB (NULL id), which is not an error.
+   */
+  async logAlarm(entry: AlarmLogInput, actor: Actor): Promise<StoreResult> {
+    const admin = this.admin();
+    if (!admin || !this.server || actor.userId !== this.server.actorId) return { ok: false, error: "Alarm log unavailable" };
+    const { data, error } = await admin.rpc("ops_access_log_alarm", {
+      p_actor: this.server.actorId,
       p_command: entry.command,
       p_area: entry.area,
       p_result: entry.result,
@@ -319,19 +352,24 @@ export class LiveStore implements AccessStore {
     return { ok: true, id };
   }
 
+  /** 486's ops_access_olarm_claim() (r9: server-only; records who took the slot). */
   async claimOlarmSlot(kind: "action" | "read"): Promise<OlarmSlot> {
-    const { data, error } = await this.client.rpc("ops_access_olarm_claim", { p_kind: kind });
+    const admin = this.admin();
+    if (!admin || !this.server) return { ok: false, reason: "error", retryAfter: 0 };
+    const { data, error } = await admin.rpc("ops_access_olarm_claim", { p_actor: this.server.actorId, p_kind: kind });
     if (error || !data || typeof data !== "object") return { ok: false, reason: "error", retryAfter: 0 };
     const d = data as { ok?: boolean; reason?: string; retry_after?: number };
     if (d.ok === true) return { ok: true };
     const retryAfter = Number.isFinite(d.retry_after) ? Math.max(1, Math.min(600, Number(d.retry_after))) : 20;
-    return { ok: false, reason: d.reason === "user_limit" ? "user_limit" : d.reason === "busy" ? "busy" : "error", retryAfter };
+    const reason = d.reason === "user_limit" || d.reason === "busy" || d.reason === "fresh" ? d.reason : "error";
+    return { ok: false, reason, retryAfter };
   }
 
+  /** 486's ops_access_set_area_state() (r9: server-only; areas 1–8, alarm-allowed actor). */
   async setAreaState(area: number, state: AlarmAreaState["state"], label?: string | null) {
-    await this.client
-      .from("ops_access_alarm_state")
-      .upsert({ area, state, ...(label ? { label } : {}), updated_at: new Date().toISOString() });
+    const admin = this.admin();
+    if (!admin || !this.server) return;
+    await admin.rpc("ops_access_set_area_state", { p_actor: this.server.actorId, p_area: area, p_state: state, p_label: label ?? null });
   }
 
   async insertLockup(row: Omit<FailedLockup, "id" | "recordedAt">): Promise<StoreResult> {

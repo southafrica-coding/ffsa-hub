@@ -318,9 +318,11 @@ export async function alarmAction(
   const refuse = async (status: number, error: string, detail: string) =>
     fail(status, (await log("refused", detail)) ? error : error + LOG_FAILED);
 
-  if (!known) return refuse(400, "Arm, stay, sleep or disarm.", "Unknown command");
-  if (!areaOk) return refuse(400, "Unknown area.", "Unknown area");
+  // r9 N5: "not connected" first, so a crafted press on an unconfigured Hub says so.
   if (!olarm) return refuse(503, "The alarm isn't connected to the Hub yet. Use the keypad, or call OPS.", "Alarm not connected (Olarm settings missing)");
+  if (!known) return refuse(400, "Arm, stay, sleep or disarm.", "Unknown command");
+  // r9 N4: an area outside OLARM_AREAS is logged as area 0, never as itself.
+  if (!areaOk) return refuse(400, "Unknown area.", "Unknown area");
   const w = await world(store);
   if (!isWorld(w)) return w;
 
@@ -378,16 +380,21 @@ export async function alarmAction(
 }
 
 /**
- * r8: the one state fetch when the alarm page opens (no polling). Only for
- * people the database says may use the alarm, and only when the global
- * Olarm slot is free; otherwise the page shows the last cached state.
- * A failed read is logged (command "read") so a broken connection shows up.
+ * r8/r9: the shared state refresh when the alarm page opens (no polling).
+ * Only for people the database says may use the alarm. r9 (Review S2): it
+ * uses the READ budget, never the press slot, so "open the page, tap Arm"
+ * works at once; and it's skipped while the shared cache is under 20 s old
+ * (a press's own read-back refreshes it too). Otherwise the page shows the
+ * cached state with its "as of" time. Only OLARM_AREAS areas are cached
+ * (N4). A failed read is logged (command "read") so a broken connection
+ * shows up.
  */
 export async function refreshAlarmState(
   store: AccessStore,
   viewer: Viewer,
   olarm: OlarmClient | null,
-  members: World["members"]
+  members: World["members"],
+  areas: readonly AreaConfig[] = []
 ): Promise<AlarmHealth | undefined> {
   if (!olarm || olarm.mock) return undefined;
   if (!alarmAllowed(ownMember(viewer, members))) return "cached";
@@ -398,7 +405,7 @@ export async function refreshAlarmState(
     await store.logAlarm({ command: "read", area: 0, result: "error", detail: olarmFailureDetail(read), olarmStatus: read.status, stateAfter: null, mock: false }, viewer);
     return read.kind === "auth" ? "needs_attention" : "unreachable";
   }
-  for (const a of read.areas) await store.setAreaState(a.num, a.state, a.label);
+  for (const a of read.areas) if (areas.some((c) => c.num === a.num)) await store.setAreaState(a.num, a.state, a.label);
   return "ok";
 }
 

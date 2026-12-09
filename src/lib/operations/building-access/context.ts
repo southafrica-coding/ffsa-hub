@@ -7,7 +7,8 @@ import "server-only";
 //   anywhere else (local) → live if the tables exist, demo if they don't.
 
 import { demoModeActive, demoSeed, demoWithoutDbRead } from "./demo";
-import { LiveStore } from "./live-store";
+import { LiveStore, type AlarmServer } from "./live-store";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { alarmAreasFor, alarmControlFor, getOlarmClient } from "./olarm";
 import { refreshAlarmState } from "./service";
 import { canOpenAccess, isMissingRelation, loadViewer } from "./access";
@@ -45,17 +46,26 @@ export async function resolveAccessMode(
   if (missing) return { mode: "not_set_up" };
   const viewer = await loadViewer(client, userId);
   if (!viewer || !(opts.entry || (await canOpenAccess(client, viewer)))) return { mode: "no_access" };
-  const store = new LiveStore(client);
+  const store = new LiveStore(client, alarmServer(userId));
   let world = await store.load();
   if (!world) return { mode: "not_set_up" };
   const alarmControl = alarmControlFor(env);
   // r8: the alarm page reads Olarm once on open (no polling), then reloads the cache.
   let alarmHealth: Snapshot["alarmHealth"];
   if (opts.alarm && alarmControl === "live") {
-    alarmHealth = await refreshAlarmState(store, viewer, getOlarmClient(undefined, env), world.members);
+    alarmHealth = await refreshAlarmState(store, viewer, getOlarmClient(undefined, env), world.members, alarmAreasFor(env));
     if (alarmHealth === "ok") world = (await store.load()) ?? world;
   }
   return { mode: "live", snapshot: { viewer, ...world, areas: liveAreas(world.areas, env), alarmControl, alarmHealth } };
+}
+
+/**
+ * r9 (Review S1): the alarm log, Olarm slot and cached state are written
+ * only by the server with the service role. `userId` here always comes
+ * from the route/page's verified session (getAuthedUser / getUser).
+ */
+function alarmServer(userId: string): AlarmServer {
+  return { actorId: userId, client: () => createAdminClient() };
 }
 
 /**
@@ -83,7 +93,7 @@ export async function resolveApiMode(
   if (missing) return { mode: "not_set_up" };
   const viewer = await loadViewer(client, userId);
   if (!viewer || !(opts.entry || (await canOpenAccess(client, viewer)))) return { mode: "no_access" };
-  return { mode: "live", viewer, store: new LiveStore(client) };
+  return { mode: "live", viewer, store: new LiveStore(client, alarmServer(userId)) };
 }
 
 /**
