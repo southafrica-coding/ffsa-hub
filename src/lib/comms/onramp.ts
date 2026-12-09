@@ -75,7 +75,12 @@ function appUrl(deps: OnrampDeps) {
   return (deps.appUrl || process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com").replace(/\/+$/, "");
 }
 
-/** consent_events.source (migration 187) for an on-ramp. */
+/**
+ * consent_events.source (migration 187's vocabulary) for an on-ramp. 502
+ * maps 187 → contacts.consent_source as web_form → form_opt_in and
+ * event_signup → event_checkin; 187 has no QR or share-link mechanism, and
+ * both are web forms, so they record as web_form.
+ */
 export function consentEventSourceFor(source: OnrampSource): EventSource {
   return source === "event_checkin" ? "event_signup" : "web_form";
 }

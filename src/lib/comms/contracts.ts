@@ -6,8 +6,9 @@
 // implement them. Keep this file free of server-only imports so client
 // components can import it.
 //
-// Consent columns on public.contacts come from Hub Data stream 0C (not on main
-// yet). The unions below mirror 0C's CHECK constraints exactly — there are no
+// Consent columns on public.contacts come from Hub Data stream 0C — draft
+// PR #856, migration 502 (not on main yet). The unions below mirror 502's
+// CHECK constraints exactly, in the same order — there are no
 // Postgres enums — so a value the database would refuse cannot type-check.
 
 // ── Consent vocabulary (contacts.consent_*, migration 0C) ───────────────────
@@ -28,6 +29,7 @@ export const CONSENT_SOURCES = [
   "form_opt_in",
   "ticket_purchase",
   "school_application",
+  "donation",
   "import",
   "admin",
   "api",

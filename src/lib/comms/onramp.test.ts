@@ -9,6 +9,7 @@ import {
   confirmSubscription,
   optInFromPublicForm,
   consentFieldsFor,
+  consentEventSourceFor,
   type OnrampDeps,
 } from "./onramp";
 import { signSubscribeConfirmToken } from "@/lib/tokens/subscribe-confirm";
@@ -51,9 +52,15 @@ describe("contracts mirror Hub Data 0C", () => {
     expect(CONSENT_BASES).toEqual(["consent", "existing_relationship", "legacy_unverified"]);
     expect(CONSENT_SOURCES).toEqual([
       "qr", "share_link", "event_checkin", "form_opt_in", "ticket_purchase",
-      "school_application", "import", "admin", "api",
+      "school_application", "donation", "import", "admin", "api",
     ]);
     expect(ONRAMP_SOURCES).toEqual(["qr", "share_link", "event_checkin", "form_opt_in"]);
+  });
+  it("maps on-ramps to 187's consent_events vocabulary", () => {
+    expect(consentEventSourceFor("form_opt_in")).toBe("web_form");
+    expect(consentEventSourceFor("event_checkin")).toBe("event_signup");
+    expect(consentEventSourceFor("qr")).toBe("web_form");
+    expect(consentEventSourceFor("share_link")).toBe("web_form");
   });
   it("consent fields: basis consent, the on-ramp source, the confirm time", () => {
     expect(consentFieldsFor("share_link", NOW)).toEqual({
