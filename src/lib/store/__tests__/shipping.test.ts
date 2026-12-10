@@ -174,14 +174,15 @@ describe("emails carry the address and the fee", () => {
     expect(m.html).not.toContain("Unit <2>");
     expect(t).toContain("1 Test St Unit <2> Die Bult Potchefstroom 2531 North West");
     expect(t).toContain("Phone: +27821234567");
-    expect(t).toContain("Delivery: R 65");
+    // The fee is in the totals (once), not repeated in the address block.
+    expect(t).not.toContain("Delivery: R 65");
     expect(t).toMatch(/Subtotal R 250 Delivery R 65 Coupon discount .*R 25 Total R 290/);
     expect(t).not.toContain("Collect at base");
   });
 
   it("buyer confirmation: free delivery says so; pickup shows no delivery block", () => {
     const free = text(orderConfirmationEmail({ ...order, delivery_cents: 0, total_cents: 22500 }, items, { library: "x", orders: "y" }).html);
-    expect(free).toContain("Delivery: free");
+    expect(free).toMatch(/Delivery Free/);
     const pickup = text(orderConfirmationEmail({ ...order, fulfilment_method: "collect", delivery_cents: 0, delivery_address: null, discount_cents: 0, total_cents: 25000 }, items, { library: "x", orders: "y" }).html);
     expect(pickup).toContain("Collect at base");
     expect(pickup).not.toContain("Delivery");
@@ -198,7 +199,7 @@ describe("emails carry the address and the fee", () => {
 
   it("EFT instructions show how much of the amount is delivery", () => {
     const m = eftInstructionsEmail({ ...order, payment_method: "eft" }, { bank: "B", accountName: "A", accountNumber: "1", branchCode: "2" }, "https://hub.test/t");
-    expect(text(m.html)).toMatch(/Amount R 290 Includes delivery R 65 Reference/);
+    expect(text(m.html)).toMatch(/Amount R 290 Includes delivery R 65 Bank/);
     const pickup = eftInstructionsEmail({ ...order, payment_method: "eft", fulfilment_method: "collect", delivery_cents: 0 }, { bank: "B", accountName: "A", accountNumber: "1", branchCode: "2" }, "x");
     expect(text(pickup.html)).not.toContain("Includes delivery");
   });

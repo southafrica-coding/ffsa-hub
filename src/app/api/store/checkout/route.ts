@@ -7,6 +7,8 @@ import { checkoutSchema, orderReference, priceCart } from "@/lib/store/cart";
 import { checkCouponCode, couponGuessAllowed } from "@/lib/store/coupon-server";
 import { COUPON_ERRORS, PROVIDER_MIN_CENTS, providerCanCharge, type CouponRefusal } from "@/lib/store/coupons";
 import { eftDetails, eftInstructionsEmail, sendStoreEmail } from "@/lib/store/emails";
+import { invoiceStoreOrder, storeInvoiceApplies, storeXeroConfig } from "@/lib/store/xero-invoice";
+import { afterResponse } from "@/lib/store/after-response";
 import { appUrl, storePaymentsEnabled } from "@/lib/store/flags";
 import { settleAndNotify } from "@/lib/store/fulfil";
 import { formatZar } from "@/lib/store/money";
@@ -189,8 +191,23 @@ export async function POST(request: Request) {
   }
 
   if (method === "eft") {
-    const mail = eftInstructionsEmail(order, bank!, thanks);
+    // Bank details now; the unpaid Xero invoice (with its PDF) follows in its
+    // own email once Xero has made it, after the response (Jack, 10 Dec 2026).
+    const invoiceToFollow = storeInvoiceApplies(order, storeXeroConfig());
+    const items = cart.lines.map((l) => ({
+      title: l.product.title,
+      variant_label: l.variant?.label ?? null,
+      quantity: l.quantity,
+      unit_price_cents: l.unitPriceCents,
+      purpose: l.purpose,
+      gift_recipient_email: l.giftEmail,
+    }));
+    const mail = eftInstructionsEmail(order, bank!, thanks, { items, invoiceToFollow });
     await sendStoreEmail({ to: order.buyer_email, ...mail, category: "store_eft_instructions", sourceId: order.id });
+    if (invoiceToFollow) {
+      const orderId = order.id;
+      await afterResponse(() => invoiceStoreOrder(admin, orderId));
+    }
     return NextResponse.json({ ok: true, orderId: order.id, next: thanksAt }, { headers: NO_STORE });
   }
 

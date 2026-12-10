@@ -15,6 +15,8 @@ import { emailPdfPath } from "./signing";
 import { planSettlement } from "./settle";
 import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
 import type { StoreCode, StoreEntitlement, StoreOrderItem } from "./types";
+import { invoiceStoreOrder, storeInvoiceApplies, storeXeroConfig } from "./xero-invoice";
+import { afterResponse } from "./after-response";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -93,6 +95,12 @@ export async function settleAndNotify(
     }
   } catch (e) {
     console.error("[store/settle] email step failed for", order.id, e instanceof Error ? e.message : e);
+  }
+  // Card orders: the paid Xero invoice, emailed with its PDF as a receipt.
+  // (EFT orders got their invoice at checkout; free orders get none.)
+  if ((order.payment_method === "payfast" || order.payment_method === "stripe") && storeInvoiceApplies(order, storeXeroConfig())) {
+    const orderId = order.id;
+    await afterResponse(() => invoiceStoreOrder(admin, orderId, send));
   }
   return "settled";
 }
