@@ -4,7 +4,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { kindLabel } from "@/lib/store/catalogue";
 import { coverSrcsFor } from "@/lib/store/cover";
 import { storeAdminClient } from "@/lib/store/db";
 import { formatZar } from "@/lib/store/money";
@@ -13,6 +12,7 @@ import { listPublishedProducts } from "@/services/store";
 import { mainPhotoSrcFor } from "@/lib/store/gallery";
 import { ResendPurchasesForm } from "./_components/email-forms";
 import { CoverImage } from "./_components/ui";
+import { digitalSlugForPrinted, preorderReadyLabel, printedEditionIssue, productKindLabel } from "@/lib/store/printed-edition";
 
 export const dynamic = "force-dynamic";
 
@@ -40,13 +40,27 @@ function shipsOn(date: string | null) {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long" });
 }
 
+/** ", ships 15 March" for a dated preorder, ", shipping or collection from 15 February 2027" for the printed review. */
+function band(p: StoreProduct) {
+  if (digitalSlugForPrinted(p.slug)) return `, shipping or collection from ${preorderReadyLabel(p)}`;
+  return shipsOn(p.preorder_ships_on) ? `, ships ${shipsOn(p.preorder_ships_on)}` : "";
+}
+
 export default async function StorePage() {
   const supabase = await createClient();
   const { data, error } = await listPublishedProducts(supabase);
   const products = (data ?? []) as StoreProduct[];
   const covers: Record<string, string | null> = error ? {} : await coverSrcsFor(storeAdminClient(), products);
+  // The printed Year-End Review borrows the digital edition's cover until staff upload its own.
+  for (const p of products) {
+    const twin = digitalSlugForPrinted(p.slug);
+    const digital = twin ? products.find((d) => d.slug === twin) : null;
+    if (digital && !covers[p.id]) covers[p.id] = covers[digital.id] ?? null;
+  }
+  // A printed review that doesn't match what we promised (price, ready date, kind, shipping and collection) is not shown.
+  const listed = products.filter((p) => !printedEditionIssue(p));
   // The one band: the soonest preorder, if there is one. Never invented.
-  const preorder = products.filter((p) => p.is_preorder).sort((a, b) => (a.preorder_ships_on ?? "9").localeCompare(b.preorder_ships_on ?? "9"))[0];
+  const preorder = listed.filter((p) => p.is_preorder).sort((a, b) => (a.preorder_ships_on ?? "9").localeCompare(b.preorder_ships_on ?? "9"))[0];
 
   return (
     <>
@@ -64,7 +78,7 @@ export default async function StorePage() {
             <span className="needs-you-tag">COMING SOON</span>
             <span className="needs-you-text">
               {preorder.title}
-              {shipsOn(preorder.preorder_ships_on) ? `, ships ${shipsOn(preorder.preorder_ships_on)}` : ""}. Preorder now.
+              {band(preorder)}. Preorder now.
             </span>
           </div>
           <Link href={`/store/p/${preorder.slug}`} className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-ink px-3 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-yellow hover:bg-[var(--ink-bg-hover)]">
@@ -76,19 +90,19 @@ export default async function StorePage() {
       <section className="px-4 pt-8 md:px-8 md:pt-12">
         {error ? (
           <p className="text-[15px] text-[color:var(--text-secondary)]">The Store can&apos;t load right now. Try again in a minute.</p>
-        ) : products.length === 0 ? (
+        ) : listed.length === 0 ? (
           <div className="border border-dashed border-rule-strong px-5 py-12 text-center">
             <p className="font-display text-[32px] font-black uppercase leading-none">Nothing here yet</p>
             <p className="mt-3 text-[14px] text-[color:var(--text-secondary)]">The first things go on sale soon.</p>
           </div>
         ) : (
           <ul className="grid grid-cols-2 gap-x-3 gap-y-8 md:grid-cols-3 md:gap-x-6 md:gap-y-12">
-            {products.map((p, i) => (
+            {listed.map((p, i) => (
               <li key={p.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 40}ms`, animationFillMode: "both" }}>
                 <Link href={`/store/p/${p.slug}`} className="group block min-w-0 outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink">
                   <CoverImage src={mainPhotoSrcFor(p.slug) ?? covers[p.id] ?? null} title={p.title} className="border border-ink" />
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
-                    <span className="chip">{kindLabel(p.kind)}</span>
+                    <span className="chip">{productKindLabel(p)}</span>
                     {p.is_preorder && <span className="chip" data-active="true">Preorder</span>}
                   </div>
                   <h2 className="mt-2 font-display text-[19px] font-black uppercase leading-[0.95] tracking-[0.005em] decoration-yellow decoration-[3px] underline-offset-4 group-hover:underline md:text-[24px]">
