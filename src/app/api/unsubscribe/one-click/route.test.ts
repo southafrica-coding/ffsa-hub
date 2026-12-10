@@ -44,11 +44,28 @@ describe("POST /api/unsubscribe/one-click (RFC 8058)", () => {
     expect(opOf(ev, "insert")!.args[0]).toMatchObject({ contact_id: "c-1", kind: "unsubscribed", source: "email_footer" });
   });
 
-  it("is idempotent: already unsubscribed → 200, nothing written", async () => {
+  it("already unsubscribed: 200, no new unsubscribes row, no duplicate audit rows — but the status update still runs", async () => {
     state.respond = (q) => (q.table === "unsubscribes" ? { data: { id: "u-1" } } : { data: null });
     const res = await POST(oneClick(signPrefsToken("c-1", null)));
     expect(res.status).toBe(200);
-    expect(state.admin!.queries.some((q) => hasOp(q, "insert") || hasOp(q, "update"))).toBe(false);
+    const q = state.admin!.queries;
+    expect(q.some((x) => x.table === "unsubscribes" && hasOp(x, "insert"))).toBe(false);
+    expect(q.some((x) => x.table === "activity_events" || x.table === "consent_events")).toBe(false);
+    const contact = q.find((x) => x.table === "contacts" && hasOp(x, "update"))!;
+    expect(opOf(contact, "update")!.args[0]).toEqual({ marketing_status: "unsubscribed_all" });
+  });
+
+  it("retry after a half-finished attempt repairs marketing_status (row exists, status was never set)", async () => {
+    state.respond = (q) => (q.table === "unsubscribes" ? { data: { id: "u-1" } } : { data: null });
+    await POST(oneClick(signPrefsToken("c-1", null)));
+    const contact = state.admin!.queries.find((x) => x.table === "contacts")!;
+    expect(opOf(contact, "eq")!.args).toEqual(["id", "c-1"]);
+    expect(contact.ops.filter((o) => o.method === "eq")[1].args).toEqual(["marketing_status", "subscribed"]);
+  });
+
+  it("a failing status update is a 500 so the mailbox provider retries", async () => {
+    state.respond = (q) => (q.table === "contacts" ? { error: { message: "db down" } } : { data: null });
+    expect((await POST(oneClick(signPrefsToken("c-1", null)))).status).toBe(500);
   });
 
   it("a concurrent duplicate (23505) is still 200", async () => {

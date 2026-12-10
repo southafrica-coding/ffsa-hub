@@ -54,9 +54,14 @@ function bareAddress(v: string): string {
 }
 
 export function isAllowlisted(address: string, allow: string[]): boolean {
-  const a = bareAddress(address);
-  const domain = a.slice(a.lastIndexOf("@"));
-  return allow.some((e) => (e.startsWith("@") ? domain === e : a === e));
+  // A header-style list ("x@evil.com, y@ffsahub.com") is allowed only when
+  // EVERY address in it is, never because the last one happens to match.
+  const parts = address.split(",").map(bareAddress).filter(Boolean);
+  if (parts.length === 0) return false;
+  return parts.every((a) => {
+    const domain = a.slice(a.lastIndexOf("@"));
+    return allow.some((e) => (e.startsWith("@") ? domain === e : a === e));
+  });
 }
 
 type Addr = string | string[] | undefined;
@@ -91,7 +96,7 @@ export function planSandboxSend<
       to,
       cc: cc.length ? cc : undefined,
       bcc: bcc.length ? bcc : undefined,
-      subject: `[Sandbox] ${payload.subject ?? ""}`,
+      subject: payload.subject ? `[Sandbox] ${payload.subject}` : "[Sandbox]",
       headers: {
         ...(payload.headers ?? {}),
         "X-FFSA-Send-Mode": "sandbox",
@@ -103,9 +108,21 @@ export function planSandboxSend<
   };
 }
 
+/** Prefix of the ids handed back for skipped sandbox sends. */
+export const SANDBOX_ID_PREFIX = "sandbox-skipped-";
+
 /** Ids handed back for skipped sandbox sends, so callers' ledgers stay sane. */
 export function sandboxMessageId(): string {
-  return `sandbox-skipped-${randomUUID()}`;
+  return `${SANDBOX_ID_PREFIX}${randomUUID()}`;
+}
+
+/**
+ * True when a message id is the placeholder for an email the sandbox did NOT
+ * send. Anything that records "sent" in the (shared) database must check
+ * this and record a skip instead.
+ */
+export function isSandboxSkippedId(id: string | null | undefined): boolean {
+  return typeof id === "string" && id.startsWith(SANDBOX_ID_PREFIX);
 }
 
 // Counts only: recipient addresses are personal information and never logged.
@@ -179,10 +196,45 @@ export function sandboxResendClient(real: Resend, env: Env = process.env): Resen
     } as any;
   };
 
-  const emails = Object.create(real.emails, { send: { value: send } });
-  const batch = Object.create(real.batch, { send: { value: batchSend } });
+  // The SDK documents `create` as the primary name and `send` as its alias,
+  // for both emails and batch; override both so neither is a way around the
+  // guard. (The real client's own send/create are only ever reached through
+  // `real.…` above, so they never loop back into these.)
+  const emails = Object.create(real.emails, {
+    send: { value: send },
+    create: { value: send },
+  });
+  const batch = Object.create(real.batch ?? {}, {
+    send: { value: batchSend },
+    create: { value: batchSend },
+  });
+  // Other SDK calls that can make Resend email people without going through
+  // send/create (broadcast to an audience, fire an automation event, change
+  // a scheduled email). Nothing in the Hub uses them; in a sandbox they are
+  // refused outright rather than guarded, so a future caller fails loudly.
+  const blocked = (what: string) => async () => {
+    log(`blocked ${what}; not available outside production`);
+    return {
+      data: null,
+      error: { name: "sandbox_blocked", message: `${what} is disabled outside production`, statusCode: 403 },
+      headers: null,
+    };
+  };
+  const broadcasts = Object.create(real.broadcasts ?? {}, {
+    create: { value: blocked("broadcasts.create") },
+    send: { value: blocked("broadcasts.send") },
+  });
+  const events = Object.create(real.events ?? {}, {
+    send: { value: blocked("events.send") },
+  });
+  const emailsWithUpdate = Object.create(emails, {
+    update: { value: blocked("emails.update") },
+  });
+
   return Object.create(real, {
-    emails: { value: emails },
+    emails: { value: emailsWithUpdate },
     batch: { value: batch },
+    broadcasts: { value: broadcasts },
+    events: { value: events },
   }) as Resend;
 }

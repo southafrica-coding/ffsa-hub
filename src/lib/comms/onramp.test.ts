@@ -82,7 +82,9 @@ describe("requestSubscription", () => {
     expect(mail.category).toBe("onramp_confirm");
     expect(mail.text).toContain("https://hub.test/api/public/onramp/confirm?token=c1.");
     expect(mail.html).toContain("94 Steve Biko St");
-    expect(admin.queries.map((q) => q.table)).toEqual(["labels"]);
+    // Reads only (list, suppression, contact): nothing written at sign-up.
+    expect(admin.queries.map((q) => q.table)).toEqual(["labels", "email_suppressions", "contacts"]);
+    expect(admin.queries.some((q) => ["insert", "update", "upsert", "delete"].some((m) => hasOp(q, m)))).toBe(false);
   });
 
   it("honeypot: same answer, no lookup, no email", async () => {
@@ -228,6 +230,106 @@ describe("confirmSubscription", () => {
   it("a list closed since sign-up is list_unavailable", async () => {
     const { d } = deps({}, () => ({ data: null }));
     expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: false, status: "list_unavailable" });
+  });
+});
+
+describe("suppression (S4)", () => {
+  it("request: a suppressed address gets the same 202 but no email", async () => {
+    const { d, send } = deps({}, (q) =>
+      q.table === "labels" ? { data: LABEL } : q.table === "email_suppressions" ? { data: { reason: "complaint" } } : {}
+    );
+    const r = await requestSubscription(good, ctx, d);
+    expect(r).toEqual({ status: 202, body: { ok: true, status: "pending_confirmation", label: "FFSA Family" } });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  const writes = (admin: ReturnType<typeof fakeAdmin>) =>
+    admin.queries.filter((q) => ["insert", "update", "upsert", "delete"].some((m) => hasOp(q, m)));
+
+  it("confirm: email_suppressions hit writes nothing, answers confirmed", async () => {
+    const { d, admin } = deps({}, (q) =>
+      q.table === "labels" ? { data: LABEL } : q.table === "email_suppressions" ? { data: { reason: "hard_bounce" } } : {}
+    );
+    expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: true, status: "confirmed" });
+    expect(writes(admin)).toHaveLength(0);
+  });
+
+  it("confirm: a bounced contact is not flipped back to subscribed", async () => {
+    const { d, admin } = deps({}, (q) => {
+      if (q.table === "labels") return { data: LABEL };
+      if (q.table === "contacts" && hasOp(q, "select")) return { data: { id: "c-1", first_name: "Ann", last_name: "", marketing_status: "bounced" } };
+      return {};
+    });
+    expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: true });
+    expect(writes(admin)).toHaveLength(0);
+  });
+
+  it("confirm: a complaint / bounce_threshold unsubscribe row is never deleted", async () => {
+    const { d, admin } = deps({}, (q) => {
+      if (q.table === "labels") return { data: LABEL };
+      if (q.table === "contacts" && hasOp(q, "select")) return { data: { id: "c-1", first_name: "Ann", last_name: "", marketing_status: "unsubscribed_all" } };
+      if (q.table === "unsubscribes" && hasOp(q, "select")) return { data: { id: "u-1" } };
+      return {};
+    });
+    expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: true });
+    expect(writes(admin)).toHaveLength(0);
+  });
+
+  it("confirm: an ordinary opt-out is cleared, but the delete excludes protected sources", async () => {
+    const { d, admin } = deps({}, (q) => {
+      if (q.table === "labels") return { data: LABEL };
+      if (q.table === "contacts" && hasOp(q, "select")) return { data: { id: "c-1", first_name: "Ann", last_name: "", marketing_status: "unsubscribed_all" } };
+      return {};
+    });
+    expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: true });
+    const del = admin.queries.find((q) => q.table === "unsubscribes" && hasOp(q, "delete"))!;
+    expect(opOf(del, "not")!.args).toEqual(["source", "in", "(complaint,bounce_threshold)"]);
+    const upd = admin.queries.find((q) => q.table === "contacts" && hasOp(q, "update"))!;
+    expect(opOf(upd, "update")!.args[0]).toMatchObject({ marketing_status: "subscribed" });
+  });
+});
+
+describe("concurrent confirm creates one contact (S3)", () => {
+  const run = async (rows: { id: string }[]) => {
+    const { d, admin } = deps({}, (q) => {
+      if (q.table === "labels") return { data: LABEL };
+      if (q.table === "contacts" && hasOp(q, "insert")) return { data: { id: "c-mine" } };
+      if (q.table === "contacts" && hasOp(q, "order")) return { data: rows };
+      return {};
+    });
+    const r = await confirmSubscription(tokenFor(), d);
+    return { r, admin };
+  };
+  const labelContact = (admin: ReturnType<typeof fakeAdmin>) =>
+    (opOf(admin.queries.find((q) => q.table === "contact_labels")!, "upsert")!.args[0] as { contact_id: string }).contact_id;
+  const created = (admin: ReturnType<typeof fakeAdmin>) =>
+    admin.queries.filter((q) => q.table === "activity_events" && (opOf(q, "insert")!.args[0] as { event_type: string }).event_type === "contact_created").length;
+
+  it("loser deletes its own row and uses the oldest contact", async () => {
+    const { r, admin } = await run([{ id: "c-old" }, { id: "c-mine" }]);
+    expect(r).toMatchObject({ ok: true });
+    const del = admin.queries.find((q) => q.table === "contacts" && hasOp(q, "delete"))!;
+    expect(opOf(del, "eq")!.args).toEqual(["id", "c-mine"]);
+    expect(labelContact(admin)).toBe("c-old");
+    expect(created(admin)).toBe(0);
+  });
+
+  it("winner keeps its row and logs contact_created once", async () => {
+    const { admin } = await run([{ id: "c-mine" }, { id: "c-other" }]);
+    expect(admin.queries.some((q) => q.table === "contacts" && hasOp(q, "delete"))).toBe(false);
+    expect(labelContact(admin)).toBe("c-mine");
+    expect(created(admin)).toBe(1);
+  });
+
+  it("a failed insert that lost the race still confirms against the existing row", async () => {
+    const { d, admin } = deps({}, (q) => {
+      if (q.table === "labels") return { data: LABEL };
+      if (q.table === "contacts" && hasOp(q, "insert")) return { error: { code: "23505" } };
+      if (q.table === "contacts" && hasOp(q, "order")) return { data: [{ id: "c-other" }] };
+      return {};
+    });
+    expect(await confirmSubscription(tokenFor(), d)).toMatchObject({ ok: true });
+    expect(labelContact(admin)).toBe("c-other");
   });
 });
 

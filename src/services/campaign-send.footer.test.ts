@@ -7,6 +7,7 @@ import {
   footerHtml,
   footerText,
   receivingReason,
+  sendCampaignBatch,
   unsubscribeLinksFor,
 } from "./campaign-send";
 import { verifyPrefsToken } from "@/lib/tokens/unsubscribe";
@@ -28,28 +29,43 @@ describe("campaign unsubscribe + POPIA s69(4) footer", () => {
     expect(prefsUrl).toContain("/preferences?t=");
   });
 
-  it("the reason names the campaign's lists", () => {
+  it("names only the public lists; neutral wording otherwise", () => {
     expect(receivingReason("FFSA", ["FFSA Family"])).toBe("You're receiving this because you're on FFSA's FFSA Family list.");
     expect(receivingReason("FFSA", ["A", "B", "C"])).toContain("A, B and C lists");
-    expect(receivingReason("FFSA", [])).toContain("agreed to hear from us");
+    expect(receivingReason("FFSA", [])).toBe("You're receiving this because you're a contact of FFSA.");
+    expect(receivingReason("FFSA", [])).not.toContain("agreed");
   });
 
-  it("rendered email has Unsubscribe, org name, postal address and why", () => {
+  it("rendered email: Unsubscribe + why, and the org name/address appear ONCE (brand footer only)", () => {
     const brand = mergeBrand(null);
-    const args = {
-      prefsUrl: "https://www.ffsahub.com/preferences?t=abc",
-      orgName: brand.org_name,
-      orgAddress: brand.org_address,
-      reason: receivingReason(brand.org_name, ["FFSA Family"]),
-    };
+    const args = { prefsUrl: "https://www.ffsahub.com/preferences?t=abc", reason: receivingReason(brand.org_name, ["FFSA Family"]) };
     const html = renderCampaignHtml({ blocks: [] } as never, { brand, footerHtml: footerHtml(args) });
     expect(html).toContain(">Unsubscribe</a>");
-    expect(html).toContain("Fire &amp; Fragrance South Africa");
-    expect(html).toContain("94 Steve Biko St, Potchefstroom, 2520, South Africa");
     expect(html).toContain("receiving this because");
+    expect(html.split("94 Steve Biko St, Potchefstroom, 2520, South Africa")).toHaveLength(2);
     const text = footerText(args);
     expect(text).toContain("Unsubscribe");
-    expect(text).toContain("Fire & Fragrance South Africa · 94 Steve Biko St");
     expect(text).toContain("receiving this because");
+    expect(text).not.toContain("Steve Biko");
+  });
+});
+
+describe("campaign sends are refused outside production (S1)", () => {
+  it("a preview records nothing: no query is made and the campaign is not touched", async () => {
+    vi.stubEnv("VERCEL_ENV", "preview");
+    const from = vi.fn(() => {
+      throw new Error("no DB access expected");
+    });
+    const r = await sendCampaignBatch({ from }, "cmp-1");
+    expect(r).toMatchObject({ ok: false, sent: 0, done: false });
+    expect(r.error).toMatch(/outside production/i);
+    expect(from).not.toHaveBeenCalled();
+  });
+  it("EMAIL_SEND_MODE=sandbox in production is refused too", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    vi.stubEnv("EMAIL_SEND_MODE", "sandbox");
+    const from = vi.fn();
+    expect((await sendCampaignBatch({ from }, "cmp-1")).ok).toBe(false);
+    expect(from).not.toHaveBeenCalled();
   });
 });

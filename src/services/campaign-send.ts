@@ -4,7 +4,7 @@ import {
   type CampaignBody,
 } from "@/lib/campaigns/blocks";
 import { createHash } from "node:crypto";
-import { sendBatchViaResend } from "@/lib/email/resend-send";
+import { sendBatchViaResend, getEmailSendMode } from "@/lib/email/resend-send";
 import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
 import { sendingBlockedReason, checkDomain } from "@/lib/email/dns-checks";
 import { signPrefsToken } from "@/lib/tokens/unsubscribe";
@@ -140,12 +140,17 @@ export function unsubscribeLinksFor(contactId: string, campaignId: string) {
 
 /**
  * Why this person is getting the email, in plain words (POPIA s69(4)).
- * Names the lists the campaign was sent to when it has any.
+ *
+ * Only labels opened up for public sign-up (labels.public_subscribe) are
+ * ever named: the rest are internal segments (staff, donors, lapsed …) and
+ * their names must not reach recipients. With none to name — including
+ * hand-picked audiences, where no list membership or consent is implied —
+ * the wording stays neutral.
  */
-export function receivingReason(orgName: string, labelNames: string[]): string {
-  const names = labelNames.map((n) => n.trim()).filter(Boolean);
+export function receivingReason(orgName: string, publicLabelNames: string[]): string {
+  const names = publicLabelNames.map((n) => n.trim()).filter(Boolean);
   if (names.length === 0) {
-    return `You're receiving this because you're in touch with ${orgName} and agreed to hear from us.`;
+    return `You're receiving this because you're a contact of ${orgName}.`;
   }
   const list =
     names.length === 1
@@ -158,36 +163,25 @@ export function receivingReason(orgName: string, labelNames: string[]): string {
 
 /**
  * The per-recipient compliance footer (POPIA s69(4), stream 0B finding F10):
- * why they're receiving it, the word "Unsubscribe" as a link, and who sent it
- * with a postal address. renderCampaignHtml's brand footer also shows the
- * organisation name and address; they're repeated here on one line so this
- * block is complete on its own, whatever the brand kit says.
+ * why they're receiving it, and the word "Unsubscribe" as a link. The
+ * organisation's name and postal address are NOT repeated here: the brand
+ * footer renderCampaignHtml already prints (name, address from the brand kit)
+ * directly above this block, and renderCampaignText's sign-off does the same
+ * in plain text.
  */
-export function footerHtml(args: {
-  prefsUrl: string;
-  orgName: string;
-  orgAddress: string;
-  reason: string;
-}): string {
+export function footerHtml(args: { prefsUrl: string; reason: string }): string {
   const url = escapeHtml(args.prefsUrl);
-  const address = escapeHtml(args.orgAddress).replace(/\n/g, ", ");
   return `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 <tr><td style="padding:18px 36px;font-size:12px;line-height:1.6;color:#94a3b8;text-align:center;">
 ${escapeHtml(args.reason)}<br/>
 <a href="${url}" style="color:#94a3b8;text-decoration:underline;">Unsubscribe</a>
-&middot; <a href="${url}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a><br/>
-${escapeHtml(args.orgName)} &middot; ${address}
+&middot; <a href="${url}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a>
 </td></tr></table>`;
 }
 
 /** Plain-text twin of footerHtml. */
-export function footerText(args: {
-  prefsUrl: string;
-  orgName: string;
-  orgAddress: string;
-  reason: string;
-}): string {
-  return `———\n${args.reason}\nUnsubscribe or manage email preferences: ${args.prefsUrl}\n${args.orgName} · ${args.orgAddress.replace(/\n/g, ", ")}`;
+export function footerText(args: { prefsUrl: string; reason: string }): string {
+  return `———\n${args.reason}\nUnsubscribe or manage email preferences: ${args.prefsUrl}`;
 }
 
 /**
@@ -237,10 +231,24 @@ export async function sendCampaignBatch(
     done: false,
   };
 
+  // A preview or local run shares the production database but its sandbox
+  // sends nothing (src/lib/email/send-mode.ts). Recording that as a send would
+  // mark every recipient "sent", write 'sent' ledger rows and flip the
+  // campaign to sent while nobody was emailed — so refuse before touching
+  // anything.
+  if (getEmailSendMode() !== "live") {
+    return {
+      ...base,
+      ok: false,
+      error:
+        "Campaign sending is disabled outside production (email send mode is sandbox). Use Send test, or send from the live site.",
+    };
+  }
+
   const { data: campaign, error: cErr } = await supabase
     .from("campaigns")
     .select(
-      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id, labels(name)), campaign_contacts(contact_id)"
+      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id, labels(name, public_subscribe)), campaign_contacts(contact_id)"
     )
     .eq("id", campaignId)
     .maybeSingle();
@@ -345,7 +353,12 @@ export async function sendCampaignBatch(
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);
   const reason = receivingReason(
     brand.org_name,
-    ((campaign.campaign_labels ?? []) as { labels?: { name?: string | null } | null }[])
+    (
+      (campaign.campaign_labels ?? []) as {
+        labels?: { name?: string | null; public_subscribe?: boolean | null } | null;
+      }[]
+    )
+      .filter((cl) => cl.labels?.public_subscribe === true)
       .map((cl) => cl.labels?.name ?? "")
   );
 
@@ -365,12 +378,7 @@ export async function sendCampaignBatch(
 
     const emails = chunk.map((recipient) => {
       const { prefsUrl, oneClickUrl } = unsubscribeLinksFor(recipient.contact_id, campaignId);
-      const footer = {
-        prefsUrl,
-        orgName: brand.org_name,
-        orgAddress: brand.org_address,
-        reason,
-      };
+      const footer = { prefsUrl, reason };
       // Personalise [First Name] / {{first_name}} tokens the user dropped into
       // any block or the subject. Fall back to "there" when a contact has no
       // first name. The name is HTML-escaped before it lands in HTML so an odd

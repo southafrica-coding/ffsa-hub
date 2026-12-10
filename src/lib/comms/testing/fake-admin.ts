@@ -21,7 +21,7 @@ export function fakeAdmin(respond: (q: FakeQuery) => FakeResult = () => ({ data:
         };
       for (const m of [
         "select", "insert", "update", "upsert", "delete", "eq", "is", "or",
-        "limit", "order", "range", "in", "maybeSingle", "single",
+        "limit", "order", "range", "in", "not", "maybeSingle", "single",
       ]) builder[m] = chain(m);
       builder.then = (resolve: (v: FakeResult) => unknown, reject?: (e: unknown) => unknown) => {
         try {

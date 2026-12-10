@@ -76,15 +76,40 @@ const token = () =>
   });
 
 describe("/api/public/onramp/confirm", () => {
-  it("GET confirms and 303s to the list page", async () => {
-    const res = await confirmGet(new Request(`https://www.ffsahub.com/api/public/onramp/confirm?token=${encodeURIComponent(token())}`));
+  it("GET NEVER writes: it 303s to the page with confirm=ready and the token", async () => {
+    const t = token();
+    const res = await confirmGet(new Request(`https://www.ffsahub.com/api/public/onramp/confirm?token=${encodeURIComponent(t)}`));
     expect(res.status).toBe(303);
-    expect(res.headers.get("location")).toBe("https://www.ffsahub.com/subscribe/ffsa-family?confirm=confirmed");
-    expect(state.admin!.queries.some((q) => q.table === "contact_labels")).toBe(true);
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.pathname).toBe("/subscribe/ffsa-family");
+    expect(loc.searchParams.get("confirm")).toBe("ready");
+    expect(loc.searchParams.get("token")).toBe(t);
+    expect(res.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(state.admin).toBeNull(); // no database client was even built
   });
-  it("GET with a bad token 303s with confirm=invalid", async () => {
-    const res = await confirmGet(new Request("https://www.ffsahub.com/api/public/onramp/confirm?token=junk"));
-    expect(res.headers.get("location")).toContain("confirm=invalid");
+  it("GET with an expired token: confirm=expired, no token echoed, no write", async () => {
+    const old = signSubscribeConfirmToken({
+      email: "a@example.com", firstName: "A", lastName: "", slug: "ffsa-family", source: "qr",
+      sourceRef: null, requestedAt: Math.floor(Date.now() / 1000) - 8 * 86400, ip: null, userAgent: null,
+    });
+    const res = await confirmGet(new Request(`https://www.ffsahub.com/api/public/onramp/confirm?token=${encodeURIComponent(old)}`));
+    const loc = new URL(res.headers.get("location")!);
+    expect(loc.searchParams.get("confirm")).toBe("expired");
+    expect(loc.searchParams.has("token")).toBe(false);
+    expect(state.admin).toBeNull();
+  });
+  it("GET with a bad or missing token: confirm=invalid, no write", async () => {
+    for (const q of ["token=junk", ""]) {
+      const res = await confirmGet(new Request(`https://www.ffsahub.com/api/public/onramp/confirm?${q}`));
+      const loc = new URL(res.headers.get("location")!);
+      expect(loc.searchParams.get("confirm")).toBe("invalid");
+      expect(loc.searchParams.has("token")).toBe(false);
+    }
+    expect(state.admin).toBeNull();
+  });
+  it("only POST writes (and writes on production)", async () => {
+    await confirmPost(new Request("https://x/api/public/onramp/confirm", { method: "POST", body: JSON.stringify({ token: token() }) }));
+    expect(state.admin!.queries.some((q) => q.table === "contact_labels")).toBe(true);
   });
   it("POST JSON confirms", async () => {
     const res = await confirmPost(new Request("https://x/api/public/onramp/confirm", { method: "POST", body: JSON.stringify({ token: token() }) }));

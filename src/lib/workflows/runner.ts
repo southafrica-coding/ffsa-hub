@@ -25,6 +25,7 @@ import {
   recordStepRun,
 } from "@/services/workflows";
 import { sendViaResend } from "@/lib/email/resend-send";
+import { isSandboxSkippedId } from "@/lib/email/send-mode";
 import { renderCampaignText, type CampaignBody } from "@/lib/campaigns/blocks";
 import { renderWorkflowEmail, type WorkflowEmailBrand } from "@/lib/email/workflow-template";
 import { signPrefsToken } from "@/lib/tokens/unsubscribe";
@@ -76,14 +77,18 @@ type StepRow = { id: string; step_type: string; config: unknown };
 
 // ── Email helpers (mirror src/services/campaign-send.ts) ─────
 
-function prefsUrlFor(contactId: string): string {
+/** Both unsubscribe links, from one signed token. */
+function unsubscribeLinksFor(contactId: string): { prefsUrl: string; oneClickUrl: string } {
   // Workflows carry no campaign id; the preferences page shows all labels.
-  const token = signPrefsToken(contactId, null);
-  return `${APP_URL}/preferences?t=${encodeURIComponent(token)}`;
+  const t = encodeURIComponent(signPrefsToken(contactId, null));
+  return {
+    prefsUrl: `${APP_URL}/preferences?t=${t}`,
+    oneClickUrl: `${APP_URL}/api/unsubscribe/one-click?token=${t}`,
+  };
 }
 
 function deliverabilityHeaders(args: {
-  prefsUrl: string;
+  oneClickUrl: string;
   workflowId: string;
   fromEmail: string;
   contactId: string;
@@ -95,7 +100,7 @@ function deliverabilityHeaders(args: {
   return {
     // RFC 8058: the header must name the POST endpoint (same signed token),
     // not the preferences page, which has no POST handler.
-    "List-Unsubscribe": `<${args.prefsUrl.replace("/preferences?t=", "/api/unsubscribe/one-click?token=")}>`,
+    "List-Unsubscribe": `<${args.oneClickUrl}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "X-Entity-Ref-ID": `workflow-${args.workflowId}:${args.contactId}`,
   };
@@ -398,7 +403,7 @@ async function runEmailStep(
     return false;
   }
 
-  const prefsUrl = prefsUrlFor(contact.id);
+  const { prefsUrl, oneClickUrl } = unsubscribeLinksFor(contact.id);
   const body = (cfg?.body ?? { blocks: [] }) as unknown as CampaignBody;
 
   // Personalize: {{first_name}} / [First Name] / [Name] → the contact's name.
@@ -471,7 +476,7 @@ async function runEmailStep(
     text: `${text}\n\n———\nManage email preferences: ${prefsUrl}`,
     category: `workflow:${workflowId}`,
     headers: deliverabilityHeaders({
-      prefsUrl,
+      oneClickUrl,
       workflowId,
       fromEmail: identity.from_email,
       contactId: contact.id,
@@ -481,6 +486,16 @@ async function runEmailStep(
   if (res.error) {
     await recordStep(supabase, enrollmentId, step.id, "failed", {
       error: res.error.slice(0, 300),
+    });
+    return false;
+  }
+
+  // The sandbox (previews, local, tests) skips the send and hands back a
+  // placeholder id. Don't record a delivery that never happened — activity
+  // and the workflow_email_sends analytics row go to the shared database.
+  if (isSandboxSkippedId(res.messageId)) {
+    await recordStep(supabase, enrollmentId, step.id, "skipped", {
+      reason: "email_sandbox",
     });
     return false;
   }

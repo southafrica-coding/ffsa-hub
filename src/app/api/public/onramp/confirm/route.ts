@@ -2,11 +2,18 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { confirmSubscription } from "@/lib/comms/onramp";
 import { previewWritesDisabled } from "@/lib/preview-writes";
-import { MAIN_LIST_SLUG, type OnrampConfirmResponse } from "@/lib/comms/contracts";
+import {
+  MAIN_LIST_SLUG,
+  ONRAMP_CONFIRM_QUERY,
+  type OnrampConfirmRedirectState,
+  type OnrampConfirmResponse,
+} from "@/lib/comms/contracts";
+import { verifySubscribeConfirmToken } from "@/lib/tokens/subscribe-confirm";
 
 // Double opt-in step 2 (src/lib/comms/onramp.ts).
-//   GET  ?token=…        the link in the email → 303 to /subscribe/<slug>?confirm=<status>
-//   POST { token }       JSON → OnrampConfirmResponse
+//   GET  ?token=…        the link in the email → 303 to /subscribe/<slug>?confirm=ready&token=…
+//                        (or confirm=expired|invalid). NEVER writes.
+//   POST { token }       JSON → OnrampConfirmResponse. The only place that writes.
 //
 // Preview deployments share the production database, so they refuse to
 // write (status "error"); confirming only works on production.
@@ -29,13 +36,27 @@ function statusCode(r: OnrampConfirmResponse) {
   return 400;
 }
 
+// GET never writes — see src/lib/comms/contracts.ts (OnrampConfirmRedirectState).
+// Mail scanners prefetch links; only the POST below, sent when the person
+// presses the button on the landing page, confirms. This reads the token
+// itself (no database) just to pick the landing page's state and slug.
 export async function GET(request: Request) {
   const url = new URL(request.url);
-  const token = url.searchParams.get("token") ?? "";
-  const r = await confirm(token);
-  const slug = r.ok ? r.slug : MAIN_LIST_SLUG;
+  const token = url.searchParams.get(ONRAMP_CONFIRM_QUERY.token) ?? "";
+  const v = verifySubscribeConfirmToken(token);
+
+  let slug: string = MAIN_LIST_SLUG;
+  let state: OnrampConfirmRedirectState;
+  if (v.valid) {
+    state = "ready";
+    slug = v.claims.slug;
+  } else {
+    state = v.reason === "expired" ? "expired" : "invalid";
+  }
+
   const dest = new URL(`/subscribe/${encodeURIComponent(slug)}`, url.origin);
-  dest.searchParams.set("confirm", r.status);
+  dest.searchParams.set(ONRAMP_CONFIRM_QUERY.state, state);
+  if (state === "ready") dest.searchParams.set(ONRAMP_CONFIRM_QUERY.token, token);
   const res = NextResponse.redirect(dest, 303);
   res.headers.set("Cache-Control", "no-store");
   res.headers.set("Referrer-Policy", "no-referrer");

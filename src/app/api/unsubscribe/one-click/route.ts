@@ -70,6 +70,7 @@ export async function POST(request: Request) {
     .limit(1)
     .maybeSingle();
 
+  let created = false;
   if (!existing) {
     // Global row (label_id NULL). The 046 partial unique index makes a
     // concurrent second POST fail with 23505, which is the same outcome.
@@ -82,13 +83,27 @@ export async function POST(request: Request) {
     if (error && !isDuplicate(error)) {
       return NextResponse.json({ ok: false, error: "unavailable" }, { status: 500 });
     }
-    // The workflow runner reads marketing_status, the campaign audience
-    // reads both; set it so every send path agrees.
-    await admin
-      .from("contacts")
-      .update({ marketing_status: "unsubscribed_all" })
-      .eq("id", contactId)
-      .eq("marketing_status", "subscribed");
+    created = !error;
+  }
+
+  // ALWAYS run this (it is idempotent), even when the unsubscribes row
+  // already exists: if an earlier attempt inserted the row and then died
+  // before this update, the retry is what repairs marketing_status. The
+  // workflow runner reads it. A failure here is a 500 so the mailbox
+  // provider retries. Only 'subscribed' is touched — a bounced or already
+  // unsubscribed contact keeps its status.
+  const { error: statusErr } = await admin
+    .from("contacts")
+    .update({ marketing_status: "unsubscribed_all" })
+    .eq("id", contactId)
+    .eq("marketing_status", "subscribed");
+  if (statusErr) {
+    return NextResponse.json({ ok: false, error: "unavailable" }, { status: 500 });
+  }
+
+  // The audit rows are written once, by the request that created the
+  // unsubscribe; a retry or a second click must not duplicate them.
+  if (created) {
     await admin.from("activity_events").insert({
       contact_id: contactId,
       event_type: "email_unsubscribed",

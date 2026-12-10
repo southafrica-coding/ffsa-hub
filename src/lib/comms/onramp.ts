@@ -94,6 +94,51 @@ export function consentFieldsFor(source: OnrampSource, confirmedAtMs: number): C
   };
 }
 
+/**
+ * Is this address one we must not subscribe or email? True for a hard
+ * bounce / complaint on the suppression list (email_suppressions), a contact
+ * marked bounced, or an unsubscribes row that came from a complaint or a
+ * bounce threshold — those are not the person's own choice to undo.
+ * An ordinary opt-out (footer, preferences page, staff) is NOT suppression:
+ * a fresh double opt-in is exactly how someone comes back.
+ */
+export const PROTECTED_UNSUBSCRIBE_SOURCES = ["complaint", "bounce_threshold"] as const;
+
+async function isSuppressed(
+  admin: Client,
+  email: string,
+  contact?: { id: string; marketing_status?: string | null } | null
+): Promise<boolean> {
+  const { data: supp } = await admin
+    .from("email_suppressions")
+    .select("reason")
+    .eq("email_normalized", email)
+    .limit(1)
+    .maybeSingle();
+  if (supp) return true;
+  const c =
+    contact !== undefined
+      ? contact
+      : (
+          await admin
+            .from("contacts")
+            .select("id, marketing_status")
+            .eq("email_normalized", email)
+            .limit(1)
+            .maybeSingle()
+        ).data;
+  if (!c) return false;
+  if (c.marketing_status === "bounced") return true;
+  const { data: blocked } = await admin
+    .from("unsubscribes")
+    .select("id")
+    .eq("contact_id", c.id)
+    .in("source", [...PROTECTED_UNSUBSCRIBE_SOURCES])
+    .limit(1)
+    .maybeSingle();
+  return !!blocked;
+}
+
 type RequestResult = {
   status: 202 | 400 | 404 | 429 | 500;
   body: OnrampSubscribeResponse;
@@ -170,6 +215,13 @@ export async function requestSubscription(
       status: 404,
       body: { ok: false, error: "list_unavailable", message: "This sign-up link is no longer available." },
     };
+  }
+
+  // A suppressed address gets the same answer as anyone else (so the API
+  // never says who is on a list or why) but no email is sent.
+  if (await isSuppressed(deps.admin(), email)) {
+    (deps.log ?? console.info)("[onramp] confirmation email skipped: address suppressed");
+    return { status: 202, body: { ok: true, status: "pending_confirmation", label: label.name } };
   }
 
   const nowMs = deps.now?.() ?? Date.now();
@@ -273,6 +325,12 @@ export async function confirmSubscription(
   }
 
   const ref = `onramp confirm ${tokenRef(token)}`;
+  const confirmed = (): OnrampConfirmResponse => ({
+    ok: true,
+    status: "confirmed",
+    label: label.name,
+    slug: label.slug,
+  });
 
   // Existing contact wins — never create a duplicate for someone we know.
   const { data: existing } = await admin
@@ -281,6 +339,14 @@ export async function confirmSubscription(
     .eq("email_normalized", c.email)
     .limit(1)
     .maybeSingle();
+
+  // Suppressed (hard bounce, complaint, bounce threshold): change nothing —
+  // not the contact's status, not its opt-outs, not the consent log. The
+  // person sees the same "confirmed" as anyone, so nothing is revealed.
+  if (await isSuppressed(admin, c.email, existing ?? null)) {
+    (deps.log ?? console.info)("[onramp] confirm ignored: address suppressed");
+    return confirmed();
+  }
 
   let contactId: string;
   if (existing) {
@@ -294,13 +360,14 @@ export async function confirmSubscription(
       .eq("evidence->>note", ref)
       .limit(1)
       .maybeSingle();
-    if (already) return { ok: true, status: "confirmed", label: label.name, slug: label.slug };
+    if (already) return confirmed();
 
     const patch: Record<string, unknown> = {};
     if (!existing.first_name && c.firstName) patch.first_name = c.firstName;
     if (!existing.last_name && c.lastName) patch.last_name = c.lastName;
-    // They just confirmed they want email, so an earlier global opt-out no
-    // longer reflects their wishes.
+    // They just confirmed they want email, so an earlier ordinary opt-out
+    // ('unsubscribed_all') or a 'pending' status no longer reflects their
+    // wishes. 'bounced' never reaches here (suppressed above).
     if (existing.marketing_status !== "subscribed") patch.marketing_status = "subscribed";
     if (Object.keys(patch).length > 0) {
       const { error } = await admin.from("contacts").update(patch).eq("id", contactId);
@@ -318,21 +385,47 @@ export async function confirmSubscription(
       })
       .select("id")
       .single();
-    if (error || !created) return fail();
-    contactId = created.id;
-    await admin.from("activity_events").insert({
-      contact_id: contactId,
-      event_type: "contact_created",
-      payload: { source: "public_subscribe", onramp: c.source, label: label.name },
-    });
+
+    // contacts has no unique index on email_normalized, so two confirms for
+    // the same address at once (a link scanner and the person) can both
+    // insert. Settle it deterministically: every racer re-reads the rows for
+    // this address, they all agree on the oldest (created_at, then id) as
+    // the one to keep, and only a loser deletes its own row. A just-created
+    // row has nothing attached yet, so deleting it is safe.
+    const { data: rows } = await admin
+      .from("contacts")
+      .select("id, created_at")
+      .eq("email_normalized", c.email)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true });
+    const all = (rows ?? []) as { id: string }[];
+    const keeper = all[0]?.id ?? created?.id;
+    if (!keeper) return fail();
+    if (created && created.id !== keeper) {
+      await admin.from("contacts").delete().eq("id", created.id);
+    }
+    if (error && !created && all.length === 0) return fail();
+    contactId = keeper;
+    // Only the request that actually created the surviving row logs
+    // "contact_created".
+    if (created && created.id === keeper) {
+      await admin.from("activity_events").insert({
+        contact_id: contactId,
+        event_type: "contact_created",
+        payload: { source: "public_subscribe", onramp: c.source, label: label.name },
+      });
+    }
   }
 
   // Clear opt-outs BEFORE adding the label: an unsubscribes row (global or
   // for this label) would otherwise have the 046 trigger remove it again.
+  // Complaint / bounce-threshold rows are never deleted here (a suppressed
+  // contact already returned above; this guards the label-scoped case too).
   await admin
     .from("unsubscribes")
     .delete()
     .eq("contact_id", contactId)
+    .not("source", "in", `(${PROTECTED_UNSUBSCRIBE_SOURCES.join(",")})`)
     .or(`label_id.eq.${label.id},label_id.is.null`);
 
   const { error: labelErr } = await admin
@@ -384,7 +477,7 @@ export async function confirmSubscription(
     evidence: { ...evidence, note: ref },
   });
 
-  return { ok: true, status: "confirmed", label: label.name, slug: label.slug };
+  return confirmed();
 }
 
 /**

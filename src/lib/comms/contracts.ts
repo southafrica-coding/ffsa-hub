@@ -131,15 +131,37 @@ export type OnrampSubscribeError = {
 export type OnrampSubscribeResponse = OnrampSubscribeAccepted | OnrampSubscribeError;
 
 /**
- * Confirm the double opt-in.
- *   GET  /api/public/onramp/confirm?token=…  — the link in the email; answers
- *        303 to /subscribe/<slug>?confirm=<OnrampConfirmStatus>.
- *   POST /api/public/onramp/confirm  body OnrampConfirmRequest — JSON, for a
- *        page that wants to confirm with a button press instead.
- * Idempotent: confirming twice is "confirmed" both times.
+ * Confirm the double opt-in. Two steps, because a link in an email is opened
+ * by mail scanners (Outlook SafeLinks, Mimecast, Gmail …) as well as by
+ * people, and a scanner must never be able to subscribe anyone:
+ *
+ *   1. GET /api/public/onramp/confirm?token=…  — the link in the email. It
+ *      NEVER writes. It only checks the token (no database) and answers
+ *      303 → OnrampConfirmRedirect (below), a page for Hub UI to build.
+ *   2. POST /api/public/onramp/confirm  body OnrampConfirmRequest — the real
+ *      confirm, sent by that page when the person presses its button.
+ *      Returns OnrampConfirmResponse. Idempotent: confirming twice is
+ *      "confirmed" both times.
  */
 export type OnrampConfirmRequest = { token: string };
 
+/** Query-string names on the page the GET redirects to. */
+export const ONRAMP_CONFIRM_QUERY = { state: "confirm", token: "token" } as const;
+
+/**
+ * What the GET redirect says, as /subscribe/<slug>?confirm=<state>[&token=…]:
+ *   "ready"   token looks valid and unexpired; `token` is in the URL. Show
+ *             a "Yes, keep me updated" button that POSTs it. Do NOT confirm
+ *             on page load.
+ *   "expired" the 7-day link has lapsed; offer the sign-up form again.
+ *   "invalid" malformed or tampered link; offer the sign-up form again.
+ * `slug` is the list's slug for "ready"; it is the main list's otherwise.
+ * The redirect carries Referrer-Policy: no-referrer; the page should too,
+ * since the token is in its URL.
+ */
+export type OnrampConfirmRedirectState = "ready" | "expired" | "invalid";
+
+/** What the confirm POST can answer, for the page to show. */
 export type OnrampConfirmStatus =
   | "confirmed"
   | "expired"
