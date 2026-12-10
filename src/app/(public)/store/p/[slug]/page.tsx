@@ -5,6 +5,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { kindHasFlipbook, kindLabel, productIncludesPdf } from "@/lib/store/catalogue";
 import { coverSrcFor } from "@/lib/store/cover";
+import { productPhotosFor } from "@/lib/store/gallery";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductBySlug, listVariants } from "@/services/store";
@@ -13,6 +14,7 @@ import { BuyBox } from "../../_components/buy-box";
 import { PaperbackInterest } from "../../_components/paperback-interest";
 import { submitPaperbackInterest } from "./paperback-action";
 import { PreviewFlipbook } from "../../_components/preview-flipbook";
+import { ProductGallery } from "../../_components/product-gallery";
 import { CoverImage } from "../../_components/ui";
 
 export const dynamic = "force-dynamic";
@@ -51,8 +53,10 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   // Shown when there's no preview flipbook (or while it can't load). The
   // page's main image, so not lazy.
   const coverSrc = await coverSrcFor(storeAdminClient(), product);
+  // A product with several photos (the caps) gets the gallery; the rest keep the single cover.
+  const photos = productPhotosFor(product.slug);
   const paperback = paperbackOffer(product.slug);
-  const cover = <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
+  const cover = photos ? <ProductGallery photos={photos} title={product.title} /> : <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
     <article className="md:px-8 md:pt-8 xl:grid xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] xl:items-stretch xl:gap-10">
