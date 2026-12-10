@@ -5,6 +5,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { kindHasFlipbook, productIncludesPdf } from "@/lib/store/catalogue";
 import { coverSrcFor } from "@/lib/store/cover";
+import { productPhotosFor } from "@/lib/store/gallery";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductBySlug, listVariants } from "@/services/store";
@@ -12,6 +13,7 @@ import { digitalSlugForPrinted, isPrintedEditionSlug, preorderReadyLabel, printe
 import { BuyBox } from "../../_components/buy-box";
 import { DigitalEditionLink, PrintedEditionNotice, PrintedEditionOffer, PrintedEditionUnavailable } from "../../_components/printed-edition";
 import { PreviewFlipbook } from "../../_components/preview-flipbook";
+import { ProductGallery } from "../../_components/product-gallery";
 import { CoverImage } from "../../_components/ui";
 
 export const dynamic = "force-dynamic";
@@ -76,7 +78,9 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
     ? (printedEditionIssue(product) ?? (variants.some((v) => v.price_cents !== null && v.price_cents !== product.price_cents) ? "variant price" : null))
     : null;
   const includes = whatYouGet(product);
-  const cover = <CoverImage src={shownCover} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
+  // A product with several photos (the caps) gets the gallery; the rest keep the single cover.
+  const photos = productPhotosFor(product.slug);
+  const cover = photos ? <ProductGallery photos={photos} title={product.title} /> : <CoverImage src={shownCover} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
     <article className="md:px-8 md:pt-8 xl:grid xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] xl:items-stretch xl:gap-10">

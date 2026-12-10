@@ -109,6 +109,14 @@ export type Viewer = {
   canEnrolFace: boolean;
   /** Ticks a lockup walkthrough (anyone's, own included): operations.access.walkthrough_signoff only (r6). */
   canSignOffWalkthrough: boolean;
+  /**
+   * Alarm permission through the super_admin role (no list row, no onboarding).
+   * True only for an ACTIVE account with a global super_admin role AND when the
+   * database itself agrees (ops_access_alarm_allowed, migration 515), so the
+   * screens never offer a press the server would refuse. Plain admins and
+   * operations.access.admin holders are never true here.
+   */
+  alarmBySuperAdmin: boolean;
   /** Staff ministries this person leads: sponsors their own people. */
   leadsMinistryIds: string[];
   /** Leads at least one staff ministry. */

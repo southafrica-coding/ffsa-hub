@@ -6,7 +6,6 @@
 import { ALARM_AREAS, CONDITIONS_VERSION, LOCKUP_CHECKLIST, LOCKUP_CHECKLIST_VERSION } from "./config";
 import { EXPECTED_AFTER, OLARM_ACTION, OLARM_READBACK_DELAY_MS, olarmFailureDetail, type AreaConfig, type OlarmClient } from "./olarm";
 import {
-  alarmAllowed,
   canDecide,
   canLinkUser,
   canMarkFace,
@@ -15,8 +14,8 @@ import {
   canTickWalkthrough,
   capCheck,
   isIsoDate,
-  ownMember,
   selfRequestGroup,
+  viewerAlarmAllowed,
 } from "./rules";
 import type { AccessStore, World } from "./store";
 import { ALARM_COMMANDS, REVOKE_REASONS, type AlarmCommand, type AlarmHealth, type AlarmLogEntry, type AlarmState, type RevokeReason, type Viewer } from "./types";
@@ -288,7 +287,8 @@ const defaultSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 /**
  * Arm, stay, sleep or disarm one area. Every request:
  *   · is re-checked on the server: on the list, fully onboarded (rules.ts
- *     alarmAllowed AND 486's ops_access_alarm_allowed, i.e. gates_valid);
+ *     alarmAllowed AND 486's ops_access_alarm_allowed, i.e. gates_valid; or an
+ *     active super admin, whom the same SQL check lets through: migration 515);
  *   · needs confirm: true to disarm;
  *   · takes an Olarm call slot (486: one call per 20 s for everyone, 4
  *     attempts per 2 minutes per person);
@@ -326,7 +326,7 @@ export async function alarmAction(
   const w = await world(store);
   if (!isWorld(w)) return w;
 
-  if (!alarmAllowed(ownMember(viewer, w.members)) || !(await store.alarmAllowedOnServer())) {
+  if (!viewerAlarmAllowed(viewer, w.members) || !(await store.alarmAllowedOnServer())) {
     return refuse(
       403,
       "Your alarm permission isn't on. You need to be on the list with the conditions signed, the walkthrough done and your face enrolled.",
@@ -397,7 +397,7 @@ export async function refreshAlarmState(
   areas: readonly AreaConfig[] = []
 ): Promise<AlarmHealth | undefined> {
   if (!olarm || olarm.mock) return undefined;
-  if (!alarmAllowed(ownMember(viewer, members))) return "cached";
+  if (!viewerAlarmAllowed(viewer, members)) return "cached";
   const slot = await store.claimOlarmSlot("read");
   if (!slot.ok) return "cached";
   const read = await olarm.readState();
