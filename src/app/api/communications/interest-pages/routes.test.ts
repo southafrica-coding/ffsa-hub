@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+afterEach(() => vi.unstubAllEnvs());
 
 // The admin routes must refuse anyone without communications access before
 // touching the database.
@@ -65,4 +67,36 @@ describe("interest-page admin routes", () => {
     expect(res.status).toBe(401);
     expect(state.adminCalls).toBe(0);
   });
+});
+
+describe("preview deployments (share the prod DB)", () => {
+  beforeEach(() => {
+    state.canManage = true;
+    vi.stubEnv("VERCEL_ENV", "preview");
+  });
+
+  it.each(calls.filter(([n]) => ["create", "edit", "close", "reopen"].includes(n)))(
+    "admin write %s → 403 preview_writes_disabled before auth or DB",
+    async (_n, call) => {
+      const res = await call();
+      expect(res.status).toBe(403);
+      expect(await res.json()).toMatchObject({ error: "preview_writes_disabled" });
+      expect(state.adminCalls).toBe(0);
+    }
+  );
+
+  it("PREVIEW_WRITES_DISABLED=1 outside Vercel also refuses", async () => {
+    vi.stubEnv("VERCEL_ENV", "");
+    vi.stubEnv("PREVIEW_WRITES_DISABLED", "1");
+    expect((await calls.find(([n]) => n === "create")![1]()).status).toBe(403);
+  });
+
+  it.each(calls.filter(([n]) => ["list", "get", "signups", "export"].includes(n)))(
+    "admin read %s is not refused by the preview check",
+    async (_n, call) => {
+      // Reads pass the preview check and reach the store (mocked to throw).
+      await expect(call()).rejects.toThrow("must not reach the database");
+      expect(state.adminCalls).toBeGreaterThan(0);
+    }
+  );
 });

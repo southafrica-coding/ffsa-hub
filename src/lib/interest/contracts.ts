@@ -164,6 +164,7 @@ export type InterestPageInput = {
 };
 
 export type InterestAdminErrorCode =
+  | "preview_writes_disabled" // 403 on admin writes from a preview deployment
   | "unauthenticated"
   | "forbidden"
   | "invalid"
@@ -265,7 +266,13 @@ export type InterestSubmitSuccess = {
  * 429 rate_limited Retry-After header + retryAfter seconds
  * 500 unavailable
  */
-export type InterestSubmitErrorCode = "invalid" | "not_found" | "closed" | "rate_limited" | "unavailable";
+export type InterestSubmitErrorCode =
+  | "invalid"
+  | "not_found"
+  | "closed"
+  | "rate_limited"
+  | "preview_writes_disabled" // 403: preview deployments share the prod DB and never write
+  | "unavailable";
 
 export type InterestSubmitError = {
   ok: false;

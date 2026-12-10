@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
-import { interestAdminGuard, NO_STORE, readJson } from "@/lib/interest/route-guard";
+import {
+  interestAdminGuard,
+  interestPreviewWriteRefusal,
+  NO_STORE,
+  PREVIEW_ADMIN_MESSAGE,
+  readJson,
+} from "@/lib/interest/route-guard";
 import { getPage, updatePage } from "@/lib/interest/admin";
 
 // /api/communications/interest-pages/:id
@@ -17,6 +23,9 @@ export async function GET(_request: Request, { params }: Ctx) {
 }
 
 export async function PATCH(request: Request, { params }: Ctx) {
+  // Preview shares the prod DB: refuse before auth or any write.
+  const preview = interestPreviewWriteRefusal(PREVIEW_ADMIN_MESSAGE);
+  if (preview) return preview;
   const g = await interestAdminGuard();
   if ("error" in g) return g.error;
   const { id } = await params;

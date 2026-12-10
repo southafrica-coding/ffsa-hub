@@ -4,6 +4,7 @@ import { clientIp, getRateLimiter } from "@/lib/rate-limit";
 import { supabaseInterestContactOps, supabaseInterestStore } from "@/lib/interest/data";
 import { closedView, pageState, submitInterest } from "@/lib/interest/submit";
 import { INTEREST_SRC_PARAM, type InterestSubmitResponse } from "@/lib/interest/contracts";
+import { interestPreviewWriteRefusal, PREVIEW_PUBLIC_MESSAGE } from "@/lib/interest/route-guard";
 
 // /api/public/interest/:slug — public, no login (/api/public is already
 // public in src/middleware.ts; no middleware change).
@@ -33,6 +34,9 @@ export async function GET(_request: Request, { params }: Ctx) {
 }
 
 export async function POST(request: Request, { params }: Ctx) {
+  // Preview shares the prod DB: refuse before reading the body or the database.
+  const preview = interestPreviewWriteRefusal(PREVIEW_PUBLIC_MESSAGE);
+  if (preview) return preview;
   const { slug } = await params;
   let body: Record<string, unknown>;
   try {

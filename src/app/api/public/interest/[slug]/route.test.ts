@@ -47,3 +47,26 @@ describe("GET /api/public/interest/:slug", () => {
     expect((await call("nope")).status).toBe(404);
   });
 });
+
+describe("public POST on a preview deployment", () => {
+  it("refuses with 403 preview_writes_disabled and never creates a client", async () => {
+    vi.resetModules();
+    const created = vi.fn(() => {
+      throw new Error("must not reach the database");
+    });
+    vi.doMock("@/lib/supabase/admin", () => ({ createAdminClient: created }));
+    const { POST } = await import("./route");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    const res = await POST(
+      new Request("http://localhost/api/public/interest/outreach-2027", {
+        method: "POST",
+        body: JSON.stringify({ firstName: "T", email: "t@example.test" }),
+      }),
+      { params: Promise.resolve({ slug: "outreach-2027" }) }
+    );
+    expect(res.status).toBe(403);
+    expect(await res.json()).toMatchObject({ ok: false, error: "preview_writes_disabled" });
+    expect(created).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+});
