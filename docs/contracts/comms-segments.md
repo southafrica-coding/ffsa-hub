@@ -40,7 +40,9 @@ Meaning of each leaf:
 - `applied_to_school`: an application whose applicant email matches the
   contact's email (not removed).
 - `opened_within` / `clicked_within`: an email (`channel = 'email'`) whose
-  `opened_at` / `first_clicked_at` is in the window.
+  `opened_at` / `first_clicked_at` is in the window. `clicked_within` only
+  looks at the first click on each email, so a click that comes after a later
+  email's first click is never counted on its own.
 
 ## Tables
 
@@ -101,3 +103,27 @@ Exclusion reasons, checked in this order (first match wins):
 last_clicked_at, last_bounced_at, emails_sent_90d, campaign_emails_sent_90d,
 emails_opened_90d, emails_clicked_90d)` is a plain view over email messages
 (`channel = 'email'`). A contact with no email messages has no row.
+
+## Known limits and decisions (lead, 10 Dec 2026)
+
+Permissions stay as they are. These notes do not change the schema or the behaviour.
+
+- **comms_admin and contacts:** `comms_admin` needs `contacts.view` to resolve
+  segments. Every function is SECURITY INVOKER, so a user who cannot read
+  contacts gets empty results.
+- **Schools and events access:** `applied_to_school` and `attended_event`
+  depend on whether the caller can see schools or events data
+  (applications, attendance, tickets, registrations). A comms user without
+  that access can get empty results from these rules. Access will be settled
+  when the segments UI is built.
+- **Buyer vs attendee (`attended_event`):** there are no attendance records
+  yet, so in practice this rule falls back on checked-in tickets credited to
+  the order's buyer. For group orders the buyer is not always the attendee.
+  This is a known limit.
+- **Archived contacts:** 24 archived but still subscribed contacts stay
+  included, which matches v1.
+
+## Merge order
+
+Merge #856 (`feat/comms-stats-consent`, migration 502) first. Then retarget
+#860 (`feat/comms-segments`, migration 505) to `main` and merge it.
