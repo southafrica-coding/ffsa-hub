@@ -10,13 +10,15 @@
 
 import "server-only";
 import { settleStoreOrder, listEntitlementsFor, listCodesForItems } from "@/services/store";
-import { appUrl } from "./flags";
+import { appUrl, storeEmailsEnabled } from "./flags";
 import { emailPdfPath } from "./signing";
 import { planSettlement } from "./settle";
 import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
 import type { StoreCode, StoreEntitlement, StoreOrderItem } from "./types";
 import { invoiceStoreOrder, storeInvoiceApplies, storeXeroConfig } from "./xero-invoice";
 import { afterResponse } from "./after-response";
+import { confirmationSignInLink } from "./confirmation-sign-in";
+import { makeBuyerSignInLink } from "./sign-in";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -57,11 +59,21 @@ export async function settleAndNotify(
   try {
     const { data: ents } = await listEntitlementsFor(admin, { userId: order.buyer_user_id, email: order.buyer_email });
     const entitlements = (ents ?? []) as StoreEntitlement[];
+    const pdfs = pdfLinksForOrder(items, entitlements, order.buyer_email, base);
+    const reads = readLinksForOrder(items, entitlements, order.buyer_email, base);
+    // A one-time sign-in link for orders with something to read, so the buyer
+    // doesn't need a second email. Null (no link, or it failed) keeps the plain
+    // library links; the confirmation always sends. Skipped when emails are off
+    // so no auth token is minted for an email that won't go out.
+    const signInUrl = storeEmailsEnabled()
+      ? await confirmationSignInLink({ buyerEmail: order.buyer_email, reads, pdfs }, makeBuyerSignInLink)
+      : null;
     const confirmation = orderConfirmationEmail(order, items, {
       library: `${base}/store/library`,
       orders: `${base}/store/orders`,
-      pdfs: pdfLinksForOrder(items, entitlements, order.buyer_email, base),
-      reads: readLinksForOrder(items, entitlements, order.buyer_email, base),
+      pdfs,
+      reads,
+      signInUrl,
     });
     await send({ to: order.buyer_email, ...confirmation, category: "store_order_confirmation", sourceId: order.id });
 
