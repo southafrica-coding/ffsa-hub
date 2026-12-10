@@ -637,6 +637,134 @@ export type Database = {
           },
         ]
       }
+      comms_interest_pages: {
+        Row: {
+          blurb: string | null
+          closes_at: string | null
+          cover_image_url: string | null
+          created_at: string
+          created_by: string | null
+          form_definition: Json
+          id: string
+          is_closed: boolean
+          label_id: string
+          opens_at: string | null
+          slug: string
+          title: string
+          updated_at: string
+        }
+        Insert: {
+          blurb?: string | null
+          closes_at?: string | null
+          cover_image_url?: string | null
+          created_at?: string
+          created_by?: string | null
+          form_definition?: Json
+          id?: string
+          is_closed?: boolean
+          label_id: string
+          opens_at?: string | null
+          slug: string
+          title: string
+          updated_at?: string
+        }
+        Update: {
+          blurb?: string | null
+          closes_at?: string | null
+          cover_image_url?: string | null
+          created_at?: string
+          created_by?: string | null
+          form_definition?: Json
+          id?: string
+          is_closed?: boolean
+          label_id?: string
+          opens_at?: string | null
+          slug?: string
+          title?: string
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "comms_interest_pages_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "comms_interest_pages_label_id_fkey"
+            columns: ["label_id"]
+            isOneToOne: false
+            referencedRelation: "labels"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      comms_interest_signups: {
+        Row: {
+          answers: Json
+          consent_text: string | null
+          contact_id: string
+          created_at: string
+          id: string
+          keep_updated: boolean
+          page_id: string
+          source: string | null
+          updated_at: string
+        }
+        Insert: {
+          answers?: Json
+          consent_text?: string | null
+          contact_id: string
+          created_at?: string
+          id?: string
+          keep_updated?: boolean
+          page_id: string
+          source?: string | null
+          updated_at?: string
+        }
+        Update: {
+          answers?: Json
+          consent_text?: string | null
+          contact_id?: string
+          created_at?: string
+          id?: string
+          keep_updated?: boolean
+          page_id?: string
+          source?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "comms_interest_signups_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "comms_interest_signups_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "v_campaign_audience"
+            referencedColumns: ["contact_id"]
+          },
+          {
+            foreignKeyName: "comms_interest_signups_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "v_contact_summary"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "comms_interest_signups_page_id_fkey"
+            columns: ["page_id"]
+            isOneToOne: false
+            referencedRelation: "comms_interest_pages"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       consent_agreements: {
         Row: {
           body_markdown: string
@@ -5821,6 +5949,18 @@ export type Database = {
           },
         ]
       }
+      v_comms_interest_pages_public: {
+        Row: {
+          blurb: string | null
+          closes_at: string | null
+          cover_image_url: string | null
+          form_definition: Json | null
+          opens_at: string | null
+          slug: string | null
+          title: string | null
+        }
+        Relationships: []
+      }
       v_contact_summary: {
         Row: {
           activity_count: number | null
@@ -5880,6 +6020,10 @@ export type Database = {
           auto_linked: number
           queued: number
         }[]
+      }
+      comms_interest_form_is_valid: {
+        Args: { def: Json }
+        Returns: boolean
       }
       find_library_matches_for_user: {
         Args: { p_user_id: string }
