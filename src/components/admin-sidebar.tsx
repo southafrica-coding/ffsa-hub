@@ -173,6 +173,8 @@ function ModulePanel({
               data-active={active ? "" : undefined}
               className={cn(
                 "flex items-center gap-2.5 px-2.5 py-2 text-[13px] font-semibold transition-colors",
+                // The phone drawer is thumb-driven: every row is a 44px target.
+                inDrawer && "min-h-11",
                 active ? "bg-ink text-white" : "text-[color:var(--text-strong)] hover:bg-bone-3"
               )}
             >

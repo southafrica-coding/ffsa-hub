@@ -33,7 +33,8 @@ describe("getSidebarAccess", () => {
     const f = client({ roles: [{ id: "r1", name: "super_admin" }], direct: [] });
     const access = await getSidebarAccess(f.client);
     expect(access.userRoles).toEqual(["super_admin"]);
-    expect(access.permittedModules.size).toBe(0);
+    // Admins see Building access (the page lets them in) with no extra read.
+    expect([...access.permittedModules]).toEqual(["building-access"]);
     // The Legal → Documents list check runs for every role, super_admin included.
     expect(f.queries.map((q) => q.table).sort()).toEqual(["rpc:legal_any_access", "user_roles", "users"]);
   });
@@ -44,7 +45,7 @@ describe("getSidebarAccess", () => {
       user: { id: "u1" },
       resolve: (q) => (q.table === "rpc:legal_any_access" ? { data: true } : permissionWorldResolver(world)(q) ?? { data: [] }),
     });
-    expect([...(await getSidebarAccess(yes.client)).permittedModules]).toEqual(["legal-documents"]);
+    expect([...(await getSidebarAccess(yes.client)).permittedModules].sort()).toEqual(["building-access", "legal-documents"]);
 
     const failing = client(world, { fail: (q) => q.table === "rpc:legal_any_access" });
     const access = await getSidebarAccess(failing.client);
