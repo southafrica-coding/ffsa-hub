@@ -2,8 +2,13 @@
 -- FFSA Hub — Rollback 511: interest sign-up consent guard
 --
 -- Restores v_campaign_audience to its migration 234 definition, with the same
--- security_invoker option and the original comment, then drops the helper.
--- ACL and owner are untouched by CREATE OR REPLACE. Idempotent.
+-- security_invoker option and the original comment, then drops the triggers,
+-- helpers and public.contact_topic_optins. ACL and owner are untouched by
+-- CREATE OR REPLACE. Idempotent.
+--
+-- WARNING: dropping contact_topic_optins deletes the topic-only re-subscribes.
+-- Export it first if 511 has been live; the ticks themselves stay in
+-- comms_interest_signups.keep_updated and consent_events.
 -- ============================================================
 
 BEGIN;
@@ -61,6 +66,15 @@ WHERE a.email IS NOT NULL
 COMMENT ON VIEW public.v_campaign_audience IS
   'Resolved recipient list per campaign, minus unsubscribes (global AND per-topic), suppressions and non-subscribed marketing_status. security_invoker: runs as the caller. The send path uses the service-role client and is unaffected.';
 
+DROP TRIGGER IF EXISTS trg_unsubscribes_revoke_topic_optins ON public.unsubscribes;
+DROP TRIGGER IF EXISTS trg_contacts_revoke_topic_optins ON public.contacts;
+DROP TRIGGER IF EXISTS trg_consent_events_revoke_topic_optins ON public.consent_events;
+DROP FUNCTION IF EXISTS public.contact_topic_optins_revoke_on_unsubscribe();
+DROP FUNCTION IF EXISTS public.contact_topic_optins_revoke_on_status();
+DROP FUNCTION IF EXISTS public.contact_topic_optins_revoke_on_consent_event();
 DROP FUNCTION IF EXISTS public.interest_topic_unconsented(uuid, uuid);
+DROP FUNCTION IF EXISTS public.interest_topic_allowed(uuid, uuid);
+DROP TABLE IF EXISTS public.contact_topic_optins;
+DROP FUNCTION IF EXISTS public.comms_audience_caller_ok();
 
 COMMIT;

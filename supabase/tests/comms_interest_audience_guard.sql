@@ -47,13 +47,53 @@ CREATE TABLE public.contact_labels (
 CREATE TABLE public.campaigns (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text);
 CREATE TABLE public.campaign_labels (campaign_id uuid NOT NULL REFERENCES public.campaigns (id), label_id uuid NOT NULL REFERENCES public.labels (id));
 CREATE TABLE public.campaign_contacts (campaign_id uuid NOT NULL REFERENCES public.campaigns (id), contact_id uuid NOT NULL REFERENCES public.contacts (id), PRIMARY KEY (campaign_id, contact_id));
-CREATE TABLE public.unsubscribes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), contact_id uuid NOT NULL, label_id uuid, source text DEFAULT 'test');
+CREATE TABLE public.unsubscribes (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  contact_id uuid NOT NULL REFERENCES public.contacts (id) ON DELETE CASCADE,
+  label_id uuid REFERENCES public.labels (id) ON DELETE CASCADE,
+  source text NOT NULL DEFAULT 'staff_manual'
+    CHECK (source = ANY (ARRAY['email_footer', 'preferences_page', 'staff_manual', 'bounce_threshold', 'complaint'])),
+  reason text
+);
+CREATE UNIQUE INDEX idx_unsubscribes_label_unique ON public.unsubscribes (contact_id, label_id) WHERE label_id IS NOT NULL;
+CREATE UNIQUE INDEX idx_unsubscribes_global_unique ON public.unsubscribes (contact_id) WHERE label_id IS NULL;
 CREATE TABLE public.email_suppressions (email_normalized text PRIMARY KEY, reason text);
 CREATE TABLE public.consent_events (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  contact_id uuid NOT NULL, at timestamptz NOT NULL DEFAULT now(),
-  kind text NOT NULL, label_id uuid, source text NOT NULL DEFAULT 'web_form'
+  contact_id uuid NOT NULL REFERENCES public.contacts (id) ON DELETE CASCADE,
+  at timestamptz NOT NULL DEFAULT now(),
+  kind text NOT NULL CHECK (kind = ANY (ARRAY['opted_in', 'confirmed', 'muted_topic', 'unsubscribed', 'objected', 'deleted_request'])),
+  label_id uuid REFERENCES public.labels (id) ON DELETE SET NULL,
+  source text NOT NULL DEFAULT 'web_form',
+  evidence jsonb NOT NULL DEFAULT '{}'
 );
+
+-- Prod's existing unsubscribe triggers, verbatim (046 and later).
+CREATE FUNCTION public.unsubscribe_remove_labels() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public' AS $$
+BEGIN
+  IF pg_trigger_depth() > 1 THEN RETURN NEW; END IF;
+  IF NEW.label_id IS NULL THEN
+    DELETE FROM public.contact_labels WHERE contact_id = NEW.contact_id;
+    UPDATE public.contacts SET marketing_status = 'unsubscribed_all' WHERE id = NEW.contact_id;
+  ELSE
+    DELETE FROM public.contact_labels WHERE contact_id = NEW.contact_id AND label_id = NEW.label_id;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER trg_unsubscribes_remove_labels AFTER INSERT ON public.unsubscribes FOR EACH ROW EXECUTE FUNCTION public.unsubscribe_remove_labels();
+CREATE FUNCTION public.contact_label_removal_records_unsubscribe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path TO 'public' AS $$
+BEGIN
+  IF pg_trigger_depth() > 1 THEN RETURN OLD; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.contacts WHERE id = OLD.contact_id) THEN RETURN OLD; END IF;
+  IF NOT EXISTS (SELECT 1 FROM public.labels   WHERE id = OLD.label_id)   THEN RETURN OLD; END IF;
+  INSERT INTO public.unsubscribes (contact_id, label_id, source, reason)
+  VALUES (OLD.contact_id, OLD.label_id, 'staff_manual', 'label removed')
+  ON CONFLICT DO NOTHING;
+  RETURN OLD;
+END;
+$$;
+CREATE TRIGGER trg_contact_labels_removal_unsubscribe AFTER DELETE ON public.contact_labels FOR EACH ROW EXECUTE FUNCTION public.contact_label_removal_records_unsubscribe();
 CREATE TABLE public.roles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text UNIQUE NOT NULL);
 CREATE TABLE public.user_roles (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, role_id uuid NOT NULL, scope_type text);
 CREATE TABLE public.permissions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), key text UNIQUE NOT NULL);
@@ -243,7 +283,7 @@ CREATE FUNCTION pg_temp.cid(n int) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$ SEL
 INSERT INTO public.contacts (id, email, email_normalized, marketing_status)
   SELECT pg_temp.cid(i), 'c' || i || '@example.test', 'c' || i || '@example.test',
          CASE WHEN i = 16 THEN 'pending' ELSE 'subscribed' END
-    FROM generate_series(1, 16) i;
+    FROM generate_series(1, 24) i;
 
 -- label memberships: (contact, label, added_via)
 INSERT INTO public.contact_labels (contact_id, label_id, added_via) VALUES
@@ -363,10 +403,22 @@ BEGIN
   IF n.acl  IS DISTINCT FROM o.acl  THEN RAISE EXCEPTION 'FAIL rollback: ACL differs'; END IF;
   IF n.cmt  IS DISTINCT FROM o.cmt  THEN RAISE EXCEPTION 'FAIL rollback: comment differs'; END IF;
   IF n.cols IS DISTINCT FROM o.cols THEN RAISE EXCEPTION 'FAIL rollback: columns differ'; END IF;
-  IF to_regprocedure('public.interest_topic_unconsented(uuid,uuid)') IS NOT NULL THEN RAISE EXCEPTION 'FAIL rollback left the helper'; END IF;
+  IF to_regprocedure('public.interest_topic_unconsented(uuid,uuid)') IS NOT NULL
+     OR to_regprocedure('public.interest_topic_allowed(uuid,uuid)') IS NOT NULL
+     OR to_regprocedure('public.comms_audience_caller_ok()') IS NOT NULL
+     OR to_regprocedure('public.contact_topic_optins_revoke_on_unsubscribe()') IS NOT NULL
+     OR to_regprocedure('public.contact_topic_optins_revoke_on_status()') IS NOT NULL
+     OR to_regprocedure('public.contact_topic_optins_revoke_on_consent_event()') IS NOT NULL
+     OR to_regclass('public.contact_topic_optins') IS NOT NULL
+     OR EXISTS (SELECT 1 FROM pg_trigger WHERE tgname LIKE '%revoke_topic_optins%') THEN
+    RAISE EXCEPTION 'FAIL rollback left 511 objects behind';
+  END IF;
+  IF (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND tgrelid IN ('public.unsubscribes'::regclass, 'public.contacts'::regclass, 'public.consent_events'::regclass, 'public.contact_labels'::regclass)) <> 2 THEN
+    RAISE EXCEPTION 'FAIL rollback: the pre-existing triggers are not exactly the two prod ones';
+  END IF;
   SELECT EXISTS (SELECT 1 FROM public.v_campaign_audience WHERE campaign_id = '00000000-0000-0000-0000-0000000000e5' AND contact_id = pg_temp.cid(9)) INTO has9;
   IF NOT has9 THEN RAISE EXCEPTION 'FAIL the original view should have mailed hand-picked contact 9 (guard not proven necessary)'; END IF;
-  RAISE NOTICE 'PASS rollback restores the original view exactly (definition, options, ACL, comment, columns) and drops the helper; the original view WOULD have mailed hand-picked contact 9';
+  RAISE NOTICE 'PASS rollback restores the original view exactly (definition, options, ACL, comment, columns) and drops the table, helpers and triggers; the original view WOULD have mailed hand-picked contact 9';
 END $$;
 \ir ../rollbacks/511_comms_interest_audience_guard.sql
 
@@ -398,6 +450,94 @@ END $$;
 RESET ROLE;
 
 -- ======================================================================
+-- Topic-only re-subscribe (design D). Contacts 17..24 unsubscribed from
+-- everything first (the prod trigger removes their labels and sets
+-- unsubscribed_all), then ticked on page A (label L1).
+-- ======================================================================
+INSERT INTO public.contact_labels (contact_id, label_id, added_via)
+  SELECT pg_temp.cid(i), '00000000-0000-0000-0000-0000000000b2', 'csv:old' FROM generate_series(17, 24) i;
+INSERT INTO public.unsubscribes (contact_id, label_id, source, reason)
+  SELECT pg_temp.cid(i), NULL, 'preferences_page', 'all' FROM generate_series(17, 23) i;
+INSERT INTO public.consent_events (contact_id, at, kind, label_id, source)
+  SELECT pg_temp.cid(i), now() - interval '10 day', 'unsubscribed', NULL, 'preferences_page' FROM generate_series(17, 23) i;
+-- contact 24 is an ordinary subscribed contact with an allow row (used for the later-global test)
+
+-- What the server does on the tick (service role): label, ticked sign-up,
+-- opted_in event, allow row. No change to marketing_status or the global row.
+SET ROLE service_role;
+CREATE FUNCTION pg_temp.tick(n int) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE ev uuid;
+BEGIN
+  INSERT INTO public.contact_labels (contact_id, label_id, added_via)
+    VALUES (pg_temp.cid(n), '00000000-0000-0000-0000-0000000000b1', 'interest:page-a') ON CONFLICT DO NOTHING;
+  INSERT INTO public.comms_interest_signups (page_id, contact_id, keep_updated)
+    VALUES ('00000000-0000-0000-0000-0000000000d1', pg_temp.cid(n), true);
+  INSERT INTO public.consent_events (contact_id, kind, label_id, source)
+    VALUES (pg_temp.cid(n), 'opted_in', '00000000-0000-0000-0000-0000000000b1', 'web_form') RETURNING id INTO ev;
+  INSERT INTO public.contact_topic_optins (contact_id, label_id, source, consent_event_id)
+    VALUES (pg_temp.cid(n), '00000000-0000-0000-0000-0000000000b1', 'interest:page-a', ev);
+END $$;
+SELECT pg_temp.tick(i) FROM generate_series(17, 24) i;
+RESET ROLE;
+-- a later CSV import puts 17 back on L2 (another topic); hand-pick 17 onto C3 and C4
+INSERT INTO public.contact_labels (contact_id, label_id, added_via) VALUES (pg_temp.cid(17), '00000000-0000-0000-0000-0000000000b2', 'csv:later');
+INSERT INTO public.campaign_contacts VALUES ('00000000-0000-0000-0000-0000000000e3', pg_temp.cid(17)), ('00000000-0000-0000-0000-0000000000e4', pg_temp.cid(17));
+INSERT INTO public.email_suppressions VALUES ('c21@example.test', 'complaint');
+
+SET ROLE service_role;
+DO $$
+DECLARE got text;
+BEGIN
+  IF (SELECT count(*) FROM public.contacts WHERE id IN (pg_temp.cid(17), pg_temp.cid(23)) AND marketing_status = 'unsubscribed_all') <> 2
+     OR (SELECT count(*) FROM public.unsubscribes WHERE contact_id = pg_temp.cid(17) AND label_id IS NULL) <> 1 THEN
+    RAISE EXCEPTION 'FAIL tick changed marketing_status or the global opt-out';
+  END IF;
+  got := pg_temp.audience('e1');
+  IF got <> '2,3,4,5,8,17,18,19,20,22,23,24' THEN RAISE EXCEPTION 'FAIL C1 with allows: %', got; END IF;
+  RAISE NOTICE 'PASS globally unsubscribed + ticked (17..20, 22, 23) receive L1; suppressed (21) stays excluded; marketing_status and the global row unchanged  [C1 = %]', got;
+  got := pg_temp.audience('e4');
+  IF got <> '11,14,24' THEN RAISE EXCEPTION 'FAIL C4 (L2 + hand-picked 17) = %', got; END IF;  -- 24 is an ordinary subscribed L2 member
+  got := pg_temp.audience('e3');
+  IF got <> '10' THEN RAISE EXCEPTION 'FAIL C3 (hand-picked 17) = %', got; END IF;
+  RAISE NOTICE 'PASS the allow is for L1 only: 17 is not mailed for L2 (later CSV label) nor as a hand-pick  [C4 = %, C3 = 10]', pg_temp.audience('e4');
+END $$;
+RESET ROLE;
+
+-- 18: "unsubscribe from all" again. The unique global row makes the upsert a
+-- no-op (no trigger), but the preferences route writes an 'unsubscribed' event.
+INSERT INTO public.unsubscribes (contact_id, label_id, source) VALUES (pg_temp.cid(18), NULL, 'preferences_page') ON CONFLICT DO NOTHING;
+INSERT INTO public.consent_events (contact_id, kind, label_id, source) VALUES (pg_temp.cid(18), 'unsubscribed', NULL, 'preferences_page');
+-- 19: backstop. An allow row that is OLDER than a later withdrawal event the
+-- trigger never saw (e.g. written with an old granted_at after the event).
+DELETE FROM public.contact_topic_optins WHERE contact_id = pg_temp.cid(19);
+INSERT INTO public.consent_events (contact_id, at, kind, label_id, source) VALUES (pg_temp.cid(19), now() - interval '1 hour', 'objected', NULL, 'complaint');
+SET ROLE service_role;
+INSERT INTO public.contact_topic_optins (contact_id, label_id, granted_at, source)
+  VALUES (pg_temp.cid(19), '00000000-0000-0000-0000-0000000000b1', now() - interval '2 hour', 'interest:page-a');
+RESET ROLE;
+-- 20: topic unsubscribe of L1 from the preferences page
+INSERT INTO public.unsubscribes (contact_id, label_id, source) VALUES (pg_temp.cid(20), '00000000-0000-0000-0000-0000000000b1', 'preferences_page');
+-- 22: address starts bouncing (marketing_status -> bounced)
+UPDATE public.contacts SET marketing_status = 'bounced' WHERE id = pg_temp.cid(22);
+-- 23: staff remove the L1 label (the prod trigger records a per-label unsubscribe)
+DELETE FROM public.contact_labels WHERE contact_id = pg_temp.cid(23) AND label_id = '00000000-0000-0000-0000-0000000000b1';
+-- 24: was subscribed with an allow row, now unsubscribes from everything (new global row)
+INSERT INTO public.unsubscribes (contact_id, label_id, source) VALUES (pg_temp.cid(24), NULL, 'preferences_page');
+
+SET ROLE service_role;
+DO $$
+DECLARE got text; left_rows text;
+BEGIN
+  SELECT string_agg(right(contact_id::text, 2), ',' ORDER BY contact_id) INTO left_rows FROM public.contact_topic_optins;
+  IF left_rows IS DISTINCT FROM '17,19,21' THEN RAISE EXCEPTION 'FAIL allow rows left: %', left_rows; END IF;
+  RAISE NOTICE 'PASS revocation removed the allow rows of 18 (repeat global opt-out, via its consent event), 20 (topic unsubscribe), 22 (bounced), 23 (staff label removal), 24 (new global opt-out); 19 kept for the backstop test  [left = %]', left_rows;
+  got := pg_temp.audience('e1');
+  IF got <> '2,3,4,5,8,17' THEN RAISE EXCEPTION 'FAIL C1 after revocations: %', got; END IF;
+  RAISE NOTICE 'PASS after revocations only 17 keeps L1; 19 is ignored because its allow row is older than a later objection (backstop)  [C1 = %]', got;
+END $$;
+RESET ROLE;
+
+-- ======================================================================
 -- Who can call the helper, and does the view work for whoever queries it
 -- ======================================================================
 SET ROLE anon;
@@ -405,10 +545,16 @@ DO $$ BEGIN
   BEGIN PERFORM public.interest_topic_unconsented(pg_temp.cid(1), '00000000-0000-0000-0000-0000000000b1');
     RAISE EXCEPTION 'FAIL anon called the helper';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM public.interest_topic_allowed(pg_temp.cid(17), '00000000-0000-0000-0000-0000000000b1');
+    RAISE EXCEPTION 'FAIL anon called the allow helper';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  BEGIN PERFORM 1 FROM public.contact_topic_optins;
+    RAISE EXCEPTION 'FAIL anon read contact_topic_optins';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
   BEGIN PERFORM 1 FROM public.v_campaign_audience;
     RAISE EXCEPTION 'FAIL anon read the view';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  RAISE NOTICE 'PASS anon cannot call the helper or read the view';
+  RAISE NOTICE 'PASS anon cannot call either helper, read contact_topic_optins or read the view';
 END $$;
 RESET ROLE;
 
@@ -423,15 +569,27 @@ BEGIN
       PERFORM public.interest_topic_unconsented(pg_temp.cid(1), '00000000-0000-0000-0000-0000000000b1');
       RAISE EXCEPTION 'FAIL ordinary user % called the helper', u;
     EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+    BEGIN
+      PERFORM public.interest_topic_allowed(pg_temp.cid(17), '00000000-0000-0000-0000-0000000000b1');
+      RAISE EXCEPTION 'FAIL ordinary user % called the allow helper', u;
+    EXCEPTION WHEN insufficient_privilege THEN NULL; END;
     SELECT count(*) INTO n FROM public.v_campaign_audience;
     IF n <> 0 THEN RAISE EXCEPTION 'FAIL ordinary user % sees % audience rows', u, n; END IF;
+    SELECT count(*) INTO n FROM public.contact_topic_optins;
+    IF n <> 0 THEN RAISE EXCEPTION 'FAIL ordinary user % sees % allow rows', u, n; END IF;
   END LOOP;
   PERFORM set_config('request.jwt.claim.sub', '', false);
   BEGIN
     PERFORM public.interest_topic_unconsented(pg_temp.cid(1), '00000000-0000-0000-0000-0000000000b1');
     RAISE EXCEPTION 'FAIL signed-out authenticated called the helper';
   EXCEPTION WHEN insufficient_privilege THEN NULL; END;
-  RAISE NOTICE 'PASS ordinary authenticated users cannot call the helper, and the view returns them nothing (RLS)';
+  PERFORM set_config('request.jwt.claim.sub', '00000000-0000-0000-0000-0000000000a1', false);
+  BEGIN
+    INSERT INTO public.contact_topic_optins (contact_id, label_id, source) VALUES (pg_temp.cid(2), '00000000-0000-0000-0000-0000000000b1', 'staff');
+    RAISE EXCEPTION 'FAIL an admin user wrote contact_topic_optins directly';
+  EXCEPTION WHEN insufficient_privilege THEN NULL; END;
+  PERFORM set_config('request.jwt.claim.sub', '', false);
+  RAISE NOTICE 'PASS ordinary authenticated users cannot call either helper, and see no audience or allow rows (RLS); even an admin cannot write allow rows (service role only)';
 END $$;
 
 -- staff: the helper answers, and the view gives the SAME audiences as the service role
@@ -447,12 +605,19 @@ BEGIN
     IF public.interest_topic_unconsented(pg_temp.cid(2), '00000000-0000-0000-0000-0000000000b1') IS NOT FALSE THEN
       RAISE EXCEPTION 'FAIL staff % helper for prior member', u;
     END IF;
+    IF public.interest_topic_allowed(pg_temp.cid(17), '00000000-0000-0000-0000-0000000000b1') IS NOT TRUE THEN
+      RAISE EXCEPTION 'FAIL staff % allow helper', u;
+    END IF;
     got := pg_temp.audience('e1');
-    IF got <> '2,3,4,5,8' THEN RAISE EXCEPTION 'FAIL staff % sees C1 = %', u, got; END IF;
+    IF got <> '2,3,4,5,8,17' THEN RAISE EXCEPTION 'FAIL staff % sees C1 = %', u, got; END IF;
+    IF u IN ('00000000-0000-0000-0000-0000000000a1', '00000000-0000-0000-0000-0000000000a3')
+       AND (SELECT count(*) FROM public.contact_topic_optins) <> 3 THEN
+      RAISE EXCEPTION 'FAIL staff % cannot read allow rows', u;
+    END IF;
     got := pg_temp.audience('e5');
-    IF got <> '2,3,4,5,8' THEN RAISE EXCEPTION 'FAIL staff % sees C5 = %', u, got; END IF;
+    IF got <> '2,3,4,5,8,17' THEN RAISE EXCEPTION 'FAIL staff % sees C5 = %', u, got; END IF;
   END LOOP;
-  RAISE NOTICE 'PASS staff (admin, comms_admin, campaigns.read, manage_labels, campaigns.draft) can call the helper and get the same audience as the service role';
+  RAISE NOTICE 'PASS staff (admin, comms_admin, campaigns.read, manage_labels, campaigns.draft) can call both helpers and get the same audience as the service role; admin and campaigns.read staff can read allow rows';
 END $$;
 RESET ROLE;
 
@@ -466,7 +631,10 @@ RESET ROLE;
 DO $$ BEGIN
   IF public.interest_topic_unconsented(pg_temp.cid(1), '00000000-0000-0000-0000-0000000000b1') IS NOT TRUE THEN RAISE EXCEPTION 'FAIL admin connection helper'; END IF;
   IF has_function_privilege('anon', 'public.interest_topic_unconsented(uuid,uuid)', 'EXECUTE')
-     OR has_function_privilege('public', 'public.interest_topic_unconsented(uuid,uuid)', 'EXECUTE') THEN
+     OR has_function_privilege('public', 'public.interest_topic_unconsented(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.interest_topic_allowed(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('public', 'public.interest_topic_allowed(uuid,uuid)', 'EXECUTE')
+     OR has_function_privilege('anon', 'public.comms_audience_caller_ok()', 'EXECUTE') THEN
     RAISE EXCEPTION 'FAIL EXECUTE still granted to anon or PUBLIC';
   END IF;
   IF NOT (SELECT prosecdef FROM pg_proc WHERE oid = 'public.interest_topic_unconsented(uuid,uuid)'::regprocedure)
@@ -475,5 +643,22 @@ DO $$ BEGIN
   END IF;
   RAISE NOTICE 'PASS direct admin connection works; EXECUTE revoked from anon and PUBLIC; helper is SECURITY DEFINER with search_path = ''''';
 END $$;
+
+-- Rollback again with allow rows present, check exact restore, then re-apply.
+\ir ../rollbacks/511_comms_interest_audience_guard.sql
+DO $$
+DECLARE o record;
+BEGIN
+  SELECT * INTO o FROM public._orig_view;
+  IF pg_get_viewdef('public.v_campaign_audience'::regclass, true) IS DISTINCT FROM o.def
+     OR (SELECT reloptions::text FROM pg_class WHERE oid = 'public.v_campaign_audience'::regclass) IS DISTINCT FROM o.opts
+     OR (SELECT relacl::text FROM pg_class WHERE oid = 'public.v_campaign_audience'::regclass) IS DISTINCT FROM o.acl
+     OR obj_description('public.v_campaign_audience'::regclass) IS DISTINCT FROM o.cmt
+     OR to_regclass('public.contact_topic_optins') IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL second rollback (with allow rows present) is not exact';
+  END IF;
+  RAISE NOTICE 'PASS second rollback, with allow rows present, restores the original view exactly';
+END $$;
+\ir ../migrations/511_comms_interest_audience_guard.sql
 
 SELECT 'ALL PASS' AS result;
