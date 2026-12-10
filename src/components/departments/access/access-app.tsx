@@ -24,7 +24,7 @@ import { COMMAND_LABEL, REVOKE_REASON_LABEL } from "@/lib/operations/building-ac
 import {
   STATUS_LABEL,
   STATUS_TONE,
-  alarmAllowed,
+  viewerAlarmAllowed,
   canDecide,
   canLinkUser,
   canMarkFace,
@@ -722,7 +722,8 @@ function AlarmScreen({ api }: { api: AccessApi }) {
   const control = api.mode === "demo" && previewOff ? "off" : snap.alarmControl;
   const areas = control === "off" ? [] : snap.areas;
   // Not connected: no buttons, and the server makes no Olarm call either.
-  const allowed = alarmAllowed(me) && control !== "off";
+  const viewerAllowed = viewerAlarmAllowed(snap.viewer, snap.members);
+  const allowed = viewerAllowed && control !== "off";
   const [pending, setPending] = useState<{ command: AlarmCommand; area: number } | null>(null);
   const [ticks, setTicks] = useState<string[]>([]);
   const log = snap.viewer.isAdmin ? snap.alarmLog : snap.alarmLog.filter((l) => l.actorName === snap.viewer.name);
@@ -775,7 +776,7 @@ function AlarmScreen({ api }: { api: AccessApi }) {
         </p>
       )}
 
-      {control !== "off" && !alarmAllowed(me) && (
+      {control !== "off" && !viewerAllowed && (
         <Empty title="Your alarm permission isn't on">
           {me ? (
             onboarding(me).complete ? (

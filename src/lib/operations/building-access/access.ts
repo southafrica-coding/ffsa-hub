@@ -28,6 +28,31 @@ export function displayName(p: Pick<Person, "first_name" | "last_name" | "prefer
   return full || fallback;
 }
 
+/**
+ * Active super admin with alarm permission through the role alone (no list
+ * row). The role must be GLOBAL (scope_type null), like public.has_any_role /
+ * is_admin(); a plain admin, an operations.access.admin holder and a scoped
+ * super_admin row never count. The account must be active (loadViewer already
+ * refuses is_active = false; the database re-checks it). The answer comes from
+ * the database's own ops_access_alarm_allowed (migration 515), which is the
+ * same check every press goes through, so the screens and the server cannot
+ * disagree. Any error, or 515 not applied yet, is "no" (fail closed).
+ */
+export async function superAdminAlarmAllowed(client: Client, userId: string): Promise<boolean> {
+  try {
+    const { data, error } = await client.from("user_roles").select("scope_type, roles(name)").eq("user_id", userId);
+    if (error) return false;
+    const isSuper = ((data ?? []) as { scope_type: string | null; roles: { name?: string } | { name?: string }[] | null }[]).some(
+      (r) => r.scope_type == null && (Array.isArray(r.roles) ? r.roles : [r.roles]).some((x) => x?.name === "super_admin")
+    );
+    if (!isSuper) return false;
+    const { data: allowed, error: rpcError } = await client.rpc("ops_access_alarm_allowed", { p_user: userId });
+    return !rpcError && allowed === true;
+  } catch {
+    return false;
+  }
+}
+
 export async function loadViewer(client: Client, userId: string): Promise<Viewer | null> {
   const [person, isAdmin, isAccessAdmin, canEnrolFace, canSignOffWalkthrough, leadRows] = await Promise.all([
     client.from("users").select("id, first_name, last_name, preferred_name, is_active").eq("id", userId).maybeSingle(),
@@ -44,6 +69,7 @@ export async function loadViewer(client: Client, userId: string): Promise<Viewer
       .eq("staff_ministries.is_active", true),
   ]);
   if (person.error || !person.data || person.data.is_active === false) return null;
+  const alarmBySuperAdmin = await superAdminAlarmAllowed(client, userId);
   const leadsMinistryIds = ((leadRows.data ?? []) as { staff_ministry_id: string }[]).map((r) => r.staff_ministry_id);
   return {
     userId,
@@ -53,6 +79,7 @@ export async function loadViewer(client: Client, userId: string): Promise<Viewer
     canEnrolFace,
     // r6: the walkthrough sign-off permission only. Being an admin is not enough.
     canSignOffWalkthrough,
+    alarmBySuperAdmin,
     leadsMinistryIds,
     isMinistryLeader: leadsMinistryIds.length > 0,
   };

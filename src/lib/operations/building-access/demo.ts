@@ -96,21 +96,21 @@ export function demoUserIdForEmail(email: string): string {
 
 export function demoViewer(persona: DemoPersona): Viewer {
   if (persona === "admin")
-    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.admin, name: "Demo Admin", isAdmin: true, canEnrolFace: false, canSignOffWalkthrough: false, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "enroller")
     // H E is an access admin, a face enroller and a walkthrough sign-off holder.
-    return { userId: U.enroller, name: "Demo Enroller", isAdmin: true, canEnrolFace: true, canSignOffWalkthrough: true, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.enroller, name: "Demo Enroller", isAdmin: true, canEnrolFace: true, canSignOffWalkthrough: true, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "gideon")
     // Gideon: face enroller and walkthrough sign-off (not an admin), and on the OPS list.
-    return { userId: U.gideon, name: "Gideon Botha", isAdmin: false, canEnrolFace: true, canSignOffWalkthrough: true, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.gideon, name: "Gideon Botha", isAdmin: false, canEnrolFace: true, canSignOffWalkthrough: true, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "school")
-    return { userId: U.school, name: "Demo School-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.school, name: "Demo School-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
   if (persona === "sponsor")
-    return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
+    return { userId: U.sponsor, name: "Sam Demo-Leader", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, alarmBySuperAdmin: false, leadsMinistryIds: [MIN_MEN], isMinistryLeader: true };
   if (persona === "returner")
     // r8: removed, then reinstated by an admin: signs the conditions again, then walkthrough and face.
-    return { userId: U.jamie, name: "Jamie Returner", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
-  return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, leadsMinistryIds: [], isMinistryLeader: false };
+    return { userId: U.jamie, name: "Jamie Returner", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
+  return { userId: U.member, name: "Lee Demo-Member", isAdmin: false, canEnrolFace: false, canSignOffWalkthrough: false, alarmBySuperAdmin: false, leadsMinistryIds: [], isMinistryLeader: false };
 }
 
 // Every predetermined group is cap-exempt (cap null). The last group stands in

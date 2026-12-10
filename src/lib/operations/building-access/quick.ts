@@ -2,7 +2,7 @@
 // The server still re-checks every press (service.ts alarmAction); this
 // only decides what to draw.
 
-import { alarmAllowed, ownMember } from "./rules";
+import { ownMember, viewerAlarmAllowed } from "./rules";
 import type { AlarmAreaState, AlarmCommand, AlarmControl, Snapshot } from "./types";
 
 /** The quick page offers only these three. Sleep stays on the full OPS screen. */
@@ -21,7 +21,7 @@ export type QuickView =
  */
 export function quickAlarmView(snap: Pick<Snapshot, "viewer" | "members" | "areas" | "alarmControl">): QuickView {
   const me = ownMember(snap.viewer, snap.members);
-  if (!alarmAllowed(me)) return { kind: "no_access", reason: me ? "not_onboarded" : "not_on_list" };
+  if (!viewerAlarmAllowed(snap.viewer, snap.members)) return { kind: "no_access", reason: me ? "not_onboarded" : "not_on_list" };
   if (snap.alarmControl === "off") return { kind: "not_connected" };
   return { kind: "ready", areas: snap.areas, control: snap.alarmControl };
 }

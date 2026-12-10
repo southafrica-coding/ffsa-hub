@@ -52,6 +52,16 @@ export function alarmAllowed(m: AccessMember | null | undefined): boolean {
   return !!m && m.status === "active" && gatesValid(m);
 }
 
+/**
+ * The one UI + server rule for "may this person use the alarm?": an active
+ * super admin (viewer.alarmBySuperAdmin, which loadViewer only sets when the
+ * database agrees), otherwise their own list row through alarmAllowed.
+ * Everyone who is not a super admin goes through exactly the old path.
+ */
+export function viewerAlarmAllowed(viewer: Pick<Viewer, "userId" | "alarmBySuperAdmin">, members: readonly AccessMember[]): boolean {
+  return viewer.alarmBySuperAdmin === true || alarmAllowed(ownMember(viewer, members));
+}
+
 /** Any onboarding stamp at all: from then on the Hub account link is frozen. */
 export function hasAnyStamp(m: AccessMember): boolean {
   return !!(m.signedAt || m.walkthroughAt || m.faceEnrolledAt);
@@ -92,7 +102,7 @@ export function canSponsor(viewer: Viewer): boolean {
 }
 
 /** The viewer's own list row, if any. */
-export function ownMember(viewer: Viewer, members: readonly AccessMember[]): AccessMember | null {
+export function ownMember(viewer: Pick<Viewer, "userId">, members: readonly AccessMember[]): AccessMember | null {
   return members.find((m) => m.userId === viewer.userId && m.status !== "declined" && m.status !== "revoked") ?? null;
 }
 
