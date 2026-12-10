@@ -3,36 +3,36 @@
 import { useId, useMemo, useState } from "react";
 import { Plus } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
-import type { InterestClient } from "@/lib/interest/client";
-import { interestErrorCopy } from "@/lib/interest/errors";
 import { ActionButton, FieldError, FieldHint, FieldLabel, Panel } from "./ui";
 
 export type LabelOption = { id: string; name: string; color: string | null };
 
 const MAX_SHOWN = 40;
 
-/** Step 1: pick the label everyone on this page gets, or create a new one. */
+/**
+ * Step 1: pick the label every sign-up on this page gets, or name a new one.
+ * A new label is created by the server when the page is created (the
+ * contract's labelName), so nothing is saved on this step.
+ */
 export function LabelStep({
   labels,
   selectedId,
+  newName,
   onSelect,
+  onNewName,
   canCreate,
-  client,
-  onCreated,
 }: {
   labels: LabelOption[];
   selectedId: string;
+  newName: string;
   onSelect: (id: string) => void;
+  onNewName: (name: string) => void;
   canCreate: boolean;
-  client: InterestClient;
-  onCreated: (l: LabelOption) => void;
 }) {
   const uid = useId();
   const [q, setQ] = useState("");
-  const [name, setName] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [name, setName] = useState(newName);
   const [err, setErr] = useState<string | null>(null);
-  const [createHidden, setCreateHidden] = useState(false);
 
   const filtered = useMemo(() => {
     const s = q.trim().toLowerCase();
@@ -42,27 +42,16 @@ export function LabelStep({
     return sel && !top.some((l) => l.id === sel.id) ? [sel, ...top] : top;
   }, [labels, q, selectedId]);
 
-  async function create() {
+  function chooseNew() {
     const n = name.trim();
     if (!n) return setErr("Type a name for the new label.");
+    setErr(null);
     const existing = labels.find((l) => l.name.toLowerCase() === n.toLowerCase());
     if (existing) {
-      onSelect(existing.id);
       setName("");
-      return setErr(null);
+      return onSelect(existing.id);
     }
-    setBusy(true);
-    setErr(null);
-    const res = await client.createLabel(n);
-    setBusy(false);
-    if (res.ok) {
-      onCreated({ id: res.data.id, name: res.data.name, color: null });
-      onSelect(res.data.id);
-      setName("");
-      return;
-    }
-    if (res.error.kind === "forbidden") setCreateHidden(true);
-    setErr(interestErrorCopy(res.error, "label_create"));
+    onNewName(n);
   }
 
   return (
@@ -70,7 +59,7 @@ export function LabelStep({
       <Panel title="Step 1 · Pick or create a label">
         <div className="space-y-3 p-4">
           <p className="text-[13px] leading-snug text-[color:var(--text-secondary)]">
-            Everyone who signs up on this page is listed under this label, so you can message them later.
+            Every sign-up on this page gets this label, ticked or not, so you can gauge interest. Only people who tick “Keep me updated” give marketing consent for it.
           </p>
           <div>
             <FieldLabel htmlFor={`${uid}-q`}>Search labels</FieldLabel>
@@ -97,22 +86,27 @@ export function LabelStep({
         </div>
       </Panel>
 
-      {canCreate && !createHidden && (
+      {canCreate && (
         <Panel title="Or create a new label">
           <div className="p-4">
+            {newName && !selectedId ? (
+              <div className="mb-3 flex flex-wrap items-center gap-2 border border-ink bg-bone px-3 py-2 text-[13px] text-ink" data-new-label="">
+                <span className="mono-label !text-ink">New label</span> <strong className="min-w-0 break-words">{newName}</strong>
+                <span className="text-[12px] text-[color:var(--text-tertiary)]">Created when you create the page.</span>
+              </div>
+            ) : null}
             <FieldLabel htmlFor={`${uid}-new`}>New label name</FieldLabel>
             <div className="flex gap-2">
               <input id={`${uid}-new`} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} placeholder="e.g. Send Night Durban 2026 Interest" className="min-h-11 min-w-0 flex-1"
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void create(); } }} />
-              <ActionButton tone="outline" onClick={create} disabled={busy} aria-label="Create label">
-                <Plus className="h-3.5 w-3.5" aria-hidden /> {busy ? "…" : "Create"}
+                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); chooseNew(); } }} />
+              <ActionButton tone="outline" onClick={chooseNew} aria-label="Use this new label">
+                <Plus className="h-3.5 w-3.5" aria-hidden /> Use
               </ActionButton>
             </div>
             <FieldError>{err}</FieldError>
           </div>
         </Panel>
       )}
-      {(!canCreate || createHidden) && err && <FieldError>{err}</FieldError>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 /**
  * Pure checks and helpers for interest sign-up pages, following the
- * form_definition rules in docs/contracts/comms-interest-pages.md §2. No I/O,
+ * form_definition rules in docs/contracts/comms-interest-pages.md §2 and the
+ * API contract in src/lib/interest/contracts.ts. No I/O,
  * so the public form, the staff editor and the tests share one set of rules.
  * The database still validates everything; these catch mistakes early.
  */
@@ -8,6 +9,7 @@ import {
   INTEREST_LIMITS as L,
   STANDARD_FIELD_KEYS,
   DEFAULT_FIELD_LABELS,
+  defaultFormDefinition,
   type AnswerValue,
   type InterestAnswers,
   type InterestFieldErrors,
@@ -15,8 +17,8 @@ import {
   type InterestPageInput,
   type InterestPageStatus,
   type InterestQuestion,
-  type InterestSignupInput,
-  type InterestSignupRow,
+  type InterestSignup,
+  type InterestSubmitRequest,
   type QuestionType,
   type StandardFieldKey,
 } from "./types";
@@ -71,15 +73,18 @@ export function interestPageUrl(origin: string, slug: string, src?: string | nul
   return tag ? `${base}?src=${encodeURIComponent(tag)}` : base;
 }
 
-/** Contract §3: open = not is_closed, opens_at passed (or null), closes_at in the future (or null). */
+/**
+ * Same rule as the server's pageState (contract §3). The list uses the API's
+ * own `state`; this is for screens that only have the page (detail, editor).
+ */
 export function interestPageStatus(
-  p: { is_closed?: boolean; opens_at: string | null; closes_at: string | null },
+  p: { isClosed?: boolean; opensAt: string | null; closesAt: string | null },
   now: Date = new Date()
 ): InterestPageStatus {
-  if (p.is_closed) return "closed";
+  if (p.isClosed) return "closed";
   const t = now.getTime();
-  if (p.closes_at && Date.parse(p.closes_at) <= t) return "closed";
-  if (p.opens_at && Date.parse(p.opens_at) > t) return "scheduled";
+  if (p.closesAt && Date.parse(p.closesAt) <= t) return "closed";
+  if (p.opensAt && Date.parse(p.opensAt) > t) return "not_open_yet";
   return "open";
 }
 
@@ -114,7 +119,7 @@ export function validatePublicSignup(def: InterestFormDefinition, v: PublicFormV
       if (f.required) e[key] = key === "email" ? "Please add your email address." : key === "phone" ? "Please add your phone number." : `Please add your ${fieldLabel(def, key).toLowerCase()}.`;
       continue;
     }
-    if (val.length > 120) e[key] = "That's a bit long. Please shorten it.";
+    if (val.length > (key === "email" ? L.emailMax : key === "phone" ? L.phoneMax : L.nameMax)) e[key] = "That's a bit long. Please shorten it.";
     else if (key === "email" && !isValidEmail(val)) e[key] = "Please check your email address. It should look like name@example.com.";
     else if (key === "phone" && !isValidPhone(val)) e[key] = f.required ? "Please check your phone number." : "Please check your phone number, or leave it empty.";
   }
@@ -159,7 +164,8 @@ function toAnswerValue(type: QuestionType, a: AnswerDraft): AnswerValue {
   return s;
 }
 
-export function toSignupInput(def: InterestFormDefinition, v: PublicFormValues, src: string | null, honeypot = ""): InterestSignupInput {
+/** The contract's InterestSubmitRequest. Hidden fields are sent as null. */
+export function toSignupInput(def: InterestFormDefinition, v: PublicFormValues, src: string | null, honeypot = ""): InterestSubmitRequest {
   const answers: InterestAnswers = {};
   for (const q of def.questions) {
     const a = v.answers[q.id];
@@ -167,12 +173,12 @@ export function toSignupInput(def: InterestFormDefinition, v: PublicFormValues, 
   }
   const val = (k: StandardFieldKey) => (def.fields[k].show ? v.fields[k].trim() || null : null);
   return {
-    first_name: v.fields.first_name.trim(),
-    last_name: val("last_name"),
+    firstName: v.fields.first_name.trim(),
+    lastName: val("last_name"),
     email: val("email")?.toLowerCase() ?? null,
     phone: val("phone"),
     answers,
-    keep_updated: v.keepUpdated === true,
+    keepUpdated: v.keepUpdated === true,
     src: normalizeSource(src),
     website: honeypot,
   };
@@ -278,26 +284,76 @@ export function validateDefinition(def: InterestFormDefinition): DefinitionError
   return e;
 }
 
-export type PageDraftErrors = Partial<Record<"label_id" | "title" | "slug" | "blurb" | "closes_at" | "cover_image_url", string>> & { definition?: DefinitionErrors };
+/**
+ * What the staff editor holds. Becomes the contract's InterestPageInput via
+ * toPageInput: an existing label goes as labelId, a new one as labelName
+ * (the server finds or creates it).
+ */
+export type PageDraft = {
+  slug: string;
+  title: string;
+  blurb: string;
+  coverImageUrl: string | null;
+  labelId: string;
+  labelName: string;
+  opensAt: string | null;
+  closesAt: string | null;
+  formDefinition: InterestFormDefinition;
+};
 
-export function validatePageDraft(d: InterestPageInput, now: Date = new Date(), opts: { isNew?: boolean } = {}): PageDraftErrors {
+export type PageDraftErrors = Partial<Record<"label" | "title" | "slug" | "blurb" | "closesAt" | "coverImageUrl", string>> & { definition?: DefinitionErrors };
+
+export function validatePageDraft(d: PageDraft, now: Date = new Date(), opts: { isNew?: boolean } = {}): PageDraftErrors {
   const e: PageDraftErrors = {};
-  if (!d.label_id) e.label_id = "Pick or create a label first.";
+  if (!d.labelId && !d.labelName.trim()) e.label = "Pick or create a label first.";
   const title = d.title.trim();
   if (!title) e.title = "Add a title.";
   else if (title.length > L.titleMax) e.title = `Keep the title under ${L.titleMax} characters.`;
   if (!isValidSlug(d.slug)) e.slug = `Use ${L.slugMin}–${L.slugMax} lowercase letters, numbers and single dashes.`;
-  if ((d.blurb ?? "").length > L.blurbMax) e.blurb = `Keep the blurb under ${L.blurbMax} characters.`;
-  if (d.cover_image_url && (!/^https:\/\//i.test(d.cover_image_url) || d.cover_image_url.length > L.coverUrlMax)) e.cover_image_url = "The cover must be an https image link.";
-  if (d.closes_at) {
-    const t = Date.parse(d.closes_at);
-    if (!Number.isFinite(t)) e.closes_at = "Pick a valid date and time.";
-    else if (opts.isNew && t <= now.getTime()) e.closes_at = "Pick a close date in the future, or leave it empty.";
-    else if (d.opens_at && t <= Date.parse(d.opens_at)) e.closes_at = "The close date must be after the open date.";
+  if (d.blurb.length > L.blurbMax) e.blurb = `Keep the blurb under ${L.blurbMax} characters.`;
+  if (d.coverImageUrl && (!/^https:\/\//i.test(d.coverImageUrl) || d.coverImageUrl.length > L.coverUrlMax)) e.coverImageUrl = "The cover must be an https image link.";
+  if (d.closesAt) {
+    const t = Date.parse(d.closesAt);
+    if (!Number.isFinite(t)) e.closesAt = "Pick a valid date and time.";
+    else if (opts.isNew && t <= now.getTime()) e.closesAt = "Pick a close date in the future, or leave it empty.";
+    else if (d.opensAt && t <= Date.parse(d.opensAt)) e.closesAt = "The close date must be after the open date.";
   }
-  const de = validateDefinition(d.form_definition);
+  const de = validateDefinition(d.formDefinition);
   if (Object.keys(de).length) e.definition = de;
   return e;
+}
+
+/** Draft → InterestPageInput (trimmed, definition cleaned to the contract's keys). */
+export function toPageInput(d: PageDraft, opts: { includeLabel: boolean }): InterestPageInput {
+  const input: InterestPageInput = {
+    slug: d.slug,
+    title: d.title.trim(),
+    blurb: d.blurb.trim() || null,
+    coverImageUrl: d.coverImageUrl || null,
+    opensAt: d.opensAt,
+    closesAt: d.closesAt,
+    formDefinition: cleanDefinition(d.formDefinition),
+  };
+  if (opts.includeLabel) {
+    if (d.labelId) input.labelId = d.labelId;
+    else input.labelName = d.labelName.trim();
+  }
+  return input;
+}
+
+/** Page (from the API) → editor draft. */
+export function pageToDraft(p: { slug: string; title: string; blurb: string | null; coverImageUrl: string | null; labelId: string; labelName: string | null; opensAt: string | null; closesAt: string | null; formDefinition: InterestFormDefinition }): PageDraft {
+  return {
+    slug: p.slug,
+    title: p.title,
+    blurb: p.blurb ?? "",
+    coverImageUrl: p.coverImageUrl,
+    labelId: p.labelId,
+    labelName: p.labelName ?? "",
+    opensAt: p.opensAt,
+    closesAt: p.closesAt,
+    formDefinition: readDefinition(p.formDefinition, defaultFormDefinition()),
+  };
 }
 
 export function hasDraftErrors(e: PageDraftErrors): boolean {
@@ -367,7 +423,7 @@ export function readDefinition(raw: unknown, fallback: InterestFormDefinition): 
 }
 
 // ── Display ──────────────────────────────────────────────────────────
-export function formatAnswer(q: InterestQuestion, v: AnswerValue | undefined): string {
+export function formatAnswer(q: InterestQuestion, v: AnswerValue | null | undefined): string {
   if (v === undefined || v === null || v === "") return "";
   const label = (x: string) => q.options?.find((o) => o.value === x)?.label ?? x;
   if (typeof v === "boolean") return v ? "Yes" : "No";
@@ -378,9 +434,9 @@ export function formatAnswer(q: InterestQuestion, v: AnswerValue | undefined): s
   return v;
 }
 
-export function contactName(c: InterestSignupRow["contact"]): string {
-  const n = [c?.first_name, c?.last_name].filter(Boolean).join(" ").trim();
-  return n || c?.email || "No name";
+export function contactName(s: Pick<InterestSignup, "firstName" | "lastName" | "email" | "phone">): string {
+  const n = [s.firstName, s.lastName].filter(Boolean).join(" ").trim();
+  return n || s.email || s.phone || "No name";
 }
 
 // SAST is always UTC+2 (no daylight saving).
@@ -412,35 +468,4 @@ export function formatSast(iso: string | null, withTime = true): string {
   const hh = String(d.getUTCHours()).padStart(2, "0");
   const mm = String(d.getUTCMinutes()).padStart(2, "0");
   return `${date}, ${hh}:${mm} SAST`;
-}
-
-// ── CSV (client side, of the rows loaded) ────────────────────────────
-/** Quote a cell and defuse spreadsheet formulas (=, +, -, @, tab, CR). */
-export function csvCell(value: string): string {
-  let v = value ?? "";
-  const guarded = /^[=+\-@\t\r]/.test(v);
-  if (guarded) v = `'${v}`;
-  return guarded || /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
-}
-
-export function signupsToCsv(def: InterestFormDefinition, rows: InterestSignupRow[]): string {
-  const header = ["First name", "Last name", "Email", "Phone", ...def.questions.map((q) => q.label), "Keep me updated", "Source", "Signed up (SAST)"];
-  const lines = [header.map(csvCell).join(",")];
-  for (const r of rows) {
-    lines.push(
-      [
-        r.contact?.first_name ?? "",
-        r.contact?.last_name ?? "",
-        r.contact?.email ?? "",
-        r.contact?.phone ?? "",
-        ...def.questions.map((q) => formatAnswer(q, r.answers?.[q.id])),
-        r.keep_updated ? "Yes" : "No",
-        r.source ?? "",
-        formatSast(r.created_at),
-      ]
-        .map(csvCell)
-        .join(",")
-    );
-  }
-  return lines.join("\r\n") + "\r\n";
 }

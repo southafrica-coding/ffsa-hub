@@ -1,5 +1,6 @@
 "use client";
 
+import { INTEREST_HONEYPOT_FIELD } from "@/lib/interest/contracts";
 import { useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { PUBLIC_SHELL_TOKENS } from "@/components/public-form-shell";
 import { interestClient, type InterestClient } from "@/lib/interest/client";
@@ -56,7 +57,7 @@ export function InterestPublicView({
   initialValues?: Partial<PublicFormValues>;
   initialErrors?: InterestFieldErrors;
 }) {
-  const def = page.form_definition;
+  const def = page.formDefinition;
   const w = def.wording;
   const [state, setState] = useState<PublicViewState>(initialState ?? { kind: "form" });
   const [values, setValues] = useState<PublicFormValues>({ ...emptyPublicValues(), ...initialValues });
@@ -96,8 +97,8 @@ export function InterestPublicView({
     if (res.ok) {
       setState(
         res.data.status === "already_signed_up"
-          ? { kind: "already", contact, signedUpAt: res.data.signedUpAt }
-          : { kind: "thanks", firstName: input.first_name, contact, keepUpdated: input.keep_updated }
+          ? { kind: "already", contact, signedUpAt: res.data.signedUpAt || null }
+          : { kind: "thanks", firstName: input.firstName, contact, keepUpdated: input.keepUpdated === true }
       );
       window.scrollTo?.({ top: 0 });
       return;
@@ -117,7 +118,7 @@ export function InterestPublicView({
   return (
     <div data-interest-public="" data-state={state.kind}>
       <InterestFormStyles />
-      {page.cover_image_url && state.kind === "form" && <Cover url={page.cover_image_url} />}
+      {page.coverImageUrl && state.kind === "form" && <Cover url={page.coverImageUrl} />}
 
       {state.kind === "form" && (
         <>
@@ -156,7 +157,7 @@ export function InterestPublicView({
 
             {/* Honeypot: hidden from people and screen readers. */}
             <div aria-hidden="true" style={{ position: "absolute", left: -10000, width: 1, height: 1, overflow: "hidden" }}>
-              <label>Website<input ref={honeypot} name="website" tabIndex={-1} autoComplete="off" defaultValue="" /></label>
+              <label>Website<input ref={honeypot} name={INTEREST_HONEYPOT_FIELD} tabIndex={-1} autoComplete="off" defaultValue="" /></label>
             </div>
 
             {banner && (
@@ -190,7 +191,7 @@ export function InterestPublicView({
         <StateBlock icon="check" eyebrow={page.title} title="You're already signed up">
           <p style={stateBody}>
             {state.contact ? <strong style={{ color: T.text, overflowWrap: "anywhere" }}>{state.contact}</strong> : "You"} {state.contact ? "is" : "are"} already on the list
-            {state.signedUpAt ? ` since ${formatSast(state.signedUpAt, false)}` : ""}. We&apos;ve updated your answers. There&apos;s nothing more you need to do.
+            {state.signedUpAt ? ` since ${formatSast(state.signedUpAt, false)}` : ""}. We&apos;ve kept the answers you gave the first time. There&apos;s nothing more you need to do.
           </p>
           <PrivacyLine center />
         </StateBlock>

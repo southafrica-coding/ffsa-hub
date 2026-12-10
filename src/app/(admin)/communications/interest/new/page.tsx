@@ -15,7 +15,7 @@ export default async function NewInterestPage() {
     <div className="ffsa-screen">
       <Masthead context="Communications · Interest pages" title="New sign-up page" />
       <div className="mx-auto max-w-3xl px-5 py-6 md:px-8 md:py-7">
-        {/* Creating labels uses the same gate as managing interest pages. */}
+        {/* A new label is created by the server with the page (contract labelName). */}
         <InterestPageWizard labels={labels} canCreateLabel={canManage} />
       </div>
     </div>

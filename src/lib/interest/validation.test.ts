@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { defaultFormDefinition, type InterestFormDefinition, type InterestPageInput } from "./types";
+import { defaultFormDefinition, type InterestFormDefinition } from "./types";
 import {
   cleanDefinition,
-  csvCell,
   emptyPublicValues,
   formatAnswer,
   interestPageStatus,
@@ -13,12 +12,14 @@ import {
   nextQuestionId,
   normalizeSource,
   sastLocalToIso,
-  signupsToCsv,
   slugify,
+  toPageInput,
   toSignupInput,
   validateDefinition,
   validatePageDraft,
   validatePublicSignup,
+  contactName,
+  type PageDraft,
   QUESTION_ID_RE,
   OPTION_VALUE_RE,
 } from "./validation";
@@ -79,12 +80,12 @@ describe("public form validation", () => {
     });
     const body = toSignupInput(def, { fields: { first_name: " Thandi ", last_name: "", email: "Thandi@Example.com ", phone: "082 000 0000" }, answers: { q1: "durban", q2: "3", q3: "no", q4: ["sat"], gone: "x" }, keepUpdated: false }, " sunday\u0007-slides ");
     expect(body).toEqual({
-      first_name: "Thandi",
-      last_name: null,
+      firstName: "Thandi",
+      lastName: null,
       email: "thandi@example.com",
       phone: null, // phone hidden in the default form
       answers: { q1: "durban", q2: 3, q3: false, q4: ["sat"] },
-      keep_updated: false,
+      keepUpdated: false,
       src: "sunday-slides",
       website: "",
     });
@@ -146,10 +147,22 @@ describe("staff definition rules (contract §2)", () => {
   });
   it("checks the page draft: label, slug, title, future close date on create", () => {
     const now = new Date("2026-12-10T08:00:00Z");
-    const d: InterestPageInput = { slug: "No Good", label_id: "", title: "", blurb: null, cover_image_url: "http://x", form_definition: defaultFormDefinition(), opens_at: null, closes_at: "2026-12-01T00:00:00Z" };
+    const d: PageDraft = { slug: "No Good", labelId: "", labelName: "", title: "", blurb: "", coverImageUrl: "http://x", formDefinition: defaultFormDefinition(), opensAt: null, closesAt: "2026-12-01T00:00:00Z" };
     const e = validatePageDraft(d, now, { isNew: true });
-    expect(Object.keys(e).sort()).toEqual(["closes_at", "cover_image_url", "label_id", "slug", "title"]);
-    expect(validatePageDraft({ ...d, slug: "send-night-2026", label_id: "l1", title: "Send Night", cover_image_url: null, closes_at: null }, now, { isNew: true })).toEqual({});
+    expect(Object.keys(e).sort()).toEqual(["closesAt", "coverImageUrl", "label", "slug", "title"]);
+    const ok = { ...d, slug: "send-night-2026", labelId: "l1", title: "Send Night", coverImageUrl: null, closesAt: null };
+    expect(validatePageDraft(ok, now, { isNew: true })).toEqual({});
+    // A new label by name is fine too (the server creates it).
+    expect(validatePageDraft({ ...ok, labelId: "", labelName: "Send Night Interest" }, now, { isNew: true })).toEqual({});
+  });
+  it("builds the contract's InterestPageInput: labelId or labelName, trimmed, label left out on edit", () => {
+    const d: PageDraft = { slug: "send-night", labelId: "", labelName: " Send Night Interest ", title: " Send Night ", blurb: "  ", coverImageUrl: null, formDefinition: defaultFormDefinition(), opensAt: null, closesAt: null };
+    const created = toPageInput(d, { includeLabel: true });
+    expect(created).toMatchObject({ slug: "send-night", title: "Send Night", blurb: null, labelName: "Send Night Interest" });
+    expect(created.labelId).toBeUndefined();
+    expect(toPageInput({ ...d, labelId: "l1" }, { includeLabel: true })).toMatchObject({ labelId: "l1" });
+    const edited = toPageInput({ ...d, labelId: "l1" }, { includeLabel: false });
+    expect("labelId" in edited || "labelName" in edited).toBe(false);
   });
 });
 
@@ -164,12 +177,12 @@ describe("helpers", () => {
     expect(normalizeSource("  ")).toBeNull();
     expect(normalizeSource("x".repeat(80))).toHaveLength(64);
   });
-  it("works out open, closed and scheduled like the database (§3)", () => {
+  it("works out open, closed and not_open_yet like the server's pageState (§3)", () => {
     const now = new Date("2026-12-10T08:00:00Z");
-    expect(interestPageStatus({ is_closed: false, opens_at: null, closes_at: null }, now)).toBe("open");
-    expect(interestPageStatus({ is_closed: true, opens_at: null, closes_at: null }, now)).toBe("closed");
-    expect(interestPageStatus({ is_closed: false, opens_at: null, closes_at: "2026-12-10T08:00:00Z" }, now)).toBe("closed");
-    expect(interestPageStatus({ is_closed: false, opens_at: "2026-12-11T00:00:00Z", closes_at: null }, now)).toBe("scheduled");
+    expect(interestPageStatus({ isClosed: false, opensAt: null, closesAt: null }, now)).toBe("open");
+    expect(interestPageStatus({ isClosed: true, opensAt: null, closesAt: null }, now)).toBe("closed");
+    expect(interestPageStatus({ isClosed: false, opensAt: null, closesAt: "2026-12-10T08:00:00Z" }, now)).toBe("closed");
+    expect(interestPageStatus({ isClosed: false, opensAt: "2026-12-11T00:00:00Z", closesAt: null }, now)).toBe("not_open_yet");
   });
   it("round-trips SAST datetime-local values", () => {
     expect(sastLocalToIso("2027-02-28T23:59")).toBe("2027-02-28T21:59:00.000Z");
@@ -180,15 +193,8 @@ describe("helpers", () => {
     expect(formatAnswer({ id: "x", type: "yes_no", label: "", required: false }, true)).toBe("Yes");
     expect(formatAnswer({ id: "x", type: "multi_choice", label: "", required: false, options: [{ value: "a", label: "A" }] }, ["a", "zz"])).toBe("A; zz");
   });
-  it("CSV defuses formulas and quotes commas", () => {
-    expect(csvCell("=HYPERLINK(1)")).toBe(`"'=HYPERLINK(1)"`);
-    expect(csvCell("a,b")).toBe(`"a,b"`);
-    expect(csvCell("plain")).toBe("plain");
-    const csv = signupsToCsv(defWith({ questions: [CITY] }), [
-      { id: "s1", page_id: "p", answers: { q1: "durban" }, keep_updated: true, source: "whatsapp", created_at: "2026-12-03T08:00:00Z", updated_at: "", contact: { id: "c", first_name: "Thandi", last_name: "Example", email: "thandi@example.com", phone: null } },
-    ]);
-    const [head, row] = csv.trim().split("\r\n");
-    expect(head).toBe("First name,Last name,Email,Phone,Which city will you come from?,Keep me updated,Source,Signed up (SAST)");
-    expect(row).toBe("Thandi,Example,thandi@example.com,,Durban,Yes,whatsapp,\"3 Dec 2026, 10:00 SAST\"");
+  it("names a sign-up from the contract's fields", () => {
+    expect(contactName({ firstName: "Thandi", lastName: "Example", email: null, phone: null })).toBe("Thandi Example");
+    expect(contactName({ firstName: "", lastName: "", email: "a@example.com", phone: null })).toBe("a@example.com");
   });
 });

@@ -31,7 +31,7 @@ export function interestShareMetadata(load: PublicPageLoad): Metadata {
   const p = load.page;
   const title = p.title;
   const description = previewDescription(p.blurb);
-  const cover = p.cover_image_url && /^https:\/\//i.test(p.cover_image_url) ? p.cover_image_url : null;
+  const cover = p.coverImageUrl && /^https:\/\//i.test(p.coverImageUrl) ? p.coverImageUrl : null;
   const image = cover ? { url: cover, width: 1200, height: 540, alt: title } : DEFAULT_OG_IMAGE;
   return {
     title,

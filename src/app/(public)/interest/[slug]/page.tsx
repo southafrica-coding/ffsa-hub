@@ -6,8 +6,7 @@ import { normalizeSource } from "@/lib/interest/validation";
 import { InterestClosedView, InterestPublicView } from "./interest-public-view";
 
 // Public interest sign-up page. No login: anyone with the link or QR can
-// sign up. NOTE: middleware (not a UI file) must list "/interest" as a public
-// route, or signed-out visitors and link-preview crawlers go to /login.
+// sign up ("/interest" is a public route in middleware, added by #861).
 export const dynamic = "force-dynamic";
 
 type Props = {

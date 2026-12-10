@@ -4,8 +4,8 @@ import { useId, useRef, useState } from "react";
 import { ImagePlus } from "lucide-react";
 import type { InterestClient } from "@/lib/interest/client";
 import { interestErrorCopy } from "@/lib/interest/errors";
-import { INTEREST_LIMITS, type InterestPageInput } from "@/lib/interest/types";
-import { isoToSastLocal, sastLocalToIso, slugify, type PageDraftErrors } from "@/lib/interest/validation";
+import { INTEREST_LIMITS, type InterestFormDefinition } from "@/lib/interest/types";
+import { isoToSastLocal, sastLocalToIso, slugify, type PageDraft, type PageDraftErrors } from "@/lib/interest/validation";
 import { StandardFieldsEditor, WordingEditor } from "./form-fields-editor";
 import { QuestionsEditor } from "./questions-editor";
 import { ActionButton, FieldError, FieldHint, FieldLabel, Panel } from "./ui";
@@ -24,8 +24,8 @@ export function PageDetailsForm({
   disabled,
   savedQuestionIds,
 }: {
-  draft: InterestPageInput;
-  onChange: (next: InterestPageInput) => void;
+  draft: PageDraft;
+  onChange: (next: PageDraft) => void;
   errors: PageDraftErrors;
   client: InterestClient;
   isNew: boolean;
@@ -34,9 +34,9 @@ export function PageDetailsForm({
 }) {
   const uid = useId();
   const [slugTouched, setSlugTouched] = useState(!isNew);
-  const def = draft.form_definition;
-  const set = (p: Partial<InterestPageInput>) => onChange({ ...draft, ...p });
-  const setDef = (p: Partial<InterestPageInput["form_definition"]>) => set({ form_definition: { ...def, ...p } });
+  const def = draft.formDefinition;
+  const set = (p: Partial<PageDraft>) => onChange({ ...draft, ...p });
+  const setDef = (p: Partial<InterestFormDefinition>) => set({ formDefinition: { ...def, ...p } });
   const de = errors.definition;
 
   return (
@@ -68,7 +68,7 @@ export function PageDetailsForm({
               onChange={(e) => set({ blurb: e.target.value })} placeholder="What is this, and what will you send people who sign up?" />
             <FieldError>{errors.blurb}</FieldError>
           </div>
-          <CoverField url={draft.cover_image_url} onChange={(url) => set({ cover_image_url: url })} client={client} disabled={disabled} error={errors.cover_image_url} />
+          <CoverField url={draft.coverImageUrl} onChange={(url) => set({ coverImageUrl: url })} client={client} disabled={disabled} error={errors.coverImageUrl} />
         </div>
       </Panel>
 
@@ -94,14 +94,14 @@ export function PageDetailsForm({
         <div className="p-4">
           <FieldLabel htmlFor={`${uid}-close`} optional>Close sign-ups on (SAST)</FieldLabel>
           <div className="flex gap-2">
-            <input id={`${uid}-close`} type="datetime-local" value={isoToSastLocal(draft.closes_at)} disabled={disabled} className="min-h-11 min-w-0 flex-1"
-              aria-invalid={errors.closes_at ? true : undefined}
-              onChange={(e) => set({ closes_at: e.target.value ? sastLocalToIso(e.target.value) : null })} />
-            {draft.closes_at && (
-              <ActionButton tone="quiet" onClick={() => set({ closes_at: null })} disabled={disabled}>Clear</ActionButton>
+            <input id={`${uid}-close`} type="datetime-local" value={isoToSastLocal(draft.closesAt)} disabled={disabled} className="min-h-11 min-w-0 flex-1"
+              aria-invalid={errors.closesAt ? true : undefined}
+              onChange={(e) => set({ closesAt: e.target.value ? sastLocalToIso(e.target.value) : null })} />
+            {draft.closesAt && (
+              <ActionButton tone="quiet" onClick={() => set({ closesAt: null })} disabled={disabled}>Clear</ActionButton>
             )}
           </div>
-          <FieldError>{errors.closes_at}</FieldError>
+          <FieldError>{errors.closesAt}</FieldError>
           <FieldHint>After this, the page says sign-ups are closed and offers FFSA News instead. Leave it empty to keep the page open.</FieldHint>
         </div>
       </Panel>

@@ -2,16 +2,17 @@
 
 import { useState } from "react";
 import { Download, Mail } from "lucide-react";
-import { interestClient, type InterestClient, type SignupsPage } from "@/lib/interest/client";
+import { INTEREST_PATHS, interestClient, type InterestClient, type SignupsPage } from "@/lib/interest/client";
 import { interestErrorCopy } from "@/lib/interest/errors";
-import { defaultFormDefinition, type InterestFormDefinition, type InterestPage, type InterestSignupRow } from "@/lib/interest/types";
-import { contactName, formatAnswer, formatSast, interestPageStatus, readDefinition, signupsToCsv } from "@/lib/interest/validation";
+import { defaultFormDefinition, type InterestFormDefinition, type InterestPage, type InterestPageWithCounts, type InterestSignup } from "@/lib/interest/types";
+import { contactName, formatAnswer, formatSast, interestPageStatus, readDefinition } from "@/lib/interest/validation";
 import { MessagePeople, type IdentityOption } from "./message-people";
 import { SharePanel } from "./share-panel";
-import { ActionButton, ActionLink, InterestNotice, LabelTag, LoadError, Loading, Panel, StatusTag, useInterestLoad } from "./ui";
+import { actionClass, ActionButton, ActionLink, InterestNotice, LabelTag, LoadError, Loading, Panel, StatusTag, useInterestLoad } from "./ui";
 
-type Loaded = { page: InterestPage; signups: SignupsPage | null };
-const NO_SIGNUPS: SignupsPage = { signups: [], total: 0, nextCursor: null };
+type DetailPage = InterestPage & Partial<Pick<InterestPageWithCounts, "state" | "signupCount" | "keepUpdatedCount">>;
+type Loaded = { page: DetailPage; signups: SignupsPage | null };
+const NO_SIGNUPS: SignupsPage = { signups: [], total: 0, nextOffset: null };
 
 /** Staff page detail: count, sign-ups with their answers, export, share and "Message these people". */
 export function InterestPageDetail({
@@ -78,22 +79,27 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
   const { page } = data;
   const signupsFailed = data.signups === null;
   const signups = data.signups ?? NO_SIGNUPS;
-  const def = readDefinition(page.form_definition, defaultFormDefinition());
-  const status = interestPageStatus(page, now);
+  const def = readDefinition(page.formDefinition, defaultFormDefinition());
+  const status = page.state ?? interestPageStatus(page, now);
   const [showShare, setShowShare] = useState(initialOpen === "share");
   const [showMessage, setShowMessage] = useState(initialOpen === "message");
   const [note, setNote] = useState<string | null>(saved ? "Changes saved." : null);
   const [busy, setBusy] = useState<null | "toggle" | "more">(null);
-  const total = page.signup_count ?? signups.total;
-  const kept = page.keep_updated_count ?? signups.signups.filter((s) => s.keep_updated).length;
-  const label = page.label ?? { id: page.label_id, name: "This page's label", color: null };
+  const total = page.signupCount ?? signups.total;
+  const allLoaded = signups.nextOffset === null && !signupsFailed;
+  // keepUpdatedCount comes with the page; without it, count only when every row is loaded.
+  const kept = page.keepUpdatedCount ?? (allLoaded ? signups.signups.filter((s) => s.keepUpdated).length : null);
+  const label = { id: page.labelId, name: page.labelName ?? "This page's label", color: null };
+  const closedBy = page.isClosed || status === "closed";
+  const pastClose = !page.isClosed && !!page.closesAt && Date.parse(page.closesAt) <= (now ?? new Date()).getTime();
 
   async function toggleClosed() {
-    const closing = !page.is_closed;
+    const closing = !closedBy;
     if (closing && !window.confirm("Close sign-ups now? The page will show your closed message and offer FFSA News instead.")) return;
+    if (!closing && pastClose && !window.confirm("Reopen sign-ups? The close date has passed, so the page reopens with no close date. You can set a new one under Edit page.")) return;
     setBusy("toggle");
     setNote(null);
-    const res = await client.updatePage(page.id, { is_closed: closing });
+    const res = closing ? await client.closePage(page.id) : await client.reopenPage(page.id);
     setBusy(null);
     if (res.ok) {
       onData({ ...data, page: { ...page, ...res.data } });
@@ -102,24 +108,12 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
   }
 
   async function loadMore() {
-    if (!signups.nextCursor) return;
+    if (signups.nextOffset === null) return;
     setBusy("more");
-    const res = await client.listSignups(page.id, { cursor: signups.nextCursor });
+    const res = await client.listSignups(page.id, { offset: signups.nextOffset });
     setBusy(null);
     if (res.ok) onData({ ...data, signups: { ...res.data, signups: [...signups.signups, ...res.data.signups] } });
     else setNote(interestErrorCopy(res.error, "staff_load"));
-  }
-
-  function exportCsv() {
-    const csv = signupsToCsv(def, signups.signups);
-    const href = URL.createObjectURL(new Blob(["\ufeff" + csv], { type: "text/csv;charset=utf-8" }));
-    const a = document.createElement("a");
-    a.href = href;
-    a.download = `${page.slug}-signups.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(href), 1000);
   }
 
   return (
@@ -127,9 +121,9 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
       {note && <p role="status" className="border border-ink bg-bone px-4 py-3 text-[13px] text-ink">{note}</p>}
 
       <section className="border border-ink bg-white" aria-label="Page">
-        {page.cover_image_url && (
+        {page.coverImageUrl && (
           // eslint-disable-next-line @next/next/no-img-element -- staff-uploaded cover
-          <img src={page.cover_image_url} alt="" className="block w-full border-b-[3px] border-yellow object-cover" style={{ aspectRatio: "20 / 9" }} />
+          <img src={page.coverImageUrl} alt="" className="block w-full border-b-[3px] border-yellow object-cover" style={{ aspectRatio: "20 / 9" }} />
         )}
         <div className="space-y-3 p-4">
           <div className="flex items-start justify-between gap-3">
@@ -137,11 +131,11 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
               <p className="mono-label">Interest sign-up page</p>
               <h2 className="mt-1 break-words font-display text-[26px] font-black uppercase leading-[1.02] tracking-[0.01em] text-ink">{page.title}</h2>
             </div>
-            <StatusTag status={status === "open" ? "open" : "closed"} />
+            <StatusTag status={status} />
           </div>
           <div className="flex flex-wrap items-center gap-2"><span className="mono-label">Label</span><LabelTag name={label.name} color={label.color} /></div>
           <p className="font-mono text-[11.5px] text-[color:var(--text-tertiary)] [overflow-wrap:anywhere]">
-            /interest/{page.slug} · {page.is_closed ? "Closed by staff" : page.closes_at ? `${status === "closed" ? "Closed" : "Closes"} ${formatSast(page.closes_at)}` : "No close date"}
+            /interest/{page.slug} · {page.isClosed ? "Closed by staff" : status === "not_open_yet" && page.opensAt ? `Opens ${formatSast(page.opensAt)}` : page.closesAt ? `${status === "closed" ? "Closed" : "Closes"} ${formatSast(page.closesAt)}` : "No close date"}
           </p>
           <div className="grid grid-cols-2 gap-2">
             {canManage && <ActionLink tone="outline" href={`/communications/interest/${page.id}/edit`}>Edit page</ActionLink>}
@@ -150,7 +144,7 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
             </ActionButton>
             {canManage && (
               <ActionButton tone="quiet" className="col-span-2" onClick={toggleClosed} disabled={busy === "toggle"}>
-                {page.is_closed ? "Reopen sign-ups" : "Close sign-ups now"}
+                {closedBy ? "Reopen sign-ups" : "Close sign-ups now"}
               </ActionButton>
             )}
           </div>
@@ -168,10 +162,12 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
             <span className="numeral block leading-none" style={{ fontSize: 56 }}>{total}</span>
             <span className="mt-1 block text-[13px] text-[color:var(--text-secondary)]">{total === 1 ? "person has" : "people have"} signed up</span>
           </div>
-          <div className="text-right font-mono text-[10.5px] leading-relaxed tracking-[0.06em] text-[color:var(--text-tertiary)]">
-            <div><strong className="text-ink">{kept}</strong> ticked “keep me updated”</div>
-            <div><strong className="text-ink">{Math.max(0, total - kept)}</strong> didn&apos;t</div>
-          </div>
+          {kept !== null && (
+            <div className="text-right font-mono text-[10.5px] leading-relaxed tracking-[0.06em] text-[color:var(--text-tertiary)]">
+              <div><strong className="text-ink">{kept}</strong> ticked “keep me updated”</div>
+              <div><strong className="text-ink">{Math.max(0, total - kept)}</strong> didn&apos;t</div>
+            </div>
+          )}
         </div>
         {canMessage && (
           <div className="space-y-2 p-4">
@@ -183,7 +179,7 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
                 <p className="text-[12px] leading-snug text-[color:var(--text-tertiary)]">Starts a draft email with the audience set to the label “{label.name}”.</p>
               </>
             ) : (
-              <MessagePeople client={client} label={label} pageTitle={page.title} identities={identities} onCancel={() => setShowMessage(false)} />
+              <MessagePeople client={client} label={label} pageTitle={page.title} identities={identities} notTicked={kept === null ? null : Math.max(0, total - kept)} onCancel={() => setShowMessage(false)} />
             )}
           </div>
         )}
@@ -200,14 +196,14 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
               {signups.signups.map((s) => <SignupRow key={s.id} s={s} def={def} />)}
             </ul>
             <div className="grid gap-2 border-t border-rule p-4 sm:grid-cols-2">
-              {signups.nextCursor && (
+              {signups.nextOffset !== null && (
                 <ActionButton tone="outline" onClick={loadMore} disabled={busy === "more"}>{busy === "more" ? "Loading…" : `Load more (${signups.signups.length} of ${signups.total})`}</ActionButton>
               )}
-              <ActionButton tone="outline" onClick={exportCsv} className={signups.nextCursor ? "" : "sm:col-span-2"}>
-                <Download className="h-3.5 w-3.5" aria-hidden /> Download CSV{signups.nextCursor ? ` (${signups.signups.length} loaded)` : ""}
-              </ActionButton>
+              {/* Server export (GET …/:id/export, text/csv): everyone, one column per question. */}
+              <a href={INTEREST_PATHS.export(page.id)} download className={actionClass("outline", signups.nextOffset !== null ? "" : "sm:col-span-2")}>
+                <Download className="h-3.5 w-3.5" aria-hidden /> Download CSV (all {total})
+              </a>
             </div>
-            {signups.nextCursor && <p className="px-4 pb-4 text-[12px] text-[color:var(--text-tertiary)]">The CSV includes the sign-ups loaded on this screen. Load more first to include everyone.</p>}
           </>
         )}
       </Panel>
@@ -217,9 +213,8 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
           {[
             "The email (or phone) is matched to an existing contact, or a new contact is created.",
             "The sign-up is saved on this page with their answers and the link's source tag.",
-            // TODO(contract): Lead/Jack say every sign-up gets the label and the tick only decides marketing
-            // consent; contract §6 currently adds the label only when ticked. Copy follows the Lead until §6 is settled.
-            `They're added to the label “${label.name}”.`,
+            // Contract §6 (43589747): the label goes on every sign-up; the tick only decides consent.
+            `They get the label “${label.name}”, ticked or not.`,
             `If they tick “${def.wording.consent_label}”, their marketing consent is recorded with this page as the source. If they don't, no consent is recorded.`,
           ].map((t, i) => (
             <li key={i} className="flex gap-3">
@@ -233,8 +228,8 @@ function DetailBody({ data, onData, onReload, canManage, canMessage, identities,
   );
 }
 
-function SignupRow({ s, def }: { s: InterestSignupRow; def: InterestFormDefinition }) {
-  const name = contactName(s.contact);
+function SignupRow({ s, def }: { s: InterestSignup; def: InterestFormDefinition }) {
+  const name = contactName(s);
   const initials = name.split(/\s+/).map((w) => w[0]).filter(Boolean).slice(0, 2).join("").toUpperCase();
   const answered = def.questions.filter((q) => formatAnswer(q, s.answers?.[q.id]) !== "");
   return (
@@ -243,13 +238,13 @@ function SignupRow({ s, def }: { s: InterestSignupRow; def: InterestFormDefiniti
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-start justify-between gap-x-2 gap-y-1">
           <span className="min-w-0 break-words text-[14.5px] font-semibold text-ink">{name}</span>
-          <span className={`inline-flex border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.1em] ${s.keep_updated ? "border-ink bg-yellow text-ink" : "border-rule-strong text-[color:var(--text-muted)]"}`}>
-            {s.keep_updated ? "Keep updated" : "No updates"}
+          <span className={`inline-flex border px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-[0.1em] ${s.keepUpdated ? "border-ink bg-yellow text-ink" : "border-rule-strong text-[color:var(--text-muted)]"}`}>
+            {s.keepUpdated ? "Keep updated" : "No updates"}
           </span>
         </div>
-        <p className="text-[12.5px] text-[color:var(--text-secondary)] [overflow-wrap:anywhere]">{[s.contact?.email, s.contact?.phone].filter(Boolean).join(" · ")}</p>
+        <p className="text-[12.5px] text-[color:var(--text-secondary)] [overflow-wrap:anywhere]">{[s.email, s.phone].filter(Boolean).join(" · ")}</p>
         <p className="mt-0.5 font-mono text-[10.5px] tracking-[0.04em] text-[color:var(--text-tertiary)]">
-          {formatSast(s.created_at)}{s.source ? ` · via ${s.source}` : ""}
+          {formatSast(s.createdAt)}{s.source ? ` · via ${s.source}` : ""}
         </p>
         {answered.length > 0 && (
           <dl className="mt-2 space-y-1 border-l-2 border-yellow pl-2.5">

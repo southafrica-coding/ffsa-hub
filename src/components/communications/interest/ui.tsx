@@ -22,6 +22,11 @@ const TONE: Record<Tone, string> = {
 const BASE =
   "inline-flex min-h-11 min-w-11 items-center justify-center gap-2 border px-4 py-2 text-center font-mono text-[10px] font-bold uppercase tracking-[0.14em] disabled:cursor-not-allowed disabled:opacity-50";
 
+/** Classes for a plain <a> that must not go through next/link (e.g. a file download). */
+export function actionClass(tone: Tone = "solid", className?: string): string {
+  return cn(BASE, TONE[tone], "no-underline", className);
+}
+
 export function ActionButton({
   tone = "solid",
   className,
@@ -149,15 +154,15 @@ export function useInterestLoad<T>(load: () => Promise<ApiResult<T>>, deps: unkn
 }
 
 /** Open / closed pill. */
-export function StatusTag({ status }: { status: "open" | "closed" }) {
+export function StatusTag({ status }: { status: "open" | "closed" | "not_open_yet" }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center border px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.12em]",
-        status === "open" ? "border-grass text-grass-text" : "border-rule-strong text-[color:var(--text-muted)]"
+        "inline-flex shrink-0 items-center whitespace-nowrap border px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.12em]",
+        status === "open" ? "border-grass text-grass-text" : status === "not_open_yet" ? "border-ink text-ink" : "border-rule-strong text-[color:var(--text-muted)]"
       )}
     >
-      {status === "open" ? "Open" : "Closed"}
+      {status === "open" ? "Open" : status === "not_open_yet" ? "Not open yet" : "Closed"}
     </span>
   );
 }

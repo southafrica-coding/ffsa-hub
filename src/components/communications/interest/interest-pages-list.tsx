@@ -3,19 +3,19 @@
 import Link from "next/link";
 import { ChevronRight, Plus } from "lucide-react";
 import { interestClient, type InterestClient } from "@/lib/interest/client";
-import type { InterestPage } from "@/lib/interest/types";
-import { formatSast, interestPageStatus } from "@/lib/interest/validation";
+import type { InterestPageWithCounts } from "@/lib/interest/types";
+import { formatSast } from "@/lib/interest/validation";
 import { ActionLink, InterestNotice, LabelTag, LoadError, Loading, Panel, StatusTag, useInterestLoad } from "./ui";
 
 /** Staff list of interest pages: cards on phones, a table from md up. */
-export function InterestPagesList({ canManage, client = interestClient, now }: { canManage: boolean; client?: InterestClient; now?: Date }) {
+export function InterestPagesList({ canManage, client = interestClient }: { canManage: boolean; client?: InterestClient }) {
   const { state, reload } = useInterestLoad(() => client.listPages(), []);
 
   return (
     <div className="space-y-4" data-interest-list="">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="max-w-xl text-[13px] leading-snug text-[color:var(--text-secondary)]">
-          Quick sign-up pages for one event or topic. Everyone who signs up is listed under the page&apos;s label, so you can gauge interest and message them.
+          Quick sign-up pages for one event or topic. Every sign-up gets the page&apos;s label, so you can gauge interest. Only people who tick &ldquo;Keep me updated&rdquo; give marketing consent.
         </p>
         {canManage && (
           <ActionLink href="/communications/interest/new" className="w-full sm:w-auto">
@@ -33,25 +33,20 @@ export function InterestPagesList({ canManage, client = interestClient, now }: {
           action={canManage ? <ActionLink href="/communications/interest/new">New sign-up page</ActionLink> : undefined}
         />
       )}
-      {state.status === "ready" && state.data.length > 0 && <Rows pages={state.data} now={now} />}
+      {state.status === "ready" && state.data.length > 0 && <Rows pages={state.data} />}
     </div>
   );
 }
 
-function statusOf(p: InterestPage, now?: Date) {
-  const s = interestPageStatus(p, now);
-  return s === "scheduled" ? "closed" : s;
-}
-
-function closeLine(p: InterestPage, now?: Date): string {
-  const s = interestPageStatus(p, now);
-  if (s === "scheduled") return `Opens ${formatSast(p.opens_at, false)}`;
-  if (p.is_closed) return "Closed by staff";
-  if (p.closes_at) return `${s === "closed" ? "Closed" : "Closes"} ${formatSast(p.closes_at, false)}`;
+/** The list uses the API's own state (contract: not_open_yet | open | closed). */
+function closeLine(p: InterestPageWithCounts): string {
+  if (p.state === "not_open_yet") return p.opensAt ? `Opens ${formatSast(p.opensAt, false)}` : "Not open yet";
+  if (p.isClosed) return "Closed by staff";
+  if (p.closesAt) return `${p.state === "closed" ? "Closed" : "Closes"} ${formatSast(p.closesAt, false)}`;
   return "No close date";
 }
 
-function Rows({ pages, now }: { pages: InterestPage[]; now?: Date }) {
+function Rows({ pages }: { pages: InterestPageWithCounts[] }) {
   return (
     <Panel title="Sign-up pages" meta={`${pages.length} ${pages.length === 1 ? "page" : "pages"}`}>
       {/* Phone: one tappable card per page. */}
@@ -62,11 +57,11 @@ function Rows({ pages, now }: { pages: InterestPage[]; now?: Date }) {
               <div className="min-w-0 flex-1 space-y-1.5">
                 <div className="flex items-start justify-between gap-2">
                   <span className="min-w-0 break-words text-[15px] font-semibold leading-snug text-ink">{p.title}</span>
-                  <StatusTag status={statusOf(p, now)} />
+                  <StatusTag status={p.state} />
                 </div>
-                {p.label && <LabelTag name={p.label.name} color={p.label.color} />}
+                {p.labelName && <LabelTag name={p.labelName} />}
                 <p className="font-mono text-[10.5px] tracking-[0.06em] text-[color:var(--text-tertiary)]">
-                  <strong className="text-ink">{p.signup_count ?? 0}</strong> sign-ups · {closeLine(p, now)}
+                  <strong className="text-ink">{p.signupCount}</strong> sign-ups · {closeLine(p)}
                 </p>
               </div>
               <ChevronRight className="h-4 w-4 shrink-0 text-[color:var(--text-tertiary)]" aria-hidden />
@@ -91,11 +86,11 @@ function Rows({ pages, now }: { pages: InterestPage[]; now?: Date }) {
                   <Link href={`/communications/interest/${p.id}`} className="inline-flex min-h-11 items-center font-semibold text-ink hover:underline">{p.title}</Link>
                   <div className="font-mono text-[11px] text-[color:var(--text-tertiary)]">/interest/{p.slug}</div>
                 </td>
-                <td className="px-5 py-3">{p.label && <LabelTag name={p.label.name} color={p.label.color} />}</td>
-                <td className="px-5 py-3 text-right font-display text-[22px] font-black tabular-nums">{p.signup_count ?? 0}</td>
+                <td className="px-5 py-3">{p.labelName && <LabelTag name={p.labelName} />}</td>
+                <td className="px-5 py-3 text-right font-display text-[22px] font-black tabular-nums">{p.signupCount}</td>
                 <td className="px-5 py-3">
-                  <StatusTag status={statusOf(p, now)} />
-                  <div className="mt-1 font-mono text-[10.5px] text-[color:var(--text-tertiary)]">{closeLine(p, now)}</div>
+                  <StatusTag status={p.state} />
+                  <div className="mt-1 font-mono text-[10.5px] text-[color:var(--text-tertiary)]">{closeLine(p)}</div>
                 </td>
                 <td className="px-5 py-3 text-right">
                   <ActionLink tone="outline" href={`/communications/interest/${p.id}`} aria-label={`View ${p.title}`}>View</ActionLink>

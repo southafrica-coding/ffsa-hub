@@ -4,24 +4,10 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { interestClient, type InterestClient } from "@/lib/interest/client";
 import { interestErrorCopy } from "@/lib/interest/errors";
-import type { InterestPage, InterestPageInput } from "@/lib/interest/types";
-import { cleanDefinition, hasDraftErrors, readDefinition, validatePageDraft, type PageDraftErrors } from "@/lib/interest/validation";
+import type { InterestPage } from "@/lib/interest/types";
+import { hasDraftErrors, pageToDraft, toPageInput, validatePageDraft, type PageDraft, type PageDraftErrors } from "@/lib/interest/validation";
 import { PageDetailsForm } from "./page-details-form";
 import { ActionButton, ActionLink, LabelTag, LoadError, Loading, useInterestLoad } from "./ui";
-import { defaultFormDefinition } from "@/lib/interest/types";
-
-function toDraft(p: InterestPage): InterestPageInput {
-  return {
-    slug: p.slug,
-    label_id: p.label_id,
-    title: p.title,
-    blurb: p.blurb ?? "",
-    cover_image_url: p.cover_image_url,
-    form_definition: readDefinition(p.form_definition, defaultFormDefinition()),
-    opens_at: p.opens_at,
-    closes_at: p.closes_at,
-  };
-}
 
 /** Edit an existing page: every option from step 2, saved in one go. */
 export function InterestPageEditor({ pageId, client = interestClient, initialPage }: { pageId: string; client?: InterestClient; initialPage?: InterestPage }) {
@@ -36,15 +22,14 @@ export function InterestPageEditor({ pageId, client = interestClient, initialPag
 
 function EditorBody({ page, client }: { page: InterestPage; client: InterestClient }) {
   const router = useRouter();
-  const [draft, setDraft] = useState<InterestPageInput>(() => toDraft(page));
+  const [draft, setDraft] = useState<PageDraft>(() => pageToDraft(page));
   const [errors, setErrors] = useState<PageDraftErrors>({});
   const [banner, setBanner] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [savedIds] = useState(() => new Set(readDefinition(page.form_definition, defaultFormDefinition()).questions.map((q) => q.id)));
+  const [savedIds] = useState(() => new Set(pageToDraft(page).formDefinition.questions.map((q) => q.id)));
 
   async function save() {
-    const input: InterestPageInput = { ...draft, title: draft.title.trim(), blurb: draft.blurb?.trim() || null, form_definition: cleanDefinition(draft.form_definition) };
-    const errs = validatePageDraft(input);
+    const errs = validatePageDraft(draft);
     setErrors(errs);
     if (hasDraftErrors(errs)) {
       setBanner("Some details need fixing. Check the fields marked in red.");
@@ -53,7 +38,8 @@ function EditorBody({ page, client }: { page: InterestPage; client: InterestClie
     }
     setBusy(true);
     setBanner(null);
-    const res = await client.updatePage(page.id, input);
+    // The label is fixed once a page exists, so it isn't sent on save.
+    const res = await client.updatePage(page.id, toPageInput(draft, { includeLabel: false }));
     setBusy(false);
     if (res.ok) {
       router.push(`/communications/interest/${page.id}?saved=1`);
@@ -69,7 +55,7 @@ function EditorBody({ page, client }: { page: InterestPage; client: InterestClie
     <div className="space-y-5" data-interest-editor="">
       <div className="flex flex-wrap items-center gap-2 text-[12px] text-[color:var(--text-tertiary)]">
         <span className="mono-label">Label</span>
-        <LabelTag name={page.label?.name ?? "Label"} color={page.label?.color} />
+        <LabelTag name={page.labelName ?? "Label"} color={null} />
         <span>To use a different label, create a new page.</span>
       </div>
       {banner && <p role="alert" className="border border-destructive bg-white px-4 py-3 text-[13px] leading-snug text-destructive">{banner}</p>}

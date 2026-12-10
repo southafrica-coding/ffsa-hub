@@ -12,10 +12,11 @@ const page: PublicInterestPage = {
   slug: "send-night-durban-2026",
   title: "Send Night Durban 2026: Interest",
   blurb: "Thinking about coming?",
-  cover_image_url: null,
-  opens_at: null,
-  closes_at: null,
-  form_definition: {
+  state: "open",
+  coverImageUrl: null,
+  opensAt: null,
+  closesAt: null,
+  formDefinition: {
     ...defaultFormDefinition(),
     fields: {
       ...defaultFormDefinition().fields,
@@ -77,7 +78,7 @@ describe("InterestPublicView", () => {
   });
 
   it("shows thank-you after a successful sign-up (counts straight away)", async () => {
-    const client = createInterestClient(async () => new Response(JSON.stringify({ status: "signed_up" }), { status: 200, headers: { "Content-Type": "application/json" } }));
+    const client = createInterestClient(async () => new Response(JSON.stringify({ ok: true, status: "signed_up", signedUpAt: "2026-12-10T08:00:00Z", keepUpdated: true }), { status: 201, headers: { "Content-Type": "application/json" } }));
     const el = render({
       client,
       initialValues: { fields: { first_name: "Thandi", last_name: "Example", email: "thandi@example.com", phone: "" }, answers: { q1: "durban" }, keepUpdated: true },
@@ -87,7 +88,7 @@ describe("InterestPublicView", () => {
     });
     expect(el.getAttribute("data-state") ?? el.querySelector("[data-interest-public]")?.getAttribute("data-state")).toBe("thanks");
     expect(el.textContent).toMatch(/Thanks, Thandi/);
-    expect(el.textContent).toContain(page.form_definition.wording.success_message);
+    expect(el.textContent).toContain(page.formDefinition.wording.success_message);
   });
 
   it("shows the already-signed-up state", () => {
@@ -96,8 +97,8 @@ describe("InterestPublicView", () => {
     expect(el.textContent).toContain("thandi@example.com");
   });
 
-  it("maps a plain 404 to calm unavailable copy, never server text", async () => {
-    const client = createInterestClient(async () => new Response(JSON.stringify({ error: "relation does not exist" }), { status: 404 }));
+  async function submitWith(status: number, body: unknown) {
+    const client = createInterestClient(async () => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }));
     const el = render({
       client,
       initialValues: { fields: { first_name: "Thandi", last_name: "", email: "thandi@example.com", phone: "" }, answers: { q1: "durban" }, keepUpdated: false },
@@ -105,8 +106,41 @@ describe("InterestPublicView", () => {
     await act(async () => {
       el.querySelector("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     });
+    return el;
+  }
+
+  it("maps a 404 to calm copy, never server text", async () => {
+    const el = await submitWith(404, { ok: false, error: "not_found", message: "relation does not exist" });
     expect(el.textContent).not.toContain("relation");
-    expect(el.textContent).toMatch(/aren't open|try again later/i);
+    expect(el.textContent).toMatch(/isn't available/i);
+  });
+
+  it("says sign-ups are off on a preview (403 preview_writes_disabled)", async () => {
+    const el = await submitWith(403, { ok: false, error: "preview_writes_disabled", message: "This preview deployment cannot save sign-ups." });
+    expect(el.textContent).toContain("Sign-ups are turned off on this preview.");
+    expect(el.textContent).not.toContain("deployment");
+  });
+
+  it("marks fields from a 400's fieldErrors with our own copy", async () => {
+    const el = await submitWith(400, { ok: false, error: "invalid", message: "x", fieldErrors: { email: "server says no", "answers.q2": "too long" } });
+    expect(el.textContent).not.toContain("server says no");
+    expect(el.textContent).toMatch(/check your email address/);
+    expect(el.textContent).toContain("Please check this answer.");
+  });
+
+  it("switches to the closed view on a 410", async () => {
+    const el = await submitWith(410, { ok: false, error: "closed", message: "This sign-up is closed." });
+    expect(el.textContent).toMatch(/Sign-ups are closed/);
+    expect(el.textContent).toMatch(/Join FFSA News/);
+  });
+
+  it("renders the honeypot visually hidden and empty", () => {
+    const el = render();
+    const hp = el.querySelector('input[name="website"]') as HTMLInputElement;
+    expect(hp).toBeTruthy();
+    expect(hp.value).toBe("");
+    expect(hp.tabIndex).toBe(-1);
+    expect(hp.closest('[aria-hidden="true"]')).toBeTruthy();
   });
 });
 

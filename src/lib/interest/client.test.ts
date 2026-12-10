@@ -6,12 +6,43 @@ function res(status: number, body: unknown) {
 }
 
 describe("interest client", () => {
-  it("reads a sign-up result and posts JSON to the placeholder path", async () => {
-    const f = vi.fn(async () => res(200, { status: "signed_up" }));
+  it("posts the contract's InterestSubmitRequest to the public route with ?src=", async () => {
+    const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => res(201, { ok: true, status: "signed_up", signedUpAt: "2026-12-10T08:00:00Z", keepUpdated: false }));
     const c = createInterestClient(f);
-    const out = await c.submitSignup("send-night", { first_name: "T", last_name: null, email: "t@example.com", phone: null, answers: {}, keep_updated: false, src: null, website: "" });
-    expect(out).toEqual({ ok: true, data: { status: "signed_up" } });
-    expect(f).toHaveBeenCalledWith(INTEREST_PATHS.publicSignup("send-night"), expect.objectContaining({ method: "POST" }));
+    const body = { firstName: "Thandi", lastName: null, email: "t@example.com", phone: null, answers: {}, keepUpdated: false, src: "whatsapp", website: "" };
+    const out = await c.submitSignup("send-night", body);
+    expect(out).toEqual({ ok: true, data: { status: "signed_up", signedUpAt: "2026-12-10T08:00:00Z" } });
+    expect(f.mock.calls[0][0]).toBe("/api/public/interest/send-night?src=whatsapp");
+    expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toEqual(body);
+  });
+  it("reads already_signed_up (200) with the first sign-up date", async () => {
+    const c = createInterestClient(async () => res(200, { ok: true, status: "already_signed_up", signedUpAt: "2026-12-01T08:00:00Z", keepUpdated: true }));
+    const out = await c.submitSignup("send-night", { firstName: "T" });
+    expect(out).toEqual({ ok: true, data: { status: "already_signed_up", signedUpAt: "2026-12-01T08:00:00Z" } });
+  });
+  it("uses the admin routes from contracts.ts", async () => {
+    const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => res(200, { page: { id: "p1" } }));
+    const c = createInterestClient(f);
+    await c.closePage("p1");
+    await c.reopenPage("p1");
+    await c.reopenPage("p1", null);
+    await c.updatePage("p1", { title: "x" });
+    expect(f.mock.calls.map((x) => [x[0], x[1]?.method, x[1]?.body ?? null])).toEqual([
+      ["/api/communications/interest-pages/p1/close", "POST", null],
+      ["/api/communications/interest-pages/p1/reopen", "POST", null],
+      ["/api/communications/interest-pages/p1/reopen", "POST", JSON.stringify({ closesAt: null })],
+      ["/api/communications/interest-pages/p1", "PATCH", JSON.stringify({ title: "x" })],
+    ]);
+    expect(INTEREST_PATHS.export("p1")).toBe("/api/communications/interest-pages/p1/export");
+  });
+  it("pages sign-ups by offset and stops at total", async () => {
+    const f = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => res(200, { signups: [{ id: "a" }, { id: "b" }], total: 3 }));
+    const c = createInterestClient(f);
+    const first = await c.listSignups("p1", { limit: 2 });
+    expect(f.mock.calls[0][0]).toBe("/api/communications/interest-pages/p1/signups?limit=2&offset=0");
+    expect(first.ok && first.data.nextOffset).toBe(2);
+    const second = await c.listSignups("p1", { limit: 2, offset: 2 });
+    expect(second.ok && second.data.nextOffset).toBe(null);
   });
   it("turns a missing route into 'unavailable'", async () => {
     const c = createInterestClient(async () => new Response("<html>404</html>", { status: 404 }));

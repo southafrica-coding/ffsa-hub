@@ -18,12 +18,15 @@ export function MessagePeople({
   label,
   pageTitle,
   identities,
+  notTicked,
   onCancel,
 }: {
   client: InterestClient;
   label: { id: string; name: string; color: string | null };
   pageTitle: string;
   identities: IdentityOption[];
+  /** Sign-ups who didn't tick "Keep me updated" (null when unknown). */
+  notTicked: number | null;
   onCancel: () => void;
 }) {
   const uid = useId();
@@ -51,6 +54,15 @@ export function MessagePeople({
     <div data-message-people="" className="space-y-3 border border-ink bg-bone p-4">
       <p className="flex flex-wrap items-center gap-2 text-[13px] text-ink">
         <span className="mono-label !text-ink">Audience</span> <LabelTag name={label.name} color={label.color} />
+      </p>
+      {/* Contract §10: a campaign to this label can reach sign-ups who didn't tick (no consent). */}
+      <p data-consent-caution="" className="border-l-[3px] border-yellow bg-white px-3 py-2 text-[12.5px] leading-snug text-ink">
+        {notTicked === null
+          ? "Some people on this label may not have ticked “Keep me updated”."
+          : notTicked === 0
+            ? "Everyone who signed up ticked “Keep me updated”."
+            : `${notTicked} ${notTicked === 1 ? "person" : "people"} on this label didn't tick “Keep me updated”.`}{" "}
+        {notTicked !== 0 && "Only send them a direct follow-up about this sign-up, not general news."}
       </p>
       <div>
         <FieldLabel htmlFor={`${uid}-n`}>Email name (internal)</FieldLabel>
