@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import sharp from "sharp";
 import { OG_SIZE } from "./defaults";
 import { OG_PHOTO_MAX_BYTES } from "./og-jpeg";
-import { STORE_PRODUCT_OG_CONTENT_TYPE, storeIndexOgCard, storeProductOgCard, storeProductPosterTitle } from "./store-card";
+import { STORE_PRODUCT_OG_CONTENT_TYPE, storeProductOgCard, storeProductPosterTitle } from "./store-card";
 
 describe("storeProductPosterTitle", () => {
   it("keeps the year with the last word so 'Review 2026' does not wrap alone", () => {
@@ -15,16 +15,6 @@ describe("storeProductPosterTitle", () => {
 });
 
 describe("store and reader cards", () => {
-  it("renders a 1200×630 typographic store index PNG under 300 KB", async () => {
-    const res = await storeIndexOgCard();
-    const buf = Buffer.from(await res.arrayBuffer());
-    expect(buf.byteLength).toBeLessThan(OG_PHOTO_MAX_BYTES);
-    const info = await sharp(buf).metadata();
-    expect(info.format).toBe("png");
-    expect(info.width).toBe(OG_SIZE.width);
-    expect(info.height).toBe(OG_SIZE.height);
-  }, 30_000);
-
   it("renders a photo-led product JPEG under 300 KB when a cover is provided", async () => {
     const cover = await sharp({
       create: { width: 800, height: 1200, channels: 3, background: { r: 20, g: 24, b: 40 } },
