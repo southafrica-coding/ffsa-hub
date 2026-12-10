@@ -3,11 +3,15 @@
 //
 // The pipeline is applications, not enrolments: an accepted student still has
 // their application row (and an enrolment hanging off it), and everyone not
-// yet accepted only has the application. A track is resolved in order of
-// authority — the enrolment's own track (what billing reads), then what the
+// yet accepted only has the application. Which stage each person is in
+// (applied, accepted, enrolled, ...) comes from lib/training/stage-counts, the
+// one definition the dashboard and school cards use, so these numbers agree
+// with theirs. A track is resolved in order of authority — the enrolment's own track (what billing reads), then what the
 // applicant picked on the form, then a survey answer not yet copied across.
 
 import { getTrackSegments, type TrackSegment } from "@/lib/schools/track-segments";
+import { resolveStagePeople, type StageKey } from "@/lib/training/stage-counts";
+import { withEnrollmentUserEmails } from "@/services/schools-analytics";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -39,7 +43,10 @@ export type PipelinePerson = {
   name: string;
   email: string | null;
   status: string;
-  accepted: boolean;
+  /** The shared stage (lib/training/stage-counts): applied, accepted (not yet enrolled), enrolled, ... */
+  stage: StageKey;
+  /** Got in: accepted or enrolled. The people a leader plans sections for. */
+  gotIn: boolean;
   enrollmentId: string | null;
   track: {
     kind: "whole" | "segments" | "unknown";
@@ -54,10 +61,21 @@ export type PipelinePerson = {
   };
 };
 
+/** Accepted or enrolled: the people a school plans its sections for. */
+export function isGotIn(stage: StageKey): boolean {
+  return stage === "accepted" || stage === "enrolled";
+}
+
 export type TrackSummary = {
   total: number;
+  /** Accepted and not enrolled yet (the dashboard's Accepted). */
   accepted: number;
+  /** Arrived (the dashboard's Enrolled). */
+  enrolled: number;
+  /** Still applying: applied or waitlisted. */
   applying: number;
+  /** Accepted, then dismissed or left. Anyone else in the pipeline (an unknown status) is in `total` only. */
+  left: number;
   /** People whose track is known, from any source. */
   confirmed: number;
   whole: number;
@@ -67,7 +85,14 @@ export type TrackSummary = {
   /** Not yet emailed and no track anywhere, with a usable address. */
   notEmailed: number;
   /** People doing each segment without the whole programme (whole-programme people are counted once, in `whole`). */
-  bySegment: Array<{ code: string; name: string; expected: number; accepted: number }>;
+  bySegment: Array<{
+    code: string;
+    name: string;
+    expected: number;
+    accepted: number;
+    enrolled: number;
+    applying: number;
+  }>;
 };
 
 const PLACEHOLDER_EMAIL = /@applicant\.local$/i;
@@ -149,14 +174,35 @@ export async function loadTrackPipeline(
     selectSurveys(admin, appIds),
     admin
       .from("enrollments")
-      .select("id, user_id")
+      .select("id, user_id, status, person_email")
       .eq("program_id", programId)
       .is("removed_at", null),
   ]);
 
-  const enrollments: Array<{ id: string; user_id: string | null }> = enrollmentsRes.data ?? [];
-  const enrollmentByUser = new Map<string, string>();
-  for (const e of enrollments) if (e.user_id) enrollmentByUser.set(e.user_id, e.id);
+  type EnrollmentLite = {
+    id: string;
+    user_id: string | null;
+    status: string;
+    person_email: string | null;
+    program_id: string;
+  };
+  const enrollments: EnrollmentLite[] = ((enrollmentsRes.data ?? []) as Omit<EnrollmentLite, "program_id">[]).map(
+    (e) => ({ ...e, program_id: programId })
+  );
+
+  // One person, one stage: match each application to its enrolment (by user,
+  // then by email) with the same helper the dashboard counts with.
+  const appRows = apps.map((a) => ({
+    id: a.id as string,
+    program_id: programId,
+    status: a.status as string,
+    user_id: (a.user_id as string | null) ?? null,
+    applicant_email: (a.applicant_email as string | null) ?? null,
+  }));
+  const withEmails = await withEnrollmentUserEmails(admin, enrollments, appRows);
+  const peopleInSchool = resolveStagePeople(appRows, withEmails.data, [programId]).get(programId) ?? [];
+  const personByApp = new Map<string, (typeof peopleInSchool)[number]>();
+  for (const person of peopleInSchool) for (const row of person.applications) personByApp.set(row.id, person);
   const enrollmentSegs = await selectIn(
     admin,
     "enrollment_segments",
@@ -191,7 +237,9 @@ export async function loadTrackPipeline(
       `${u?.first_name ?? info.first_name ?? ""} ${u?.last_name ?? info.last_name ?? ""}`.trim() ||
       cleanEmail(u?.email, a.applicant_email, info.email) ||
       "Unknown";
-    const enrollmentId = a.user_id ? enrollmentByUser.get(a.user_id) ?? null : null;
+    const person = personByApp.get(a.id);
+    const enrollmentId = person?.enrollment?.id ?? null;
+    const stage: StageKey = person?.stage ?? "other";
     const survey = surveyByApp.get(a.id);
 
     let kind: PipelinePerson["track"]["kind"] = "unknown";
@@ -223,7 +271,8 @@ export async function loadTrackPipeline(
       name,
       email: cleanEmail(u?.email, a.applicant_email, info.email),
       status: a.status,
-      accepted: a.status === "accepted",
+      stage,
+      gotIn: isGotIn(stage),
       enrollmentId,
       track: { kind, codes, source },
       survey: {
@@ -236,12 +285,14 @@ export async function loadTrackPipeline(
   });
 
   // One person, one row: the same human can sit behind two applications
-  // (signed in, then public). Keep the furthest along.
+  // (signed in, then public). Same person key as the counts; keep the accepted
+  // application when there is one.
   const byKey = new Map<string, PipelinePerson>();
+  const keyOf = (p: PipelinePerson) => personByApp.get(p.applicationId)?.key ?? p.applicationId;
   for (const p of people) {
-    const key = p.email?.toLowerCase() ?? p.applicationId;
+    const key = keyOf(p);
     const prev = byKey.get(key);
-    if (!prev || (p.accepted && !prev.accepted)) byKey.set(key, p);
+    if (!prev || (p.status === "accepted" && prev.status !== "accepted")) byKey.set(key, p);
   }
   const deduped = [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
   return { segments, people: deduped };
@@ -250,10 +301,13 @@ export async function loadTrackPipeline(
 export function summariseTrack(people: PipelinePerson[], segments: TrackSegment[]): TrackSummary {
   const known = people.filter((p) => p.track.kind !== "unknown");
   const unknown = people.filter((p) => p.track.kind === "unknown");
+  const applyingStage = (p: PipelinePerson) => p.stage === "applied" || p.stage === "waitlisted";
   return {
     total: people.length,
-    accepted: people.filter((p) => p.accepted).length,
-    applying: people.filter((p) => !p.accepted).length,
+    accepted: people.filter((p) => p.stage === "accepted").length,
+    enrolled: people.filter((p) => p.stage === "enrolled").length,
+    applying: people.filter(applyingStage).length,
+    left: people.filter((p) => p.stage === "left").length,
     confirmed: known.length,
     whole: known.filter((p) => p.track.kind === "whole").length,
     unknown: unknown.length,
@@ -265,14 +319,19 @@ export function summariseTrack(people: PipelinePerson[], segments: TrackSegment[
         code: s.code,
         name: s.name,
         expected: inSegment.length,
-        accepted: inSegment.filter((p) => p.accepted).length,
+        accepted: inSegment.filter((p) => p.stage === "accepted").length,
+        enrolled: inSegment.filter((p) => p.stage === "enrolled").length,
+        applying: inSegment.filter(applyingStage).length,
       };
     }),
   };
 }
 
 export type AcceptedTrackSummary = {
+  /** Accepted and not enrolled yet. */
   accepted: number;
+  /** Arrived. `whole`, `partYear`, `unknown` and `bySegment` below cover accepted AND enrolled people together. */
+  enrolled: number;
   /** Accepted people doing the whole programme. */
   whole: number;
   /** Accepted people doing only some sections. */
@@ -293,8 +352,9 @@ export function summariseAcceptedTrack(
   people: PipelinePerson[],
   segments: TrackSegment[]
 ): AcceptedTrackSummary {
-  const accepted = people.filter((p) => p.accepted);
-  const applying = people.filter((p) => !p.accepted);
+  // Section planning covers everyone who got in: accepted and enrolled.
+  const accepted = people.filter((p) => p.gotIn);
+  const applying = people.filter((p) => p.stage === "applied" || p.stage === "waitlisted");
   const order = new Map(segments.map((s, i) => [s.code, i]));
 
   const combos = new Map<string, number>();
@@ -304,7 +364,8 @@ export function summariseAcceptedTrack(
   }
 
   return {
-    accepted: accepted.length,
+    accepted: people.filter((p) => p.stage === "accepted").length,
+    enrolled: people.filter((p) => p.stage === "enrolled").length,
     whole: accepted.filter((p) => p.track.kind === "whole").length,
     partYear: accepted.filter((p) => p.track.kind === "segments").length,
     unknown: accepted.filter((p) => p.track.kind === "unknown").length,

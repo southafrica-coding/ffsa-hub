@@ -44,12 +44,15 @@ export type EnrollmentPerson = {
   /** NULL when the person's account was deleted — the enrolment survives (migration 207). */
   user_id: string | null;
   status: string;
+  /** Kept when the account is deleted, so the person can still be matched to their application. */
+  person_email: string | null;
 };
 
 export type ApplicantPerson = {
   program_id: string;
   user_id: string | null;
   status: string;
+  applicant_email: string | null;
   // Anonymous public applicants have no user row; their nationality and gender
   // live here (see src/app/api/public/applications/route.ts, which copies both
   // off the application onto applicant_info). Gender is collected as a per-program
@@ -72,7 +75,7 @@ export async function getEnrollmentPeople(admin: Client, programIds: string[]) {
   return fetchAllPages<EnrollmentPerson>((from, to) =>
     admin
       .from("enrollments")
-      .select("program_id, user_id, status")
+      .select("program_id, user_id, status, person_email")
       .in("program_id", programIds)
       .is("removed_at", null)
       .range(from, to)
@@ -84,7 +87,7 @@ export async function getApplicantPeople(admin: Client, programIds: string[]) {
   return fetchAllPages<ApplicantPerson>((from, to) =>
     admin
       .from("application_responses")
-      .select("program_id, user_id, status, applicant_info")
+      .select("program_id, user_id, status, applicant_email, applicant_info")
       .in("program_id", programIds)
       .is("removed_at", null)
       .range(from, to)

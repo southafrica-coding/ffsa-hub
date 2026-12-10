@@ -363,6 +363,10 @@ export function RosterTab({
         </div>
       </div>
 
+      <p className="roster-hint border-b border-rule px-5 py-2 text-[12px] text-[color:var(--text-tertiary)] md:px-8">
+        Accepted on the dashboard can include an accepted person with no enrolment row yet. They are not on this roster.
+      </p>
+
       {/* Column head — desktop only; the phone layout is a card per student. */}
       <div
         className="hidden gap-4 border-b border-ink bg-bone px-8 py-2.5 md:grid"

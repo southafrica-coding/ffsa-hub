@@ -29,47 +29,98 @@ async function fetchAllPages<T>(
 
 // user_id and applicant_email are what let the training counts recognise one
 // person across their application and their enrolment (lib/training/stage-counts).
+// submitted_at lets a caller narrow people to "applied in this period".
 export type ApplicationRow = {
   program_id: string;
   status: string;
   user_id: string | null;
   applicant_email: string | null;
+  submitted_at?: string | null;
 };
-export type EnrollmentRow = { program_id: string; status: string; user_id: string | null };
+// person_email is kept on the enrolment when the account is deleted
+// (migration 207); user_email is added by withEnrollmentUserEmails.
+export type EnrollmentRow = {
+  program_id: string;
+  status: string;
+  user_id: string | null;
+  person_email?: string | null;
+  user_email?: string | null;
+};
 
-// Live applications for the given programs. Soft-removed applications
-// (migration 116) are excluded — they were withdrawn from the pipeline and
-// counting them would inflate every denominator.
+// Live applications for the given programs (null = every program). Soft-removed
+// applications (migration 116) are excluded — they were withdrawn from the
+// pipeline and counting them would inflate every denominator.
 export async function getApplicationStatusRows(
   supabase: Client,
-  programIds: string[]
+  programIds: string[] | null
 ) {
-  if (programIds.length === 0) return { data: [] as ApplicationRow[], error: null };
-  return fetchAllPages<ApplicationRow>((from, to) =>
-    supabase
+  if (programIds && programIds.length === 0) return { data: [] as ApplicationRow[], error: null };
+  return fetchAllPages<ApplicationRow>((from, to) => {
+    let q = supabase
       .from("application_responses")
-      .select("program_id, status, user_id, applicant_email")
-      .in("program_id", programIds)
-      .is("removed_at", null)
-      .range(from, to)
-  );
+      .select("program_id, status, user_id, applicant_email, submitted_at")
+      .is("removed_at", null);
+    if (programIds) q = q.in("program_id", programIds);
+    return q.order("id", { ascending: true }).range(from, to);
+  });
 }
 
-// Live enrolments for the given programs. Soft-removed enrolments
-// (migration 121) are excluded for the same reason.
+// Live enrolments for the given programs (null = every program). Soft-removed
+// enrolments (migration 121) are excluded for the same reason.
 export async function getEnrollmentStatusRows(
   supabase: Client,
-  programIds: string[]
+  programIds: string[] | null
 ) {
-  if (programIds.length === 0) return { data: [] as EnrollmentRow[], error: null };
-  return fetchAllPages<EnrollmentRow>((from, to) =>
-    supabase
+  if (programIds && programIds.length === 0) return { data: [] as EnrollmentRow[], error: null };
+  return fetchAllPages<EnrollmentRow>((from, to) => {
+    let q = supabase
       .from("enrollments")
-      .select("program_id, status, user_id")
-      .in("program_id", programIds)
-      .is("removed_at", null)
-      .range(from, to)
+      .select("program_id, status, user_id, person_email")
+      .is("removed_at", null);
+    if (programIds) q = q.in("program_id", programIds);
+    return q.order("id", { ascending: true }).range(from, to);
+  });
+}
+
+// An enrolment carries a user id, not an email, while a public application
+// carries an email and often no user id. To tell they are the same person the
+// counts need the enrolled user's account email.
+//
+// `public.users` is readable only by its owner and admins (002_rls_policies),
+// so an embedded `users(email)` would come back empty for a program leader and
+// their numbers would differ from an admin's. So this one lookup goes through
+// the service-role client. The caller must already have authorised the rows it
+// passes (they were read as the viewer); only emails of those rows' users are
+// read, they are used to match people, and nothing but counts leaves the server.
+// Skipped when no application needs matching by email.
+export async function withEnrollmentUserEmails<E extends { user_id: string | null }>(
+  admin: Client,
+  enrollments: E[],
+  applications: Array<{ user_id: string | null; applicant_email: string | null }>
+): Promise<{ data: Array<E & { user_email?: string | null }>; error: { message: string } | null }> {
+  const needsMatching = applications.some((a) => !a.user_id && a.applicant_email?.trim());
+  if (!needsMatching) return { data: enrollments, error: null };
+  const ids = Array.from(
+    new Set(enrollments.map((e) => e.user_id).filter((id): id is string => !!id))
   );
+  const emailById = new Map<string, string>();
+  for (let i = 0; i < ids.length; i += PAGE_SIZE) {
+    const { data, error } = await admin
+      .from("users")
+      .select("id, email")
+      .in("id", ids.slice(i, i + PAGE_SIZE));
+    if (error) return { data: enrollments, error };
+    for (const u of (data ?? []) as Array<{ id: string; email: string | null }>) {
+      if (u.email) emailById.set(u.id, u.email);
+    }
+  }
+  return {
+    data: enrollments.map((e) => ({
+      ...e,
+      user_email: e.user_id ? (emailById.get(e.user_id) ?? null) : null,
+    })),
+    error: null,
+  };
 }
 
 // Active programs the caller is scoped to. Pass null for programIds to mean

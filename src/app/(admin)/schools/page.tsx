@@ -8,7 +8,12 @@ import {
 } from "@/lib/schools/program-staff-access";
 import { adminNotesByResponse } from "@/lib/schools/admin-notes";
 import { getPrograms } from "@/services/schools";
-import { getApplicationStatusRows, type EnrollmentRow } from "@/services/schools-analytics";
+import { createAdminClient } from "@/lib/supabase/admin";
+import {
+  getApplicationStatusRows,
+  getEnrollmentStatusRows,
+  withEnrollmentUserEmails,
+} from "@/services/schools-analytics";
 import {
   APPLIED_APPLICATION_STATUSES,
   countStagesByProgram,
@@ -113,13 +118,9 @@ export default async function SchoolsPage({
             .neq("status", "archived")
             .order("sequence", { ascending: true })
         : null,
-      has
-        ? db
-            .from("enrollments")
-            .select("program_id, status, user_id")
-            .in("program_id", ids)
-            .is("removed_at", null)
-        : null,
+      // Every live enrolment, paged to the end (a silent 1000-row cap would
+      // read as a real number, and the counts need complete rows).
+      has ? getEnrollmentStatusRows(db, ids) : null,
       has
         ? db.from("program_leaders").select("program_id").in("program_id", ids)
         : null,
@@ -151,7 +152,15 @@ export default async function SchoolsPage({
 
   // Applied, accepted and enrolled per school: one shared definition, each
   // person counted once (lib/training/stage-counts).
-  const enrolRows = (enrolResult?.data ?? []) as EnrollmentRow[];
+  const enrolWithEmails = await withEnrollmentUserEmails(
+    createAdminClient(),
+    enrolResult?.data ?? [],
+    stageApplications?.data ?? []
+  );
+  if (enrolWithEmails.error) {
+    console.error("schools enrolment email lookup error:", enrolWithEmails.error.message);
+  }
+  const enrolRows = enrolWithEmails.data;
   const stageCounts = countStagesByProgram(stageApplications?.data ?? [], enrolRows, ids);
   // Wrap-up only concerns students marked enrolled (arrived) right now.
   const arrived = new Map<string, number>();

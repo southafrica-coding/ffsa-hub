@@ -24,7 +24,11 @@
 // enrollments (the roster). An enrolment is further along than its
 // application, so when a person has a live enrolment the enrolment decides
 // the bucket. Without one, the application does. A person is matched across
-// the two by user id, then by email for applicants with no account yet.
+// the two by user id, then by email. An application with no user id (a public
+// applicant) is matched by email to the account behind an enrolment
+// (enrollments.user_id -> users.email, or enrollments.person_email once the
+// account is deleted, migration 207). Emails are compared trimmed and
+// lower-cased.
 
 export const STAGE_KEYS = [
   "applied",
@@ -84,6 +88,10 @@ export type StageEnrollmentRow = {
   program_id: string;
   status: string;
   user_id?: string | null;
+  /** Kept on the enrolment when the account is deleted (migration 207). */
+  person_email?: string | null;
+  /** The enrolled user's account email, so a public application with no user id can be matched to them. */
+  user_email?: string | null;
 };
 
 export function emptyStageCounts(): StageCounts {
@@ -135,7 +143,122 @@ function normalisedEmail(email: string | null | undefined): string | null {
   return trimmed ? trimmed : null;
 }
 
-type Person = { enrollment: StageKey | null; application: StageKey | null };
+/** One person in one school, with the rows that make them up. */
+export type StagePerson<
+  A extends StageApplicationRow = StageApplicationRow,
+  E extends StageEnrollmentRow = StageEnrollmentRow,
+> = {
+  /** Stable within one program: `u:<user id>`, `e:<email>` or `anon:<n>`. */
+  key: string;
+  stage: StageKey;
+  userId: string | null;
+  /** Every live application row for this person (any status), in input order. */
+  applications: A[];
+  /** The live enrolment row, if any. */
+  enrollment: E | null;
+};
+
+/**
+ * The people in each program, each in exactly one stage. Rows for programs not
+ * in `programIds` are ignored, and every listed program gets an entry (empty if
+ * nobody). Pass only live rows: soft-removed applications and enrolments are
+ * not people on the school.
+ */
+export function resolveStagePeople<
+  A extends StageApplicationRow,
+  E extends StageEnrollmentRow,
+>(
+  applications: readonly A[],
+  enrollments: readonly E[],
+  programIds: readonly string[]
+): Map<string, StagePerson<A, E>[]> {
+  const wanted = new Set(programIds);
+  type Draft = {
+    key: string;
+    userId: string | null;
+    applications: A[];
+    enrollment: E | null;
+    applicationStage: StageKey | null;
+    enrollmentStage: StageKey | null;
+  };
+  const people = new Map<string, Map<string, Draft>>();
+  for (const id of programIds) people.set(id, new Map());
+
+  let anonymous = 0;
+  const draftFor = (programId: string, key: string | null, userId: string | null): Draft | null => {
+    const program = people.get(programId);
+    if (!program) return null;
+    const id = key ?? `anon:${anonymous++}`;
+    let draft = program.get(id);
+    if (!draft) {
+      draft = { key: id, userId, applications: [], enrollment: null, applicationStage: null, enrollmentStage: null };
+      program.set(id, draft);
+    }
+    return draft;
+  };
+
+  // Which account an email belongs to, per school. Learnt from an application
+  // that carries both its email and user id, and from the enrolled user's own
+  // account email or the email kept on the enrolment. First one wins.
+  const userByEmail = new Map<string, string>();
+  const learn = (programId: string, email: string | null | undefined, userId: string | null | undefined) => {
+    const e = normalisedEmail(email);
+    if (!userId || !e) return;
+    const k = `${programId}|${e}`;
+    if (!userByEmail.has(k)) userByEmail.set(k, userId);
+  };
+  for (const row of applications) learn(row.program_id, row.applicant_email, row.user_id);
+  for (const row of enrollments) {
+    learn(row.program_id, row.user_email, row.user_id);
+    learn(row.program_id, row.person_email, row.user_id);
+  }
+  const keyFor = (programId: string, userId: string | null | undefined, emails: Array<string | null | undefined>) => {
+    if (userId) return { key: `u:${userId}`, userId };
+    for (const raw of emails) {
+      const email = normalisedEmail(raw);
+      if (!email) continue;
+      const linked = userByEmail.get(`${programId}|${email}`);
+      return linked ? { key: `u:${linked}`, userId: linked } : { key: `e:${email}`, userId: null };
+    }
+    return { key: null, userId: null };
+  };
+
+  for (const row of applications) {
+    if (!wanted.has(row.program_id)) continue;
+    const { key, userId } = keyFor(row.program_id, row.user_id, [row.applicant_email]);
+    const person = draftFor(row.program_id, key, userId);
+    if (!person) continue;
+    person.applications.push(row);
+    const stage = applicationStage(row.status);
+    if (person.applicationStage === null || APPLICATION_RANK[stage] > APPLICATION_RANK[person.applicationStage]) {
+      person.applicationStage = stage;
+    }
+  }
+
+  for (const row of enrollments) {
+    if (!wanted.has(row.program_id)) continue;
+    // An enrolment whose account was deleted has no user id; its own email
+    // (person_email) still ties it to the person's application. With neither
+    // it is still one person on the roster.
+    const { key, userId } = keyFor(row.program_id, row.user_id, [row.user_email, row.person_email]);
+    const person = draftFor(row.program_id, key, userId);
+    if (!person) continue;
+    person.enrollment = row;
+    person.enrollmentStage = enrollmentStage(row.status);
+  }
+
+  const out = new Map<string, StagePerson<A, E>[]>();
+  for (const [programId, program] of people) {
+    const list: StagePerson<A, E>[] = [];
+    for (const d of program.values()) {
+      const stage = d.enrollmentStage ?? d.applicationStage;
+      if (!stage) continue;
+      list.push({ key: d.key, stage, userId: d.userId, applications: d.applications, enrollment: d.enrollment });
+    }
+    out.set(programId, list);
+  }
+  return out;
+}
 
 /**
  * Count people per program. Rows for programs not in `programIds` are
@@ -148,65 +271,11 @@ export function countStagesByProgram(
   enrollments: readonly StageEnrollmentRow[],
   programIds: readonly string[]
 ): Map<string, StageCounts> {
-  const wanted = new Set(programIds);
-  const people = new Map<string, Map<string, Person>>();
-  for (const id of programIds) people.set(id, new Map());
-
-  let anonymous = 0;
-  const personFor = (programId: string, key: string | null): Person | null => {
-    const program = people.get(programId);
-    if (!program) return null;
-    const id = key ?? `anon:${anonymous++}`;
-    let person = program.get(id);
-    if (!person) {
-      person = { enrollment: null, application: null };
-      program.set(id, person);
-    }
-    return person;
-  };
-
-  // An application with no user id is matched to the person's account when
-  // another application in the same school carries both their email and id.
-  const userByEmail = new Map<string, string>();
-  for (const row of applications) {
-    const email = normalisedEmail(row.applicant_email);
-    if (row.user_id && email) userByEmail.set(`${row.program_id}|${email}`, row.user_id);
-  }
-
-  for (const row of applications) {
-    if (!wanted.has(row.program_id)) continue;
-    const email = normalisedEmail(row.applicant_email);
-    const key = row.user_id
-      ? `u:${row.user_id}`
-      : email
-        ? userByEmail.has(`${row.program_id}|${email}`)
-          ? `u:${userByEmail.get(`${row.program_id}|${email}`)}`
-          : `e:${email}`
-        : null;
-    const person = personFor(row.program_id, key);
-    if (!person) continue;
-    const stage = applicationStage(row.status);
-    if (person.application === null || APPLICATION_RANK[stage] > APPLICATION_RANK[person.application]) {
-      person.application = stage;
-    }
-  }
-
-  for (const row of enrollments) {
-    if (!wanted.has(row.program_id)) continue;
-    // An enrolment whose account was deleted has no user to match on; it is
-    // still one person on the roster.
-    const person = personFor(row.program_id, row.user_id ? `u:${row.user_id}` : null);
-    if (!person) continue;
-    person.enrollment = enrollmentStage(row.status);
-  }
-
   const out = new Map<string, StageCounts>();
-  for (const [programId, program] of people) {
+  for (const [programId, list] of resolveStagePeople(applications, enrollments, programIds)) {
     const counts = emptyStageCounts();
-    for (const person of program.values()) {
-      const stage = person.enrollment ?? person.application;
-      if (!stage) continue;
-      counts[stage]++;
+    for (const person of list) {
+      counts[person.stage]++;
       counts.total++;
     }
     out.set(programId, counts);

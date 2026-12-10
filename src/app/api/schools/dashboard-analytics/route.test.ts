@@ -3,7 +3,9 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
   level: "manage" as "manage" | "view" | null,
   apps: [] as Array<{ program_id: string; status: string; user_id: string | null; applicant_email: string | null }>,
-  enrols: [] as Array<{ program_id: string; status: string; user_id: string | null }>,
+  enrols: [] as Array<{ program_id: string; status: string; user_id: string | null; person_email?: string | null }>,
+  /** users.email by user id, as the service-role lookup would return it. */
+  emails: {} as Record<string, string>,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -11,6 +13,7 @@ vi.mock("@/lib/supabase/server", () => ({
     auth: { getUser: async () => ({ data: { user: { id: "viewer" } } }) },
   }),
 }));
+vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => ({}) }));
 vi.mock("@/lib/auth/schools-count-scopes", () => ({
   getSchoolsCountScopes: async () => ({
     globalLevel: state.level,
@@ -27,6 +30,10 @@ vi.mock("@/services/schools-analytics", () => ({
   }),
   getApplicationStatusRows: async () => ({ data: state.apps, error: null }),
   getEnrollmentStatusRows: async () => ({ data: state.enrols, error: null }),
+  withEnrollmentUserEmails: async (_admin: unknown, rows: Array<{ user_id: string | null }>) => ({
+    data: rows.map((r) => ({ ...r, user_email: r.user_id ? (state.emails[r.user_id] ?? null) : null })),
+    error: null,
+  }),
 }));
 
 import { GET } from "./route";
@@ -42,6 +49,7 @@ beforeEach(() => {
   state.level = "manage";
   state.apps = [];
   state.enrols = [];
+  state.emails = {};
 });
 
 describe("GET /api/schools/dashboard-analytics", () => {
@@ -89,5 +97,26 @@ describe("GET /api/schools/dashboard-analytics", () => {
     const body = await (await GET()).json();
     expect(body.programs[0].byStatus).toBeNull();
     expect(body.programs[0].stages.applied).toBe(1);
+  });
+
+  it("a public application with no user id and the enrolment of the same email are one person (Review round 1)", async () => {
+    state.apps = [
+      { program_id: "p1", status: "accepted", user_id: null, applicant_email: "Sam@X.com" },
+      { program_id: "p1", status: "accepted", user_id: null, applicant_email: "lee@x.com" },
+    ];
+    state.enrols = [{ program_id: "p1", status: "arrived", user_id: "u-sam" }];
+    state.emails = { "u-sam": "sam@x.com" };
+    const body = await (await GET()).json();
+    const p1 = body.programs.find((p: { id: string }) => p.id === "p1");
+    expect(p1.stages).toMatchObject({ accepted: 1, enrolled: 1, total: 2 }); // Sam once (enrolled), Lee accepted
+    expect(body.totals.stages.total).toBe(2);
+  });
+
+  it("an orphaned enrolment is matched to its application by person_email", async () => {
+    state.apps = [{ program_id: "p1", status: "accepted", user_id: null, applicant_email: "gone@x.com" }];
+    state.enrols = [{ program_id: "p1", status: "arrived", user_id: null, person_email: "Gone@x.com" }];
+    const body = await (await GET()).json();
+    const p1 = body.programs.find((p: { id: string }) => p.id === "p1");
+    expect(p1.stages).toMatchObject({ accepted: 0, enrolled: 1, total: 1 });
   });
 });

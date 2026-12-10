@@ -124,7 +124,7 @@ export function TrackTab({
   return (
     <div>
       <KpiStrip>
-        <Kpi lead label="In the pipeline" value={String(summary.total)} foot={`${summary.accepted} ACCEPTED · ${summary.applying} APPLYING`} />
+        <Kpi lead label="In the pipeline" value={String(summary.total)} foot={pipelineFoot(summary)} />
         <Kpi label="Track confirmed" value={`${summary.confirmed}`} foot={`${pct}% OF ${summary.total}`} bar={{ pct }} tick={false} />
         <Kpi label="Emailed, no answer" value={String(summary.awaiting)} foot="WAITING ON A REPLY" tick={false} />
         <Kpi label="Not asked yet" value={String(summary.notEmailed)} foot="NO TRACK, NO EMAIL SENT" tick={false} />
@@ -137,7 +137,7 @@ export function TrackTab({
             <div className="mono-label">{s.code}</div>
             <div className="numeral mt-1 text-[44px] leading-none">{s.expected}</div>
             <div className="mt-1.5 font-mono text-[10px] tracking-[0.08em] text-[color:var(--text-muted)]">
-              {s.accepted} ACCEPTED · {s.expected - s.accepted} APPLYING
+              {s.accepted} ACCEPTED · {s.enrolled} ENROLLED · {s.applying} APPLYING
             </div>
           </div>
         ))}
@@ -216,7 +216,7 @@ export function TrackTab({
                 </div>
               </div>
               <div className="mt-2 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-secondary)] md:mt-0">
-                {p.accepted ? "Accepted" : `Applying · ${PIPELINE_STATUS_LABELS[p.status] ?? p.status}`}
+                {personStageLabel(p)}
               </div>
               <div className={cn("mt-1 text-[13px] font-semibold md:mt-0", p.track.kind === "unknown" ? "text-[#B4B0A2]" : "text-ink")}>
                 {trackLabel(p)}
@@ -275,4 +275,22 @@ export function TrackTab({
       )}
     </div>
   );
+}
+
+/** "3 ACCEPTED · 9 ENROLLED · 4 APPLYING", the same stages as the dashboard. Adds LEFT only when someone has. */
+function pipelineFoot(summary: TrackSummary): string {
+  const parts = [
+    `${summary.accepted} ACCEPTED`,
+    `${summary.enrolled} ENROLLED`,
+    `${summary.applying} APPLYING`,
+  ];
+  if (summary.left > 0) parts.push(`${summary.left} LEFT`);
+  return parts.join(" · ");
+}
+
+function personStageLabel(p: PipelinePerson): string {
+  if (p.stage === "enrolled") return "Enrolled";
+  if (p.stage === "accepted") return "Accepted";
+  if (p.stage === "left") return "Left";
+  return `Applying · ${PIPELINE_STATUS_LABELS[p.status] ?? p.status}`;
 }

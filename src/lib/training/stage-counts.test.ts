@@ -10,6 +10,7 @@ import {
   enrollmentRate,
   enrollmentStage,
   everAccepted,
+  resolveStagePeople,
   type StageApplicationRow,
   type StageEnrollmentRow,
 } from "./stage-counts";
@@ -212,5 +213,79 @@ describe("addStageCounts and rates", () => {
     const c = { ...emptyStageCounts(), applied: 4, total: 4 };
     expect(acceptanceRate(c)).toBeNull();
     expect(enrollmentRate(c)).toBeNull();
+  });
+});
+
+describe("one person across an application with no user id and an enrolment (Review round 1)", () => {
+  const withEmail = (status: string, user: string | null, user_email: string | null, person_email: string | null = null): StageEnrollmentRow => ({
+    program_id: P,
+    status,
+    user_id: user,
+    user_email,
+    person_email,
+  });
+
+  it("null-user application + enrolment of the same account email is one person, enrolled", () => {
+    const c = countStages(
+      [app("accepted", null, "sam@x.com")],
+      [withEmail("arrived", "u1", "sam@x.com")]
+    );
+    expect(c).toMatchObject({ accepted: 0, enrolled: 1, total: 1 });
+  });
+
+  it("matches the email whatever its case or spacing", () => {
+    const c = countStages(
+      [app("accepted", null, "  Sam@X.com ")],
+      [withEmail("waiting_for_arrival", "u1", "sAM@x.COM")]
+    );
+    expect(c).toMatchObject({ accepted: 1, enrolled: 0, total: 1 });
+  });
+
+  it("an orphaned enrolment (account deleted) is matched by person_email to the application", () => {
+    const c = countStages(
+      [app("accepted", null, "gone@x.com")],
+      [withEmail("arrived", null, null, "GONE@x.com")]
+    );
+    expect(c).toMatchObject({ accepted: 0, enrolled: 1, total: 1 });
+  });
+
+  it("an orphaned enrolment with no email at all is still one person, and does not swallow strangers", () => {
+    const c = countStages([app("accepted", null, "a@x.com")], [withEmail("arrived", null, null, null)]);
+    expect(c).toMatchObject({ accepted: 1, enrolled: 1, total: 2 });
+  });
+
+  it("different people with different emails stay different people", () => {
+    const c = countStages(
+      [app("accepted", null, "a@x.com"), app("submitted", null, "b@x.com")],
+      [withEmail("arrived", "u1", "someone-else@x.com")]
+    );
+    expect(c).toMatchObject({ applied: 1, accepted: 1, enrolled: 1, total: 3 });
+  });
+
+  it("the same email in another school does not link people across schools", () => {
+    const apps: StageApplicationRow[] = [{ ...app("accepted", null, "sam@x.com"), program_id: "p2" }];
+    const result = countStagesByProgram(apps, [withEmail("arrived", "u1", "sam@x.com")], [P, "p2"]);
+    expect(result.get(P)).toMatchObject({ enrolled: 1, total: 1 });
+    expect(result.get("p2")).toMatchObject({ accepted: 1, total: 1 });
+  });
+
+  it("stays the sum of the buckets", () => {
+    const c = countStages(
+      [app("accepted", null, "a@x.com"), app("rejected", null, "r@x.com"), app("cancelled", "u9", null)],
+      [withEmail("arrived", "u1", "a@x.com"), withEmail("dismissed", null, null, "d@x.com")]
+    );
+    expect(sumOfBuckets(c)).toBe(c.total);
+  });
+
+  it("an accepted application whose enrolment was dismissed is left, not accepted", () => {
+    const people = resolveStagePeople(
+      [app("accepted", null, "d@x.com")],
+      [withEmail("dismissed", "u1", "d@x.com")],
+      [P]
+    ).get(P)!;
+    expect(people).toHaveLength(1);
+    expect(people[0]).toMatchObject({ stage: "left", userId: "u1" });
+    expect(people[0].applications).toHaveLength(1);
+    expect(people[0].enrollment?.status).toBe("dismissed");
   });
 });

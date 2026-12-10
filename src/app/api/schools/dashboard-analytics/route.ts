@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getSchoolsCountScopes } from "@/lib/auth/schools-count-scopes";
 import {
   getApplicationStatusRows,
   getEnrollmentStatusRows,
   getScopedPrograms,
+  withEnrollmentUserEmails,
   type ApplicationRow,
   type EnrollmentRow,
 } from "@/services/schools-analytics";
@@ -78,9 +80,20 @@ export async function GET() {
     return NextResponse.json({ error: enrolResult.error.message }, { status: 500 });
   }
 
+  // Tie a public application (email, no user id) to the enrolled person's
+  // account, so one person is never counted as both accepted and enrolled.
+  const enrolments = await withEnrollmentUserEmails(
+    createAdminClient(),
+    enrolResult.data as EnrollmentRow[],
+    appsResult.data as ApplicationRow[]
+  );
+  if (enrolments.error) {
+    return NextResponse.json({ error: enrolments.error.message }, { status: 500 });
+  }
+
   const stagesByProgram = countStagesByProgram(
     appsResult.data as ApplicationRow[],
-    enrolResult.data as EnrollmentRow[],
+    enrolments.data,
     programIds
   );
 
