@@ -22,6 +22,7 @@ import { ThemeQuickSwitch } from "@/components/theme-switch";
 import { LogOut, Menu, KeyRound, RefreshCw, Briefcase, User, Settings } from "lucide-react";
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/sheet";
 import { OrgSwitcherMount } from "@/components/missio/org-switcher-mount";
+import { StoreNavEntry } from "@/components/store-nav-entry";
 import {
   ADMIN_MODULES,
   SYSTEM_MODULES,
@@ -153,6 +154,10 @@ function ModulePanel({
       )}
 
       <nav className="flex flex-1 flex-col gap-px overflow-y-auto p-2.5">
+        {/* The public Store, for every signed-in account (not role-gated). */}
+        {area === "operations" && (
+          <StoreNavEntry pathname={pathname} onNavClick={onNavClick} />
+        )}
         {modules.length === 0 && (
           <p className="px-2.5 py-3 text-[13px] leading-snug text-[color:var(--text-secondary)]">
             Nothing in {title.toLowerCase()} for your access yet.

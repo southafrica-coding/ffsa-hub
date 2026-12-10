@@ -119,7 +119,9 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     // into the Services panel instead of a second ownership model here.
     // Buyers never get this: they have no users row or roles.
     id: "store",
-    label: "Store",
+    // "Store" (no suffix) is the public shop, shown to everyone in the main
+    // nav by StoreNavEntry. This is the staff side, so it says so.
+    label: "Store admin",
     href: "/store/admin",
     icon: ShoppingBag,
     description: "Products, reviews and merch, orders and fulfilment",
