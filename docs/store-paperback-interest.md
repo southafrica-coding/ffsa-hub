@@ -1,5 +1,11 @@
 # Store: printed paperback "express interest"
 
+> **10 Dec 2026:** the public interest card was removed from the Year-End Review
+> page and replaced by a buyable printed edition (R 320 preorder, see
+> `docs/store-printed-review.md`). The table below, the staff list and the CSV are
+> kept as they are, "for now". `PaperbackInterest` and its server action are no
+> longer used by any page; re-add them to `p/[slug]/page.tsx` to bring the form back.
+
 Status: UI built, **storage not created**. Until the table below exists, the
 product page shows the form but submissions say "not available yet", and the
 staff page shows a calm "Not available yet" state. Nothing is written anywhere.

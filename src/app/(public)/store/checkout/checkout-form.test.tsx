@@ -323,3 +323,46 @@ describe("checkout submit", () => {
     expect(text()).toContain("We couldn't start checkout");
   });
 });
+
+describe("printed Year-End Review in the cart", () => {
+  const printedQuote = (over: Record<string, unknown> = {}) => (body: Record<string, unknown>) => {
+    void body;
+    return json(200, {
+      ok: true,
+      error: null,
+      items: [{ ok: true, title: "Year-End Review 2026 (Printed)", variant: null, quantity: 1, unitCents: 32000, totalCents: 32000, ships: true, preorder: { label: "February 2027", printed: true }, productId: "p1", cover: null }],
+      subtotalCents: 32000,
+      deliveryCents: 0,
+      discountCents: 0,
+      totalCents: 32000,
+      needsShipping: true,
+      fulfilment: "collect",
+      deliveryAvailable: false,
+      deliveryFeeCents: null,
+      fulfilmentOptions: ["collect"],
+      ...over,
+    });
+  };
+
+  it("says printed copies can't be shipped until February 2027 before the buyer pays", async () => {
+    mockNetwork({ fee: null, options: ["collect"] });
+    quoteOverride = printedQuote();
+    await mount();
+    const note = $('[data-printed-notice]');
+    expect(note).not.toBeNull();
+    expect(note.textContent).toContain("Printed copies can't be shipped until February 2027.");
+    expect(note.textContent).toMatch(/collect-only/);
+    expect(text()).toContain("Preorder, ready February 2027");
+    expect(text()).toContain("R 320");
+    // The notice sits before the Pay section, so it is read before paying.
+    const sections = Array.from(host.querySelectorAll("[data-printed-notice], .section-bar-title")).map((n) => (n.hasAttribute("data-printed-notice") ? "notice" : n.textContent));
+    expect(sections.indexOf("notice")).toBeGreaterThan(-1);
+    expect(sections.indexOf("notice")).toBeLessThan(sections.indexOf("Pay"));
+  });
+
+  it("shows no printed notice for an ordinary cart", async () => {
+    mockNetwork({ fee: 9500 });
+    await mount();
+    expect($('[data-printed-notice]')).toBeNull();
+  });
+});

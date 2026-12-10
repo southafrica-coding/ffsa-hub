@@ -8,6 +8,7 @@
 // ============================================================
 
 import { z } from "zod";
+import { printedEditionIssue } from "./printed-edition";
 import type { FulfilmentMethod, ItemPurpose, StoreProduct, StoreVariant } from "./types";
 
 export const MAX_CART_LINES = 20;
@@ -118,6 +119,12 @@ export function priceCart(
     } else if (line.variantId) {
       return { ok: false, error: `${product.title} has no sizes to pick` };
     }
+
+    // The printed Year-End Review is sold at exactly R 320, as a physical
+    // preorder, and never as a read-it-online or code product. If the row
+    // (or a variant on it) drifts from that, nobody can buy it.
+    const printedIssue = printedEditionIssue(product, variant?.price_cents ?? product.price_cents);
+    if (printedIssue) return { ok: false, error: `${product.title} can't be ordered right now` };
 
     const purpose = line.purpose ?? "self";
     const readable = product.kind === "digital" || product.kind === "subscription";

@@ -26,11 +26,12 @@ import {
 } from "@/lib/store/shipping-client";
 import { useCart } from "../_components/cart";
 import { CoverImage } from "../_components/cover-image";
+import { PrintedEditionNotice } from "../_components/printed-edition";
 import { Field, inputClass, Notice, PrimaryButton } from "../_components/ui";
 import { DeliverySection, shipFieldId } from "./delivery-section";
 
 type QuoteItem =
-  | { ok: true; title: string; variant: string | null; quantity: number; unitCents: number; totalCents: number; ships: boolean; productId: string; cover: string | null }
+  | { ok: true; title: string; variant: string | null; quantity: number; unitCents: number; totalCents: number; ships: boolean; productId: string; cover: string | null; preorder?: { label: string | null; printed: boolean } | null }
   | { ok: false; title: string; error: string; productId: string };
 type Quote = {
   items: QuoteItem[];
@@ -106,6 +107,8 @@ export function CheckoutForm({
   }, []);
 
   const deliveryUi = deliveryUiFromQuote(quote, settings, !!deliveryNote);
+  // The printed Year-End Review is a preorder: say so before the buyer pays.
+  const printedInCart = !!quote?.items.some((i) => i.ok && i.preorder?.printed);
   const fulfilment = wireFulfilment(quote?.fulfilmentOptions, deliveryUi === "choice" ? choice : "collect");
 
   useEffect(() => {
@@ -388,6 +391,8 @@ export function CheckoutForm({
           </div>
         </section>
 
+        {printedInCart && <PrintedEditionNotice collectOnly={fulfilment !== "delivery"} />}
+
         <section>
           <div className="section-bar"><span className="section-bar-title">Pay</span></div>
           <div className="space-y-3 border-x border-b border-rule p-4">
@@ -449,6 +454,7 @@ export function CheckoutForm({
                   <p className="mt-0.5 text-[12px] text-[color:var(--text-tertiary)]">
                     {[
                       q && q.ok && q.variant,
+                      q && q.ok && q.preorder ? (q.preorder.printed ? `Preorder, ready ${q.preorder.label}` : q.preorder.label ? `Preorder, ships from ${q.preorder.label}` : "Preorder") : null,
                       line.purpose === "gift" ? `Gift for ${line.giftEmail}` : null,
                       line.purpose === "code_pack" ? `${line.quantity} codes` : null,
                       line.purpose === "self" && line.quantity > 1 ? `× ${line.quantity}` : null,
