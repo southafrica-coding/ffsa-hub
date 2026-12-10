@@ -1,6 +1,7 @@
 // /store — the storefront. Products are data: whatever Media publishes in
 // /store/admin shows here, in their order.
 
+import type { Metadata } from "next";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { kindLabel } from "@/lib/store/catalogue";
@@ -14,6 +15,25 @@ import { ResendPurchasesForm } from "./_components/email-forms";
 import { CoverImage } from "./_components/ui";
 
 export const dynamic = "force-dynamic";
+
+// The link preview (WhatsApp, Slack, iMessage): the image comes from this
+// folder's opengraph-image.tsx, which adds its width, height, type and alt.
+const SHARE_TITLE = "FFSA Store";
+const SHARE_DESCRIPTION = "Year-End Review, books and merch from Fire & Fragrance South Africa";
+
+export const metadata: Metadata = {
+  title: SHARE_TITLE,
+  description: SHARE_DESCRIPTION,
+  alternates: { canonical: "/store" },
+  openGraph: {
+    type: "website",
+    url: "/store",
+    siteName: "Fire & Fragrance South Africa",
+    title: SHARE_TITLE,
+    description: SHARE_DESCRIPTION,
+  },
+  twitter: { card: "summary_large_image", title: SHARE_TITLE, description: SHARE_DESCRIPTION },
+};
 
 function shipsOn(date: string | null) {
   if (!date) return null;

@@ -151,13 +151,15 @@ function pdfButtons(pdfs: EmailPdfLink[] | undefined): string {
   ].join("");
 }
 
-function readButtons(reads: EmailReadLink[] | undefined): string {
+function readButtons(reads: EmailReadLink[] | undefined, signedIn = false): string {
   if (!reads?.length) return "";
   const many = reads.length > 1;
   return [
     ...reads.map((r) => feButton(r.url, readCtaLabel(r.title, many), "filled", { block: true })),
     feParagraph(
-      "This opens My Library. Sign in with this same email — we'll send a sign-in link; there's no password. You can come back and read it there any time, or use Resend my purchases on that page if you need this email again."
+      signedIn
+        ? "This signs you in and opens My Library, with no password. The button works once and expires in an hour. After that, sign in to My Library with this same email and we'll send a new link. You can come back and read it there any time."
+        : "This opens My Library. Sign in with this same email — we'll send a sign-in link; there's no password. You can come back and read it there any time, or use Resend my purchases on that page if you need this email again."
     ),
   ].join("");
 }
@@ -185,9 +187,11 @@ export const STORE_LIBRARY_DISPLAY = "ffsahub.com/store/library";
  * confirmation, gift, and resend-purchases emails. The library URL defaults
  * to appUrl() + /store/library; confirmation passes the same library link
  * already given to the buyer. Step 1's visible text is always the public
- * ffsahub.com/store/library address.
+ * ffsahub.com/store/library address. When signInUrl is given (order
+ * confirmation only) the "Open My Library" button uses that one-time link;
+ * the typable address in Step 1 stays the plain library page.
  */
-export function accessLaterSection(urls?: { library?: string; includesPdf?: boolean }): string {
+export function accessLaterSection(urls?: { library?: string; includesPdf?: boolean; signInUrl?: string | null }): string {
   const library = libraryUrl(urls);
   const includesPdf = urls?.includesPdf;
   const step3 =
@@ -204,7 +208,9 @@ export function accessLaterSection(urls?: { library?: string; includesPdf?: bool
     ),
     feParagraph("<strong>Step 2.</strong> Open My Library."),
     feParagraph(step3),
-    feButton(library, "Open My Library"),
+    // Full width like every other button in the Store emails: one column.
+    feButton(urls?.signInUrl || library, "Open My Library", "filled", { block: true }),
+    urls?.signInUrl ? feParagraph("This button signs you in and works once. It expires in an hour. Later, use the steps above.") : "",
     feParagraph(
       `Need help? Reply to this email or write to <a href="mailto:${feEsc(STORE_HELP_EMAIL)}">${feEsc(STORE_HELP_EMAIL)}</a>.`
     ),
@@ -245,11 +251,25 @@ function hasOwnDigital(links: { pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }
   return Boolean(links.pdfs?.length || links.reads?.length);
 }
 
-export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[], links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }) {
+/**
+ * `signInUrl` is a one-time My Library sign-in link for the buyer (see
+ * confirmationSignInLink). It is used only when the order has something of the
+ * buyer's own to read or download; physical-only and gift-only orders ignore
+ * it. Without it (or when it couldn't be made) the plain links are used, so the
+ * confirmation always sends. Every button here is full width, stacked in one
+ * column.
+ */
+export function orderConfirmationEmail(
+  order: StoreOrder,
+  items: StoreOrderItem[],
+  links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[]; signInUrl?: string | null }
+) {
   const packs = items.some((i) => i.purpose === "code_pack");
   const hasPdf = Boolean(links.pdfs?.length);
   const hasRead = Boolean(links.reads?.length);
   const digital = hasOwnDigital(links);
+  const signInUrl = digital && links.signInUrl ? links.signInUrl : null;
+  const reads = signInUrl ? links.reads?.map((r) => ({ ...r, url: signInUrl })) : links.reads;
   const body = [
     feEyebrow(`Order ${order.reference}`),
     feHeading(digital ? "Thank you. It's yours." : "Thank you for your order."),
@@ -261,7 +281,7 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
           : `We've received ${formatZar(order.total_cents)} for your order.`
     ),
     readyParagraph(items, hasPdf, hasRead),
-    readButtons(links.reads),
+    readButtons(reads, Boolean(signInUrl)),
     pdfButtons(links.pdfs),
     feEyebrow("Your order"),
     orderLinesTable(items),
@@ -269,7 +289,7 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
     packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}" style="color:${FE.YELLOW};">your orders page</a>. Hand one to each reader.`) : "",
     order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base in Potchefstroom.") : "",
     order.fulfilment_method === "delivery" ? deliveryNotice(order) : "",
-    digital ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined }) : helpLine(),
+    digital ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined, signInUrl }) : helpLine(),
   ].join("");
   return mail(`Your Fire & Fragrance order ${order.reference}`, doc("Your order is confirmed", body));
 }

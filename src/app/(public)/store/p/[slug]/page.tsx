@@ -9,7 +9,10 @@ import { productPhotosFor } from "@/lib/store/gallery";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductBySlug, listVariants } from "@/services/store";
+import { paperbackOffer } from "@/lib/store/paperback-interest";
 import { BuyBox } from "../../_components/buy-box";
+import { PaperbackInterest } from "../../_components/paperback-interest";
+import { submitPaperbackInterest } from "./paperback-action";
 import { PreviewFlipbook } from "../../_components/preview-flipbook";
 import { ProductGallery } from "../../_components/product-gallery";
 import { CoverImage } from "../../_components/ui";
@@ -52,6 +55,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const coverSrc = await coverSrcFor(storeAdminClient(), product);
   // A product with several photos (the caps) gets the gallery; the rest keep the single cover.
   const photos = productPhotosFor(product.slug);
+  const paperback = paperbackOffer(product.slug);
   const cover = photos ? <ProductGallery photos={photos} title={product.title} /> : <CoverImage src={coverSrc} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
@@ -85,6 +89,17 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
             variants={variants.map((v) => ({ id: v.id, label: v.label, price_cents: v.price_cents, stock: v.stock }))}
           />
         </div>
+
+        {paperback && (
+          <PaperbackInterest
+            slug={product.slug}
+            title={product.title}
+            coverSrc={coverSrc}
+            expected={paperback.expected}
+            indicativeCents={paperback.indicativeCents}
+            submit={submitPaperbackInterest}
+          />
+        )}
 
         <ul className="mt-8 border-t border-ink">
           {whatYouGet(product).map((line) => (
