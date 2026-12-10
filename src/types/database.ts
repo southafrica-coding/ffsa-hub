@@ -6025,6 +6025,10 @@ export type Database = {
         Args: { def: Json }
         Returns: boolean
       }
+      interest_topic_unconsented: {
+        Args: { p_contact_id: string; p_label_id: string }
+        Returns: boolean
+      }
       find_library_matches_for_user: {
         Args: { p_user_id: string }
         Returns: {
