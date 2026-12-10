@@ -9,6 +9,7 @@ import { storeAdminClient } from "@/lib/store/db";
 import { formatZar } from "@/lib/store/money";
 import type { StoreProduct } from "@/lib/store/types";
 import { listPublishedProducts } from "@/services/store";
+import { mainPhotoSrcFor } from "@/lib/store/gallery";
 import { ResendPurchasesForm } from "./_components/email-forms";
 import { CoverImage } from "./_components/ui";
 
@@ -65,7 +66,7 @@ export default async function StorePage() {
             {products.map((p, i) => (
               <li key={p.id} className="animate-fade-up" style={{ animationDelay: `${Math.min(i, 8) * 40}ms`, animationFillMode: "both" }}>
                 <Link href={`/store/p/${p.slug}`} className="group block min-w-0 outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink">
-                  <CoverImage src={covers[p.id] ?? null} title={p.title} className="border border-ink" />
+                  <CoverImage src={mainPhotoSrcFor(p.slug) ?? covers[p.id] ?? null} title={p.title} className="border border-ink" />
                   <div className="mt-3 flex flex-wrap items-center gap-1.5">
                     <span className="chip">{kindLabel(p.kind)}</span>
                     {p.is_preorder && <span className="chip" data-active="true">Preorder</span>}
