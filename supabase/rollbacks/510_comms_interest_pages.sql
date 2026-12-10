@@ -3,7 +3,8 @@
 --
 -- Drops the public view, both tables (sign-ups first) and the validator.
 -- DESTROYS every interest page and sign-up row. contact_labels and
--- consent_events rows the server wrote for ticked sign-ups are NOT touched.
+-- consent_events rows (ticked sign-ups) and contact_labels rows (every
+-- sign-up) that the server wrote are NOT touched.
 -- Idempotent.
 -- ============================================================
 

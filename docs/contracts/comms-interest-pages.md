@@ -5,7 +5,7 @@ Status: DRAFT, not applied anywhere. Owner: Hub Data. Backend builds the API aga
 
 A staff member creates an **interest page** at `/interest/<slug>`, tied to a **label** (a topic, e.g. "Missions Trips").
 A visitor fills in the form; the server finds or creates a **contact** and records a **sign-up** (`comms_interest_signups`).
-If the visitor ticked "Keep me updated", the server also subscribes the contact to the page's label and records consent. The tick is optional.
+Every sign-up adds the page's **label** to the contact, whether or not the visitor ticked "Keep me updated". The optional tick only decides **marketing consent** for that topic: `keep_updated` plus a `consent_events` row when ticked.
 
 ## 1. Tables
 
@@ -15,7 +15,7 @@ If the visitor ticked "Keep me updated", the server also subscribes the contact 
 |---|---|---|---|---|
 | `id` | uuid | no | `gen_random_uuid()` | PK |
 | `slug` | text | no | | unique. 3 to 60 chars, lowercase, `^[a-z0-9]+(-[a-z0-9]+)*$`. Public URL is `/interest/<slug>` |
-| `label_id` | uuid | no | | FK `labels(id)` ON DELETE RESTRICT. The topic the tick subscribes to |
+| `label_id` | uuid | no | | FK `labels(id)` ON DELETE RESTRICT. The topic label added to the contact on every sign-up |
 | `title` | text | no | | 1 to 120 chars |
 | `blurb` | text | yes | | up to 2000 chars. Short intro text, plain text |
 | `cover_image_url` | text | yes | | https URL only, up to 2048 chars (same rule as `events.hero_image_url`, 473). Upload to the public `campaign-images` bucket and store the public URL |
@@ -112,10 +112,10 @@ Computed in the database. The public view only returns rows that are open at que
 supabase.from('v_comms_interest_pages_public').select('*').eq('slug', slug).maybeSingle()
 ```
 
-- Returns **only open pages**. A closed, not-yet-open or unknown slug returns no row, so the page should show "not available".
+- Returns **only open pages**. A closed, not-yet-open or unknown slug returns no row. (Decided, see section 9: a closed page shows its closed message via a server read; not-yet-open pages and drafts show "not available".)
 - Does not expose `id`, `label_id`, `created_by`, `is_closed`, or timestamps other than `opens_at`/`closes_at`.
 - It is an owner-rights view (not security_invoker) on purpose: anon has no grant on the base table. The view only contains the columns above and the open filter, and is `security_barrier`.
-- Closed message: for a closed page the UI cannot read `wording.closed_message` through the view. If the product wants to show it, the server reads the page with the service role and returns only the closed message. (Decision for Lead.)
+- Closed message: the view cannot show it (open pages only). The server reads the page with the service role; see section 9.
 - The server needs `id` and `label_id` to write sign-ups; it reads them from the table with the service role by `slug`, re-checking openness itself, or uses the view first and then the table.
 
 ## 5. Writes and access
@@ -133,10 +133,11 @@ The server does this in one request handler. The database does not do it automat
 
 1. Find or create the contact from the standard fields (match on normalised email, then phone).
 2. Upsert the sign-up row (`page_id`, `contact_id`, `answers`, `keep_updated`, `consent_text`, `source`).
-3. **If ticked (`true`)**: upsert `contact_labels (contact_id, label_id = page.label_id, added_via = 'interest_page')` and insert one `consent_events` row:
-   `kind = 'opted_in'` (or `'confirmed'` once double opt-in is done), `label_id = page.label_id`, `source = 'web_form'`, `evidence = {"page_slug": "...", "src": "...", "consent_text": "..."}`.
+3. **Label, on every sign-up (ticked or not)**: upsert `contact_labels (contact_id, label_id = page.label_id, added_via = 'interest_page')`.
+4. **Consent, only when ticked (`keep_updated = true`)**: insert one `consent_events` row:
+   `kind = 'opted_in'` (or `'confirmed'` once double opt-in is done), `label_id = page.label_id`, `source = 'web_form'`, `evidence = {"page_slug": "...", "src": "...", "consent_text": "..."}`, and store the shown wording in `signups.consent_text`.
    (`consent_events.source` currently only allows the values in its check constraint; `'web_form'` is the right one today.)
-4. **If not ticked (`false`)**: do NOT add the label and do NOT write a consent event. The contact is saved only as someone who signed up for this page. It is not marketing consent for that topic.
+   **If not ticked (`false`)**: do NOT write a consent event. The sign-up is saved with the label but with NO marketing consent for that topic.
 5. A repeat sign-up must never withdraw consent. Recommended: on conflict set `keep_updated = existing OR new`. Withdrawal goes through the unsubscribe flow only.
 
 Not yet on prod: the consent columns from #856 (migration 502: `contacts.consent_basis`, `consent_source`, `consent_at`). This migration does not depend on them. When 502 lands, the server can also set `contacts.consent_source` to the on-ramp value for new contacts.
@@ -148,3 +149,17 @@ Free text tag from the URL (e.g. `?src=flyer-june`, `?src=qr-gate`). Server trim
 ## 8. Types
 
 `src/types/database.ts` gains `comms_interest_pages`, `comms_interest_signups` (Tables) and `v_comms_interest_pages_public` (Views). `form_definition` and `answers` are typed `Json`; the app should define its own `InterestFormDefinition` type from section 2.
+
+## 9. Decisions (Lead, 10 Dec 2026)
+
+1. **Closed pages.** When the public view returns no row for a slug, the server reads `comms_interest_pages` with the service role and decides:
+   - **Closed** (`is_closed = true`, or `closes_at <= now()`): return only `title` and `wording.closed_message`. Nothing else from the page.
+   - **Not-yet-open** (`opens_at > now()`), or a slug that does not exist: show "not available". Never show closed content.
+   - The public view stays open-pages-only.
+   - There is no separate draft flag in 510. A page is public only when it is open, so a page staff have not published must be saved with `is_closed = true` (which shows the closed message) or with a future `opens_at` (which shows "not available"). If staff want unpublished pages hidden rather than shown as closed, use a future `opens_at`.
+2. **Identity fields.** Every form keeps requiring first name plus at least one of email or phone (`comms_interest_form_is_valid`). The default `form_definition` is first name and email required, last name shown and optional, phone hidden.
+3. **Deleting pages.** A page that has sign-ups cannot be deleted (FK `ON DELETE RESTRICT`); staff close it (`is_closed = true`) instead.
+
+## 10. Marketing risk to settle with Backend (Hub Data check, 10 Dec 2026)
+
+`v_campaign_audience` on prod sends to the members of a campaign's labels (`contact_labels`) when `contacts.marketing_status = 'subscribed'`, minus unsubscribes and suppressions. It does not look at consent. `contacts.marketing_status` defaults to `'subscribed'`, so a sign-up with `keep_updated = false` that gets the page label can be emailed by a campaign aimed at that label. Section 6 above does not solve this; options are listed in the Hub Data report to Lead of 10 Dec 2026.

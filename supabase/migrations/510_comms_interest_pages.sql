@@ -5,7 +5,8 @@
 -- (title, blurb, cover, a fully editable form) tied to a label; a visitor
 -- signs up and the SERVER records a sign-up row (service role). The optional
 -- "Keep me updated" tick is stored as keep_updated; false means saved with no
--- marketing consent for that topic. See docs/contracts/comms-interest-pages.md.
+-- marketing consent for that topic. Every sign-up gets the page's label,
+-- whether or not it was ticked; the tick only decides marketing consent. See docs/contracts/comms-interest-pages.md.
 --
 -- Adds:
 --   public.comms_interest_form_is_valid(jsonb)   form_definition validator
@@ -288,7 +289,7 @@ CREATE TRIGGER comms_interest_signups_updated_at
 COMMENT ON TABLE public.comms_interest_signups IS
   'One row per (page, contact). Written by the server (service role) only. keep_updated false = no marketing consent for the topic.';
 COMMENT ON COLUMN public.comms_interest_signups.keep_updated IS
-  'The optional "Keep me updated" tick. true: server also subscribes the label and writes a consent_events row. false: saved with NO marketing consent.';
+  'The optional "Keep me updated" tick: marketing consent for the page topic only. true: server writes a consent_events row. false: saved with NO marketing consent. Every sign-up gets the page label (contact_labels) regardless of the tick.';
 COMMENT ON COLUMN public.comms_interest_signups.source IS
   'The ?src= tag from the URL, trimmed by the server, max 64 chars.';
 
