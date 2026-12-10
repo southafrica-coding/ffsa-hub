@@ -520,6 +520,36 @@ export async function getXeroInvoiceForEmail(
   }
 }
 
+/**
+ * Record a payment against an AUTHORISED invoice, into the bank (or
+ * clearing) account with this account code. Used by the Store for card
+ * orders that are already paid, so the invoice PDF reads as paid.
+ */
+export async function createXeroInvoicePayment(
+  supabase: Client,
+  region: XeroRegion,
+  params: { invoiceId: string; accountCode: string; amount: number; date: string; reference: string }
+): Promise<{ ok: true; paymentId: string | null } | { ok: false; error: string }> {
+  const auth = await getValidAccessToken(supabase, region);
+  if (!auth) return { ok: false, error: `Xero ${region.toUpperCase()} not connected or token expired` };
+  try {
+    const res = await xeroPost(auth.accessToken, auth.tenantId, "Payments", {
+      Payments: [
+        {
+          Invoice: { InvoiceID: params.invoiceId },
+          Account: { Code: params.accountCode },
+          Date: params.date,
+          Amount: params.amount,
+          Reference: params.reference.slice(0, 255),
+        },
+      ],
+    });
+    return { ok: true, paymentId: res?.Payments?.[0]?.PaymentID ?? null };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : "Xero payment failed" };
+  }
+}
+
 /** Tell Xero the invoice was sent (the Hub emailed it), as Xero's own send would. */
 export async function markXeroInvoiceSent(
   supabase: Client,

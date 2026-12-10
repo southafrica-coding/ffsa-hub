@@ -170,7 +170,7 @@ describe("checkout: delivery", () => {
     expect(res.status).toBe(200);
     const mail = sendTransactional.mock.calls.map((c) => c[0] as { category: string; html: string }).find((m) => m.category === "store_eft_instructions")!;
     const t = mail.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
-    expect(t).toMatch(/Amount R 565 Includes delivery R 65 Reference/); // R500 + R65
+    expect(t).toMatch(/Amount R 565 Includes delivery R 65 Bank/); // R500 + R65
   });
 
   it("a coupon takes money off the merchandise only; the fee is never discounted", async () => {
@@ -291,7 +291,7 @@ describe("checkout: delivery", () => {
     const strip = (h: string) => h.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
     const buyer = sent.find((m) => m.category === "store_order_confirmation")!;
     expect(strip(buyer.html)).toContain("1 Example Street Unit 2 Die Bult Potchefstroom 2531 North West");
-    expect(strip(buyer.html)).toContain("Delivery: R 65");
+    expect(strip(buyer.html)).toMatch(/Delivery R 65/);
     const media = sent.find((m) => m.to === "media@example.org" && m.category !== "store_order_confirmation")!;
     expect(strip(media.html)).toContain("Deliver to");
     expect(strip(media.html)).toContain("Die Bult");

@@ -17,8 +17,24 @@ import type { FulfilmentStatus, StoreOrder, StoreOrderItem } from "./types";
 /** Public Store routes used in buyer emails. Built with appUrl(). */
 export const STORE_LIBRARY_PATH = "/store/library";
 export const STORE_HELP_EMAIL = "media@ffsouthafrica.com";
+/**
+ * Reply-To on every Store email. media@ is the Store's only inbox (Jack,
+ * 10 Dec 2026): a buyer pressing Reply reaches the Media team's Google
+ * Workspace mailbox directly, never a Hub address or another team.
+ */
+export const STORE_REPLY_TO = STORE_HELP_EMAIL;
 
-export type StoreEmail = { to: string; subject: string; html: string; text?: string; category: string; sourceId?: string | null };
+export type StoreEmailAttachment = { filename: string; content: Buffer; contentType?: string };
+
+export type StoreEmail = {
+  to: string;
+  subject: string;
+  html: string;
+  text?: string;
+  category: string;
+  sourceId?: string | null;
+  attachments?: StoreEmailAttachment[];
+};
 
 export type StoreEmailSender = (email: StoreEmail) => Promise<{ ok: boolean; skipped?: boolean; error?: string }>;
 
@@ -38,6 +54,8 @@ export const sendStoreEmail: StoreEmailSender = async (email) => {
     sourceType: "store_order",
     sourceId: email.sourceId ?? null,
     reason: "Fire & Fragrance Store",
+    replyTo: STORE_REPLY_TO,
+    ...(email.attachments?.length ? { attachments: email.attachments } : {}),
   });
   return res.ok ? { ok: true } : { ok: false, error: res.error };
 };
@@ -75,6 +93,7 @@ export function htmlToPlainText(html: string): string {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<div[^>]*display:\s*none[\s\S]*?<\/div>/gi, "")
     .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/td>/gi, "  ")
     .replace(/<\/(p|div|h[1-6]|li|tr|table|section|article)>/gi, "\n")
     .replace(/<a [^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, label: string) => {
       const text = decoded(label.replace(/<[^>]+>/g, "")).trim();
@@ -192,12 +211,15 @@ export function accessLaterSection(urls?: { library?: string; includesPdf?: bool
   ].join("");
 }
 
-/** Subtotal / delivery / coupon / total rows, for orders that were delivered or carry a fee. */
-function orderTotals(order: StoreOrder): Array<{ label: string; value: string; strong?: boolean }> {
+/** Subtotal / delivery (when it applies) / coupon / total rows. */
+function orderTotals(
+  order: Pick<StoreOrder, "subtotal_cents" | "delivery_cents" | "discount_cents" | "total_cents" | "fulfilment_method">
+): Array<{ label: string; value: string; strong?: boolean }> {
   const discount = order.discount_cents ?? 0;
+  const delivery = order.fulfilment_method === "delivery" || (order.delivery_cents ?? 0) > 0;
   return [
     { label: "Subtotal", value: formatZar(order.subtotal_cents ?? 0) },
-    { label: "Delivery", value: formatZar(order.delivery_cents ?? 0) },
+    ...(delivery ? [{ label: "Delivery", value: (order.delivery_cents ?? 0) > 0 ? formatZar(order.delivery_cents ?? 0) : "Free" }] : []),
     ...(discount > 0 ? [{ label: "Coupon discount", value: `− ${formatZar(discount)}` }] : []),
     { label: "Total", value: formatZar(order.total_cents), strong: true },
   ];
@@ -206,23 +228,31 @@ function orderTotals(order: StoreOrder): Array<{ label: string; value: string; s
 /** The buyer's "where it's going" notice: address, phone, and what delivery cost. */
 function deliveryNotice(order: StoreOrder): string {
   const lines = addressLines(order.delivery_address);
-  const fee = order.delivery_cents ?? 0;
   const parts = [
     ...lines.map(feEsc),
     order.buyer_phone ? `Phone: ${feEsc(order.buyer_phone)}` : "",
-    fee > 0 ? `Delivery: ${feEsc(formatZar(fee))}` : "Delivery: free",
   ].filter(Boolean);
   return feNotice("Delivery", `We'll email you when it's on its way. We're sending it to:<br>${parts.join("<br>")}`);
 }
 
+/**
+ * True when the order holds something to read or download (My Library).
+ * Physical-only orders (caps, hoodies) get no library or PDF instructions.
+ * Gift and code-pack lines are digital too, but the buyer doesn't read
+ * those, so only the buyer's own digital lines count.
+ */
+function hasOwnDigital(links: { pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }): boolean {
+  return Boolean(links.pdfs?.length || links.reads?.length);
+}
+
 export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[], links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }) {
-  const readable = items.some((i) => i.purpose === "self");
   const packs = items.some((i) => i.purpose === "code_pack");
   const hasPdf = Boolean(links.pdfs?.length);
   const hasRead = Boolean(links.reads?.length);
+  const digital = hasOwnDigital(links);
   const body = [
     feEyebrow(`Order ${order.reference}`),
-    feHeading("Thank you. It's yours."),
+    feHeading(digital ? "Thank you. It's yours." : "Thank you for your order."),
     feParagraph(
       order.payment_method === "free"
         ? "Your code covered the whole order, so there was nothing to pay."
@@ -233,33 +263,100 @@ export function orderConfirmationEmail(order: StoreOrder, items: StoreOrderItem[
     readyParagraph(items, hasPdf, hasRead),
     readButtons(links.reads),
     pdfButtons(links.pdfs),
-    feList(items.map(itemLine)),
-    packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}">your orders page</a>. Hand one to each reader.`) : "",
-    order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base.") : "",
+    feEyebrow("Your order"),
+    orderLinesTable(items),
+    totalsTable(orderTotals(order)),
+    packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}" style="color:${FE.YELLOW};">your orders page</a>. Hand one to each reader.`) : "",
+    order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base in Potchefstroom.") : "",
     order.fulfilment_method === "delivery" ? deliveryNotice(order) : "",
-    order.fulfilment_method === "delivery" ? totalsTable(orderTotals(order)) : "",
-    readable ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined }) : "",
+    digital ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined }) : helpLine(),
   ].join("");
   return mail(`Your Fire & Fragrance order ${order.reference}`, doc("Your order is confirmed", body));
 }
 
-export function eftInstructionsEmail(order: StoreOrder, bank: EftDetails, thanksUrl: string) {
+/** "Questions? Reply to this email…" for emails without the library block (which has its own). */
+function helpLine(): string {
+  return feParagraph(
+    `Questions about your order? Reply to this email or write to <a href="mailto:${feEsc(STORE_HELP_EMAIL)}" style="color:${FE.YELLOW};">${feEsc(STORE_HELP_EMAIL)}</a>.`
+  );
+}
+
+/**
+ * Bank details stacked one per row, label over value, so nothing runs off a
+ * phone screen and each value can be long-pressed and copied whole. The
+ * reference is first and highlighted: it's the one people get wrong.
+ */
+function bankDetailsPanel(rows: Array<{ label: string; value: string; highlight?: boolean }>): string {
+  const body = rows
+    .map((r, i) => {
+      const top = i === 0 ? "" : `border-top:1px solid ${FE.LINE};`;
+      const color = r.highlight ? FE.YELLOW : FE.WHITE;
+      return `<tr><td style="padding:12px 16px;${top}">
+<p style="margin:0 0 4px;font-family:'Space Mono','Courier New',Courier,monospace;font-size:10px;font-weight:700;letter-spacing:0.2em;text-transform:uppercase;color:${FE.DIM};">${feEsc(r.label)}</p>
+<p style="margin:0;font-family:'Courier New',Courier,monospace;font-size:${r.highlight ? "20px" : "17px"};font-weight:700;line-height:1.35;color:${color};word-break:break-all;-webkit-user-select:all;user-select:all;">${feEsc(r.value)}</p>
+</td></tr>`;
+    })
+    .join("");
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="${FE.SURFACE}" style="width:100%;margin:4px 0 18px;border:1px solid ${FE.LINE};border-left:3px solid ${FE.YELLOW};border-radius:10px;background:${FE.SURFACE};">${body}</table>`;
+}
+
+export type EftEmailItem = Pick<StoreOrderItem, "title" | "variant_label" | "quantity" | "unit_price_cents" | "purpose" | "gift_recipient_email">;
+
+export function eftInstructionsEmail(order: StoreOrder, bank: EftDetails, thanksUrl: string, more: { items?: EftEmailItem[]; invoiceToFollow?: boolean } = {}) {
   const body = [
     feEyebrow(`Order ${order.reference}`),
     feHeading("Pay by EFT"),
-    feParagraph("Your order is held. Pay the amount below with the reference exactly as shown, and we'll confirm it once it reflects."),
-    feCoords([
+    feParagraph(
+      `Your order is held. Pay <strong style="color:${FE.WHITE};">${feEsc(formatZar(order.total_cents))}</strong> into the account below and use <strong style="color:${FE.WHITE};">${feEsc(order.reference)}</strong> as the payment reference, exactly as shown. We'll confirm your order once the payment reflects.`
+    ),
+    bankDetailsPanel([
+      { label: "Payment reference", value: order.reference, highlight: true },
       { label: "Amount", value: formatZar(order.total_cents) },
       ...(order.fulfilment_method === "delivery" ? [{ label: "Includes delivery", value: formatZar(order.delivery_cents ?? 0) }] : []),
-      { label: "Reference", value: order.reference },
       { label: "Bank", value: bank.bank },
       { label: "Account name", value: bank.accountName },
       { label: "Account number", value: bank.accountNumber },
       { label: "Branch code", value: bank.branchCode },
     ]),
+    more.invoiceToFollow ? feParagraph("We're also emailing you an invoice for this order, with the PDF attached, in a separate email.") : "",
+    ...(more.items?.length ? [feEyebrow("Your order"), orderLinesTable(more.items), totalsTable(orderTotals(order))] : []),
     feButton(thanksUrl, "See your order"),
+    helpLine(),
   ].join("");
-  return mail(`Pay for order ${order.reference} by EFT`, doc("EFT details for your order", body));
+  return mail(`Pay for order ${order.reference} by EFT`, doc(`EFT details for order ${order.reference}: ${formatZar(order.total_cents)}`, body));
+}
+
+/**
+ * The Store invoice, sent by the Hub with the Xero PDF attached (Jack,
+ * 10 Dec 2026). Card orders get it once paid (a receipt: the invoice shows
+ * as paid); EFT orders get the unpaid invoice at checkout, alongside the
+ * bank-details email.
+ */
+export function storeInvoiceEmail(
+  order: StoreOrder,
+  items: EftEmailItem[],
+  invoice: { number: string; paid: boolean; pdfAttached: boolean },
+  links: { orderUrl: string }
+) {
+  const body = [
+    feEyebrow(`Order ${order.reference}`),
+    feHeading(invoice.paid ? "Your receipt" : "Your invoice"),
+    feParagraph(
+      invoice.paid
+        ? `Here's invoice ${feEsc(invoice.number)} for your order. It's paid: we received ${feEsc(formatZar(order.total_cents))}.`
+        : `Here's invoice ${feEsc(invoice.number)} for your order. Pay it by EFT using <strong style="color:${FE.WHITE};">${feEsc(order.reference)}</strong> as the reference; the bank details are in the email we sent you with the subject "Pay for order ${feEsc(order.reference)} by EFT".`
+    ),
+    invoice.pdfAttached ? feNotice("Attached", `Invoice ${feEsc(invoice.number)} (PDF)`) : "",
+    feEyebrow("Your order"),
+    orderLinesTable(items),
+    totalsTable(orderTotals(order)),
+    feButton(links.orderUrl, "See your order"),
+    helpLine(),
+  ].join("");
+  return mail(
+    invoice.paid ? `Receipt for order ${order.reference} (invoice ${invoice.number})` : `Invoice ${invoice.number} for order ${order.reference}`,
+    doc(invoice.paid ? `Invoice ${invoice.number}, paid` : `Invoice ${invoice.number}: ${formatZar(order.total_cents)} to pay`, body)
+  );
 }
 
 export function giftEmail(input: { fromName: string; title: string; code: string; message: string | null; redeemUrl: string }) {
@@ -277,7 +374,7 @@ export function giftEmail(input: { fromName: string; title: string; code: string
 
 export function fulfilmentEmail(order: Pick<StoreOrder, "reference">, status: FulfilmentStatus, tracking: string | null, ordersUrl: string) {
   const lines: Record<FulfilmentStatus, string> = {
-    preorder: "Your preorder is in. We'll email you when your order is ready to collect.",
+    preorder: "Your preorder is in. We'll email you when it's ready.",
     to_pack: "We're packing your order now.",
     ready_to_collect: "Your order is ready to collect. Pick it up from reception at the base in Potchefstroom.",
     shipped: "Your order is on its way.",
@@ -290,6 +387,7 @@ export function fulfilmentEmail(order: Pick<StoreOrder, "reference">, status: Fu
     feParagraph(lines[status]),
     tracking ? feNotice("Tracking", feEsc(tracking)) : "",
     feButton(ordersUrl, "See your order"),
+    helpLine(),
   ].join("");
   return mail(`Order ${order.reference}: ${fulfilmentLabel(status).toLowerCase()}`, doc(lines[status], body));
 }
@@ -315,20 +413,21 @@ function subjectText(s: string | null | undefined): string {
 const cell = (html: string, align: "left" | "right" = "left", extra = "") =>
   `<td valign="top" align="${align}" style="padding:10px 12px;border-bottom:1px solid ${FE.LINE};font-family:Arial,sans-serif;font-size:14px;color:${FE.BONE};text-align:${align};${extra}">${html}</td>`;
 
-/** Order lines as a Shopify-style table: item, qty, unit price, line total. All text escaped. */
-function orderLinesTable(items: StoreOrderItem[]): string {
-  const head = `<tr>${["Item", "Qty", "Price", "Total"]
-    .map((h, i) => cell(feEsc(h), i === 0 ? "left" : "right", `font-size:10px;font-weight:700;letter-spacing:0.18em;text-transform:uppercase;color:${FE.YELLOW};`))
-    .join("")}</tr>`;
+/**
+ * Order lines, laid out to fit a phone: the item with "qty × unit price"
+ * under it on the left, the line total on the right. All text escaped.
+ */
+function orderLinesTable(items: EftEmailItem[]): string {
   const rows = items
     .map((i) => {
       const unit = i.unit_price_cents ?? 0;
-      // Qty has its own column, so self lines drop itemLine's "× n".
+      // Qty is shown under the title, so self lines drop itemLine's "× n".
       const label = i.purpose === "self" ? `${i.title}${i.variant_label ? ` (${i.variant_label})` : ""}` : itemLine(i);
-      return `<tr>${cell(feEsc(label))}${cell(String(i.quantity), "right")}${cell(feEsc(formatZar(unit)), "right")}${cell(feEsc(formatZar(unit * i.quantity)), "right", `color:${FE.WHITE};`)}</tr>`;
+      const qty = `${i.quantity} × ${formatZar(unit)}`;
+      return `<tr>${cell(`${feEsc(label)}<br><span style="font-size:12px;color:${FE.DIM};">${feEsc(qty)}</span>`)}${cell(feEsc(formatZar(unit * i.quantity)), "right", `color:${FE.WHITE};white-space:nowrap;`)}</tr>`;
     })
     .join("");
-  return `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" bgcolor="${FE.SURFACE}" style="margin:4px 0 14px;border:1px solid ${FE.LINE};background:${FE.SURFACE};">${head}${rows}</table>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="${FE.SURFACE}" style="width:100%;margin:4px 0 14px;border:1px solid ${FE.LINE};background:${FE.SURFACE};">${rows}</table>`;
 }
 
 /** Subtotal / delivery / discount / total, right-aligned like a receipt. */
@@ -336,10 +435,10 @@ function totalsTable(rows: Array<{ label: string; value: string; strong?: boolea
   const body = rows
     .map((r) => {
       const strong = r.strong ? `color:${FE.WHITE};font-weight:700;` : "";
-      return `<tr>${cell(feEsc(r.label), "left", strong)}${cell(feEsc(r.value), "right", strong)}</tr>`;
+      return `<tr>${cell(feEsc(r.label), "left", strong)}${cell(feEsc(r.value), "right", `${strong}white-space:nowrap;`)}</tr>`;
     })
     .join("");
-  return `<table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin:0 0 18px;">${body}</table>`;
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="width:100%;margin:0 0 18px;">${body}</table>`;
 }
 
 /** A delivery address as display lines (plain text; escape before use). */
@@ -410,7 +509,7 @@ export function purchasesEmail(orders: Array<{ reference: string; items: string[
     ...orders.map((o) => feEyebrow(`Order ${o.reference}`) + feList(o.items)),
     feButton(signInUrl, "Open My Library", "filled", { block: true }),
     feParagraph("This link signs you in and works once. It expires in an hour."),
-    accessLaterSection({ includesPdf: hasPdf ? true : reads?.length ? false : undefined }),
+    hasPdf || reads?.length ? accessLaterSection({ includesPdf: hasPdf ? true : reads?.length ? false : undefined }) : helpLine(),
   ].join("");
   return mail("Your Fire & Fragrance purchases", doc("Your purchases and a sign-in link", body));
 }
