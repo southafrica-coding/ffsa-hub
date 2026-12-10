@@ -1,96 +1,104 @@
 // FFSA Hub — Communications interest sign-up pages: the API contract.
 //
-// Shared by the server (src/app/api/communications/interest-pages/**,
-// src/app/api/public/interest/**) and Hub UI's pages. Types only plus a few
-// constants, so it is safe to import from client components.
+// Data layer: Hub Data's migration 510 and docs/contracts/comms-interest-pages.md
+// (#859). This file is the HTTP contract on top of it, shared by the server
+// and Hub UI. Types and constants only, so client components can import it.
 //
-// Decided by Jack (10 Dec 2026, via FFSAHUB Lead):
-//   - Public page at /interest/<slug>: name, email, optional phone, plus the
-//     page's own questions. No login.
-//   - "Keep me updated" is OPTIONAL. Unticked = the sign-up is saved with no
-//     marketing consent for this topic. Ticked = consent for THIS topic
-//     (the page's label) only, never FFSA News.
+// Product rules (Jack, 10 Dec 2026, via FFSAHUB Lead):
+//   - /interest/<slug>: first name (+ optional last name), email, optional
+//     phone, plus the page's own questions. No login.
+//   - EVERY sign-up gets the page's label (to gauge interest), ticked or not.
+//   - "Keep me updated" is OPTIONAL and only decides marketing consent for
+//     this topic: keep_updated, plus a consent_events row when ticked.
+//     Never FFSA News.
 //   - Sign-ups count straight away. No confirmation email, no email at all.
-//   - A closed page (past closes_at, or closed by staff) rejects submits.
-//   - The same email twice returns "already_signed_up" with the FIRST date.
-//   - ?src= is recorded as the sign-up's source tag.
+//   - Closed pages (staff kill switch or past closes_at) reject submits.
+//   - The same person twice returns "already_signed_up" with the FIRST date.
+//   - ?src= is stored as the sign-up's source.
 
-// ── Form definition (stored as JSON on the page) ─────────────
+// ── form_definition (version 1), exactly the shape 510 validates ─────
 
-/** Question types a page can ask beyond name / email / phone. */
+export type InterestStandardField = { show: boolean; required: boolean; label?: string };
+
 export const INTEREST_QUESTION_TYPES = [
-  "short_text",
-  "long_text",
+  "text",
+  "textarea",
   "single_choice",
   "multi_choice",
-  "checkbox",
+  "yes_no",
   "number",
   "date",
 ] as const;
 export type InterestQuestionType = (typeof INTEREST_QUESTION_TYPES)[number];
 
+export type InterestOption = { value: string; label: string };
+
 export type InterestQuestion = {
-  /** Stable key, [a-z0-9_-], unique within the page. Answers are keyed by it. */
+  /** ^[a-z][a-z0-9_]{0,39}$, unique. The key in answers. Never change once sign-ups exist. */
   id: string;
   type: InterestQuestionType;
   label: string;
-  help?: string | null;
+  help?: string;
   required: boolean;
-  /** single_choice / multi_choice only: 1–50 options. */
-  options?: string[];
-  /** short_text / long_text only. Defaults: 200 / 2000. */
-  maxLength?: number | null;
+  /** single_choice / multi_choice only: 2–30 options. */
+  options?: InterestOption[];
 };
 
 export type InterestFormDefinition = {
   version: 1;
-  /** The fixed fields. Name and email are always asked; phone can be hidden. */
   fields: {
-    name: { label?: string | null };
-    email: { label?: string | null };
-    phone: { enabled: boolean; required: boolean; label?: string | null };
+    first_name: InterestStandardField;
+    last_name: InterestStandardField;
+    email: InterestStandardField;
+    phone: InterestStandardField;
   };
+  /** Array order is display order. */
   questions: InterestQuestion[];
-  keepMeUpdated: {
-    /** Show the optional tick box. Default true. */
-    enabled: boolean;
-    /** Wording beside the tick. */
-    label?: string | null;
-  };
-  /** Copy the page shows. All optional; Hub UI supplies defaults. */
   wording: {
-    intro?: string | null;
-    submitLabel?: string | null;
-    successMessage?: string | null;
-    alreadySignedUpMessage?: string | null;
-    closedMessage?: string | null;
+    submit_label: string;
+    consent_label: string;
+    consent_help?: string;
+    success_message: string;
+    closed_message: string;
   };
 };
 
+/** Same as migration 510's column default (the "minimal form"). */
 export const DEFAULT_INTEREST_FORM_DEFINITION: InterestFormDefinition = {
   version: 1,
   fields: {
-    name: {},
-    email: {},
-    phone: { enabled: true, required: false },
+    first_name: { show: true, required: true },
+    last_name: { show: true, required: false },
+    email: { show: true, required: true },
+    phone: { show: false, required: false },
   },
   questions: [],
-  keepMeUpdated: { enabled: true },
-  wording: {},
+  wording: {
+    submit_label: "Sign me up",
+    consent_label: "Keep me updated about this",
+    success_message: "Thank you, we have your details.",
+    closed_message: "This sign-up is closed. Thank you for your interest.",
+  },
 };
 
-/** Limits the validators enforce (exported so the editor can mirror them). */
+/** Limits (mirroring 510's checks) so the editor can enforce them too. */
 export const INTEREST_LIMITS = {
-  slugMax: 80,
-  titleMax: 160,
-  descriptionMax: 5000,
+  slugMin: 3,
+  slugMax: 60,
+  titleMax: 120,
+  blurbMax: 2000,
+  coverUrlMax: 2048,
+  fieldLabelMax: 80,
   questionsMax: 30,
-  questionLabelMax: 300,
-  optionsMax: 50,
-  optionMax: 200,
-  shortTextMax: 200,
-  longTextMax: 2000,
-  wordingMax: 2000,
+  questionLabelMax: 200,
+  questionHelpMax: 300,
+  optionsMin: 2,
+  optionsMax: 30,
+  optionLabelMax: 120,
+  textAnswerMax: 2000,
+  submitLabelMax: 60,
+  consentLabelMax: 200,
+  messageMax: 500,
   nameMax: 120,
   emailMax: 254,
   phoneMax: 40,
@@ -99,29 +107,21 @@ export const INTEREST_LIMITS = {
 
 // ── Pages ────────────────────────────────────────────────────
 
-/**
- * draft  = not yet live (public GET/POST answer 404)
- * open   = live, subject to opens_at / closes_at
- * closed = closed by staff (reopen sets it back to open)
- */
-export type InterestPageStatus = "draft" | "open" | "closed";
-
-/** What the public page may accept right now (derived, never stored). */
+/** Derived from is_closed and the dates (never stored). */
 export type InterestPageState = "not_open_yet" | "open" | "closed";
 
 export type InterestPage = {
   id: string;
   slug: string;
   title: string;
-  description: string | null;
-  imageUrl: string | null;
-  /** The topic label sign-ups get. Consent from the tick is scoped to it. */
-  labelId: string | null;
+  blurb: string | null;
+  coverImageUrl: string | null;
+  /** The topic. Every sign-up gets it; the tick's consent is scoped to it. */
+  labelId: string;
   labelName: string | null;
   opensAt: string | null;
   closesAt: string | null;
-  status: InterestPageStatus;
-  closedAt: string | null;
+  isClosed: boolean;
   formDefinition: InterestFormDefinition;
   createdAt: string;
   updatedAt: string;
@@ -131,37 +131,35 @@ export type InterestPageWithCounts = InterestPage & {
   state: InterestPageState;
   signupCount: number;
   /** Sign-ups who ticked "Keep me updated". */
-  keepMeUpdatedCount: number;
+  keepUpdatedCount: number;
 };
 
-// ── Admin API (communications staff; 401 signed out, 403 without comms access) ──
+// ── Admin API (communications staff: 401 signed out, 403 without comms access) ──
+//
+// GET   /api/communications/interest-pages                → 200 { pages: InterestPageWithCounts[] }
+// POST  /api/communications/interest-pages                body InterestPageInput → 201 { page }
+// GET   /api/communications/interest-pages/:id            → 200 { page }
+// PATCH /api/communications/interest-pages/:id            body Partial<InterestPageInput> → 200 { page }
+// POST  /api/communications/interest-pages/:id/close      → 200 { page }  (is_closed = true)
+// POST  /api/communications/interest-pages/:id/reopen     body? { closesAt?: string | null } → 200 { page }
+//        (is_closed = false; a closesAt already past is cleared unless a new future one is given)
+// GET   /api/communications/interest-pages/:id/signups?limit=100&offset=0 → 200 { signups, total } (newest first)
+// GET   /api/communications/interest-pages/:id/export     → text/csv, one column per question
+//
+// Errors: InterestAdminError.
 
-/**
- * POST  /api/communications/interest-pages            body: InterestPageInput → 201 { page: InterestPage }
- * GET   /api/communications/interest-pages            → 200 { pages: InterestPageWithCounts[] }
- * GET   /api/communications/interest-pages/:id        → 200 { page: InterestPageWithCounts }
- * PATCH /api/communications/interest-pages/:id        body: Partial<InterestPageInput> → 200 { page }
- * POST  /api/communications/interest-pages/:id/close  → 200 { page }
- * POST  /api/communications/interest-pages/:id/reopen body?: { closesAt?: string | null } → 200 { page }
- *        (status back to open; a closesAt already in the past is cleared unless a new one is given)
- * GET   /api/communications/interest-pages/:id/signups?limit=&offset= → 200 { signups: InterestSignup[], total }
- * GET   /api/communications/interest-pages/:id/export → text/csv (one column per question)
- *
- * Errors: { error: InterestAdminErrorCode, message, fieldErrors? }
- */
 export type InterestPageInput = {
   slug: string;
   title: string;
-  description?: string | null;
-  imageUrl?: string | null;
-  /** Use an existing label… */
-  labelId?: string | null;
-  /** …or name a new one (found or created by slug). Defaults to the title. */
-  labelName?: string | null;
+  blurb?: string | null;
+  /** https only (upload to the public campaign-images bucket). */
+  coverImageUrl?: string | null;
+  /** An existing label… */
+  labelId?: string;
+  /** …or a new one, found or created with slug "interest-<page slug>". Defaults to the title. */
+  labelName?: string;
   opensAt?: string | null;
   closesAt?: string | null;
-  /** "draft" or "open". Use the close/reopen routes for "closed". Default "open". */
-  status?: Exclude<InterestPageStatus, "closed">;
   formDefinition?: InterestFormDefinition;
 };
 
@@ -187,87 +185,87 @@ export type InterestAnswers = Record<string, InterestAnswerValue>;
 export type InterestSignup = {
   id: string;
   pageId: string;
-  contactId: string | null;
-  name: string;
-  email: string;
+  contactId: string;
+  /** From the contact record (current values). */
+  firstName: string;
+  lastName: string;
+  email: string | null;
   phone: string | null;
   answers: InterestAnswers;
-  keepMeUpdated: boolean;
-  /** When the tick's consent was recorded (null when unticked). */
-  consentAt: string | null;
-  /** The ?src= tag, if any. */
-  sourceTag: string | null;
+  keepUpdated: boolean;
+  /** The tick wording shown when they ticked (POPIA evidence). */
+  consentText: string | null;
+  /** The ?src= tag. */
+  source: string | null;
   createdAt: string;
 };
 
 // ── Public API (no login) ─────────────────────────────────────
 
-/** The hidden field bots fill in. Leave it empty and visually hidden. */
+/** The hidden field bots fill in. Render it visually hidden and leave it empty. */
 export const INTEREST_HONEYPOT_FIELD = "website";
 
 /** Query parameter carrying the source tag (also accepted in the body). */
 export const INTEREST_SRC_PARAM = "src";
 
 /**
- * GET /api/public/interest/:slug → 200 PublicInterestPage, or 404 { error: "not_found" }.
- * Draft pages are 404. Closed pages still return 200 with state "closed",
- * so the page can show its closed message.
+ * GET /api/public/interest/:slug
+ *   200 PublicInterestPage            open page
+ *   410 PublicInterestPageClosed      closed (kill switch or past closes_at): title + closed_message only
+ *   404 { error: "not_found" }        unknown or not yet open: show "not available"
  */
 export type PublicInterestPage = {
+  state: "open";
   slug: string;
   title: string;
-  description: string | null;
-  imageUrl: string | null;
+  blurb: string | null;
+  coverImageUrl: string | null;
   opensAt: string | null;
   closesAt: string | null;
-  state: InterestPageState;
   formDefinition: InterestFormDefinition;
 };
 
-/**
- * POST /api/public/interest/:slug[?src=<tag>]
- * Body: InterestSubmitRequest (JSON).
- */
+export type PublicInterestPageClosed = {
+  state: "closed";
+  title: string;
+  closedMessage: string;
+};
+
+/** POST /api/public/interest/:slug[?src=<tag>], JSON body. */
 export type InterestSubmitRequest = {
-  name: string;
-  email: string;
+  firstName: string;
+  lastName?: string | null;
+  email?: string | null;
   phone?: string | null;
   /** Keyed by InterestQuestion.id. */
   answers?: InterestAnswers;
   /** Optional. Absent / false = no marketing consent for this topic. */
-  keepMeUpdated?: boolean;
-  /** Source tag; the ?src= query wins if both are sent. */
+  keepUpdated?: boolean;
+  /** Source tag; the ?src= query wins when both are sent. */
   src?: string | null;
   /** Honeypot (INTEREST_HONEYPOT_FIELD). Must be empty. */
   website?: string;
 };
 
 /**
- * 201 { ok: true, status: "signed_up", signedUpAt, keepMeUpdated }
- * 200 { ok: true, status: "already_signed_up", signedUpAt (the FIRST sign-up), keepMeUpdated }
+ * 201 { ok, status: "signed_up", signedUpAt, keepUpdated }
+ * 200 { ok, status: "already_signed_up", signedUpAt: FIRST sign-up, keepUpdated }
  */
 export type InterestSubmitSuccess = {
   ok: true;
   status: "signed_up" | "already_signed_up";
   signedUpAt: string;
-  keepMeUpdated: boolean;
+  keepUpdated: boolean;
 };
 
 /**
- * 400 invalid (fieldErrors keyed by "name" | "email" | "phone" | "answers.<id>")
- * 404 not_found (no such page, or a draft)
- * 409 not_open_yet (before opensAt)
- * 410 closed (closed by staff or past closesAt)
- * 429 rate_limited (+ Retry-After header and retryAfter seconds)
+ * 400 invalid      fieldErrors keyed "firstName" | "lastName" | "email" | "phone" | "answers.<id>"
+ * 404 not_found    unknown or not yet open
+ * 410 closed       message = the page's closed_message
+ * 429 rate_limited Retry-After header + retryAfter seconds
  * 500 unavailable
  */
-export type InterestSubmitErrorCode =
-  | "invalid"
-  | "not_found"
-  | "not_open_yet"
-  | "closed"
-  | "rate_limited"
-  | "unavailable";
+export type InterestSubmitErrorCode = "invalid" | "not_found" | "closed" | "rate_limited" | "unavailable";
 
 export type InterestSubmitError = {
   ok: false;

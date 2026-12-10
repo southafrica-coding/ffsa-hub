@@ -2,16 +2,28 @@
 //
 // No email of any kind is sent or queued from here (Jack, 10 Dec 2026):
 // sign-ups count straight away, no confirmation step.
+//
+// Consent rules (Lead, 10 Dec 2026; contract §6):
+//   - Every sign-up gets the page's label, ticked or not.
+//   - consent_events only when "Keep me updated" is ticked.
+//   - A NEW contact from an unticked sign-up is created 'pending' (allowed
+//     by contacts.marketing_status, migration 041), so v_campaign_audience
+//     (which needs 'subscribed') can't email them via the page label.
+//   - An existing contact's marketing_status is never changed, except an
+//     interest-created 'pending' contact who later ticks → 'subscribed'.
+//   - A topic opt-out is lifted only when they tick, and only for this topic.
+//     A global opt-out is never lifted here, and suppressions never are.
+//   - The flow never calls enrollOnLabelAdded, so no workflow email starts.
 
 import {
   INTEREST_HONEYPOT_FIELD,
   type InterestPage,
   type InterestPageState,
   type InterestSubmitResponse,
-  type PublicInterestPage,
+  type PublicInterestPageClosed,
 } from "./contracts";
 import { clean, parseSubmission } from "./validate";
-import type { InterestContactOps, InterestStore } from "./data";
+import type { InterestContactOps, InterestStore, TopicConsentContext } from "./data";
 import type { RateLimiter } from "@/lib/rate-limit";
 
 export type SubmitDeps = {
@@ -29,31 +41,23 @@ export type SubmitContext = {
   src: string | null;
 };
 
-/** Same shape as the on-ramp limits on #855: per IP and per address. */
+/** Per IP and per address, as the #855 on-ramp does. */
 export const INTEREST_SUBMIT_LIMITS = {
   ip: { limit: 20, windowSeconds: 10 * 60 },
-  email: { limit: 5, windowSeconds: 60 * 60 },
+  identity: { limit: 5, windowSeconds: 60 * 60 },
 } as const;
 
-/** open / not_open_yet / closed, from status and the page's dates. */
-export function pageState(page: Pick<InterestPage, "status" | "opensAt" | "closesAt">, nowMs: number): InterestPageState {
-  if (page.status === "closed") return "closed";
+/** Contract §3: NOT is_closed AND opens_at <= now (or null) AND closes_at > now (or null). */
+export function pageState(page: Pick<InterestPage, "isClosed" | "opensAt" | "closesAt">, nowMs: number): InterestPageState {
+  if (page.isClosed) return "closed";
   if (page.closesAt && Date.parse(page.closesAt) <= nowMs) return "closed";
   if (page.opensAt && Date.parse(page.opensAt) > nowMs) return "not_open_yet";
   return "open";
 }
 
-export function toPublicPage(page: InterestPage, nowMs: number): PublicInterestPage {
-  return {
-    slug: page.slug,
-    title: page.title,
-    description: page.description,
-    imageUrl: page.imageUrl,
-    opensAt: page.opensAt,
-    closesAt: page.closesAt,
-    state: pageState(page, nowMs),
-    formDefinition: page.formDefinition,
-  };
+/** Contract §9.1: a closed page shows only its title and closed message. */
+export function closedView(page: InterestPage): PublicInterestPageClosed {
+  return { state: "closed", title: page.title, closedMessage: page.formDefinition.wording.closed_message };
 }
 
 export type SubmitResult = { status: number; body: InterestSubmitResponse };
@@ -79,18 +83,11 @@ async function limited(
   const retryAfter = Math.max(1, Math.ceil((r.resetAt.getTime() - nowMs) / 1000));
   return {
     status: 429,
-    body: {
-      ok: false,
-      error: "rate_limited",
-      message: "Too many sign-ups from here. Please try again a little later.",
-      retryAfter,
-    },
+    body: { ok: false, error: "rate_limited", message: "Too many sign-ups from here. Please try again a little later.", retryAfter },
   };
 }
 
-/**
- * POST /api/public/interest/:slug. `body` is the parsed, untrusted JSON.
- */
+/** POST /api/public/interest/:slug. `body` is the parsed, untrusted JSON. */
 export async function submitInterest(
   slugRaw: string,
   body: Record<string, unknown>,
@@ -102,10 +99,7 @@ export async function submitInterest(
 
   // Honeypot: look exactly like a success, do nothing.
   if (clean(body[INTEREST_HONEYPOT_FIELD], 500)) {
-    return {
-      status: 201,
-      body: { ok: true, status: "signed_up", signedUpAt: new Date(nowMs).toISOString(), keepMeUpdated: false },
-    };
+    return { status: 201, body: { ok: true, status: "signed_up", signedUpAt: new Date(nowMs).toISOString(), keepUpdated: false } };
   }
 
   const ipHit = await limited(deps.limiter, `interest:ip:${ctx.ip ?? "unknown"}`, INTEREST_SUBMIT_LIMITS.ip, nowMs);
@@ -114,21 +108,11 @@ export async function submitInterest(
   const slug = clean(slugRaw, 80).toLowerCase();
   if (!slug) return NOT_FOUND;
   const page = await deps.store.getPageBySlug(slug);
-  if (!page || page.status === "draft") return NOT_FOUND;
-
+  if (!page) return NOT_FOUND;
   const state = pageState(page, nowMs);
+  if (state === "not_open_yet") return NOT_FOUND;
   if (state === "closed") {
-    return {
-      status: 410,
-      body: {
-        ok: false,
-        error: "closed",
-        message: page.formDefinition.wording?.closedMessage || "Sign-ups for this page have closed.",
-      },
-    };
-  }
-  if (state === "not_open_yet") {
-    return { status: 409, body: { ok: false, error: "not_open_yet", message: "Sign-ups haven't opened yet." } };
+    return { status: 410, body: { ok: false, error: "closed", message: page.formDefinition.wording.closed_message } };
   }
 
   const parsed = parseSubmission(body, page.formDefinition, ctx.src);
@@ -140,100 +124,101 @@ export async function submitInterest(
   }
   const s = parsed.value;
 
-  const emailHit = await limited(deps.limiter, `interest:email:${s.email}`, INTEREST_SUBMIT_LIMITS.email, nowMs);
-  if (emailHit) return emailHit;
+  const identity = s.email ?? `phone:${s.phone?.replace(/\D/g, "")}`;
+  const idHit = await limited(deps.limiter, `interest:id:${identity}`, INTEREST_SUBMIT_LIMITS.identity, nowMs);
+  if (idHit) return idHit;
 
-  const nowIso = new Date(nowMs).toISOString();
-  const consentCtx = page.labelId
-    ? { labelId: page.labelId, pageSlug: page.slug, evidence: { ip: ctx.ip, userAgent: ctx.userAgent } }
-    : null;
+  const consentText = s.keepUpdated ? page.formDefinition.wording.consent_label.slice(0, 500) : null;
+  const consentCtx: TopicConsentContext = {
+    labelId: page.labelId,
+    pageSlug: page.slug,
+    consentText,
+    source: s.source,
+    evidence: { ip: ctx.ip, userAgent: ctx.userAgent },
+  };
 
-  /** Tick → topic consent. Returns true when consent was recorded. */
-  async function applyTick(contactId: string | null): Promise<boolean> {
-    if (!contactId || !consentCtx) return false;
-    if (await deps.contacts.isSuppressed(contactId, s.email)) {
-      log("[interest] keep-me-updated not applied: address suppressed");
-      return false;
+  /**
+   * The tick, before the label goes on (Hub Data proposal §7):
+   *   suppressed         → nothing applied, no consent event
+   *   global unsubscribe → stays excluded; event written with applied:false
+   *   otherwise          → lift this topic's opt-out, promote an
+   *                        interest-created 'pending' contact, event applied:true
+   */
+  async function applyTick(contactId: string) {
+    const block = await deps.contacts.consentBlock(contactId, s.email);
+    if (block === "suppressed") {
+      log("[interest] keep-updated not applied: address suppressed");
+      return;
     }
-    await deps.contacts.resubscribeTopicOnly(contactId, consentCtx);
-    await deps.contacts.recordTopicOptIn(contactId, consentCtx);
-    return true;
+    if (block === "global_unsubscribe") {
+      await deps.contacts.recordTopicOptIn(contactId, consentCtx, { applied: false, reason: "global_unsubscribe" });
+      return;
+    }
+    await deps.contacts.liftTopicOptOut(contactId, consentCtx);
+    await deps.contacts.promoteInterestPending(contactId);
+    await deps.contacts.recordTopicOptIn(contactId, consentCtx, { applied: true });
   }
 
   try {
-    // Same email again → the first sign-up stands.
-    const existing = await deps.store.findSignup(page.id, s.email);
-    if (existing) return await alreadySignedUp(existing);
-
-    const contact = await deps.contacts.upsertContact({
+    const { contactId } = await deps.contacts.upsertContact({
       firstName: s.firstName,
       lastName: s.lastName,
       email: s.email,
       phone: s.phone,
-      // A brand-new contact who didn't tick is not mailable ('pending'),
-      // so the page label can't put them in a campaign audience.
-      newMarketingStatus: s.keepMeUpdated ? "subscribed" : "pending",
+      newMarketingStatus: s.keepUpdated ? "subscribed" : "pending",
       source: `interest:${page.slug}`,
     });
 
-    // Consent (and lifting a topic opt-out) BEFORE the label goes on.
-    const consented = s.keepMeUpdated ? await applyTick(contact.contactId) : false;
-    if (contact.contactId && page.labelId) {
-      await deps.contacts.addLabel(contact.contactId, page.labelId, `interest:${page.slug}`);
-    }
+    // Same person again → the first sign-up stands.
+    const existing = await deps.store.findSignup(page.id, contactId);
+    if (existing) return await alreadySignedUp(existing);
+
+    // Every sign-up gets the label; a ticked one lifts its topic opt-out first.
+    if (s.keepUpdated) await applyTick(contactId);
+    await deps.contacts.addLabel(contactId, page.labelId);
 
     const inserted = await deps.store.insertSignup({
       pageId: page.id,
-      contactId: contact.contactId,
-      name: s.name,
-      email: s.email,
-      phone: s.phone,
+      contactId,
       answers: s.answers,
-      keepMeUpdated: s.keepMeUpdated,
-      consentAt: consented ? nowIso : null,
-      sourceTag: s.sourceTag,
-      ip: ctx.ip,
-      userAgent: ctx.userAgent,
+      keepUpdated: s.keepUpdated,
+      consentText,
+      source: s.source,
     });
     if (!inserted.ok) {
       if (inserted.reason === "conflict") {
-        // Lost a race with a simultaneous submit of the same address.
-        const first = await deps.store.findSignup(page.id, s.email);
+        // Lost a race with a simultaneous submit by the same person.
+        const first = await deps.store.findSignup(page.id, contactId);
         if (first) return await alreadySignedUp(first, true);
       }
-      log(`[interest] sign-up insert failed (${page.slug}): ${inserted.reason} ${"message" in inserted ? inserted.message ?? "" : ""}`);
+      log(`[interest] sign-up insert failed (${page.slug}): ${inserted.reason} ${inserted.message ?? ""}`);
       return unavailable();
     }
-    return {
-      status: 201,
-      body: { ok: true, status: "signed_up", signedUpAt: inserted.value.createdAt, keepMeUpdated: s.keepMeUpdated },
-    };
+    return { status: 201, body: { ok: true, status: "signed_up", signedUpAt: inserted.value.createdAt, keepUpdated: s.keepUpdated } };
   } catch (err) {
     log(`[interest] submit failed (${page.slug}): ${err instanceof Error ? err.message : String(err)}`);
     return unavailable();
   }
 
   async function alreadySignedUp(
-    first: { id: string; createdAt: string; keepMeUpdated: boolean; contactId: string | null },
-    tickAlreadyHandled = false
+    first: { id: string; createdAt: string; keepUpdated: boolean; contactId: string },
+    tickHandled = false
   ): Promise<SubmitResult> {
-    let keep = first.keepMeUpdated;
-    // They didn't tick the first time and do now: honour the newer wish.
-    // (Never the other way: an untick here is not an unsubscribe.)
-    if (s.keepMeUpdated && !keep && !tickAlreadyHandled && first.contactId) {
-      if (await applyTick(first.contactId)) {
-        if (page!.labelId) await deps.contacts.addLabel(first.contactId, page!.labelId, `interest:${page!.slug}`);
-        await deps.store.setSignupConsent(first.id, nowIso, first.contactId);
-        keep = true;
+    let keep = first.keepUpdated;
+    // Unticked the first time, ticked now: honour the newer wish (contract
+    // §6: keep_updated = existing OR new). An untick is never a withdrawal.
+    if (s.keepUpdated && !keep) {
+      if (!tickHandled) {
+        await applyTick(first.contactId);
+        await deps.contacts.addLabel(first.contactId, page!.labelId);
       }
+      await deps.store.markKeepUpdated(first.id, consentText, s.source);
+      keep = true;
     }
-    return { status: 200, body: { ok: true, status: "already_signed_up", signedUpAt: first.createdAt, keepMeUpdated: keep } };
+    return { status: 200, body: { ok: true, status: "already_signed_up", signedUpAt: first.createdAt, keepUpdated: keep } };
   }
 }
 
 function unavailable(): SubmitResult {
-  return {
-    status: 500,
-    body: { ok: false, error: "unavailable", message: "We couldn't save your sign-up. Please try again." },
-  };
+  return { status: 500, body: { ok: false, error: "unavailable", message: "We couldn't save your sign-up. Please try again." } };
 }

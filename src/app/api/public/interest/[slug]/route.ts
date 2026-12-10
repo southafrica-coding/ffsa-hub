@@ -2,24 +2,34 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { clientIp, getRateLimiter } from "@/lib/rate-limit";
 import { supabaseInterestContactOps, supabaseInterestStore } from "@/lib/interest/data";
-import { submitInterest, toPublicPage } from "@/lib/interest/submit";
+import { closedView, pageState, submitInterest } from "@/lib/interest/submit";
 import { INTEREST_SRC_PARAM, type InterestSubmitResponse } from "@/lib/interest/contracts";
 
 // /api/public/interest/:slug — public, no login (/api/public is already
 // public in src/middleware.ts; no middleware change).
 //
-// GET  → PublicInterestPage (drafts 404; closed pages show state "closed").
+// GET  → 200 PublicInterestPage (open, via v_comms_interest_pages_public)
+//        410 { state: "closed", title, closedMessage } (contract §9.1: nothing else)
+//        404 not yet open, or unknown
 // POST InterestSubmitRequest [?src=<tag>] → sign up. Sends NO email.
 
 type Ctx = { params: Promise<{ slug: string }> };
 
+const NOT_AVAILABLE = { error: "not_found", message: "This sign-up page isn't available." };
+const NO_STORE = { "Cache-Control": "no-store" };
+
 export async function GET(_request: Request, { params }: Ctx) {
-  const { slug } = await params;
-  const page = await supabaseInterestStore(createAdminClient()).getPageBySlug(slug.trim().toLowerCase());
-  if (!page || page.status === "draft") {
-    return NextResponse.json({ error: "not_found", message: "This sign-up page isn't available." }, { status: 404 });
+  const slug = (await params).slug.trim().toLowerCase();
+  const store = supabaseInterestStore(createAdminClient());
+  const open = await store.getOpenPublicPage(slug);
+  if (open) return NextResponse.json(open, { headers: NO_STORE });
+  // Not in the open-only view: read with the service role to tell closed
+  // (title + closed message) from not-yet-open / unknown (not available).
+  const page = await store.getPageBySlug(slug);
+  if (page && pageState(page, Date.now()) === "closed") {
+    return NextResponse.json(closedView(page), { status: 410, headers: NO_STORE });
   }
-  return NextResponse.json(toPublicPage(page, Date.now()), { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json(NOT_AVAILABLE, { status: 404, headers: NO_STORE });
 }
 
 export async function POST(request: Request, { params }: Ctx) {

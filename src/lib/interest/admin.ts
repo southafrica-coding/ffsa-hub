@@ -4,6 +4,7 @@
 // Routes check canManageComms first; these functions trust their caller.
 
 import type {
+  InterestQuestion,
   InterestAdminError,
   InterestPage,
   InterestPageWithCounts,
@@ -29,7 +30,7 @@ export function withCounts(page: InterestPage, counts: SignupCounts | undefined,
     ...page,
     state: pageState(page, nowMs),
     signupCount: counts?.total ?? 0,
-    keepMeUpdatedCount: counts?.keepMeUpdated ?? 0,
+    keepUpdatedCount: counts?.keepUpdated ?? 0,
   };
 }
 
@@ -38,7 +39,7 @@ async function resolveLabel(
   v: ParsedPageInput,
   fallback: { slug: string; title: string },
   userId: string
-): Promise<{ labelId: string | null } | { error: AdminResult<never> }> {
+): Promise<{ labelId: string } | { error: AdminResult<never> }> {
   if (v.labelId) {
     if (!(await store.labelExists(v.labelId))) {
       return { error: err(400, "invalid", "Please check the highlighted fields.", { labelId: "That label doesn't exist." }) };
@@ -69,18 +70,19 @@ export async function createPage(
   const label = await resolveLabel(store, v, { slug: v.slug!, title: v.title! }, userId);
   if ("error" in label) return label.error;
 
+  // No draft state in 510: a page is public while open. To prepare one
+  // unpublished, give it a future opensAt (shows "not available").
   const row: PageWrite = {
     slug: v.slug,
     title: v.title,
-    description: v.description ?? null,
-    imageUrl: v.imageUrl ?? null,
+    blurb: v.blurb ?? null,
+    coverImageUrl: v.coverImageUrl ?? null,
     labelId: label.labelId,
     opensAt: v.opensAt ?? null,
     closesAt: v.closesAt ?? null,
-    status: v.status ?? "open",
+    isClosed: false,
     formDefinition: v.formDefinition,
     createdBy: userId,
-    updatedBy: userId,
   };
   const res = await store.insertPage(row);
   if (!res.ok) {
@@ -118,24 +120,19 @@ export async function updatePage(
       return err(409, "slug_taken", "That link is already used by another page.", { slug: "Already in use." });
     }
   }
-  // A closed page stays closed through edits; reopen is its own action.
-  if (v.status && current.status === "closed") {
-    return err(400, "invalid", "Please check the highlighted fields.", {
-      status: "This page is closed. Reopen it first.",
-    });
-  }
-
-  const patch: PageWrite = { updatedBy: userId };
-  for (const k of ["slug", "title", "description", "imageUrl", "opensAt", "closesAt", "status", "formDefinition"] as const) {
+  // is_closed only changes through close / reopen.
+  const patch: PageWrite = {};
+  for (const k of ["slug", "title", "blurb", "coverImageUrl", "opensAt", "closesAt", "formDefinition"] as const) {
     if (v[k] !== undefined) (patch as Record<string, unknown>)[k] = v[k];
   }
   if (v.labelId !== undefined || v.labelName) {
-    if (v.labelId === null && !v.labelName) patch.labelId = null;
-    else {
-      const label = await resolveLabel(store, v, { slug: v.slug ?? current.slug, title: v.title ?? current.title }, userId);
-      if ("error" in label) return label.error;
-      patch.labelId = label.labelId;
-    }
+    const label = await resolveLabel(store, v, { slug: v.slug ?? current.slug, title: v.title ?? current.title }, userId);
+    if ("error" in label) return label.error;
+    patch.labelId = label.labelId;
+  }
+  if (Object.keys(patch).length === 0) {
+    const counts = await store.countSignups([id]);
+    return { status: 200, body: { page: withCounts(current, counts.get(id), nowMs) } };
   }
 
   const res = await store.updatePage(id, patch);
@@ -156,12 +153,8 @@ export async function closePage(
 ): Promise<AdminResult<{ page: InterestPageWithCounts }>> {
   const current = await store.getPageById(id);
   if (!current) return NOT_FOUND();
-  const res = await store.updatePage(id, {
-    status: "closed",
-    closedAt: new Date(nowMs).toISOString(),
-    closedBy: userId,
-    updatedBy: userId,
-  });
+  void userId;
+  const res = await store.updatePage(id, { isClosed: true });
   if (!res.ok) return res.reason === "not_found" ? NOT_FOUND() : UNAVAILABLE();
   const counts = await store.countSignups([id]);
   return { status: 200, body: { page: withCounts(res.value, counts.get(id), nowMs) } };
@@ -181,7 +174,8 @@ export async function reopenPage(
   const current = await store.getPageById(id);
   if (!current) return NOT_FOUND();
   const body = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  const patch: PageWrite = { status: "open", closedAt: null, closedBy: null, updatedBy: userId };
+  void userId;
+  const patch: PageWrite = { isClosed: false };
   if (body.closesAt !== undefined) {
     const parsed = parsePageInput({ closesAt: body.closesAt }, "update");
     if (!parsed.ok) return err(400, "invalid", "Please check the highlighted fields.", parsed.fieldErrors);
@@ -243,19 +237,21 @@ export async function listSignups(
 
 // ── CSV export ────────────────────────────────────────────────
 
-function answerText(v: unknown): string {
+function answerText(q: InterestQuestion | null, v: unknown): string {
   if (v === null || v === undefined) return "";
-  if (Array.isArray(v)) return v.join("; ");
+  const labelOf = (x: unknown) => q?.options?.find((o) => o.value === x)?.label ?? String(x);
+  if (Array.isArray(v)) return v.map(labelOf).join("; ");
   if (v === true) return "Yes";
   if (v === false) return "No";
-  return String(v);
+  return q?.options ? labelOf(v) : String(v);
 }
 
 /**
- * One row per sign-up, one column per question (current questions first in
- * page order, then answers to questions since removed, so nothing is lost).
- * Every cell goes through csvCell: quoted, and a leading = + - @ tab or CR
- * is neutralised so spreadsheets don't run it as a formula.
+ * One row per sign-up, one column per question (current questions in page
+ * order, then answers to questions since removed, so nothing is lost).
+ * Choice answers are written as their option labels. Every cell goes
+ * through csvCell: quoted, and a leading = + - @ tab or CR gets a ' so
+ * spreadsheets don't run it as a formula.
  */
 export function buildSignupsCsv(page: InterestPage, signups: InterestSignup[]): string {
   const questions = page.formDefinition.questions ?? [];
@@ -268,11 +264,12 @@ export function buildSignupsCsv(page: InterestPage, signups: InterestSignup[]): 
   }
   const header = [
     "Signed up at",
-    "Name",
+    "First name",
+    "Last name",
     "Email",
     "Phone",
     "Keep me updated",
-    "Consent recorded at",
+    "Consent wording",
     "Source",
     ...questions.map((q) => q.label),
     ...extra.map((k) => `${k} (removed question)`),
@@ -281,14 +278,15 @@ export function buildSignupsCsv(page: InterestPage, signups: InterestSignup[]): 
   for (const s of signups) {
     const cells = [
       s.createdAt,
-      s.name,
-      s.email,
+      s.firstName,
+      s.lastName,
+      s.email ?? "",
       s.phone ?? "",
-      s.keepMeUpdated ? "Yes" : "No",
-      s.consentAt ?? "",
-      s.sourceTag ?? "",
-      ...questions.map((q) => answerText(s.answers?.[q.id])),
-      ...extra.map((k) => answerText(s.answers?.[k])),
+      s.keepUpdated ? "Yes" : "No",
+      s.consentText ?? "",
+      s.source ?? "",
+      ...questions.map((q) => answerText(q, s.answers?.[q.id])),
+      ...extra.map((k) => answerText(null, s.answers?.[k])),
     ];
     lines.push(cells.map(csvCell).join(","));
   }

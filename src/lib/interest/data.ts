@@ -1,33 +1,19 @@
 // FFSA Hub — interest sign-up pages: ALL database access lives here.
 //
-// ┌──────────────────────────────────────────────────────────────────────┐
-// │ PLACEHOLDER SCHEMA. Hub Data is writing the real migration in        │
-// │ parallel. When their contract lands, update INTEREST_TABLES /        │
-// │ PAGE_COLS / SIGNUP_COLS (and the row mappers below) to match. Nothing │
-// │ outside this file names an interest table or column.                 │
-// └──────────────────────────────────────────────────────────────────────┘
-//
-// Assumed (to confirm with Hub Data):
-//   interest_pages   id uuid pk, slug text unique, title, description,
-//                    image_url, label_id → labels, opens_at, closes_at,
-//                    status ('draft'|'open'|'closed'), closed_at, closed_by,
-//                    form_definition jsonb, created_by, updated_by,
-//                    created_at, updated_at
-//   interest_signups id uuid pk, page_id → interest_pages, contact_id →
-//                    contacts (null ok), name, email, email_normalized,
-//                    phone, answers jsonb, keep_me_updated bool,
-//                    consent_at, source_tag, ip, user_agent, created_at;
-//                    UNIQUE (page_id, email_normalized)
-//
+// Schema: Hub Data's migration 510 (#859, docs/contracts/comms-interest-pages.md):
+//   comms_interest_pages, comms_interest_signups, v_comms_interest_pages_public.
 // The contact side (contacts, contact_labels, unsubscribes, consent_events,
-// email_suppressions) is existing schema and is NOT a placeholder.
+// email_suppressions) is existing schema.
+//
+// Every query runs with the service-role client: anon has no grant on the
+// base tables, and staff routes check canManageComms before calling in.
 
 import type {
   InterestAnswers,
   InterestFormDefinition,
   InterestPage,
-  InterestPageStatus,
   InterestSignup,
+  PublicInterestPage,
 } from "./contracts";
 import { DEFAULT_INTEREST_FORM_DEFINITION } from "./contracts";
 import { upsertContactWithDedup } from "@/services/contact-upsert";
@@ -37,113 +23,64 @@ import { recordConsentEvent, type ConsentEvidence } from "@/lib/consent/record";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
 
-// ── Placeholder names (the single place to rewire) ────────────
-
 export const INTEREST_TABLES = {
-  pages: "interest_pages",
-  signups: "interest_signups",
+  pages: "comms_interest_pages",
+  signups: "comms_interest_signups",
+  publicView: "v_comms_interest_pages_public",
 } as const;
 
-export const PAGE_COLS = {
-  id: "id",
-  slug: "slug",
-  title: "title",
-  description: "description",
-  imageUrl: "image_url",
-  labelId: "label_id",
-  opensAt: "opens_at",
-  closesAt: "closes_at",
-  status: "status",
-  closedAt: "closed_at",
-  closedBy: "closed_by",
-  formDefinition: "form_definition",
-  createdBy: "created_by",
-  updatedBy: "updated_by",
-  createdAt: "created_at",
-  updatedAt: "updated_at",
-} as const;
+/** contact_labels.added_via for every interest sign-up (contract §6). */
+export const INTEREST_ADDED_VIA = "interest_page";
 
-export const SIGNUP_COLS = {
-  id: "id",
-  pageId: "page_id",
-  contactId: "contact_id",
-  name: "name",
-  email: "email",
-  emailNormalized: "email_normalized",
-  phone: "phone",
-  answers: "answers",
-  keepMeUpdated: "keep_me_updated",
-  consentAt: "consent_at",
-  sourceTag: "source_tag",
-  ip: "ip",
-  userAgent: "user_agent",
-  createdAt: "created_at",
-} as const;
-
-const PAGE_SELECT = `${Object.values(PAGE_COLS).join(", ")}, labels(name)`;
-const SIGNUP_SELECT = [
-  SIGNUP_COLS.id,
-  SIGNUP_COLS.pageId,
-  SIGNUP_COLS.contactId,
-  SIGNUP_COLS.name,
-  SIGNUP_COLS.email,
-  SIGNUP_COLS.phone,
-  SIGNUP_COLS.answers,
-  SIGNUP_COLS.keepMeUpdated,
-  SIGNUP_COLS.consentAt,
-  SIGNUP_COLS.sourceTag,
-  SIGNUP_COLS.createdAt,
-].join(", ");
+const PAGE_SELECT =
+  "id, slug, label_id, title, blurb, cover_image_url, form_definition, opens_at, closes_at, is_closed, created_at, updated_at, labels(name)";
+const SIGNUP_SELECT =
+  "id, page_id, contact_id, answers, keep_updated, consent_text, source, created_at, contacts(first_name, last_name, email, phone)";
 
 // ── Types the service layer uses ──────────────────────────────
 
 export type PageWrite = Partial<{
   slug: string;
   title: string;
-  description: string | null;
-  imageUrl: string | null;
-  labelId: string | null;
+  blurb: string | null;
+  coverImageUrl: string | null;
+  labelId: string;
   opensAt: string | null;
   closesAt: string | null;
-  status: InterestPageStatus;
-  closedAt: string | null;
-  closedBy: string | null;
+  isClosed: boolean;
   formDefinition: InterestFormDefinition;
   createdBy: string | null;
-  updatedBy: string | null;
 }>;
 
 export type SignupWrite = {
   pageId: string;
-  contactId: string | null;
-  name: string;
-  email: string;
-  phone: string | null;
+  contactId: string;
   answers: InterestAnswers;
-  keepMeUpdated: boolean;
-  consentAt: string | null;
-  sourceTag: string | null;
-  ip: string | null;
-  userAgent: string | null;
+  keepUpdated: boolean;
+  consentText: string | null;
+  source: string | null;
 };
 
 export type WriteResult<T> =
   | { ok: true; value: T }
   | { ok: false; reason: "conflict" | "not_found" | "error"; message?: string };
 
-export type SignupCounts = { total: number; keepMeUpdated: number };
+export type SignupCounts = { total: number; keepUpdated: number };
 
 export interface InterestStore {
   listPages(): Promise<InterestPage[]>;
   getPageById(id: string): Promise<InterestPage | null>;
   getPageBySlug(slug: string): Promise<InterestPage | null>;
+  /** Through v_comms_interest_pages_public: open pages only. */
+  getOpenPublicPage(slug: string): Promise<PublicInterestPage | null>;
   insertPage(row: PageWrite): Promise<WriteResult<InterestPage>>;
   updatePage(id: string, patch: PageWrite): Promise<WriteResult<InterestPage>>;
   countSignups(pageIds: string[]): Promise<Map<string, SignupCounts>>;
-  findSignup(pageId: string, emailNormalized: string): Promise<InterestSignup | null>;
-  /** conflict = (page, email) already signed up (unique index). */
+  findSignup(pageId: string, contactId: string): Promise<InterestSignup | null>;
+  /** conflict = (page, contact) already signed up (unique key). */
   insertSignup(row: SignupWrite): Promise<WriteResult<InterestSignup>>;
-  setSignupConsent(id: string, consentAt: string, contactId: string | null): Promise<void>;
+  /** Repeat sign-up that ticked: keep_updated = true (never back to false). */
+  markKeepUpdated(id: string, consentText: string | null, source: string | null): Promise<void>;
   listSignups(pageId: string, range: { limit: number; offset: number }): Promise<{ signups: InterestSignup[]; total: number }>;
   /** Every sign-up for a page, oldest first (CSV export). */
   allSignups(pageId: string): Promise<InterestSignup[]>;
@@ -154,85 +91,111 @@ export interface InterestStore {
 export type TopicConsentContext = {
   labelId: string;
   pageSlug: string;
+  consentText: string | null;
+  source: string | null;
   evidence: ConsentEvidence;
 };
 
-export type ContactUpsertResult = { contactId: string | null; created: boolean };
-
 /**
- * The contact side. Real schema, existing helpers; only behind an
- * interface so the submit flow can be unit-tested.
+ * The contact side. Real schema, existing helpers; behind an interface so
+ * the submit flow is unit-testable.
  */
 export interface InterestContactOps {
-  /** Match on email (upsertContactWithDedup), create if new. No label yet. */
+  /** Match on email, then phone (upsertContactWithDedup); create if new. No label. */
   upsertContact(input: {
     firstName: string;
     lastName: string;
-    email: string;
+    email: string | null;
     phone: string | null;
-    /** Only used when a NEW contact is created. */
+    /** Only used when a NEW contact is created; never changes an existing one. */
     newMarketingStatus: "subscribed" | "pending";
     source: string;
-  }): Promise<ContactUpsertResult>;
-  /** True for hard bounce / complaint / bounce-threshold — never undone here. */
-  isSuppressed(contactId: string, emailNormalized: string): Promise<boolean>;
-  /** Re-subscribe to THIS topic only (see applyTopicOnlyResubscribe). */
-  resubscribeTopicOnly(contactId: string, ctx: TopicConsentContext): Promise<void>;
-  addLabel(contactId: string, labelId: string, addedVia: string): Promise<void>;
-  recordTopicOptIn(contactId: string, ctx: TopicConsentContext): Promise<void>;
+  }): Promise<{ contactId: string; created: boolean }>;
+  /**
+   * Why a tick can't take effect, or null when it can:
+   *   "suppressed"        email_suppressions row, marketing_status 'bounced',
+   *                       or a complaint / bounce_threshold unsubscribe
+   *   "global_unsubscribe" a global unsubscribes row (label_id IS NULL) or
+   *                       marketing_status 'unsubscribed_all'
+   */
+  consentBlock(contactId: string, emailNormalized: string | null): Promise<ConsentBlock>;
+  /** Lift THIS topic's own opt-out only (see liftTopicOptOut). */
+  liftTopicOptOut(contactId: string, ctx: TopicConsentContext): Promise<void>;
+  /**
+   * 'pending' → 'subscribed' ONLY for a contact the interest flow itself
+   * created (source 'interest:%') and nothing has changed since. Any other
+   * contact's marketing_status is never touched.
+   */
+  promoteInterestPending(contactId: string): Promise<void>;
+  addLabel(contactId: string, labelId: string): Promise<void>;
+  recordTopicOptIn(contactId: string, ctx: TopicConsentContext, outcome: { applied: boolean; reason?: string }): Promise<void>;
 }
+
+export type ConsentBlock = null | "suppressed" | "global_unsubscribe";
 
 // ── Row mappers ───────────────────────────────────────────────
 
 type Row = Record<string, unknown>;
 const str = (v: unknown) => (typeof v === "string" ? v : null);
+const formOf = (v: unknown): InterestFormDefinition =>
+  v && typeof v === "object" ? (v as InterestFormDefinition) : structuredClone(DEFAULT_INTEREST_FORM_DEFINITION);
 
 export function pageFromRow(r: Row): InterestPage {
-  const fd = r[PAGE_COLS.formDefinition];
   const label = r.labels as { name?: string } | null | undefined;
   return {
-    id: String(r[PAGE_COLS.id]),
-    slug: String(r[PAGE_COLS.slug]),
-    title: String(r[PAGE_COLS.title] ?? ""),
-    description: str(r[PAGE_COLS.description]),
-    imageUrl: str(r[PAGE_COLS.imageUrl]),
-    labelId: str(r[PAGE_COLS.labelId]),
+    id: String(r.id),
+    slug: String(r.slug),
+    title: String(r.title ?? ""),
+    blurb: str(r.blurb),
+    coverImageUrl: str(r.cover_image_url),
+    labelId: String(r.label_id ?? ""),
     labelName: label?.name ?? null,
-    opensAt: str(r[PAGE_COLS.opensAt]),
-    closesAt: str(r[PAGE_COLS.closesAt]),
-    status: (str(r[PAGE_COLS.status]) ?? "draft") as InterestPageStatus,
-    closedAt: str(r[PAGE_COLS.closedAt]),
-    formDefinition:
-      fd && typeof fd === "object" ? (fd as InterestFormDefinition) : structuredClone(DEFAULT_INTEREST_FORM_DEFINITION),
-    createdAt: String(r[PAGE_COLS.createdAt] ?? ""),
-    updatedAt: String(r[PAGE_COLS.updatedAt] ?? ""),
+    opensAt: str(r.opens_at),
+    closesAt: str(r.closes_at),
+    isClosed: r.is_closed === true,
+    formDefinition: formOf(r.form_definition),
+    createdAt: String(r.created_at ?? ""),
+    updatedAt: String(r.updated_at ?? ""),
   };
 }
+
+const PAGE_COLUMN: Record<keyof PageWrite, string> = {
+  slug: "slug",
+  title: "title",
+  blurb: "blurb",
+  coverImageUrl: "cover_image_url",
+  labelId: "label_id",
+  opensAt: "opens_at",
+  closesAt: "closes_at",
+  isClosed: "is_closed",
+  formDefinition: "form_definition",
+  createdBy: "created_by",
+};
 
 function pageToRow(p: PageWrite): Row {
   const row: Row = {};
   for (const [k, v] of Object.entries(p)) {
-    if (v === undefined) continue;
-    const col = PAGE_COLS[k as keyof typeof PAGE_COLS];
-    if (col) row[col] = v;
+    if (v !== undefined) row[PAGE_COLUMN[k as keyof PageWrite]] = v;
   }
   return row;
 }
 
 export function signupFromRow(r: Row): InterestSignup {
-  const a = r[SIGNUP_COLS.answers];
+  const c = (r.contacts ?? {}) as { first_name?: string; last_name?: string; email?: string | null; phone?: string | null };
+  const a = r.answers;
   return {
-    id: String(r[SIGNUP_COLS.id]),
-    pageId: String(r[SIGNUP_COLS.pageId]),
-    contactId: str(r[SIGNUP_COLS.contactId]),
-    name: String(r[SIGNUP_COLS.name] ?? ""),
-    email: String(r[SIGNUP_COLS.email] ?? ""),
-    phone: str(r[SIGNUP_COLS.phone]),
-    answers: a && typeof a === "object" ? (a as InterestAnswers) : {},
-    keepMeUpdated: r[SIGNUP_COLS.keepMeUpdated] === true,
-    consentAt: str(r[SIGNUP_COLS.consentAt]),
-    sourceTag: str(r[SIGNUP_COLS.sourceTag]),
-    createdAt: String(r[SIGNUP_COLS.createdAt] ?? ""),
+    id: String(r.id),
+    pageId: String(r.page_id),
+    contactId: String(r.contact_id),
+    firstName: c.first_name ?? "",
+    lastName: c.last_name ?? "",
+    email: c.email ?? null,
+    phone: c.phone ?? null,
+    answers: a && typeof a === "object" && !Array.isArray(a) ? (a as InterestAnswers) : {},
+    keepUpdated: r.keep_updated === true,
+    consentText: str(r.consent_text),
+    source: str(r.source),
+    createdAt: String(r.created_at ?? ""),
   };
 }
 
@@ -258,74 +221,72 @@ export function supabaseInterestStore(admin: Client): InterestStore {
 
   return {
     async listPages() {
-      const { data, error } = await pages().select(PAGE_SELECT).order(PAGE_COLS.createdAt, { ascending: false });
+      const { data, error } = await pages().select(PAGE_SELECT).order("created_at", { ascending: false });
       if (error) throw new Error(errMsg(error));
       return ((data ?? []) as Row[]).map(pageFromRow);
     },
     async getPageById(id) {
-      const { data } = await pages().select(PAGE_SELECT).eq(PAGE_COLS.id, id).maybeSingle();
+      const { data } = await pages().select(PAGE_SELECT).eq("id", id).maybeSingle();
       return data ? pageFromRow(data) : null;
     },
     async getPageBySlug(slug) {
-      const { data } = await pages().select(PAGE_SELECT).eq(PAGE_COLS.slug, slug).maybeSingle();
+      const { data } = await pages().select(PAGE_SELECT).eq("slug", slug).maybeSingle();
       return data ? pageFromRow(data) : null;
+    },
+    async getOpenPublicPage(slug) {
+      const { data } = await admin
+        .from(INTEREST_TABLES.publicView)
+        .select("slug, title, blurb, cover_image_url, form_definition, opens_at, closes_at")
+        .eq("slug", slug)
+        .maybeSingle();
+      if (!data) return null;
+      return {
+        state: "open",
+        slug: data.slug,
+        title: data.title,
+        blurb: data.blurb ?? null,
+        coverImageUrl: data.cover_image_url ?? null,
+        opensAt: data.opens_at ?? null,
+        closesAt: data.closes_at ?? null,
+        formDefinition: formOf(data.form_definition),
+      };
     },
     insertPage(row) {
       return writePage(pages().insert(pageToRow(row)).select(PAGE_SELECT).single());
     },
     updatePage(id, patch) {
-      return writePage(
-        pages()
-          .update({ ...pageToRow(patch), [PAGE_COLS.updatedAt]: new Date().toISOString() })
-          .eq(PAGE_COLS.id, id)
-          .select(PAGE_SELECT)
-          .maybeSingle()
-      );
+      // updated_at is set by 510's trigger.
+      return writePage(pages().update(pageToRow(patch)).eq("id", id).select(PAGE_SELECT).maybeSingle());
     },
     async countSignups(pageIds) {
       const out = new Map<string, SignupCounts>();
-      for (const id of pageIds) out.set(id, { total: 0, keepMeUpdated: 0 });
+      for (const id of pageIds) out.set(id, { total: 0, keepUpdated: 0 });
       if (pageIds.length === 0) return out;
-      // Two head-count queries per page would be 2N round trips; one narrow
-      // select is fine at sign-up-page scale. Swap for a Data view/RPC
-      // (e.g. v_interest_page_counts) if Hub Data provides one.
-      const { data, error } = await signups()
-        .select(`${SIGNUP_COLS.pageId}, ${SIGNUP_COLS.keepMeUpdated}`)
-        .in(SIGNUP_COLS.pageId, pageIds);
+      // One narrow select; fine at sign-up-page scale. Swap for a Data view
+      // or RPC if the counts get large.
+      const { data, error } = await signups().select("page_id, keep_updated").in("page_id", pageIds);
       if (error) throw new Error(errMsg(error));
       for (const r of (data ?? []) as Row[]) {
-        const c = out.get(String(r[SIGNUP_COLS.pageId]));
+        const c = out.get(String(r.page_id));
         if (!c) continue;
         c.total += 1;
-        if (r[SIGNUP_COLS.keepMeUpdated] === true) c.keepMeUpdated += 1;
+        if (r.keep_updated === true) c.keepUpdated += 1;
       }
       return out;
     },
-    async findSignup(pageId, emailNormalized) {
-      const { data } = await signups()
-        .select(SIGNUP_SELECT)
-        .eq(SIGNUP_COLS.pageId, pageId)
-        .eq(SIGNUP_COLS.emailNormalized, emailNormalized)
-        .order(SIGNUP_COLS.createdAt, { ascending: true })
-        .limit(1)
-        .maybeSingle();
+    async findSignup(pageId, contactId) {
+      const { data } = await signups().select(SIGNUP_SELECT).eq("page_id", pageId).eq("contact_id", contactId).maybeSingle();
       return data ? signupFromRow(data) : null;
     },
     async insertSignup(row) {
       const { data, error } = await signups()
         .insert({
-          [SIGNUP_COLS.pageId]: row.pageId,
-          [SIGNUP_COLS.contactId]: row.contactId,
-          [SIGNUP_COLS.name]: row.name,
-          [SIGNUP_COLS.email]: row.email,
-          [SIGNUP_COLS.emailNormalized]: row.email.trim().toLowerCase(),
-          [SIGNUP_COLS.phone]: row.phone,
-          [SIGNUP_COLS.answers]: row.answers,
-          [SIGNUP_COLS.keepMeUpdated]: row.keepMeUpdated,
-          [SIGNUP_COLS.consentAt]: row.consentAt,
-          [SIGNUP_COLS.sourceTag]: row.sourceTag,
-          [SIGNUP_COLS.ip]: row.ip,
-          [SIGNUP_COLS.userAgent]: row.userAgent,
+          page_id: row.pageId,
+          contact_id: row.contactId,
+          answers: row.answers,
+          keep_updated: row.keepUpdated,
+          consent_text: row.consentText,
+          source: row.source,
         })
         .select(SIGNUP_SELECT)
         .single();
@@ -336,16 +297,16 @@ export function supabaseInterestStore(admin: Client): InterestStore {
       }
       return { ok: true, value: signupFromRow(data) };
     },
-    async setSignupConsent(id, consentAt, contactId) {
-      const patch: Row = { [SIGNUP_COLS.keepMeUpdated]: true, [SIGNUP_COLS.consentAt]: consentAt };
-      if (contactId) patch[SIGNUP_COLS.contactId] = contactId;
-      await signups().update(patch).eq(SIGNUP_COLS.id, id);
+    async markKeepUpdated(id, consentText, source) {
+      const patch: Row = { keep_updated: true, consent_text: consentText };
+      if (source) patch.source = source;
+      await signups().update(patch).eq("id", id);
     },
     async listSignups(pageId, { limit, offset }) {
       const { data, error, count } = await signups()
         .select(SIGNUP_SELECT, { count: "exact" })
-        .eq(SIGNUP_COLS.pageId, pageId)
-        .order(SIGNUP_COLS.createdAt, { ascending: false })
+        .eq("page_id", pageId)
+        .order("created_at", { ascending: false })
         .range(offset, offset + limit - 1);
       if (error) throw new Error(errMsg(error));
       return { signups: ((data ?? []) as Row[]).map(signupFromRow), total: count ?? 0 };
@@ -356,9 +317,9 @@ export function supabaseInterestStore(admin: Client): InterestStore {
       for (let from = 0; ; from += size) {
         const { data, error } = await signups()
           .select(SIGNUP_SELECT)
-          .eq(SIGNUP_COLS.pageId, pageId)
-          .order(SIGNUP_COLS.createdAt, { ascending: true })
-          .order(SIGNUP_COLS.id, { ascending: true })
+          .eq("page_id", pageId)
+          .order("created_at", { ascending: true })
+          .order("id", { ascending: true })
           .range(from, from + size - 1);
         if (error) throw new Error(errMsg(error));
         const rows = (data ?? []) as Row[];
@@ -389,31 +350,35 @@ export function supabaseInterestContactOps(admin: Client): InterestContactOps {
           last_name: input.lastName,
           email: input.email,
           phone: input.phone,
-          // Only applies on create: overrideContact never touches
-          // marketing_status, so an existing contact keeps theirs.
+          // Only used on create: the matched path (overrideContact /
+          // enrichContact) never touches marketing_status, so an existing
+          // contact keeps whatever they had.
           marketing_status: input.newMarketingStatus,
         },
         labelId: null,
-        addedVia: input.source,
+        addedVia: INTEREST_ADDED_VIA,
         userId: null,
         source: input.source,
         reviewSource: { type: "form", id: null },
       });
       if (error || !data) throw new Error(`contact upsert failed: ${errMsg(error)}`);
-      if (data.action === "queued_for_review") return { contactId: null, created: false };
+      // comms_interest_signups.contact_id is NOT NULL.
+      if (data.action === "queued_for_review") throw new Error("contact upsert queued for review");
       return { contactId: data.contactId, created: data.action === "created" };
     },
 
-    async isSuppressed(contactId, emailNormalized) {
-      const { data: supp } = await admin
-        .from("email_suppressions")
-        .select("reason")
-        .eq("email_normalized", emailNormalized)
-        .limit(1)
-        .maybeSingle();
-      if (supp) return true;
+    async consentBlock(contactId, emailNormalized) {
+      if (emailNormalized) {
+        const { data: supp } = await admin
+          .from("email_suppressions")
+          .select("reason")
+          .eq("email_normalized", emailNormalized)
+          .limit(1)
+          .maybeSingle();
+        if (supp) return "suppressed";
+      }
       const { data: c } = await admin.from("contacts").select("marketing_status").eq("id", contactId).maybeSingle();
-      if (c?.marketing_status === "bounced") return true;
+      if (c?.marketing_status === "bounced") return "suppressed";
       const { data: blocked } = await admin
         .from("unsubscribes")
         .select("id")
@@ -421,91 +386,73 @@ export function supabaseInterestContactOps(admin: Client): InterestContactOps {
         .in("source", [...PROTECTED_UNSUBSCRIBE_SOURCES])
         .limit(1)
         .maybeSingle();
-      return !!blocked;
+      if (blocked) return "suppressed";
+      if (c?.marketing_status === "unsubscribed_all") return "global_unsubscribe";
+      const { data: global } = await admin
+        .from("unsubscribes")
+        .select("id")
+        .eq("contact_id", contactId)
+        .is("label_id", null)
+        .limit(1)
+        .maybeSingle();
+      return global ? "global_unsubscribe" : null;
     },
 
-    async resubscribeTopicOnly(contactId, ctx) {
-      await applyTopicOnlyResubscribe(admin, contactId, ctx);
+    async promoteInterestPending(contactId) {
+      await admin
+        .from("contacts")
+        .update({ marketing_status: "subscribed" })
+        .eq("id", contactId)
+        .eq("marketing_status", "pending")
+        .like("source", "interest:%");
     },
 
-    async addLabel(contactId, labelId, addedVia) {
-      const { error } = await addLabelToContact(admin, { contact_id: contactId, label_id: labelId, added_via: addedVia });
+    async liftTopicOptOut(contactId, ctx) {
+      await liftTopicOptOut(admin, contactId, ctx);
+    },
+
+    async addLabel(contactId, labelId) {
+      const { error } = await addLabelToContact(admin, { contact_id: contactId, label_id: labelId, added_via: INTEREST_ADDED_VIA });
       if (error) throw new Error(`label add failed: ${errMsg(error)}`);
     },
 
-    async recordTopicOptIn(contactId, ctx) {
+    async recordTopicOptIn(contactId, ctx, outcome) {
       await recordConsentEvent(admin, {
         contactId,
         kind: "opted_in",
         source: "web_form",
         labelId: ctx.labelId,
-        evidence: { ...ctx.evidence, formId: `interest:${ctx.pageSlug}`, note: `Interest page ${ctx.pageSlug}: keep me updated (this topic only)` },
+        // Contract §6 evidence keys plus what the request can prove.
+        evidence: {
+          ...ctx.evidence,
+          formId: `interest:${ctx.pageSlug}`,
+          page_slug: ctx.pageSlug,
+          src: ctx.source,
+          consent_text: ctx.consentText,
+          applied: outcome.applied,
+          ...(outcome.reason ? { reason: outcome.reason } : {}),
+        } as ConsentEvidence,
       });
     },
   };
 }
 
 /**
- * "Keep me updated" from someone who had opted out: re-subscribe them to
- * THIS topic (label) only. Never touches complaint / bounce-threshold rows
- * or email_suppressions (callers check isSuppressed first).
+ * "Keep me updated" ticked by someone who had opted out of THIS topic:
+ * delete that one per-label opt-out (unsubscribes row with this label_id).
+ * No trigger fires on an unsubscribes DELETE, so nothing else changes.
  *
- * 1. Drop their opt-out for this label (unsubscribes row with this label_id).
- * 2. If they had opted out of everything (global row, or marketing_status
- *    'unsubscribed_all' / 'pending'), keep that true for every OTHER label:
- *    write a per-label opt-out for each label they still hold (046's trigger
- *    takes those labels off), then lift the global row and set
- *    marketing_status back to 'subscribed'. They are then mailable for this
- *    topic and nothing else; FFSA News etc. would need their own sign-up.
- *
- * Must run BEFORE the page label is added: an unsubscribes row for the
- * label would make the audience skip them, and the trigger in step 2 would
- * remove it.
+ * Deliberately narrow (Lead + Hub Data proposal §7, 10 Dec 2026):
+ *   - never touches a global opt-out (label_id IS NULL),
+ *   - never changes contacts.marketing_status,
+ *   - never writes opt-outs for the contact's other labels,
+ *   - never touches complaint / bounce-threshold rows or email_suppressions.
  */
-export async function applyTopicOnlyResubscribe(admin: Client, contactId: string, ctx: TopicConsentContext) {
-  const protectedList = `(${PROTECTED_UNSUBSCRIBE_SOURCES.join(",")})`;
+export async function liftTopicOptOut(admin: Client, contactId: string, ctx: Pick<TopicConsentContext, "labelId">) {
   await admin
     .from("unsubscribes")
     .delete()
     .eq("contact_id", contactId)
     .eq("label_id", ctx.labelId)
-    .not("source", "in", protectedList);
-
-  const { data: contact } = await admin.from("contacts").select("marketing_status").eq("id", contactId).maybeSingle();
-  const { data: globalRow } = await admin
-    .from("unsubscribes")
-    .select("id, source")
-    .eq("contact_id", contactId)
-    .is("label_id", null)
-    .maybeSingle();
-  const status = contact?.marketing_status as string | undefined;
-  const optedOutOfAll = !!globalRow || status === "unsubscribed_all" || status === "pending";
-  if (!optedOutOfAll) return;
-  if (globalRow && (PROTECTED_UNSUBSCRIBE_SOURCES as readonly string[]).includes(globalRow.source)) return;
-
-  const { data: held } = await admin.from("contact_labels").select("label_id").eq("contact_id", contactId);
-  const others = ((held ?? []) as { label_id: string }[]).map((r) => r.label_id).filter((id) => id !== ctx.labelId);
-  if (others.length) {
-    // Plain insert of the missing ones: the per-label unique index is
-    // partial (label_id IS NOT NULL), which PostgREST's on_conflict can't use.
-    const { data: existing } = await admin
-      .from("unsubscribes")
-      .select("label_id")
-      .eq("contact_id", contactId)
-      .in("label_id", others);
-    const have = new Set(((existing ?? []) as { label_id: string }[]).map((r) => r.label_id));
-    const missing = others.filter((id) => !have.has(id));
-    if (missing.length) {
-      await admin.from("unsubscribes").insert(
-        missing.map((label_id) => ({
-          contact_id: contactId,
-          label_id,
-          source: "staff_manual",
-          reason: `kept opted out: re-subscribed to one topic via interest page ${ctx.pageSlug}`,
-        }))
-      );
-    }
-  }
-  if (globalRow) await admin.from("unsubscribes").delete().eq("id", globalRow.id);
-  await admin.from("contacts").update({ marketing_status: "subscribed" }).eq("id", contactId);
+    .not("source", "in", `(${PROTECTED_UNSUBSCRIBE_SOURCES.join(",")})`);
 }
