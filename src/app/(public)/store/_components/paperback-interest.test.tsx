@@ -12,7 +12,7 @@ function render(submit: PaperbackSubmit, extra: Partial<React.ComponentProps<typ
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  act(() => root!.render(<PaperbackInterest slug="yearendreview2026" title="Year-End Review 2026" coverSrc="/c.png" expected="February" indicativeCents={5000} submit={submit} {...extra} />));
+  act(() => root!.render(<PaperbackInterest slug="yearendreview2026" title="Year-End Review 2026" coverSrc="/c.png" expected="February 2027" indicativeCents={5000} submit={submit} {...extra} />));
   return host;
 }
 afterEach(() => {
@@ -40,7 +40,7 @@ describe("PaperbackInterest", () => {
   it("explains the offer without promising a price or taking payment", () => {
     const el = render(vi.fn());
     const t = el.textContent!;
-    expect(t).toMatch(/Expected in February/);
+    expect(t).toMatch(/Expected in February 2027/);
     expect(t).toMatch(/payment window/);
     expect(t).toMatch(/final price is set/);
     expect(t).toMatch(/Around R\s50/);
@@ -61,12 +61,20 @@ describe("PaperbackInterest", () => {
     expect(el.querySelector("form")).toBeNull();
   });
 
-  it("handles a repeat email calmly", async () => {
-    const el = render(async () => ({ status: "already" }));
-    openAndFill(el);
-    await submitForm(el);
-    expect(el.textContent).toMatch(/already on the list/);
-    expect(el.textContent).not.toMatch(/error|failed|wrong/i);
+  it("shows a repeat email exactly the same thank-you as a new sign-up", async () => {
+    const shown: string[] = [];
+    for (const _ of [0, 1]) {
+      // The server answers "saved" for both a new email and a repeat one.
+      const el = render(async () => ({ status: "saved" }));
+      openAndFill(el);
+      await submitForm(el);
+      shown.push(el.querySelector("[data-paperback]")!.innerHTML.replace(/_r_[0-9a-z]+_/gi, "_id_")); // useId differs per mount
+      expect(el.textContent).toMatch(/Thank you, Thandi\. You.re on the list/);
+      expect(el.textContent).not.toMatch(/already/i);
+      act(() => root!.unmount());
+      host!.remove();
+    }
+    expect(shown[0]).toBe(shown[1]);
   });
 
   it("shows field problems from the server in our own words", async () => {

@@ -11,7 +11,6 @@ export type PaperbackSubmit = (input: { slug: string; name: string; email: strin
 export type PaperbackState =
   | { kind: "idle" }
   | { kind: "thanks"; firstName: string; email: string }
-  | { kind: "already"; email: string };
 
 /**
  * "Printed paperback": express interest only. No checkout, no charge, no
@@ -34,7 +33,7 @@ export function PaperbackInterest({
   slug: string;
   title: string;
   coverSrc: string | null;
-  /** e.g. "February" */
+  /** e.g. "February 2027" */
   expected: string;
   /** Shown as "around R 50", never as the price. */
   indicativeCents: number;
@@ -70,10 +69,6 @@ export function PaperbackInterest({
     setBusy(false);
     if (res.status === "saved") {
       setState({ kind: "thanks", firstName: name.trim().split(/\s+/)[0] ?? "", email: email.trim().toLowerCase() });
-      return;
-    }
-    if (res.status === "already") {
-      setState({ kind: "already", email: email.trim().toLowerCase() });
       return;
     }
     if (res.kind === "invalid") {
@@ -113,12 +108,6 @@ export function PaperbackInterest({
           <Notice tone="good">
             <strong className="block text-ink">Thank you{state.firstName ? `, ${state.firstName}` : ""}. You&apos;re on the list.</strong>
             We&apos;ll email <span className="break-all font-medium text-ink">{state.email}</span> when the payment window opens. There&apos;s nothing else to do, and you haven&apos;t been charged.
-          </Notice>
-        )}
-        {state.kind === "already" && (
-          <Notice tone="good">
-            <strong className="block text-ink">You&apos;re already on the list.</strong>
-            We have <span className="break-all font-medium text-ink">{state.email}</span> and will email you when the payment window opens. There&apos;s nothing more to do.
           </Notice>
         )}
 

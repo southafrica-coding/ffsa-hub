@@ -34,7 +34,7 @@ describe("cleanPaperbackInput", () => {
 
 describe("paperbackOffer", () => {
   it("is on for the Year-End Review only, with R50 as an indication", () => {
-    expect(paperbackOffer("yearendreview2026")).toEqual({ expected: "February", indicativeCents: 5000 });
+    expect(paperbackOffer("yearendreview2026")).toEqual({ expected: "February 2027", indicativeCents: 5000 });
     expect(paperbackOffer("other-book")).toBeNull();
   });
 });
@@ -44,8 +44,8 @@ describe("insertPaperbackInterest", () => {
   it("saves", async () => {
     expect(await insertPaperbackInterest(insertFake(null), "p1", v)).toEqual({ status: "saved" });
   });
-  it("treats a repeat email as already on the list, not an error", async () => {
-    expect(await insertPaperbackInterest(insertFake({ code: "23505", message: "duplicate key value" }), "p1", v)).toEqual({ status: "already" });
+  it("treats a repeat email as success, indistinguishable from a new one", async () => {
+    expect(await insertPaperbackInterest(insertFake({ code: "23505", message: "duplicate key value" }), "p1", v)).toEqual({ status: "saved" });
   });
   it("says unavailable when the table isn't there (migration not applied)", async () => {
     expect(await insertPaperbackInterest(insertFake({ code: "42P01", message: 'relation "x" does not exist' }), "p1", v)).toEqual({ status: "error", kind: "unavailable" });

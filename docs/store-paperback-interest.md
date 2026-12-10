@@ -52,9 +52,9 @@ create policy store_paperback_interests_select on public.store_paperback_interes
   limit, published-product check, refuses on preview deployments). No
   anon/authenticated insert, update or delete policies.
 - Read: store staff via `store_can_view()` (same helper as the other store tables).
-- Duplicate (`product_id`, `email`) raises 23505, which the UI shows as
-  "You're already on the list."
-- Possible later: `emailed_at timestamptz` so staff can mark who was sent the
-  payment window. Left out to keep this simple.
+- Duplicate (`product_id`, `email`) raises 23505. The server treats that as
+  success and returns the same `{ status: "saved" }` as a new sign-up, so
+  neither the response nor the page reveals whether an email was already on
+  the list.
 - Contains personal information (POPIA): name and email, used only to tell the
   person when the paperback can be bought.

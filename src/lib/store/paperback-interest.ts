@@ -19,7 +19,7 @@ import { csvCell } from "./orders-csv";
 
 /** Products that offer a paperback. Config, not a database flag (no migration). */
 export const PAPERBACK_PRODUCTS: Record<string, { expected: string; indicativeCents: number }> = {
-  yearendreview2026: { expected: "February", indicativeCents: 5000 },
+  yearendreview2026: { expected: "February 2027", indicativeCents: 5000 },
 };
 
 export function paperbackOffer(slug: string) {
@@ -68,18 +68,19 @@ const isDuplicate = (e: DbError) => e?.code === "23505";
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
 
+// "saved" covers new sign-ups and repeat emails alike, so the response never
+// reveals whether an email is already on the list.
 export type SubmitResult =
   | { status: "saved" }
-  | { status: "already" }
   | { status: "error"; kind: Exclude<PaperbackErrorKind, "invalid">; }
   | { status: "error"; kind: "invalid"; fields: PaperbackFieldErrors };
 
-/** Insert one interest. A repeat email for the same product is "already", not an error. */
+/** Insert one interest. A repeat email for the same product is treated as success, same as a new one. */
 export async function insertPaperbackInterest(admin: Client, productId: string, v: PaperbackClean): Promise<SubmitResult> {
   try {
     const { error } = await admin.from(PAPERBACK_TABLE).insert({ product_id: productId, name: v.name, email: v.email, source: v.source });
     if (!error) return { status: "saved" };
-    if (isDuplicate(error)) return { status: "already" };
+    if (isDuplicate(error)) return { status: "saved" };
     if (isMissingTable(error)) return { status: "error", kind: "unavailable" };
     return { status: "error", kind: "server" };
   } catch {

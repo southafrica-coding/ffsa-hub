@@ -59,9 +59,13 @@ describe("submitPaperbackInterest", () => {
     maybeSingle.mockResolvedValue({ data: { id: "p1", status: "draft" }, error: null });
     expect(await submitPaperbackInterest(ok)).toEqual({ status: "error", kind: "unavailable" });
   });
-  it("calls a duplicate 'already' and a missing table 'unavailable'", async () => {
+  it("returns the same success for a duplicate as for a new sign-up, and a missing table 'unavailable'", async () => {
     insert.mockResolvedValue({ error: { code: "23505" } });
-    expect(await submitPaperbackInterest(ok)).toEqual({ status: "already" });
+    const dup = await submitPaperbackInterest(ok);
+    insert.mockResolvedValue({ error: null });
+    const fresh = await submitPaperbackInterest(ok);
+    expect(dup).toEqual({ status: "saved" });
+    expect(dup).toEqual(fresh);
     insert.mockResolvedValue({ error: { code: "42P01" } });
     expect(await submitPaperbackInterest(ok)).toEqual({ status: "error", kind: "unavailable" });
   });
