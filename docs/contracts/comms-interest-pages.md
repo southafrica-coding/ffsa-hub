@@ -203,3 +203,7 @@ Problem: `v_campaign_audience` (v1, read by every send and the composer counts) 
 - For label and hand-picked campaigns v2 gives exactly the same recipients as v1 (tested). With no interest sign-ups and no allow rows every candidate row is as in 505.
 - Roll back 512 before 511.
 
+
+### Follow-up: v2 topics for lists and segments (Lead, 10 Dec 2026)
+
+Lead decided: don't count a segment's `has_label` rules as topics in 512, and don't widen 512. In v2, lists and segments use the campaign's labels as the topic, so a segment-only campaign with a "has label L" rule and no campaign labels isn't guarded. This is recorded as a follow-up for whenever v2 becomes a send path. Sends and composer counts read v1 today.
