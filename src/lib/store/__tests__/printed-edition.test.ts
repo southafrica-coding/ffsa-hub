@@ -9,7 +9,8 @@ import {
   PRINTED_EDITION_DELIVERY_CENTS,
   PRINTED_EDITION_PRICE_CENTS,
   PRINTED_FULFILMENT,
-  PRINTED_LIST_LINE,
+  PRINTED_COLLECT_PLACE,
+  PRINTED_OPENS_LINE,
   PRINTED_NOT_SHIPPED,
   PRINTED_READY_ON,
   productKindLabel,
@@ -200,13 +201,18 @@ describe("printed Year-End Review: after payment", () => {
 describe("printed Year-End Review: words", () => {
   it("says 15 February 2027, for shipping and collection alike", () => {
     expect(PRINTED_NOT_SHIPPED).toBe("Printed copies can't be shipped or collected until 15 February 2027.");
-    expect(PRINTED_LIST_LINE).toBe("Ready from 15 February 2027. Printed copies can't be shipped or collected before then");
+    expect(PRINTED_OPENS_LINE).toBe("Shipping and collection open on 15 February 2027.");
     expect(preorderReadyLabel(printed)).toBe("15 February 2027");
   });
 
   it("offers shipping for R 60 or free collection at our offices, and is no longer collect-only", () => {
     expect(PRINTED_FULFILMENT.replace(/\u00a0/g, " ")).toBe("At checkout, choose shipping in South Africa for R 60, or collect it free from our offices at the base in Potchefstroom.");
     expect(PRINTED_FULFILMENT).not.toMatch(/collect-only|Toro/);
+  });
+
+  it("names the collection place one way: our offices at the base in Potchefstroom", () => {
+    expect(PRINTED_COLLECT_PLACE).toBe("our offices at the base in Potchefstroom");
+    expect(PRINTED_FULFILMENT).toContain(PRINTED_COLLECT_PLACE);
   });
 
   it("other preorders keep their full date; non-preorders have none", () => {

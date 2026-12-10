@@ -372,7 +372,11 @@ describe("printed Year-End Review in the cart", () => {
     await mount();
     expect(host.querySelectorAll('input[type="radio"][name="fulfilment"]')).toHaveLength(2);
     expect(text()).toMatch(/Ship in South Africa\s*R 60/);
-    expect(text()).toMatch(/Collect at base\s*Free/);
+    expect(text()).toMatch(/Collect\s*Free/);
+    // One phrase for collection, the same as the product page and the emails.
+    expect(text()).toContain("Collect from our offices at the base in Potchefstroom. We'll email you when it's ready.");
+    expect(text()).not.toContain("Collect at base");
+    expect(text()).not.toContain("reception");
     expect(text()).toMatch(/Total\s*R 320/);
     await act(async () => { radio("delivery").closest("label")!.click(); });
     await act(async () => {});
@@ -391,11 +395,42 @@ describe("printed Year-End Review in the cart", () => {
     expect(host.querySelectorAll('input[type="radio"][name="fulfilment"]')).toHaveLength(0);
     expect($('[data-testid="collect-only"]')).not.toBeNull();
     expect($('[data-printed-notice]')).not.toBeNull();
+    expect($('[data-testid="collect-only"]').textContent).toContain("Collect from our offices at the base in Potchefstroom");
+    expect(text()).not.toContain("reception");
+    expect(text()).not.toContain("Collect at base");
+  });
+
+  it("the order summary names our offices for collection, and Shipping when shipping is chosen", async () => {
+    mockNetwork({ fee: null, options: ["collect"], deliveryEnabled: false });
+    quoteOverride = shipQuote;
+    await mount();
+    expect(text()).toMatch(/Collect from our offices at the base in Potchefstroom\s*Free/);
+    await act(async () => { radio("delivery").closest("label")!.click(); });
+    await act(async () => {});
+    expect(text()).toMatch(/Shipping\s*R 60/);
+    expect(text()).not.toMatch(/Collect from our offices at the base in Potchefstroom\s*Free/);
   });
 
   it("shows no printed notice for an ordinary cart", async () => {
     mockNetwork({ fee: 9500 });
     await mount();
     expect($('[data-printed-notice]')).toBeNull();
+  });
+
+  it("a caps-only (or any non-printed) cart keeps its current collection wording", async () => {
+    mockNetwork({ fee: 9500 });
+    await mount();
+    expect(text()).toContain("Collect at base");
+    expect(text()).toContain("Collect from reception in Potchefstroom. We'll email you when it's ready.");
+    expect(text()).not.toContain("our offices");
+    // collect-only box (caps can't be shipped)
+    act(() => root?.unmount());
+    host.remove();
+    mockNetwork({ fee: null, options: ["collect"], deliveryEnabled: false });
+    await mount();
+    expect($('[data-testid="collect-only"]').textContent).toContain("Collect from reception at the base");
+    expect($('[data-testid="collect-only"]').textContent).toContain("Potchefstroom.");
+    expect(text()).toMatch(/Collect at base\s*Free/);
+    expect(text()).not.toContain("our offices");
   });
 });

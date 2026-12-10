@@ -47,6 +47,11 @@ export function digitalSlugForPrinted(printedSlug: string): string | null {
   return Object.entries(PRINTED_EDITIONS).find(([, v]) => v.slug === printedSlug)?.[0] ?? null;
 }
 
+/** Every printed-edition product slug (to find which order lines are the printed book). */
+export function printedEditionSlugs(): string[] {
+  return Object.values(PRINTED_EDITIONS).map((v) => v.slug);
+}
+
 export function isPrintedEditionSlug(slug: string): boolean {
   return digitalSlugForPrinted(slug) !== null;
 }
@@ -95,11 +100,11 @@ export const PRINTED_NOT_SHIPPED = `Printed copies can't be shipped or collected
 /** What paying now means. */
 export const PRINTED_PAY_NOW = "You pay now to reserve your copy, and we'll email you when it's ready.";
 
-/** The two ways to get it. Collection is at "the base", as the rest of the Store says, i.e. our offices. */
-export const PRINTED_FULFILMENT = `At checkout, choose shipping in South Africa for ${formatZar(PRINTED_EDITION_DELIVERY_CENTS)}, or collect it free from our offices at the base in Potchefstroom.`;
+/** Where collection is, said the same way on every page and email. */
+export const PRINTED_COLLECT_PLACE = "our offices at the base in Potchefstroom";
 
-/** The one line in the product's "what you get" list. */
-export const PRINTED_LIST_LINE = `Ready from ${PRINTED_READY_LABEL}. Printed copies can't be shipped or collected before then`;
+/** The two ways to get it. */
+export const PRINTED_FULFILMENT = `At checkout, choose shipping in South Africa for ${formatZar(PRINTED_EDITION_DELIVERY_CENTS)}, or collect it free from ${PRINTED_COLLECT_PLACE}.`;
 
-/** Replaces "Collect at the base…" in the list for the printed book. */
-export const PRINTED_LIST_FULFILMENT = `Shipping in South Africa for ${formatZar(PRINTED_EDITION_DELIVERY_CENTS)}, or free collection from our offices at the base in Potchefstroom`;
+/** One line for after payment (thanks page, My orders, emails): when it opens. */
+export const PRINTED_OPENS_LINE = `Shipping and collection open on ${PRINTED_READY_LABEL}.`;

@@ -8,7 +8,7 @@ import { coverSrcFor } from "@/lib/store/cover";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductBySlug, listVariants } from "@/services/store";
-import { digitalSlugForPrinted, isPrintedEditionSlug, preorderReadyLabel, printedEditionIssue, printedEditionSlugFor, productKindLabel, PRINTED_LIST_FULFILMENT, PRINTED_LIST_LINE } from "@/lib/store/printed-edition";
+import { digitalSlugForPrinted, isPrintedEditionSlug, preorderReadyLabel, printedEditionIssue, printedEditionSlugFor, productKindLabel } from "@/lib/store/printed-edition";
 import { BuyBox } from "../../_components/buy-box";
 import { DigitalEditionLink, PrintedEditionNotice, PrintedEditionOffer, PrintedEditionUnavailable } from "../../_components/printed-edition";
 import { PreviewFlipbook } from "../../_components/preview-flipbook";
@@ -45,12 +45,12 @@ function whatYouGet(p: StoreProduct): string[] {
   if (p.kind === "subscription") out.push(`Everything we publish for ${p.subscription_months === 12 ? "a year" : `${p.subscription_months} months`}`, "Read in your browser, on up to 3 devices");
   if (p.kind === "bundle") out.push("The printed copy", "The digital edition in your browser", "A low-res PDF");
   else if (productIncludesPdf(p)) out.push("A low-res PDF you can download");
-  if (isPrintedEditionSlug(p.slug)) out.push(PRINTED_LIST_FULFILMENT);
-  else if (p.kind === "physical" || p.kind === "bundle") {
+  // The printed book says when and how once, in the notice above the buy buttons, so it has no list lines of its own.
+  if (isPrintedEditionSlug(p.slug)) return out;
+  if (p.kind === "physical" || p.kind === "bundle") {
     out.push("Collect at the base in Potchefstroom. We'll email you when it's ready");
   }
-  if (isPrintedEditionSlug(p.slug)) out.push(PRINTED_LIST_LINE);
-  else if (p.is_preorder && p.preorder_ships_on) out.push(`Ships from ${preorderReadyLabel(p)}`);
+  if (p.is_preorder && p.preorder_ships_on) out.push(`Ships from ${preorderReadyLabel(p)}`);
   return out;
 }
 
@@ -75,6 +75,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
   const printedProblem = isPrintedEditionSlug(product.slug)
     ? (printedEditionIssue(product) ?? (variants.some((v) => v.price_cents !== null && v.price_cents !== product.price_cents) ? "variant price" : null))
     : null;
+  const includes = whatYouGet(product);
   const cover = <CoverImage src={shownCover} title={product.title} priority className="mx-auto max-w-[420px] border border-ink" />;
 
   return (
@@ -113,14 +114,16 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
 
         {printedOffer && <PrintedEditionOffer href={`/store/p/${printedOffer.slug}`} title={product.title} coverSrc={coverSrc} priceCents={printedOffer.price_cents} />}
 
-        <ul className="mt-8 border-t border-ink">
-          {whatYouGet(product).map((line) => (
-            <li key={line} className="flex items-start gap-3 border-b border-rule py-3 text-[14px]">
-              <span className="mt-[7px] h-[3px] w-3 shrink-0 bg-yellow" />
-              {line}
-            </li>
-          ))}
-        </ul>
+        {includes.length > 0 && (
+          <ul className="mt-8 border-t border-ink">
+            {includes.map((line) => (
+              <li key={line} className="flex items-start gap-3 border-b border-rule py-3 text-[14px]">
+                <span className="mt-[7px] h-[3px] w-3 shrink-0 bg-yellow" />
+                {line}
+              </li>
+            ))}
+          </ul>
+        )}
 
         {product.description && (
           <div className="mt-8 whitespace-pre-line text-[15px] leading-relaxed text-[color:var(--text-secondary)]">{product.description}</div>

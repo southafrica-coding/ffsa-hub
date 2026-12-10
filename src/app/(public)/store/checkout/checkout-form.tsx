@@ -26,6 +26,7 @@ import {
 } from "@/lib/store/shipping-client";
 import { useCart } from "../_components/cart";
 import { CoverImage } from "../_components/cover-image";
+import { PRINTED_COLLECT_PLACE } from "@/lib/store/printed-edition";
 import { PrintedEditionNotice } from "../_components/printed-edition";
 import { Field, inputClass, Notice, PrimaryButton } from "../_components/ui";
 import { DeliverySection, shipFieldId } from "./delivery-section";
@@ -322,17 +323,18 @@ export function CheckoutForm({
             }}
             errors={shipErrors}
             provinces={settings?.provinces ?? SA_PROVINCES}
+            printedBook={printedInCart}
           />
         )}
 
         {deliveryUi === "collect-only" && (
           <section data-testid="collect-only">
-            <div className="section-bar"><span className="section-bar-title">Collect at base</span><span className="section-bar-meta">FREE</span></div>
+            <div className="section-bar"><span className="section-bar-title">{printedInCart ? "Collect" : "Collect at base"}</span><span className="section-bar-meta">FREE</span></div>
             <div className="border-x border-b border-rule p-4">
               <div className="border-l-[3px] border-yellow pl-3">
-                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.14em]">Collect from reception at the base</p>
+                <p className="font-mono text-[11px] font-bold uppercase tracking-[0.14em]">{printedInCart ? `Collect from ${PRINTED_COLLECT_PLACE}` : "Collect from reception at the base"}</p>
                 <p className="mt-1 text-[14px]">We&apos;ll email you when your order is ready to collect.</p>
-                <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">Potchefstroom. {deliveryNote ?? "Shipping isn't available for these items."}</p>
+                <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">{printedInCart ? "" : "Potchefstroom. "}{deliveryNote ?? "Shipping isn't available for these items."}</p>
               </div>
             </div>
           </section>
@@ -481,7 +483,7 @@ export function CheckoutForm({
           )}
           {deliveryUi !== "none" && (
             <div className="flex justify-between text-[13px]">
-              <span>{fulfilment === "delivery" ? "Shipping" : "Collect at base"}</span>
+              <span className="min-w-0 pr-3">{fulfilment === "delivery" ? "Shipping" : printedInCart ? `Collect from ${PRINTED_COLLECT_PLACE}` : "Collect at base"}</span>
               <span className="tabular-nums">{fulfilment === "delivery" ? formatShippingFee(shippingCents) : "Free"}</span>
             </div>
           )}
