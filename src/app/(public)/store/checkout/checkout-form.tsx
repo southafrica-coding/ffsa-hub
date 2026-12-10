@@ -299,6 +299,9 @@ export function CheckoutForm({
           </div>
         </section>
 
+        {/* The printed Year-End Review: neither shipping nor collection opens before 15 February 2027. Said before the choice and before Pay. */}
+        {printedInCart && <PrintedEditionNotice showOptions={false} />}
+
         {deliveryUi === "choice" && (
           <DeliverySection
             feeCents={feeCents}
@@ -390,8 +393,6 @@ export function CheckoutForm({
             )}
           </div>
         </section>
-
-        {printedInCart && <PrintedEditionNotice collectOnly={fulfilment !== "delivery"} />}
 
         <section>
           <div className="section-bar"><span className="section-bar-title">Pay</span></div>

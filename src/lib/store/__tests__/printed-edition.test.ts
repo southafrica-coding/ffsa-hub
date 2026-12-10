@@ -1,17 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { priceCart } from "../cart";
+import { checkoutSchema, deliveryFeeFor, priceCart } from "../cart";
 import {
   digitalSlugForPrinted,
   isPrintedEditionSlug,
   preorderReadyLabel,
   printedEditionIssue,
   printedEditionSlugFor,
+  PRINTED_EDITION_DELIVERY_CENTS,
   PRINTED_EDITION_PRICE_CENTS,
+  PRINTED_FULFILMENT,
+  PRINTED_LIST_LINE,
   PRINTED_NOT_SHIPPED,
+  PRINTED_READY_ON,
   productKindLabel,
 } from "../printed-edition";
 import { planSettlement } from "../settle";
-import { catalogue, hoodie, IDS, review, tee } from "../testing/fixtures";
+import { bundle, catalogue, hoodie, IDS, review, tee } from "../testing/fixtures";
 import type { StoreOrder, StoreOrderItem, StoreProduct, StoreVariant } from "../types";
 
 const PRINT_ID = "00000000-0000-4000-8000-0000000000b1";
@@ -23,9 +27,9 @@ const printed: StoreProduct = {
   title: "Year-End Review 2026 (Printed)",
   price_cents: 32000,
   is_preorder: true,
-  preorder_ships_on: "2027-02-01",
+  preorder_ships_on: "2027-02-15",
   allow_collect: true,
-  allow_delivery: false,
+  allow_delivery: true,
   allow_gift: false,
 };
 const cat = (p: StoreProduct, variants: StoreVariant[] = []) => ({ products: [...catalogue.products, p], variants: [...catalogue.variants, ...variants] });
@@ -51,13 +55,17 @@ describe("printed Year-End Review: the row contract", () => {
     expect(printedEditionIssue(printed, 5000)).toMatch(/R 320/); // a variant price
     expect(printedEditionIssue({ ...printed, kind: "digital" })).toMatch(/physical/);
     expect(printedEditionIssue({ ...printed, kind: "bundle" })).toMatch(/physical/);
-    expect(printedEditionIssue({ ...printed, ships: false })).toMatch(/collectable/);
-    expect(printedEditionIssue({ ...printed, allow_collect: false })).toMatch(/collectable/);
+    expect(printedEditionIssue({ ...printed, ships: false })).toMatch(/shipping and collection/);
+    expect(printedEditionIssue({ ...printed, allow_collect: false })).toMatch(/shipping and collection/);
+    expect(printedEditionIssue({ ...printed, allow_delivery: false })).toMatch(/shipping and collection/);
     expect(printedEditionIssue({ ...printed, allow_code_packs: true })).toMatch(/code packs/);
-    expect(printedEditionIssue({ ...printed, is_preorder: false })).toMatch(/February 2027/);
-    expect(printedEditionIssue({ ...printed, preorder_ships_on: null })).toMatch(/February 2027/);
-    expect(printedEditionIssue({ ...printed, preorder_ships_on: "2027-03-01" })).toMatch(/February 2027/);
-    expect(printedEditionIssue({ ...printed, preorder_ships_on: "2026-02-01" })).toMatch(/February 2027/);
+    expect(printedEditionIssue({ ...printed, is_preorder: false })).toMatch(/15 February 2027/);
+    expect(printedEditionIssue({ ...printed, preorder_ships_on: null })).toMatch(/15 February 2027/);
+    // Exactly the 15th: an earlier day would let staff hand copies over before Jack's date.
+    for (const d of ["2027-02-01", "2027-02-14", "2027-02-16", "2027-03-01", "2026-02-15"]) {
+      expect(printedEditionIssue({ ...printed, preorder_ships_on: d })).toMatch(/15 February 2027/);
+    }
+    expect(PRINTED_READY_ON).toBe("2027-02-15");
   });
 
   it("ignores every other product", () => {
@@ -67,14 +75,78 @@ describe("printed Year-End Review: the row contract", () => {
 });
 
 describe("printed Year-End Review: checkout pricing", () => {
-  it("charges exactly 32000 cents, collected at the base, as a physical preorder", () => {
+  it("charges exactly 32000 cents, collected free at the base, as a physical preorder", () => {
     const r = priceCart({ lines: [line], fulfilment: "collect" }, cat(printed));
-    expect(r.ok && r.cart).toMatchObject({ subtotalCents: 32000, totalCents: 32000, deliveryCents: 0, fulfilment: "collect", needsShipping: true, fulfilmentOptions: ["collect"] });
+    expect(r.ok && r.cart).toMatchObject({ subtotalCents: 32000, totalCents: 32000, deliveryCents: 0, fulfilment: "collect", needsShipping: true, fulfilmentOptions: ["collect", "delivery"] });
   });
 
-  it("is collect-only: delivery is refused even when a fee is set", () => {
-    const r = priceCart({ lines: [line], fulfilment: "delivery", deliveryFeeCents: 6500 }, cat(printed));
+  it("shipping is R 60, once per order, with no store-wide fee set", () => {
+    expect(PRINTED_EDITION_DELIVERY_CENTS).toBe(6000);
+    for (const deliveryFeeCents of [undefined, null]) {
+      const r = priceCart({ lines: [line], fulfilment: "delivery", deliveryFeeCents }, cat(printed));
+      expect(r.ok && r.cart).toMatchObject({ subtotalCents: 32000, deliveryCents: 6000, totalCents: 38000, fulfilment: "delivery" });
+    }
+    const three = priceCart({ lines: [{ ...line, quantity: 3 }], fulfilment: "delivery" }, cat(printed));
+    expect(three.ok && three.cart).toMatchObject({ subtotalCents: 96000, deliveryCents: 6000, totalCents: 102000 });
+  });
+
+  it("ignores the store-wide fee for the printed book (R 0 or R 99 there, still R 60)", () => {
+    for (const fee of [0, 9900]) {
+      const r = priceCart({ lines: [line], fulfilment: "delivery", deliveryFeeCents: fee }, cat(printed));
+      expect(r.ok && r.cart.deliveryCents).toBe(6000);
+    }
+  });
+
+  it("with a digital edition in the cart: still R 60 once (digital lines ride along)", () => {
+    const r = priceCart({ lines: [line, { productId: IDS.review, quantity: 1, purpose: "self" }], fulfilment: "delivery" }, cat(printed));
+    expect(r.ok && r.cart).toMatchObject({ subtotalCents: 47000, deliveryCents: 6000, totalCents: 53000 });
+  });
+
+  it("a cart with the printed book and something collect-only (like the caps) can't be shipped", () => {
+    const tshirt = { productId: IDS.tee, variantId: IDS.teeM, quantity: 1, purpose: "self" as const };
+    const quoteLike = priceCart({ lines: [line, tshirt], fulfilment: "collect" }, cat(printed));
+    expect(quoteLike.ok && quoteLike.cart.fulfilmentOptions).toEqual(["collect"]);
+    const r = priceCart({ lines: [line, tshirt], fulfilment: "delivery", deliveryFeeCents: 9900 }, cat(printed));
     expect(r).toMatchObject({ ok: false, code: "delivery_unavailable" });
+  });
+
+  it("carts without the printed book never get R 60; their rule is unchanged", () => {
+    const tshirt = { productId: IDS.tee, variantId: IDS.teeM, quantity: 1, purpose: "self" as const };
+    // Collect-only products (the caps today): no delivery, fee or no fee.
+    expect(priceCart({ lines: [tshirt], fulfilment: "delivery", deliveryFeeCents: 6000 }, cat(printed))).toMatchObject({ ok: false, code: "delivery_unavailable" });
+    // A product that allows delivery still needs the store-wide fee, and pays exactly that.
+    const deliverableTee = { ...tee, allow_delivery: true };
+    const c = { products: [...catalogue.products.filter((p) => p.id !== IDS.tee), deliverableTee, printed], variants: catalogue.variants };
+    expect(priceCart({ lines: [tshirt], fulfilment: "delivery", deliveryFeeCents: null }, c)).toMatchObject({ ok: false, code: "delivery_unavailable" });
+    const r = priceCart({ lines: [tshirt], fulfilment: "delivery", deliveryFeeCents: 8500 }, c);
+    expect(r.ok && r.cart.deliveryCents).toBe(8500);
+  });
+
+  it("deliveryFeeFor: once per order; mixed with another deliverable item it needs the store fee and charges the larger, once", () => {
+    const P = { product: printed };
+    const T = { product: { ...tee, allow_delivery: true } };
+    expect(deliveryFeeFor([P], null)).toBe(6000);
+    expect(deliveryFeeFor([P, P], 0)).toBe(6000);
+    expect(deliveryFeeFor([T], null)).toBeNull();
+    expect(deliveryFeeFor([T], 8500)).toBe(8500);
+    expect(deliveryFeeFor([P, T], null)).toBeNull();
+    expect(deliveryFeeFor([P, T], 4000)).toBe(6000);
+    expect(deliveryFeeFor([P, T], 9900)).toBe(9900);
+    expect(deliveryFeeFor([{ product: bundle }], -1)).toBeNull();
+  });
+
+  it("the browser can't send a fee: checkout input drops it", () => {
+    const parsed = checkoutSchema.parse({
+      lines: [line],
+      buyer: { name: "Example Buyer", email: "buyer@example.org", phone: "0821234567" },
+      fulfilment: "delivery",
+      deliveryFeeCents: 0,
+      delivery_cents: 0,
+      totalCents: 1,
+    });
+    expect(parsed).not.toHaveProperty("deliveryFeeCents");
+    expect(parsed).not.toHaveProperty("delivery_cents");
+    expect(parsed).not.toHaveProperty("totalCents");
   });
 
   it("two copies are 64000, no other price", () => {
@@ -117,12 +189,24 @@ describe("printed Year-End Review: after payment", () => {
     expect(plan.codes).toEqual([]);
     expect(plan.fulfilment).toEqual({ method: "collect", status: "preorder" });
   });
+
+  it("a shipped order waits as a preorder to post", () => {
+    const plan = planSettlement({ ...order, fulfilment_method: "delivery" }, [item], [printed]);
+    expect(plan.entitlements).toEqual([]);
+    expect(plan.fulfilment).toEqual({ method: "delivery", status: "preorder" });
+  });
 });
 
 describe("printed Year-End Review: words", () => {
-  it("says February 2027 and that copies can't be shipped until then", () => {
-    expect(PRINTED_NOT_SHIPPED).toBe("Printed copies can't be shipped until February 2027.");
-    expect(preorderReadyLabel(printed)).toBe("February 2027");
+  it("says 15 February 2027, for shipping and collection alike", () => {
+    expect(PRINTED_NOT_SHIPPED).toBe("Printed copies can't be shipped or collected until 15 February 2027.");
+    expect(PRINTED_LIST_LINE).toBe("Ready from 15 February 2027. Printed copies can't be shipped or collected before then");
+    expect(preorderReadyLabel(printed)).toBe("15 February 2027");
+  });
+
+  it("offers shipping for R 60 or free collection at our offices, and is no longer collect-only", () => {
+    expect(PRINTED_FULFILMENT.replace(/\u00a0/g, " ")).toBe("At checkout, choose shipping in South Africa for R 60, or collect it free from our offices at the base in Potchefstroom.");
+    expect(PRINTED_FULFILMENT).not.toMatch(/collect-only|Toro/);
   });
 
   it("other preorders keep their full date; non-preorders have none", () => {

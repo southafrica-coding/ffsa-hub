@@ -197,11 +197,14 @@ export type DeliveryUi = "none" | "collect-only" | "choice";
 
 /**
  * How the Delivery section should look. Public settings with a null fee or
- * deliveryEnabled: false hide the shipping card (collect-only). A delivery_unavailable
- * response from quote or checkout also falls back to collect-only.
+ * deliveryEnabled: false hide the shipping card (collect-only), unless the
+ * quote itself priced delivery for this cart (a number in deliveryFeeCents):
+ * the printed Year-End Review has its own server-side fee, so its cart can be
+ * shipped while the store-wide fee is unset. A delivery_unavailable response
+ * from quote or checkout always falls back to collect-only.
  */
 export function deliveryUiFromQuote(
-  quote: { fulfilmentOptions?: readonly string[]; needsShipping?: boolean } | null,
+  quote: { fulfilmentOptions?: readonly string[]; needsShipping?: boolean; deliveryFeeCents?: number | null } | null,
   settings?: { feeCents: number | null; deliveryEnabled?: boolean } | null,
   deliveryBlocked = false,
 ): DeliveryUi {
@@ -216,7 +219,8 @@ export function deliveryUiFromQuote(
     // Older quote shape (no fulfilmentOptions): physical carts can still be collected.
     ui = quote.needsShipping ? "collect-only" : "none";
   }
-  const shippingOff = !!settings && (settings.feeCents === null || settings.deliveryEnabled === false);
+  const quotePricedDelivery = typeof quote.deliveryFeeCents === "number";
+  const shippingOff = !quotePricedDelivery && !!settings && (settings.feeCents === null || settings.deliveryEnabled === false);
   if ((shippingOff || deliveryBlocked) && ui === "choice") return "collect-only";
   return ui;
 }

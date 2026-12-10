@@ -25,12 +25,14 @@ afterEach(() => {
 });
 
 describe("PrintedEditionOffer (on the digital page)", () => {
-  it("offers the printed book at R 320 and says it can't be shipped until February 2027", () => {
+  it("offers the printed book at R 320 and says it can't be shipped or collected until 15 February 2027", () => {
     const el = render(<PrintedEditionOffer href="/store/p/yearendreview2026-print" title="Year-End Review 2026" coverSrc="/c.png" priceCents={32000} />);
     const t = words(el);
     expect(t).toContain("R 320");
-    expect(t).toContain("Printed copies can't be shipped until February 2027.");
-    expect(t).toContain("Ready February 2027");
+    expect(t).toContain("Printed copies can't be shipped or collected until 15 February 2027.");
+    expect(t).toContain("Ready 15 February 2027");
+    expect(t).toContain("shipping in South Africa for R 60, or collect it free from our offices");
+    expect(t).not.toMatch(/collect-only/);
     expect(t).toMatch(/pay now to reserve your copy/);
     expect(el.querySelector("a")?.getAttribute("href")).toBe("/store/p/yearendreview2026-print");
   });
@@ -43,16 +45,17 @@ describe("PrintedEditionOffer (on the digital page)", () => {
 });
 
 describe("PrintedEditionNotice (above the buy buttons and at checkout)", () => {
-  it("leads with the shipping date", () => {
+  it("leads with the date, then shipping for R 60 or free collection at our offices", () => {
     const el = render(<PrintedEditionNotice />);
-    expect(el.querySelector("p")?.textContent).toBe("Printed copies can't be shipped until February 2027.");
-    expect(words(el)).toMatch(/collect-only, from the base in Potchefstroom/);
+    expect(el.querySelector("p")?.textContent).toBe("Printed copies can't be shipped or collected until 15 February 2027.");
+    expect(words(el)).toContain("At checkout, choose shipping in South Africa for R 60, or collect it free from our offices at the base in Potchefstroom.");
+    expect(words(el)).not.toMatch(/collect-only/);
   });
 
-  it("drops the collect-only line once delivery is switched on", () => {
-    const el = render(<PrintedEditionNotice collectOnly={false} />);
-    expect(words(el)).not.toMatch(/collect-only/);
-    expect(words(el)).toContain("February 2027");
+  it("at checkout, keeps the date and leaves the options to the choice below it", () => {
+    const el = render(<PrintedEditionNotice showOptions={false} />);
+    expect(words(el)).toContain("15 February 2027");
+    expect(words(el)).not.toMatch(/R 60|collect-only/);
   });
 });
 

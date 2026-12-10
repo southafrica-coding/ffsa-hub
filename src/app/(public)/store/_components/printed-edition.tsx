@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { formatZar } from "@/lib/store/money";
-import { PRINTED_COLLECT, PRINTED_NOT_SHIPPED, PRINTED_PAY_NOW, PRINTED_READY_LABEL } from "@/lib/store/printed-edition";
+import { PRINTED_FULFILMENT, PRINTED_NOT_SHIPPED, PRINTED_PAY_NOW, PRINTED_READY_LABEL } from "@/lib/store/printed-edition";
 import { CoverImage } from "./ui";
 
 /**
@@ -36,7 +36,7 @@ export function PrintedEditionOffer({
       </div>
       <div className="space-y-3 border-t border-rule px-4 pb-4 pt-3">
         <p className="text-[14px] leading-relaxed text-ink">
-          <strong>{PRINTED_NOT_SHIPPED}</strong> {PRINTED_PAY_NOW}
+          <strong>{PRINTED_NOT_SHIPPED}</strong> {PRINTED_PAY_NOW} {PRINTED_FULFILMENT}
         </p>
         <Link
           href={href}
@@ -52,16 +52,16 @@ export function PrintedEditionOffer({
 
 /**
  * On the printed product's page, straight above the buy buttons: the one
- * thing a buyer must know before paying. `collectOnly` is false once staff
- * switch delivery on for the product (then the line about collect-only goes).
+ * thing a buyer must know before paying. `showOptions` adds the shipping /
+ * collection sentence (off at checkout, where the choice itself is on screen).
  */
-export function PrintedEditionNotice({ collectOnly = true }: { collectOnly?: boolean }) {
+export function PrintedEditionNotice({ showOptions = true }: { showOptions?: boolean }) {
   return (
     <div data-printed-notice="" role="note" className="border-l-[3px] border-yellow bg-bone px-4 py-3">
       <p className="text-[15px] font-bold leading-snug text-ink">{PRINTED_NOT_SHIPPED}</p>
       <p className="mt-1 text-[14px] leading-relaxed text-[color:var(--text-secondary)]">
         {PRINTED_PAY_NOW}
-        {collectOnly ? ` ${PRINTED_COLLECT}` : ""}
+        {showOptions ? ` ${PRINTED_FULFILMENT}` : ""}
       </p>
     </div>
   );

@@ -39,9 +39,9 @@ function shipsOn(date: string | null) {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString("en-ZA", { day: "numeric", month: "long" });
 }
 
-/** ", ships 15 March" for a dated preorder, ", ready February 2027" for the printed review. */
+/** ", ships 15 March" for a dated preorder, ", shipping or collection from 15 February 2027" for the printed review. */
 function band(p: StoreProduct) {
-  if (digitalSlugForPrinted(p.slug)) return `, ready ${preorderReadyLabel(p)}`;
+  if (digitalSlugForPrinted(p.slug)) return `, shipping or collection from ${preorderReadyLabel(p)}`;
   return shipsOn(p.preorder_ships_on) ? `, ships ${shipsOn(p.preorder_ships_on)}` : "";
 }
 
@@ -56,7 +56,7 @@ export default async function StorePage() {
     const digital = twin ? products.find((d) => d.slug === twin) : null;
     if (digital && !covers[p.id]) covers[p.id] = covers[digital.id] ?? null;
   }
-  // A printed review that doesn't match what we promised (price, preorder month, kind) is not shown.
+  // A printed review that doesn't match what we promised (price, ready date, kind, shipping and collection) is not shown.
   const listed = products.filter((p) => !printedEditionIssue(p));
   // The one band: the soonest preorder, if there is one. Never invented.
   const preorder = listed.filter((p) => p.is_preorder).sort((a, b) => (a.preorder_ships_on ?? "9").localeCompare(b.preorder_ships_on ?? "9"))[0];

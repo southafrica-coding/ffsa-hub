@@ -8,7 +8,7 @@
 // ============================================================
 
 import { z } from "zod";
-import { printedEditionIssue } from "./printed-edition";
+import { isPrintedEditionSlug, PRINTED_EDITION_DELIVERY_CENTS, printedEditionIssue } from "./printed-edition";
 import type { FulfilmentMethod, ItemPurpose, StoreProduct, StoreVariant } from "./types";
 
 export const MAX_CART_LINES = 20;
@@ -86,6 +86,10 @@ export function priceCart(
      * The store-wide flat delivery fee in cents (getShippingFeeCents). Added
      * once per order, never per line or unit, and only when fulfilment is
      * "delivery". null/undefined = delivery isn't set up: refused.
+     *
+     * The printed Year-End Review carries its own fee (R 60, a server
+     * constant), so a cart whose shipping lines are all the printed book can
+     * be delivered even with no store-wide fee. See deliveryFeeFor.
      */
     deliveryFeeCents?: number | null;
   },
@@ -175,9 +179,8 @@ export function priceCart(
   // nothing to ship can't be delivered. Pickup (collect) is always free.
   const shipping = priced.filter((l) => l.ships);
   const needsShipping = shipping.length > 0;
-  const fee = input.deliveryFeeCents;
-  const feeOk = typeof fee === "number" && Number.isInteger(fee) && fee >= 0;
-  const deliverable = needsShipping && shipping.every((l) => l.product.allow_delivery) && feeOk;
+  const fee = deliveryFeeFor(shipping, input.deliveryFeeCents);
+  const deliverable = needsShipping && shipping.every((l) => l.product.allow_delivery) && fee !== null;
   const options: Array<"collect" | "delivery"> = needsShipping ? (deliverable ? ["collect", "delivery"] : ["collect"]) : [];
 
   let fulfilment: FulfilmentMethod = needsShipping ? "collect" : "none";
@@ -203,6 +206,26 @@ export function priceCart(
       fulfilmentOptions: options,
     },
   };
+}
+
+/**
+ * The delivery fee for these shipping lines, once per order, or null when
+ * delivery can't be priced.
+ *
+ * - Only the printed Year-End Review: R 60 (PRINTED_EDITION_DELIVERY_CENTS),
+ *   however many copies, whatever the store-wide setting says.
+ * - Anything else that ships: the store-wide fee, which must be set (as
+ *   before). With the printed book in the same order, the larger of the two,
+ *   still once. (Today no other product allows delivery, so this can't
+ *   happen; whether it may is allow_delivery's job, not this function's.)
+ */
+export function deliveryFeeFor(shipping: Array<Pick<PricedLine, "product">>, storeFeeCents: number | null | undefined): number | null {
+  const storeFeeOk = typeof storeFeeCents === "number" && Number.isInteger(storeFeeCents) && storeFeeCents >= 0;
+  const printed = shipping.some((l) => isPrintedEditionSlug(l.product.slug));
+  const others = shipping.some((l) => !isPrintedEditionSlug(l.product.slug));
+  if (others && !storeFeeOk) return null;
+  if (!printed) return storeFeeOk ? (storeFeeCents as number) : null;
+  return others ? Math.max(PRINTED_EDITION_DELIVERY_CENTS, storeFeeCents as number) : PRINTED_EDITION_DELIVERY_CENTS;
 }
 
 /** "ST-" + 6 unambiguous characters. */

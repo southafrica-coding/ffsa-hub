@@ -330,7 +330,7 @@ describe("printed Year-End Review in the cart", () => {
     return json(200, {
       ok: true,
       error: null,
-      items: [{ ok: true, title: "Year-End Review 2026 (Printed)", variant: null, quantity: 1, unitCents: 32000, totalCents: 32000, ships: true, preorder: { label: "February 2027", printed: true }, productId: "p1", cover: null }],
+      items: [{ ok: true, title: "Year-End Review 2026 (Printed)", variant: null, quantity: 1, unitCents: 32000, totalCents: 32000, ships: true, preorder: { label: "15 February 2027", printed: true }, productId: "p1", cover: null }],
       subtotalCents: 32000,
       deliveryCents: 0,
       discountCents: 0,
@@ -344,20 +344,53 @@ describe("printed Year-End Review in the cart", () => {
     });
   };
 
-  it("says printed copies can't be shipped until February 2027 before the buyer pays", async () => {
-    mockNetwork({ fee: null, options: ["collect"] });
-    quoteOverride = printedQuote();
+  // Like prod: no store-wide fee, delivery "off" in the public settings. The quote prices R 60 for the printed book.
+  const shipQuote = (body: Record<string, unknown>) => {
+    const ship = body.fulfilment === "delivery";
+    return printedQuote({ deliveryAvailable: true, deliveryFeeCents: 6000, fulfilmentOptions: ["collect", "delivery"], fulfilment: ship ? "delivery" : "collect", deliveryCents: ship ? 6000 : 0, totalCents: ship ? 38000 : 32000 })(body);
+  };
+
+  it("says printed copies can't be shipped or collected until 15 February 2027, before the choice and before Pay", async () => {
+    mockNetwork({ fee: null, options: ["collect"], deliveryEnabled: false });
+    quoteOverride = shipQuote;
     await mount();
     const note = $('[data-printed-notice]');
     expect(note).not.toBeNull();
-    expect(note.textContent).toContain("Printed copies can't be shipped until February 2027.");
-    expect(note.textContent).toMatch(/collect-only/);
-    expect(text()).toContain("Preorder, ready February 2027");
+    expect(note.textContent).toContain("Printed copies can't be shipped or collected until 15 February 2027.");
+    expect(note.textContent).not.toMatch(/collect-only/);
+    expect(text()).toContain("Preorder, ready 15 February 2027");
     expect(text()).toContain("R 320");
-    // The notice sits before the Pay section, so it is read before paying.
-    const sections = Array.from(host.querySelectorAll("[data-printed-notice], .section-bar-title")).map((n) => (n.hasAttribute("data-printed-notice") ? "notice" : n.textContent));
-    expect(sections.indexOf("notice")).toBeGreaterThan(-1);
-    expect(sections.indexOf("notice")).toBeLessThan(sections.indexOf("Pay"));
+    const order = Array.from(host.querySelectorAll("[data-printed-notice], .section-bar-title")).map((n) => (n.hasAttribute("data-printed-notice") ? "notice" : n.textContent));
+    expect(order.indexOf("notice")).toBeGreaterThan(-1);
+    expect(order.indexOf("notice")).toBeLessThan(order.indexOf("Delivery"));
+    expect(order.indexOf("notice")).toBeLessThan(order.indexOf("Pay"));
+  });
+
+  it("offers shipping for R 60 even with no store-wide fee, and collection free", async () => {
+    mockNetwork({ fee: null, options: ["collect"], deliveryEnabled: false });
+    quoteOverride = shipQuote;
+    await mount();
+    expect(host.querySelectorAll('input[type="radio"][name="fulfilment"]')).toHaveLength(2);
+    expect(text()).toMatch(/Ship in South Africa\s*R 60/);
+    expect(text()).toMatch(/Collect at base\s*Free/);
+    expect(text()).toMatch(/Total\s*R 320/);
+    await act(async () => { radio("delivery").closest("label")!.click(); });
+    await act(async () => {});
+    expect(calls.quote.at(-1)).toMatchObject({ fulfilment: "delivery" });
+    expect(text()).toMatch(/Shipping\s*R 60/);
+    expect(text()).toMatch(/Total\s*R 380/);
+    await act(async () => { radio("collect").closest("label")!.click(); });
+    await act(async () => {});
+    expect(text()).toMatch(/Total\s*R 320/);
+  });
+
+  it("a printed book with a collect-only item: collection only", async () => {
+    mockNetwork({ fee: null, options: ["collect"], deliveryEnabled: false });
+    quoteOverride = printedQuote();
+    await mount();
+    expect(host.querySelectorAll('input[type="radio"][name="fulfilment"]')).toHaveLength(0);
+    expect($('[data-testid="collect-only"]')).not.toBeNull();
+    expect($('[data-printed-notice]')).not.toBeNull();
   });
 
   it("shows no printed notice for an ordinary cart", async () => {

@@ -8,7 +8,7 @@ import { coverSrcFor } from "@/lib/store/cover";
 import { storeAdminClient } from "@/lib/store/db";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductBySlug, listVariants } from "@/services/store";
-import { digitalSlugForPrinted, isPrintedEditionSlug, preorderReadyLabel, printedEditionIssue, printedEditionSlugFor, productKindLabel, PRINTED_LIST_LINE } from "@/lib/store/printed-edition";
+import { digitalSlugForPrinted, isPrintedEditionSlug, preorderReadyLabel, printedEditionIssue, printedEditionSlugFor, productKindLabel, PRINTED_LIST_FULFILMENT, PRINTED_LIST_LINE } from "@/lib/store/printed-edition";
 import { BuyBox } from "../../_components/buy-box";
 import { DigitalEditionLink, PrintedEditionNotice, PrintedEditionOffer, PrintedEditionUnavailable } from "../../_components/printed-edition";
 import { PreviewFlipbook } from "../../_components/preview-flipbook";
@@ -45,7 +45,8 @@ function whatYouGet(p: StoreProduct): string[] {
   if (p.kind === "subscription") out.push(`Everything we publish for ${p.subscription_months === 12 ? "a year" : `${p.subscription_months} months`}`, "Read in your browser, on up to 3 devices");
   if (p.kind === "bundle") out.push("The printed copy", "The digital edition in your browser", "A low-res PDF");
   else if (productIncludesPdf(p)) out.push("A low-res PDF you can download");
-  if (p.kind === "physical" || p.kind === "bundle") {
+  if (isPrintedEditionSlug(p.slug)) out.push(PRINTED_LIST_FULFILMENT);
+  else if (p.kind === "physical" || p.kind === "bundle") {
     out.push("Collect at the base in Potchefstroom. We'll email you when it's ready");
   }
   if (isPrintedEditionSlug(p.slug)) out.push(PRINTED_LIST_LINE);
@@ -94,7 +95,7 @@ export default async function ProductPage({ params }: { params: Promise<{ slug: 
         {product.subtitle && <p className="mt-3 text-[17px] leading-snug text-[color:var(--text-secondary)]">{product.subtitle}</p>}
 
         <div className="mt-6">
-          {isPrintedEditionSlug(product.slug) && (printedProblem ? <PrintedEditionUnavailable /> : <div className="mb-5"><PrintedEditionNotice collectOnly={!product.allow_delivery} /></div>)}
+          {isPrintedEditionSlug(product.slug) && (printedProblem ? <PrintedEditionUnavailable /> : <div className="mb-5"><PrintedEditionNotice /></div>)}
           {!printedProblem && <BuyBox
             product={{
               id: product.id,
