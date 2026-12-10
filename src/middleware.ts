@@ -104,6 +104,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/missio/connect", // public Missio connect submit (/api/missio/connect only — not any other /api/missio route)
     "/preferences", // public email preference / unsubscribe page
     "/subscribe", // public sign-up page for labels opened up with public_subscribe (196)
+    "/interest", // public Communications interest sign-up pages (/interest/[slug]); submit is /api/public/interest/[slug]
     "/unsubscribe", // public one-click opt-out landing page from email footers
     "/schedule", // public: /schedule/[token] — applicants pick an interview slot
     "/fb", // public event-feedback runtime (/fb/[slug])
