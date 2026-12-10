@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/supabase/admin", () => ({ createAdminClient: () => { throw new Error("no db in unit tests"); } }));
 import { submitInterest, INTEREST_SUBMIT_LIMITS, pageState } from "./submit";
 import { FakeContacts, FakeStore, makePage } from "./test-fakes";
+import { interestAddedVia } from "./data";
 import { InMemoryRateLimiter } from "@/lib/rate-limit";
 import type { InterestFormDefinition } from "./contracts";
 
@@ -36,7 +37,7 @@ describe("submitInterest: happy path and consent", () => {
     expect(r.body).toMatchObject({ ok: true, status: "signed_up", keepUpdated: false, signedUpAt: "2026-12-10T08:00:00.000Z" });
     expect(contacts.call("upsertContact")!.args[0]).toMatchObject({ newMarketingStatus: "pending", email: "thandi@example.test" });
     expect(contacts.ops()).toContain("addLabel");
-    expect(contacts.call("addLabel")!.args).toEqual(["contact-1", "label-topic"]);
+    expect(contacts.call("addLabel")!.args).toEqual(["contact-1", "label-topic", "outreach-2027"]);
     expect(contacts.ops()).not.toContain("recordTopicOptIn");
     expect(contacts.ops()).not.toContain("liftTopicOptOut");
     expect(store.signups[0]).toMatchObject({ keepUpdated: false, consentText: null });
@@ -54,7 +55,9 @@ describe("submitInterest: happy path and consent", () => {
     expect(r.body).toMatchObject({ keepUpdated: true });
     expect(contacts.call("upsertContact")!.args[0]).toMatchObject({ newMarketingStatus: "subscribed" });
     const ops = contacts.ops();
+    // topic opt-out lifted BEFORE the label; the consent event after label + sign-up
     expect(ops.indexOf("liftTopicOptOut")).toBeLessThan(ops.indexOf("addLabel"));
+    expect(ops.indexOf("addLabel")).toBeLessThan(ops.indexOf("recordTopicOptIn"));
     const [cid, c] = contacts.call("recordTopicOptIn")!.args as [string, { labelId: string; consentText: string; source: string }];
     expect(cid).toBe("contact-1");
     expect(c).toMatchObject({ labelId: "label-topic", consentText: "Keep me updated about this", source: "qr-gate" });
@@ -70,13 +73,70 @@ describe("submitInterest: happy path and consent", () => {
     expect(store.signups[0].keepUpdated).toBe(true);
   });
 
-  it("ticked after a GLOBAL unsubscribe: stays excluded (no lift, no status change), event applied:false", async () => {
+  it("suppressed + tick: no allow row is attempted either", async () => {
+    contacts.existing.set("thandi@example.test", "contact-x");
+    contacts.suppressed.add("contact-x");
+    await submitInterest("outreach-2027", good({ keepUpdated: true }), ctx(), deps());
+    expect(contacts.ops()).not.toContain("grantTopicOnly");
+    expect(contacts.ops()).not.toContain("recordTopicOptIn");
+  });
+
+  it("ticked after a GLOBAL unsubscribe: label → sign-up → allow row (design D), in that order, nothing else changed", async () => {
     contacts.existing.set("thandi@example.test", "contact-g");
     contacts.globalUnsub.add("contact-g");
+    const order: string[] = [];
+    const origInsert = store.insertSignup.bind(store);
+    store.insertSignup = async (row) => (order.push("signup"), origInsert(row));
+    const origAdd = contacts.addLabel.bind(contacts);
+    contacts.addLabel = async (...a) => (order.push("label"), origAdd(...a));
+    const origGrant = contacts.grantTopicOnly.bind(contacts);
+    contacts.grantTopicOnly = async (...a) => (order.push("grant"), origGrant(...a));
     const r = await submitInterest("outreach-2027", good({ keepUpdated: true }), ctx(), deps());
     expect(r.status).toBe(201);
-    expect(contacts.ops()).toEqual(["upsertContact", "consentBlock", "recordTopicOptIn", "addLabel"]);
+    expect(order).toEqual(["label", "signup", "grant"]);
+    // no marketing_status promote, no lift, no second (applied:false) event
+    expect(contacts.ops()).toEqual(["upsertContact", "consentBlock", "addLabel", "grantTopicOnly"]);
+    expect(contacts.ops()).not.toContain("liftTopicOptOut");
+    expect(contacts.ops()).not.toContain("promoteInterestPending");
+    expect(contacts.ops()).not.toContain("recordTopicOptIn");
+    expect(store.signups[0]).toMatchObject({ keepUpdated: true, consentText: "Keep me updated about this" });
+  });
+
+  it("global unsubscribe + tick when contact_topic_optins is missing (511 not applied): stays excluded, applied:false", async () => {
+    contacts.existing.set("thandi@example.test", "contact-g");
+    contacts.globalUnsub.add("contact-g");
+    contacts.grant = "unavailable";
+    const r = await submitInterest("outreach-2027", good({ keepUpdated: true }), ctx(), deps());
+    expect(r.status).toBe(201);
+    expect(contacts.ops()).toEqual(["upsertContact", "consentBlock", "addLabel", "grantTopicOnly", "recordTopicOptIn"]);
+    expect(contacts.call("recordTopicOptIn")!.args[2]).toEqual({ applied: false, reason: "topic_optins_unavailable" });
+    expect(logs.some((l) => l.includes("contact_topic_optins missing"))).toBe(true);
+  });
+
+  it("global unsubscribe + tick but not eligible (e.g. pending/bounced status): applied:false, global_unsubscribe", async () => {
+    contacts.existing.set("thandi@example.test", "contact-g");
+    contacts.globalUnsub.add("contact-g");
+    contacts.grant = "not_eligible";
+    await submitInterest("outreach-2027", good({ keepUpdated: true }), ctx(), deps());
     expect(contacts.call("recordTopicOptIn")!.args[2]).toEqual({ applied: false, reason: "global_unsubscribe" });
+  });
+
+  it("repeat tick by a globally unsubscribed contact: label, sign-up upgrade, then the allow row", async () => {
+    contacts.existing.set("thandi@example.test", "contact-g");
+    await submitInterest("outreach-2027", good(), ctx(), deps()); // unticked first
+    contacts.globalUnsub.add("contact-g");
+    contacts.calls.length = 0;
+    const r = await submitInterest("outreach-2027", good({ keepUpdated: true }), ctx(), deps());
+    expect(r.body).toMatchObject({ status: "already_signed_up", keepUpdated: true });
+    expect(contacts.ops()).toEqual(["upsertContact", "consentBlock", "addLabel", "grantTopicOnly"]);
+    expect(store.signups[0].keepUpdated).toBe(true);
+  });
+
+  it("added_via uses the slug form interest:<slug>", async () => {
+    await submitInterest("outreach-2027", good(), ctx(), deps());
+    expect(contacts.call("addLabel")!.args[2]).toBe("outreach-2027");
+    expect(interestAddedVia("outreach-2027")).toBe("interest:outreach-2027");
+    expect(contacts.call("upsertContact")!.args[0]).toMatchObject({ source: "interest:outreach-2027" });
   });
 
   it("ticked after a TOPIC unsubscribe: lifts only that topic, then labels, event applied:true", async () => {
@@ -87,8 +147,8 @@ describe("submitInterest: happy path and consent", () => {
       "consentBlock",
       "liftTopicOptOut",
       "promoteInterestPending",
-      "recordTopicOptIn",
       "addLabel",
+      "recordTopicOptIn",
     ]);
     expect((contacts.call("liftTopicOptOut")!.args[1] as { labelId: string }).labelId).toBe("label-topic");
     expect(contacts.call("recordTopicOptIn")!.args[2]).toEqual({ applied: true });

@@ -18,7 +18,7 @@ import type {
 import { DEFAULT_INTEREST_FORM_DEFINITION } from "./contracts";
 import { upsertContactWithDedup } from "@/services/contact-upsert";
 import { addLabelToContact, findOrCreateLabel } from "@/services/labels";
-import { recordConsentEvent, type ConsentEvidence } from "@/lib/consent/record";
+import type { ConsentEvidence } from "@/lib/consent/record";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -29,8 +29,15 @@ export const INTEREST_TABLES = {
   publicView: "v_comms_interest_pages_public",
 } as const;
 
-/** contact_labels.added_via for every interest sign-up (contract §6). */
-export const INTEREST_ADDED_VIA = "interest_page";
+/**
+ * contact_labels.added_via for every interest sign-up: "interest:<page slug>"
+ * (contract §6 / §10 step 1; 511 also accepts the older exact "interest_page"
+ * but new rows use the slug form). The first source wins on an existing label
+ * row, so this is never updated afterwards.
+ */
+export function interestAddedVia(pageSlug: string): string {
+  return `interest:${pageSlug}`;
+}
 
 const PAGE_SELECT =
   "id, slug, label_id, title, blurb, cover_image_url, form_definition, opens_at, closes_at, is_closed, created_at, updated_at, labels(name)";
@@ -127,7 +134,27 @@ export interface InterestContactOps {
    * contact's marketing_status is never touched.
    */
   promoteInterestPending(contactId: string): Promise<void>;
-  addLabel(contactId: string, labelId: string): Promise<void>;
+  /**
+   * Add the page label (insert-ignore: an existing label row keeps its
+   * first added_via) with added_via "interest:<slug>".
+   */
+  addLabel(contactId: string, labelId: string, pageSlug: string): Promise<void>;
+  /**
+   * Design D (contract §10 step 4, 511): a globally unsubscribed contact who
+   * ticked gets THIS topic only. Call AFTER the label is added and the
+   * sign-up is saved. In order:
+   *   1. eligibility: marketing_status 'subscribed' or 'unsubscribed_all'
+   *      (never bounced / pending), else "not_eligible"
+   *   2. probe contact_topic_optins; table missing (511 not applied) →
+   *      "unavailable", NOTHING written (the caller records applied:false)
+   *   3. insert the opted_in consent event (applied:true), keeping its id
+   *   4. delete only THIS label's per-label unsubscribes row, if any
+   *   5. insert contact_topic_optins (source 'interest:<slug>', that event id)
+   *      ON CONFLICT DO NOTHING
+   * Never changes marketing_status, never deletes the global unsubscribes
+   * row, never writes opt-outs for other labels.
+   */
+  grantTopicOnly(contactId: string, ctx: TopicConsentContext): Promise<"granted" | "unavailable" | "not_eligible">;
   recordTopicOptIn(contactId: string, ctx: TopicConsentContext, outcome: { applied: boolean; reason?: string }): Promise<void>;
 }
 
@@ -356,7 +383,7 @@ export function supabaseInterestContactOps(admin: Client): InterestContactOps {
           marketing_status: input.newMarketingStatus,
         },
         labelId: null,
-        addedVia: INTEREST_ADDED_VIA,
+        addedVia: input.source,
         userId: null,
         source: input.source,
         reviewSource: { type: "form", id: null },
@@ -411,30 +438,103 @@ export function supabaseInterestContactOps(admin: Client): InterestContactOps {
       await liftTopicOptOut(admin, contactId, ctx);
     },
 
-    async addLabel(contactId, labelId) {
-      const { error } = await addLabelToContact(admin, { contact_id: contactId, label_id: labelId, added_via: INTEREST_ADDED_VIA });
+    async addLabel(contactId, labelId, pageSlug) {
+      const { error } = await addLabelToContact(admin, {
+        contact_id: contactId,
+        label_id: labelId,
+        added_via: interestAddedVia(pageSlug),
+      });
       if (error) throw new Error(`label add failed: ${errMsg(error)}`);
     },
 
+    async grantTopicOnly(contactId, ctx) {
+      const { data: c } = await admin.from("contacts").select("marketing_status").eq("id", contactId).maybeSingle();
+      if (c?.marketing_status !== "subscribed" && c?.marketing_status !== "unsubscribed_all") return "not_eligible";
+
+      // 511 not applied yet → no allow row can exist; write nothing at all.
+      const probe = await admin.from(TOPIC_OPTINS_TABLE).select("contact_id").limit(1);
+      if (probe.error) {
+        if (isMissingTable(probe.error)) return "unavailable";
+        throw new Error(`topic opt-in probe failed: ${errMsg(probe.error)}`);
+      }
+
+      const eventId = await insertConsentEvent(admin, contactId, ctx, { applied: true });
+      if (!eventId) throw new Error("consent event not recorded");
+
+      await liftTopicOptOut(admin, contactId, ctx);
+
+      const { error } = await admin
+        .from(TOPIC_OPTINS_TABLE)
+        .upsert(
+          { contact_id: contactId, label_id: ctx.labelId, source: interestAddedVia(ctx.pageSlug), consent_event_id: eventId },
+          { onConflict: "contact_id,label_id", ignoreDuplicates: true }
+        );
+      if (error) {
+        // The event above is append-only and already says applied:true, so
+        // don't pretend this didn't happen: surface it loudly.
+        if (isMissingTable(error)) return "unavailable";
+        throw new Error(`topic opt-in insert failed: ${errMsg(error)}`);
+      }
+      return "granted";
+    },
+
     async recordTopicOptIn(contactId, ctx, outcome) {
-      await recordConsentEvent(admin, {
-        contactId,
-        kind: "opted_in",
-        source: "web_form",
-        labelId: ctx.labelId,
-        // Contract §6 evidence keys plus what the request can prove.
-        evidence: {
-          ...ctx.evidence,
-          formId: `interest:${ctx.pageSlug}`,
-          page_slug: ctx.pageSlug,
-          src: ctx.source,
-          consent_text: ctx.consentText,
-          applied: outcome.applied,
-          ...(outcome.reason ? { reason: outcome.reason } : {}),
-        } as ConsentEvidence,
-      });
+      await insertConsentEvent(admin, contactId, ctx, outcome);
     },
   };
+}
+
+export const TOPIC_OPTINS_TABLE = "contact_topic_optins";
+
+/** Table-not-found from Postgres (42P01) or PostgREST's schema cache (PGRST205). */
+export function isMissingTable(e: unknown): boolean {
+  const x = e as { code?: string; message?: string } | null;
+  if (!x) return false;
+  if (x.code === "42P01" || x.code === "PGRST205") return true;
+  return /relation .*does not exist|could not find the table/i.test(x.message ?? "");
+}
+
+/**
+ * The opted_in consent event (contract §6 step 4). Returns its id, or null
+ * when it couldn't be written (best-effort, like recordConsentEvent: losing
+ * the log row must not fail the sign-up). consent_events is append-only, so
+ * `applied` is decided before the row is written.
+ */
+async function insertConsentEvent(
+  admin: Client,
+  contactId: string,
+  ctx: TopicConsentContext,
+  outcome: { applied: boolean; reason?: string }
+): Promise<string | null> {
+  const evidence: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries({
+    ...ctx.evidence,
+    formId: `interest:${ctx.pageSlug}`,
+    page_slug: ctx.pageSlug,
+    src: ctx.source,
+    consent_text: ctx.consentText,
+    applied: outcome.applied,
+    ...(outcome.reason ? { reason: outcome.reason } : {}),
+  })) {
+    if (v !== undefined && v !== null && v !== "") evidence[k] = v;
+  }
+  try {
+    const { data, error } = await admin
+      .from("consent_events")
+      .insert({
+        contact_id: contactId,
+        kind: "opted_in",
+        source: "web_form",
+        label_id: ctx.labelId,
+        evidence,
+      })
+      .select("id")
+      .single();
+    if (error) return null;
+    return (data as { id?: string } | null)?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /**

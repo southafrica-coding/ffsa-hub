@@ -13,6 +13,9 @@
 //     interest-created 'pending' contact who later ticks → 'subscribed'.
 //   - A topic opt-out is lifted only when they tick, and only for this topic.
 //     A global opt-out is never lifted here, and suppressions never are.
+//   - A globally unsubscribed contact who ticks gets THIS topic only through
+//     contact_topic_optins (migration 511, design D); until 511 is applied
+//     they stay excluded and the event records applied:false.
 //   - The flow never calls enrollOnLabelAdded, so no workflow email starts.
 
 import {
@@ -23,7 +26,7 @@ import {
   type PublicInterestPageClosed,
 } from "./contracts";
 import { clean, parseSubmission } from "./validate";
-import type { InterestContactOps, InterestStore, TopicConsentContext } from "./data";
+import type { ConsentBlock, InterestContactOps, InterestStore, TopicConsentContext } from "./data";
 import type { RateLimiter } from "@/lib/rate-limit";
 
 export type SubmitDeps = {
@@ -138,25 +141,45 @@ export async function submitInterest(
   };
 
   /**
-   * The tick, before the label goes on (Hub Data proposal §7):
-   *   suppressed         → nothing applied, no consent event
-   *   global unsubscribe → stays excluded; event written with applied:false
-   *   otherwise          → lift this topic's opt-out, promote an
-   *                        interest-created 'pending' contact, event applied:true
+   * The tick, part 1 — BEFORE the label goes on. Returns why a tick can't
+   * take full effect, if so:
+   *   suppressed         nothing applied, no consent event, no opt-out lifted
+   *   global_unsubscribe handled in part 2 (design D: topic-only allow row)
+   *   null               lift THIS topic's own opt-out, promote an
+   *                      interest-created 'pending' contact
    */
-  async function applyTick(contactId: string) {
+  async function prepareTick(contactId: string): Promise<ConsentBlock> {
     const block = await deps.contacts.consentBlock(contactId, s.email);
+    if (block === null) {
+      await deps.contacts.liftTopicOptOut(contactId, consentCtx);
+      await deps.contacts.promoteInterestPending(contactId);
+    }
+    return block;
+  }
+
+  /**
+   * The tick, part 2 — AFTER the label is on and the sign-up is saved, so a
+   * globally unsubscribed contact follows contract §10 step 4 in order:
+   * label, sign-up, opted_in event, contact_topic_optins.
+   */
+  async function finishTick(contactId: string, block: ConsentBlock) {
     if (block === "suppressed") {
       log("[interest] keep-updated not applied: address suppressed");
       return;
     }
-    if (block === "global_unsubscribe") {
-      await deps.contacts.recordTopicOptIn(contactId, consentCtx, { applied: false, reason: "global_unsubscribe" });
+    if (block === null) {
+      await deps.contacts.recordTopicOptIn(contactId, consentCtx, { applied: true });
       return;
     }
-    await deps.contacts.liftTopicOptOut(contactId, consentCtx);
-    await deps.contacts.promoteInterestPending(contactId);
-    await deps.contacts.recordTopicOptIn(contactId, consentCtx, { applied: true });
+    // Globally unsubscribed: this topic only, via contact_topic_optins (511).
+    const r = await deps.contacts.grantTopicOnly(contactId, consentCtx);
+    if (r === "granted") return;
+    // 511 not applied yet, or not eligible: stay excluded, say so.
+    if (r === "unavailable") log("[interest] contact_topic_optins missing (is 511 applied?): staying excluded");
+    await deps.contacts.recordTopicOptIn(contactId, consentCtx, {
+      applied: false,
+      reason: r === "unavailable" ? "topic_optins_unavailable" : "global_unsubscribe",
+    });
   }
 
   try {
@@ -174,8 +197,8 @@ export async function submitInterest(
     if (existing) return await alreadySignedUp(existing);
 
     // Every sign-up gets the label; a ticked one lifts its topic opt-out first.
-    if (s.keepUpdated) await applyTick(contactId);
-    await deps.contacts.addLabel(contactId, page.labelId);
+    const block = s.keepUpdated ? await prepareTick(contactId) : null;
+    await deps.contacts.addLabel(contactId, page.labelId, page.slug);
 
     const inserted = await deps.store.insertSignup({
       pageId: page.id,
@@ -194,6 +217,7 @@ export async function submitInterest(
       log(`[interest] sign-up insert failed (${page.slug}): ${inserted.reason} ${inserted.message ?? ""}`);
       return unavailable();
     }
+    if (s.keepUpdated) await finishTick(contactId, block);
     return { status: 201, body: { ok: true, status: "signed_up", signedUpAt: inserted.value.createdAt, keepUpdated: s.keepUpdated } };
   } catch (err) {
     log(`[interest] submit failed (${page.slug}): ${err instanceof Error ? err.message : String(err)}`);
@@ -209,10 +233,13 @@ export async function submitInterest(
     // §6: keep_updated = existing OR new). An untick is never a withdrawal.
     if (s.keepUpdated && !keep) {
       if (!tickHandled) {
-        await applyTick(first.contactId);
-        await deps.contacts.addLabel(first.contactId, page!.labelId);
+        const block = await prepareTick(first.contactId);
+        await deps.contacts.addLabel(first.contactId, page!.labelId, page!.slug);
+        await deps.store.markKeepUpdated(first.id, consentText, s.source);
+        await finishTick(first.contactId, block);
+      } else {
+        await deps.store.markKeepUpdated(first.id, consentText, s.source);
       }
-      await deps.store.markKeepUpdated(first.id, consentText, s.source);
       keep = true;
     }
     return { status: 200, body: { ok: true, status: "already_signed_up", signedUpAt: first.createdAt, keepUpdated: keep } };

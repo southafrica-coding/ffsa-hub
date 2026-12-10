@@ -169,8 +169,13 @@ export class FakeContacts implements InterestContactOps {
   async liftTopicOptOut(contactId: string, ctx: TopicConsentContext) {
     this.calls.push({ op: "liftTopicOptOut", args: [contactId, ctx] });
   }
-  async addLabel(contactId: string, labelId: string) {
-    this.calls.push({ op: "addLabel", args: [contactId, labelId] });
+  grant: "granted" | "unavailable" | "not_eligible" = "granted";
+  async grantTopicOnly(contactId: string, ctx: TopicConsentContext) {
+    this.calls.push({ op: "grantTopicOnly", args: [contactId, ctx] });
+    return this.grant;
+  }
+  async addLabel(contactId: string, labelId: string, pageSlug: string) {
+    this.calls.push({ op: "addLabel", args: [contactId, labelId, pageSlug] });
   }
   async recordTopicOptIn(contactId: string, ctx: TopicConsentContext, outcome: { applied: boolean; reason?: string }) {
     this.calls.push({ op: "recordTopicOptIn", args: [contactId, ctx, outcome] });
