@@ -836,6 +836,14 @@ export async function createScheduledInvoice(
       itemCode: string | null;
       description: string;
       amount: number;
+      /**
+       * Post a code-less line to THIS ledger account (and, with taxType, this
+       * tax type) instead of the org's first revenue account. Ignored when the
+       * line has an itemCode — the item decides then. Store delivery and
+       * coupon lines use it.
+       */
+      accountCode?: string | null;
+      taxType?: string | null;
       /** Already resolved against this organisation's tracking categories —
        * Xero rejects the whole invoice for an option it doesn't have. */
       tracking?: { category: string; option: string } | null;
@@ -913,7 +921,7 @@ export async function createScheduledInvoice(
     // the item (US → 1020/Tax Exempt, SA → 1030/No VAT), matching the org's
     // accounting structure.
     let fallbackAccount: string | null = null;
-    const needFallback = params.lineItems.some((li) => !li.itemCode);
+    const needFallback = params.lineItems.some((li) => !li.itemCode && !li.accountCode);
     if (needFallback) {
       try {
         const accountsRes = await xeroGet(
@@ -940,6 +948,9 @@ export async function createScheduledInvoice(
       };
       if (li.itemCode) {
         item.ItemCode = li.itemCode;
+      } else if (li.accountCode) {
+        item.AccountCode = li.accountCode;
+        if (li.taxType) item.TaxType = li.taxType;
       } else if (fallbackAccount) {
         item.AccountCode = fallbackAccount;
       }
@@ -951,7 +962,7 @@ export async function createScheduledInvoice(
 
     // Every line resolves an account (via item code or fallback) → can authorise.
     const allResolvable = params.lineItems.every(
-      (li) => li.itemCode || fallbackAccount
+      (li) => li.itemCode || li.accountCode || fallbackAccount
     );
     if (params.approve && !allResolvable) {
       return { success: false, error: "A line has no item code or revenue account, so Xero can't approve it. Nothing was created." };
