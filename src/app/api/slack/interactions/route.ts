@@ -40,6 +40,7 @@ import {
 } from "@/lib/prayer-room/booking-alerts";
 import { isVehicleAction } from "@/lib/vehicles/slack-alerts";
 import { handleVehicleInteraction, isVehicleView, type VehicleInteraction } from "@/lib/vehicles/slack-interactions";
+import { handleAccessInteraction, isAccessAction, type AccessInteraction } from "@/lib/operations/building-access/slack";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -135,6 +136,11 @@ export async function POST(request: Request) {
     (payload.type === "block_actions" && payload.actions?.[0] && isVehicleAction(payload.actions[0].action_id))
   ) {
     return handleVehicleInteraction(admin, payload as unknown as VehicleInteraction);
+  }
+
+  // ── Operations → Building access: Approve / Decline on request cards ──
+  if (payload.type === "block_actions" && payload.actions?.[0] && isAccessAction(payload.actions[0].action_id)) {
+    return handleAccessInteraction(admin, payload as unknown as AccessInteraction);
   }
 
   // ── the "Other…" modal ──

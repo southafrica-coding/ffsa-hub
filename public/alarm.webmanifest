@@ -1,0 +1,16 @@
+{
+  "name": "FFSA Alarm",
+  "short_name": "FFSA Alarm",
+  "description": "Arm, stay or disarm the FFSA base alarm.",
+  "id": "/alarm",
+  "start_url": "/alarm",
+  "scope": "/alarm",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0A0A0A",
+  "theme_color": "#0A0A0A",
+  "icons": [
+    { "src": "/alarm/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/alarm/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

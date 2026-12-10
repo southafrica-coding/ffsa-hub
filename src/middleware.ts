@@ -115,6 +115,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/store", // public Store endpoints (checkout, preview, page images, resend, redeem). NOT /api/store/admin — see storeStaffArea below
     "/t", // public tag landing (/t/[tag]) — the QR on every equipment tag; staff are sent on to the register
     "/track-intent", // public FFX track-intent survey (/track-intent/[token], migration 222) — same gotcha as /vr above
+    "/alarm.webmanifest", // public: the /alarm home-screen manifest (static, no data). Browsers fetch it without cookies. /alarm itself still needs sign-in
     "/.well-known", // public app-link files (apple-app-site-association, assetlinks.json) — fetched by Apple / Google with no session
     "/api/scan", // public door scanner actions — authorised by the token in the path, not session cookies
     "/api/serve/missio", // public Missio availability — authorised by the hashed token, not session cookies
