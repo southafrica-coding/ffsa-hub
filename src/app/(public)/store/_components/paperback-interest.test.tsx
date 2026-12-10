@@ -63,7 +63,7 @@ describe("PaperbackInterest", () => {
 
   it("shows a repeat email exactly the same thank-you as a new sign-up", async () => {
     const shown: string[] = [];
-    for (const _ of [0, 1]) {
+    for (let attempt = 0; attempt < 2; attempt++) {
       // The server answers "saved" for both a new email and a repeat one.
       const el = render(async () => ({ status: "saved" }));
       openAndFill(el);
