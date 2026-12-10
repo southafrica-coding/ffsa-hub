@@ -120,14 +120,23 @@ export function TrackTab({
   }
 
   const pct = summary.total === 0 ? 0 : Math.round((summary.confirmed / summary.total) * 100);
+  // People could not be matched across application and enrolment just now, so
+  // every count could count someone twice: show "—", never a number that might be wrong.
+  const off = summary.unavailable;
+  const n = (value: number) => (off ? "—" : String(value));
 
   return (
     <div>
+      {off && (
+        <p className="border-b border-rule px-5 py-3 text-[13px] text-[color:var(--text-secondary)] md:px-8">
+          The numbers on this tab are unavailable right now. Reload the page to try again.
+        </p>
+      )}
       <KpiStrip>
-        <Kpi lead label="In the pipeline" value={String(summary.total)} foot={pipelineFoot(summary)} />
-        <Kpi label="Track confirmed" value={`${summary.confirmed}`} foot={`${pct}% OF ${summary.total}`} bar={{ pct }} tick={false} />
-        <Kpi label="Emailed, no answer" value={String(summary.awaiting)} foot="WAITING ON A REPLY" tick={false} />
-        <Kpi label="Not asked yet" value={String(summary.notEmailed)} foot="NO TRACK, NO EMAIL SENT" tick={false} />
+        <Kpi lead label="In the pipeline" value={n(summary.total)} foot={off ? "UNAVAILABLE" : pipelineFoot(summary)} />
+        <Kpi label="Track confirmed" value={n(summary.confirmed)} foot={off ? "UNAVAILABLE" : `${pct}% OF ${summary.total}`} bar={off ? undefined : { pct }} tick={false} />
+        <Kpi label="Emailed, no answer" value={n(summary.awaiting)} foot={off ? "UNAVAILABLE" : "WAITING ON A REPLY"} tick={false} />
+        <Kpi label="Not asked yet" value={n(summary.notEmailed)} foot={off ? "UNAVAILABLE" : "NO TRACK, NO EMAIL SENT"} tick={false} />
       </KpiStrip>
 
       <SectionBar title="Who's doing what" meta="COURSE TILES ARE PART-YEAR ONLY · WHOLE PROGRAMME COUNTED ONCE" />
@@ -135,48 +144,49 @@ export function TrackTab({
         {summary.bySegment.map((s) => (
           <div key={s.code} className="border-r border-rule px-5 py-4 last:border-r-0">
             <div className="mono-label">{s.code}</div>
-            <div className="numeral mt-1 text-[44px] leading-none">{s.expected}</div>
+            <div className="numeral mt-1 text-[44px] leading-none">{n(s.expected)}</div>
             <div className="mt-1.5 font-mono text-[10px] tracking-[0.08em] text-[color:var(--text-muted)]">
-              {s.accepted} ACCEPTED · {s.enrolled} ENROLLED · {s.applying} APPLYING
+              {off ? "UNAVAILABLE" : `${s.accepted} ACCEPTED · ${s.enrolled} ENROLLED · ${s.applying} APPLYING`}
             </div>
           </div>
         ))}
         <div className="border-r border-rule bg-bone px-5 py-4 last:border-r-0">
           <div className="mono-label">Whole programme</div>
-          <div className="numeral mt-1 text-[44px] leading-none">{summary.whole}</div>
+          <div className="numeral mt-1 text-[44px] leading-none">{n(summary.whole)}</div>
           <div className="mt-1.5 font-mono text-[10px] tracking-[0.08em] text-[color:var(--text-muted)]">
-            {summary.unknown} STILL UNKNOWN
+            {off ? "UNAVAILABLE" : `${summary.unknown} STILL UNKNOWN`}
           </div>
         </div>
       </div>
 
       <div className="flex flex-wrap items-center gap-2 border-b border-rule px-5 py-3 md:px-8">
-        <button type="button" onClick={() => setFilter("all")}><Chip active={filter === "all"}>All {people.length}</Chip></button>
-        <button type="button" onClick={() => setFilter("whole")}><Chip active={filter === "whole"}>Whole programme {summary.whole}</Chip></button>
+        <button type="button" onClick={() => setFilter("all")}><Chip active={filter === "all"}>All{off ? "" : ` ${people.length}`}</Chip></button>
+        <button type="button" onClick={() => setFilter("whole")}><Chip active={filter === "whole"}>Whole programme{off ? "" : ` ${summary.whole}`}</Chip></button>
         {segments.map((s) => (
           <button key={s.code} type="button" onClick={() => setFilter(s.code)}>
             <Chip active={filter === s.code}>
-              {s.code} {people.filter((p) => p.track.kind === "segments" && p.track.codes.includes(s.code)).length}
+              {s.code}
+              {off ? "" : ` ${people.filter((p) => p.track.kind === "segments" && p.track.codes.includes(s.code)).length}`}
             </Chip>
           </button>
         ))}
-        <button type="button" onClick={() => setFilter("unknown")}><Chip active={filter === "unknown"}>Not answered {summary.unknown}</Chip></button>
+        <button type="button" onClick={() => setFilter("unknown")}><Chip active={filter === "unknown"}>Not answered{off ? "" : ` ${summary.unknown}`}</Chip></button>
         <span className="flex-1" />
         <button
           type="button"
-          disabled={busy !== null || summary.notEmailed === 0}
+          disabled={off || busy !== null || summary.notEmailed === 0}
           onClick={() => openPreview("send")}
           className="border border-ink bg-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-white hover:bg-[var(--ink-bg-hover)] disabled:opacity-40"
         >
-          {busy === "send" ? "Loading…" : `Email the ${summary.notEmailed} not asked`}
+          {busy === "send" ? "Loading…" : off ? "Email the ones not asked" : `Email the ${summary.notEmailed} not asked`}
         </button>
         <button
           type="button"
-          disabled={busy !== null || remindable === 0}
+          disabled={off || busy !== null || remindable === 0}
           onClick={() => openPreview("remind")}
           className="border border-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone disabled:opacity-40"
         >
-          {busy === "remind" ? "Loading…" : `Remind the ${remindable} waiting`}
+          {busy === "remind" ? "Loading…" : off ? "Remind the ones waiting" : `Remind the ${remindable} waiting`}
         </button>
       </div>
 
@@ -216,7 +226,7 @@ export function TrackTab({
                 </div>
               </div>
               <div className="mt-2 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-secondary)] md:mt-0">
-                {personStageLabel(p)}
+                {off ? "—" : personStageLabel(p)}
               </div>
               <div className={cn("mt-1 text-[13px] font-semibold md:mt-0", p.track.kind === "unknown" ? "text-[#B4B0A2]" : "text-ink")}>
                 {trackLabel(p)}

@@ -6,6 +6,8 @@ const state = vi.hoisted(() => ({
   enrols: [] as Array<{ program_id: string; status: string; user_id: string | null; person_email?: string | null }>,
   /** users.email by user id, as the service-role lookup would return it. */
   emails: {} as Record<string, string>,
+  /** Set to make the service-role email lookup fail. */
+  lookupError: null as string | null,
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -30,10 +32,13 @@ vi.mock("@/services/schools-analytics", () => ({
   }),
   getApplicationStatusRows: async () => ({ data: state.apps, error: null }),
   getEnrollmentStatusRows: async () => ({ data: state.enrols, error: null }),
-  withEnrollmentUserEmails: async (_admin: unknown, rows: Array<{ user_id: string | null }>) => ({
-    data: rows.map((r) => ({ ...r, user_email: r.user_id ? (state.emails[r.user_id] ?? null) : null })),
-    error: null,
-  }),
+  withEnrollmentUserEmails: async (_getAdmin: unknown, rows: Array<{ user_id: string | null }>) =>
+    state.lookupError
+      ? { data: rows, error: { message: state.lookupError } }
+      : {
+          data: rows.map((r) => ({ ...r, user_email: r.user_id ? (state.emails[r.user_id] ?? null) : null })),
+          error: null,
+        },
 }));
 
 import { GET } from "./route";
@@ -50,6 +55,7 @@ beforeEach(() => {
   state.apps = [];
   state.enrols = [];
   state.emails = {};
+  state.lookupError = null;
 });
 
 describe("GET /api/schools/dashboard-analytics", () => {
@@ -118,5 +124,16 @@ describe("GET /api/schools/dashboard-analytics", () => {
     const body = await (await GET()).json();
     const p1 = body.programs.find((p: { id: string }) => p.id === "p1");
     expect(p1.stages).toMatchObject({ accepted: 0, enrolled: 1, total: 1 });
+  });
+
+  it("fails closed when the email lookup fails: 500, no counts that could count a person twice", async () => {
+    state.apps = [{ program_id: "p1", status: "accepted", user_id: null, applicant_email: "a@x.com" }];
+    state.enrols = [{ program_id: "p1", status: "arrived", user_id: "u1" }];
+    state.lookupError = "lookup down";
+    const res = await GET();
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(body.error).toBe("lookup down");
+    expect(body.programs).toBeUndefined();
   });
 });

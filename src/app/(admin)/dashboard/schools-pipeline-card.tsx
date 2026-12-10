@@ -11,6 +11,10 @@ import { WidgetShell } from "./widget-shell";
 // are scaled against everyone at that school (the Total) and add up to it.
 // Not each stage normalised to full width, which would make every school look
 // identical.
+//
+// School names wrap instead of being cut short with an ellipsis, which made two
+// different "Fire & Fragrance …" schools look like one. On a phone the name takes its own line and the two
+// rates sit under it; from 480px they share the row, like the counts card.
 export function SchoolsPipelineCard() {
   const state = useSchoolsAnalytics();
 
@@ -58,15 +62,16 @@ export function SchoolsPipelineCard() {
               borderBottom: "1px solid var(--surface-2)",
             }}
           >
-            <div className="flex items-baseline justify-between" style={{ gap: "1rem" }}>
+            <div
+              className="flex flex-col gap-x-4 gap-y-1 min-[480px]:flex-row min-[480px]:items-baseline min-[480px]:justify-between"
+            >
               <p
                 style={{
                   fontSize: "13px",
                   fontWeight: 500,
                   color: "var(--text-primary)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
                 }}
               >
                 {p.name}

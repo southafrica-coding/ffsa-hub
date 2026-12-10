@@ -67,6 +67,12 @@ export function isGotIn(stage: StageKey): boolean {
 }
 
 export type TrackSummary = {
+  /**
+   * The enrolled users' emails could not be read, so people could not be matched
+   * across application and enrolment and every number below could count someone
+   * twice. Show them as unavailable.
+   */
+  unavailable: boolean;
   total: number;
   /** Accepted and not enrolled yet (the dashboard's Accepted). */
   accepted: number;
@@ -149,9 +155,9 @@ async function selectSurveys(db: Client, appIds: string[]) {
 export async function loadTrackPipeline(
   admin: Client,
   programId: string
-): Promise<{ segments: TrackSegment[]; people: PipelinePerson[] }> {
+): Promise<{ segments: TrackSegment[]; people: PipelinePerson[]; countsUnavailable: boolean }> {
   const segments = await getTrackSegments(admin, programId, ["active", "upcoming", "completed"]);
-  if (segments.length === 0) return { segments, people: [] };
+  if (segments.length === 0) return { segments, people: [], countsUnavailable: false };
 
   const codeById = new Map(segments.map((s) => [s.id, s.code]));
 
@@ -167,7 +173,7 @@ export async function loadTrackPipeline(
 
   const apps: Array<Record<string, any>> = responses ?? []; // eslint-disable-line @typescript-eslint/no-explicit-any
   const appIds = apps.map((a) => a.id as string);
-  if (appIds.length === 0) return { segments, people: [] };
+  if (appIds.length === 0) return { segments, people: [], countsUnavailable: false };
 
   const [choices, surveys, enrollmentsRes] = await Promise.all([
     selectIn(admin, "application_segment_choices", "application_response_id, billing_course_id", "application_response_id", appIds),
@@ -199,7 +205,15 @@ export async function loadTrackPipeline(
     user_id: (a.user_id as string | null) ?? null,
     applicant_email: (a.applicant_email as string | null) ?? null,
   }));
-  const withEmails = await withEnrollmentUserEmails(admin, enrollments, appRows);
+  const withEmails = await withEnrollmentUserEmails(() => admin, enrollments, appRows);
+  // Without the enrolled users' emails an application and its enrolment read as
+  // two people, so the counts and the one-row-per-person list can double count.
+  // Say so (callers show the counts as unavailable, same as the dashboard) rather
+  // than count anyway.
+  const countsUnavailable = withEmails.error !== null;
+  if (withEmails.error) {
+    console.error("track pipeline enrolment email lookup error:", withEmails.error.message);
+  }
   const peopleInSchool = resolveStagePeople(appRows, withEmails.data, [programId]).get(programId) ?? [];
   const personByApp = new Map<string, (typeof peopleInSchool)[number]>();
   for (const person of peopleInSchool) for (const row of person.applications) personByApp.set(row.id, person);
@@ -295,14 +309,19 @@ export async function loadTrackPipeline(
     if (!prev || (p.status === "accepted" && prev.status !== "accepted")) byKey.set(key, p);
   }
   const deduped = [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name));
-  return { segments, people: deduped };
+  return { segments, people: deduped, countsUnavailable };
 }
 
-export function summariseTrack(people: PipelinePerson[], segments: TrackSegment[]): TrackSummary {
+export function summariseTrack(
+  people: PipelinePerson[],
+  segments: TrackSegment[],
+  countsUnavailable = false
+): TrackSummary {
   const known = people.filter((p) => p.track.kind !== "unknown");
   const unknown = people.filter((p) => p.track.kind === "unknown");
   const applyingStage = (p: PipelinePerson) => p.stage === "applied" || p.stage === "waitlisted";
   return {
+    unavailable: countsUnavailable,
     total: people.length,
     accepted: people.filter((p) => p.stage === "accepted").length,
     enrolled: people.filter((p) => p.stage === "enrolled").length,

@@ -151,17 +151,25 @@ export default async function SchoolsPage({
   );
 
   // Applied, accepted and enrolled per school: one shared definition, each
-  // person counted once (lib/training/stage-counts).
+  // person counted once (lib/training/stage-counts). That needs the enrolled
+  // users' emails, read with the service-role client, which is only built when
+  // an application needs matching. If it cannot be built or the lookup fails the
+  // counts are unavailable ("—"), never counted anyway: without the emails an
+  // application and its enrolment read as two people. Same fail-closed rule as
+  // the dashboard counts (api/schools/dashboard-analytics).
   const enrolWithEmails = await withEnrollmentUserEmails(
-    createAdminClient(),
+    createAdminClient,
     enrolResult?.data ?? [],
     stageApplications?.data ?? []
   );
   if (enrolWithEmails.error) {
     console.error("schools enrolment email lookup error:", enrolWithEmails.error.message);
   }
+  const countsUnavailable = enrolWithEmails.error !== null;
   const enrolRows = enrolWithEmails.data;
-  const stageCounts = countStagesByProgram(stageApplications?.data ?? [], enrolRows, ids);
+  const stageCounts = countsUnavailable
+    ? null
+    : countStagesByProgram(stageApplications?.data ?? [], enrolRows, ids);
   // Wrap-up only concerns students marked enrolled (arrived) right now.
   const arrived = new Map<string, number>();
   for (const row of enrolRows) {
@@ -195,11 +203,11 @@ export default async function SchoolsPage({
         href: `/schools/${program.id}?wrapup=1`,
       });
     }
-    const stages = stageCounts.get(program.id);
+    const stages = stageCounts?.get(program.id);
     stats[program.id] = {
-      applied: stages?.applied ?? 0,
-      accepted: stages?.accepted ?? 0,
-      enrolled: stages?.enrolled ?? 0,
+      applied: stageCounts ? (stages?.applied ?? 0) : null,
+      accepted: stageCounts ? (stages?.accepted ?? 0) : null,
+      enrolled: stageCounts ? (stages?.enrolled ?? 0) : null,
       staff: staff.get(program.id) ?? 0,
       term: termProgress(courses.filter((c) => c.program_id === program.id)),
       wrapUpHref: due ? `/schools/${program.id}?wrapup=1` : null,

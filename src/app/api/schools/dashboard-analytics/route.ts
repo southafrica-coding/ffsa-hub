@@ -83,7 +83,7 @@ export async function GET() {
   // Tie a public application (email, no user id) to the enrolled person's
   // account, so one person is never counted as both accepted and enrolled.
   const enrolments = await withEnrollmentUserEmails(
-    createAdminClient(),
+    createAdminClient,
     enrolResult.data as EnrollmentRow[],
     appsResult.data as ApplicationRow[]
   );

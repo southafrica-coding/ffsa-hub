@@ -96,7 +96,7 @@ export async function GET() {
   // each, matched across application and enrolment (lib/training/stage-counts),
   // so these widgets always add up to Accepted + Enrolled.
   const enrolWithEmails = await withEnrollmentUserEmails(
-    admin,
+    () => admin,
     enrolResult.data as EnrollmentPerson[],
     applicantResult.data as ApplicantPerson[]
   );

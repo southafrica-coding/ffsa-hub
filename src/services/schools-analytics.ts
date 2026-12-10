@@ -92,14 +92,27 @@ export async function getEnrollmentStatusRows(
 // the service-role client. The caller must already have authorised the rows it
 // passes (they were read as the viewer); only emails of those rows' users are
 // read, they are used to match people, and nothing but counts leaves the server.
-// Skipped when no application needs matching by email.
+//
+// Skipped when no application needs matching by email, and then the service
+// client is never built: `getAdmin` is only called when the lookup is needed, so
+// a missing service key cannot break a page whose counts do not need it. When it
+// IS needed and the client cannot be built or the lookup fails, `error` is set
+// and `data` is the rows untouched. Callers must then treat their counts as
+// unavailable, not count anyway: without the emails an application and its
+// enrolment look like two people (the double count this lookup exists to prevent).
 export async function withEnrollmentUserEmails<E extends { user_id: string | null }>(
-  admin: Client,
+  getAdmin: () => Client,
   enrollments: E[],
   applications: Array<{ user_id: string | null; applicant_email: string | null }>
 ): Promise<{ data: Array<E & { user_email?: string | null }>; error: { message: string } | null }> {
   const needsMatching = applications.some((a) => !a.user_id && a.applicant_email?.trim());
   if (!needsMatching) return { data: enrollments, error: null };
+  let admin: Client;
+  try {
+    admin = getAdmin();
+  } catch (e) {
+    return { data: enrollments, error: { message: e instanceof Error ? e.message : "Could not open the email lookup" } };
+  }
   const ids = Array.from(
     new Set(enrollments.map((e) => e.user_id).filter((id): id is string => !!id))
   );

@@ -379,7 +379,7 @@ export async function applicationStats(input: {
   if (enrols.error) return { error: enrols.error.message };
   // The email lookup always uses the service-role client: users rows are not
   // readable by a program leader, and only matching (never emails) comes out.
-  const withEmails = await withEnrollmentUserEmails(createAdminClient(), enrols.data, apps.data);
+  const withEmails = await withEnrollmentUserEmails(createAdminClient, enrols.data, apps.data);
   if (withEmails.error) return { error: withEmails.error.message };
 
   let people = Array.from(resolveStagePeople(apps.data, withEmails.data, programIds).values()).flat();
