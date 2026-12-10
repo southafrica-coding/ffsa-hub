@@ -26,7 +26,10 @@ export async function POST(request: Request) {
   const user = await getAuthedUser(supabase);
   if (!user) return NextResponse.json({ error: "Not authenticated" }, { status: 401 });
   if (!(await canManageComms(supabase, user.id, ["communications.manage_labels"]))) {
-    return NextResponse.json({ error: "Not authorized" }, { status: 403 });
+    return NextResponse.json(
+      { error: "You don't have permission to create labels. Ask a communications manager." },
+      { status: 403 }
+    );
   }
 
   let body: { name?: string; category?: string | null };
