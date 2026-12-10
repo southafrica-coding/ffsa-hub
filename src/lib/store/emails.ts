@@ -11,6 +11,7 @@ import { FE, feButton, feCoords, feDivider, feEsc, feEyebrow, feHeading, feList,
 import { formatZar } from "./money";
 import { PDF_DOWNLOAD_LIMIT } from "./entitlements";
 import { appUrl, storeEmailsEnabled } from "./flags";
+import { PRINTED_COLLECT_PLACE, PRINTED_OPENS_LINE } from "./printed-edition";
 import { fulfilmentLabel } from "./settle";
 import type { FulfilmentStatus, StoreOrder, StoreOrderItem } from "./types";
 
@@ -232,13 +233,15 @@ function orderTotals(
 }
 
 /** The buyer's "where it's going" notice: address, phone, and what delivery cost. */
-function deliveryNotice(order: StoreOrder): string {
+function deliveryNotice(order: StoreOrder, printedBook = false): string {
   const lines = addressLines(order.delivery_address);
   const parts = [
     ...lines.map(feEsc),
     order.buyer_phone ? `Phone: ${feEsc(order.buyer_phone)}` : "",
   ].filter(Boolean);
-  return feNotice("Delivery", `We'll email you when it's on its way. We're sending it to:<br>${parts.join("<br>")}`);
+  // The printed Year-End Review: nothing ships before its date, so say so first.
+  const opens = printedBook ? `${feEsc(PRINTED_OPENS_LINE)}<br>` : "";
+  return feNotice("Delivery", `${opens}We'll email you when it's on its way. We're sending it to:<br>${parts.join("<br>")}`);
 }
 
 /**
@@ -262,7 +265,9 @@ function hasOwnDigital(links: { pdfs?: EmailPdfLink[]; reads?: EmailReadLink[] }
 export function orderConfirmationEmail(
   order: StoreOrder,
   items: StoreOrderItem[],
-  links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[]; signInUrl?: string | null }
+  links: { library: string; orders: string; pdfs?: EmailPdfLink[]; reads?: EmailReadLink[]; signInUrl?: string | null },
+  /** `printedBook`: the order includes the printed Year-End Review (see printed-order.ts). Adds one line about when shipping and collection open. */
+  opts: { printedBook?: boolean } = {}
 ) {
   const packs = items.some((i) => i.purpose === "code_pack");
   const hasPdf = Boolean(links.pdfs?.length);
@@ -287,8 +292,12 @@ export function orderConfirmationEmail(
     orderLinesTable(items),
     totalsTable(orderTotals(order)),
     packs ? feParagraph(`Your pack codes are on <a href="${feEsc(links.orders)}" style="color:${FE.YELLOW};">your orders page</a>. Hand one to each reader.`) : "",
-    order.fulfilment_method === "collect" ? feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base in Potchefstroom.") : "",
-    order.fulfilment_method === "delivery" ? deliveryNotice(order) : "",
+    order.fulfilment_method === "collect"
+      ? opts.printedBook
+        ? feNotice("Collect", `${feEsc(PRINTED_OPENS_LINE)}<br>We'll email you when your order is ready to collect from ${feEsc(PRINTED_COLLECT_PLACE)}.`)
+        : feNotice("Collect at base", "We'll email you when your order is ready to collect. Collect it from reception at the base in Potchefstroom.")
+      : "",
+    order.fulfilment_method === "delivery" ? deliveryNotice(order, opts.printedBook) : "",
     digital ? accessLaterSection({ library: links.library, includesPdf: hasPdf ? true : hasRead ? false : undefined, signInUrl }) : helpLine(),
   ].join("");
   return mail(`Your Fire & Fragrance order ${order.reference}`, doc("Your order is confirmed", body));
@@ -392,11 +401,20 @@ export function giftEmail(input: { fromName: string; title: string; code: string
   return mail(`${input.fromName} sent you ${input.title}`, doc("A gift from Fire & Fragrance", body));
 }
 
-export function fulfilmentEmail(order: Pick<StoreOrder, "reference">, status: FulfilmentStatus, tracking: string | null, ordersUrl: string) {
+export function fulfilmentEmail(
+  order: Pick<StoreOrder, "reference">,
+  status: FulfilmentStatus,
+  tracking: string | null,
+  ordersUrl: string,
+  /** `printedBook`: the order includes the printed Year-End Review. Adds the opening date to the preorder email and names our offices for collection. */
+  opts: { printedBook?: boolean } = {}
+) {
   const lines: Record<FulfilmentStatus, string> = {
-    preorder: "Your preorder is in. We'll email you when it's ready.",
+    preorder: opts.printedBook ? `Your preorder is in. ${PRINTED_OPENS_LINE} We'll email you when it's ready.` : "Your preorder is in. We'll email you when it's ready.",
     to_pack: "We're packing your order now.",
-    ready_to_collect: "Your order is ready to collect. Pick it up from reception at the base in Potchefstroom.",
+    ready_to_collect: opts.printedBook
+      ? `Your order is ready to collect. Pick it up from ${PRINTED_COLLECT_PLACE}.`
+      : "Your order is ready to collect. Pick it up from reception at the base in Potchefstroom.",
     shipped: "Your order is on its way.",
     collected: "You've collected your order. Enjoy it.",
     delivered: "Your order has been delivered.",

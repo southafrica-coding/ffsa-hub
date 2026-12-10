@@ -31,15 +31,23 @@ collect-only wording is gone.
   edition's buy box is unchanged above it.
 - The printed product's own page (`/store/p/yearendreview2026-print`): the same
   three sentences in a yellow-edged notice directly above the price and the
-  Preorder / Add to cart buttons; in the list "Shipping in South Africa for
-  R 60, or free collection from our offices at the base in Potchefstroom" and
-  "Ready from 15 February 2027. Printed copies can't be shipped or collected
-  before then"; a link back to the digital edition.
+  Preorder / Add to cart buttons (this is where the date and the shipping /
+  collection sentence are said, once); the subtitle says the date once more;
+  no list lines and nothing repeated in the description; a link back to the
+  digital edition.
 - Cart / checkout: a line note "Preorder, ready 15 February 2027"; the notice
   ("…can't be shipped or collected until 15 February 2027." + pay-now line)
-  above the Delivery choice (so before Pay); the choice "Collect at base, Free"
-  or "Ship in South Africa, R 60"; the summary shows "Shipping R 60" and the
-  total with it when shipping is chosen.
+  above the Delivery choice (so before Pay); the choice "Collect, Free"
+  ("Collect from our offices at the base in Potchefstroom. We'll email you when
+  it's ready.") or "Ship in South Africa, R 60"; the summary shows "Shipping
+  R 60", or "Collect from our offices at the base in Potchefstroom, Free", and
+  the total. Carts without the printed book (the caps) keep "Collect at base" /
+  "Collect from reception in Potchefstroom".
+- After payment, for orders that include the printed book only: the thanks page
+  and My orders say "Shipping and collection open on 15 February 2027."; the
+  order confirmation email (collection and shipping) and the "Your preorder is
+  in" email say the same line; collection is worded "…collect from our offices
+  at the base in Potchefstroom". Orders without the book are unchanged.
 - `/store`: a "Printed book" + "Preorder" card at R 320, and the "Coming soon"
   band reads "Year-End Review 2026 (Printed), shipping or collection from
   15 February 2027. Preorder now."
@@ -123,7 +131,7 @@ values (
   'yearendreview2026-print',
   'Year-End Review 2026 (Printed)',
   'Printed book. Ready from 15 February 2027',
-  E'The printed Year-End Review 2026: Presence that Forms, Mission that Multiplies. The same 35-page look back at the year across FFSA, as a printed book.\n\nPrinted copies can''t be shipped or collected until 15 February 2027. You pay now to reserve your copy, and we''ll email you when it''s ready. Choose shipping in South Africa for R 60, or collect it free from our offices at the base in Potchefstroom.',
+  'The printed Year-End Review 2026: Presence that Forms, Mission that Multiplies. The same 35-page look back at the year across FFSA, as a printed book.',
   'physical', 'draft', 32000,
   true, true, true, true, date '2027-02-15',
   false, false, false, 81, 'STORE-YER-2026-PRINT'
@@ -150,6 +158,14 @@ where slug = 'yearendreview2026-print' and price_cents = 32000
    cover until staff upload one in Store admin. (Checkout lines show the title
    box until then.)
 
-Not changed here: the order confirmation and fulfilment emails don't repeat
-the 15 February date ("Your preorder is in"); `emails.ts` is outside the Store
-pages, so that's a follow-up if wanted.
+Emails and after-payment pages (`emails.ts`, `fulfil.ts` and the staff
+fulfilment route are backend-owned; the change is small): orders that include
+the printed book get one extra line, "Shipping and collection open on
+15 February 2027." Order lines carry a product id, not a slug, so
+`src/lib/store/printed-order.ts` looks the printed product's id up by slug
+(read-only, never throws; if it fails the line is simply left out). No new
+column and no database write.
+
+Not changed here (review notes left for later): a book plus a cap in one order
+becomes `to_pack`, there is no per-order quantity cap, and nothing stops staff
+moving a printed order out of `preorder` before 15 February 2027.

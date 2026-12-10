@@ -13,6 +13,7 @@ import { settleStoreOrder, listEntitlementsFor, listCodesForItems } from "@/serv
 import { appUrl, storeEmailsEnabled } from "./flags";
 import { emailPdfPath } from "./signing";
 import { planSettlement } from "./settle";
+import { orderHasPrintedBook } from "./printed-order";
 import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
 import type { StoreCode, StoreEntitlement, StoreOrderItem } from "./types";
 import { invoiceStoreOrder, storeInvoiceApplies, storeXeroConfig } from "./xero-invoice";
@@ -74,7 +75,7 @@ export async function settleAndNotify(
       pdfs,
       reads,
       signInUrl,
-    });
+    }, { printedBook: await orderHasPrintedBook(admin, items) });
     await send({ to: order.buyer_email, ...confirmation, category: "store_order_confirmation", sourceId: order.id });
 
     const giftItems = items.filter((i) => i.purpose === "gift");
