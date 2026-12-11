@@ -19,9 +19,10 @@
 --      added_via; a merge only re-points contact_id). So a person who already
 --      held L from a staff add, import, ticket, form or the subscribe form keeps
 --      that added_via and is NOT affected: an unticked sign-up is not a withdrawal.
---   2. C has a sign-up on a page that uses L, AND
---   3. no sign-up of C on ANY page that uses L has keep_updated = true, AND
---   4. C has no in-force opt-in for L in consent_events: kind opted_in or
+--   2. no sign-up of C on ANY page that uses L has keep_updated = true (this
+--      holds when C has no sign-up row at all, e.g. after a contact merge or a
+--      failed sign-up insert: fails closed), AND
+--   3. C has no in-force opt-in for L in consent_events: kind opted_in or
 --      confirmed with label_id = L, earlier or later than the sign-up, not
 --      undone by a later muted_topic / unsubscribed / objected / deleted_request
 --      for L, or a later unsubscribed / objected / deleted_request for everything.
@@ -40,6 +41,7 @@
 --      muted_topic for L was recorded in consent_events at or after granted_at
 --      (backstop for flows that do not insert a new unsubscribes row, e.g. a
 --      second "unsubscribe from all" is a no-op on the unique global row).
+--      no unsubscribes row with source complaint or bounce_threshold (any scope).
 -- Revocation: triggers delete allow rows on (a) an unsubscribes insert, global
 -- (all rows) or for L (that row); (b) contacts.marketing_status changing to
 -- unsubscribed_all or bounced; (c) a consent_events insert of a withdrawal kind.
@@ -144,18 +146,16 @@ BEGIN
              WHERE cl.contact_id = p_contact_id
                AND cl.label_id   = p_label_id
                AND (cl.added_via = 'interest_page' OR left(cl.added_via, 9) = 'interest:'))
-    -- 2. and the person has a sign-up on a page that uses this label
-    AND EXISTS (SELECT 1
-              FROM public.comms_interest_signups s
-              JOIN public.comms_interest_pages  p ON p.id = s.page_id
-             WHERE s.contact_id = p_contact_id AND p.label_id = p_label_id)
-    -- 3. never ticked on any page sharing the label
+    -- 2. never ticked on any page sharing the label. Deliberately does NOT
+    --    require a sign-up row to exist: an interest label with no sign-up (a
+    --    contact merge re-points labels but not sign-ups; a failed sign-up
+    --    insert after the label was added) has no tick, so it fails closed.
     AND NOT EXISTS (SELECT 1
               FROM public.comms_interest_signups s
               JOIN public.comms_interest_pages  p ON p.id = s.page_id
              WHERE s.contact_id = p_contact_id AND p.label_id = p_label_id
                AND s.keep_updated)
-    -- 4. no in-force opt-in for the label from anywhere
+    -- 3. no in-force opt-in for the label from anywhere
     AND NOT EXISTS (SELECT 1
               FROM public.consent_events e
              WHERE e.contact_id = p_contact_id
@@ -171,7 +171,7 @@ END;
 $$;
 
 COMMENT ON FUNCTION public.interest_topic_unconsented(uuid, uuid) IS
-  'TRUE when this contact''s membership of the label came from an UNTICKED interest sign-up and nothing else gives marketing consent for the topic (migration 511). Used by v_campaign_audience. Service role, direct admin connection and campaign staff only.';
+  'TRUE when this contact''s membership of the label came from an interest sign-up that was never ticked (or has no sign-up row left) and nothing else gives marketing consent for the topic (migration 511). Used by v_campaign_audience. Service role, direct admin connection and campaign staff only.';
 
 -- ── 4. Allow helper ──
 CREATE OR REPLACE FUNCTION public.interest_topic_allowed(p_contact_id uuid, p_label_id uuid)
@@ -193,6 +193,12 @@ BEGIN
      WHERE o.contact_id = p_contact_id
        AND o.label_id   = p_label_id
        AND c.marketing_status IN ('subscribed', 'unsubscribed_all')
+       -- DB backstop: a complaint or bounce-threshold unsubscribe (any scope) is
+       -- final; no allow row can override it
+       AND NOT EXISTS (SELECT 1
+                 FROM public.unsubscribes u
+                WHERE u.contact_id = o.contact_id
+                  AND u.source IN ('complaint', 'bounce_threshold'))
        AND NOT EXISTS (SELECT 1
                  FROM public.consent_events w
                 WHERE w.contact_id = o.contact_id

@@ -644,6 +644,72 @@ DO $$ BEGIN
   RAISE NOTICE 'PASS direct admin connection works; EXECUTE revoked from anon and PUBLIC; helper is SECURITY DEFINER with search_path = ''''';
 END $$;
 
+-- ======================================================================
+-- Review fixes on #862: M1 (guard fails closed when the sign-up row is missing)
+-- and S1 (DB backstop: a complaint / bounce_threshold unsubscribe beats an allow row)
+-- Contacts 25..29. Contact 25/26 keep an interest:page-a label but have NO
+-- comms_interest_signups row (contact merge, or sign-up insert failed after the
+-- label was added). Contacts 27..29 unsubscribed from everything first, then
+-- ticked (label, ticked sign-up, opted_in event, allow row) exactly like 17..23.
+-- ======================================================================
+INSERT INTO public.contacts (id, email, email_normalized, marketing_status)
+  SELECT pg_temp.cid(i), 'c' || i || '@example.test', 'c' || i || '@example.test', 'subscribed'
+    FROM generate_series(25, 29) i;
+INSERT INTO public.contact_labels (contact_id, label_id, added_via) VALUES
+  (pg_temp.cid(25), '00000000-0000-0000-0000-0000000000b1', 'interest:page-a'),   -- orphan label, no sign-up, no opt-in
+  (pg_temp.cid(26), '00000000-0000-0000-0000-0000000000b1', 'interest:page-a');   -- orphan label, but a live opt-in
+INSERT INTO public.consent_events (contact_id, kind, label_id, source)
+  VALUES (pg_temp.cid(26), 'opted_in', '00000000-0000-0000-0000-0000000000b1', 'web_form');
+INSERT INTO public.campaign_contacts VALUES
+  ('00000000-0000-0000-0000-0000000000e5', pg_temp.cid(25));                         -- hand-picked into a campaign for L1
+-- 27: complaint, 28: ordinary preferences_page opt-out (control), 29: bounce_threshold
+INSERT INTO public.unsubscribes (contact_id, label_id, source, reason) VALUES
+  (pg_temp.cid(27), NULL, 'complaint',        'spam report'),
+  (pg_temp.cid(28), NULL, 'preferences_page', 'all'),
+  (pg_temp.cid(29), NULL, 'bounce_threshold', 'bounces');
+INSERT INTO public.consent_events (contact_id, at, kind, label_id, source)
+  SELECT pg_temp.cid(i), now() - interval '10 day', 'unsubscribed', NULL, 'preferences_page' FROM generate_series(27, 29) i;
+SET ROLE service_role;
+SELECT pg_temp.tick(i) FROM generate_series(27, 29) i;
+RESET ROLE;
+
+SET ROLE service_role;
+DO $$
+DECLARE got text;
+BEGIN
+  -- M1
+  IF EXISTS (SELECT 1 FROM public.comms_interest_signups WHERE contact_id IN (pg_temp.cid(25), pg_temp.cid(26))) THEN
+    RAISE EXCEPTION 'FAIL M1 fixture: contacts 25/26 must have no sign-up row';
+  END IF;
+  IF public.interest_topic_unconsented(pg_temp.cid(25), '00000000-0000-0000-0000-0000000000b1') IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL M1: orphaned interest label with no sign-up row and no opt-in must be unconsented';
+  END IF;
+  IF public.interest_topic_unconsented(pg_temp.cid(26), '00000000-0000-0000-0000-0000000000b1') IS NOT FALSE THEN
+    RAISE EXCEPTION 'FAIL M1: orphaned interest label WITH an in-force opt-in must not be unconsented';
+  END IF;
+  got := pg_temp.audience('e1');
+  IF got <> '2,3,4,5,8,17,26,28' THEN RAISE EXCEPTION 'FAIL M1/S1 C1 audience: %', got; END IF;
+  got := pg_temp.audience('e5');
+  IF got <> '2,3,4,5,8,17,26,28' THEN RAISE EXCEPTION 'FAIL M1 C5 audience (hand-picked orphan 25): %', got; END IF;
+  RAISE NOTICE 'PASS M1: interest label with no sign-up row and no opt-in (25) is unconsented and excluded (label route and hand-picked); with a live opt-in (26) it stays in  [C1 = %]', got;
+
+  -- S1
+  IF public.interest_topic_allowed(pg_temp.cid(27), '00000000-0000-0000-0000-0000000000b1') IS NOT FALSE THEN
+    RAISE EXCEPTION 'FAIL S1: allow row must not override a complaint unsubscribe';
+  END IF;
+  IF public.interest_topic_allowed(pg_temp.cid(29), '00000000-0000-0000-0000-0000000000b1') IS NOT FALSE THEN
+    RAISE EXCEPTION 'FAIL S1: allow row must not override a bounce_threshold unsubscribe';
+  END IF;
+  IF public.interest_topic_allowed(pg_temp.cid(28), '00000000-0000-0000-0000-0000000000b1') IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL S1 control: allow row after an ordinary preferences_page opt-out must still work';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.contact_topic_optins WHERE contact_id IN (pg_temp.cid(27), pg_temp.cid(28), pg_temp.cid(29))) IS NOT TRUE THEN
+    RAISE EXCEPTION 'FAIL S1 fixture: allow rows missing';
+  END IF;
+  RAISE NOTICE 'PASS S1: allow rows for a complaint (27) and a bounce_threshold (29) contact are ignored by interest_topic_allowed and the audience; an ordinary opt-out (28) still re-subscribes to L1 only';
+END $$;
+RESET ROLE;
+
 -- Rollback again with allow rows present, check exact restore, then re-apply.
 \ir ../rollbacks/511_comms_interest_audience_guard.sql
 DO $$
