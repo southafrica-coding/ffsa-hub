@@ -913,6 +913,52 @@ export type Database = {
           },
         ]
       }
+      contact_topic_optins: {
+        Row: {
+          consent_event_id: string | null
+          contact_id: string
+          granted_at: string
+          label_id: string
+          source: string
+        }
+        Insert: {
+          consent_event_id?: string | null
+          contact_id: string
+          granted_at?: string
+          label_id: string
+          source: string
+        }
+        Update: {
+          consent_event_id?: string | null
+          contact_id?: string
+          granted_at?: string
+          label_id?: string
+          source?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "contact_topic_optins_consent_event_id_fkey"
+            columns: ["consent_event_id"]
+            isOneToOne: false
+            referencedRelation: "consent_events"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_topic_optins_contact_id_fkey"
+            columns: ["contact_id"]
+            isOneToOne: false
+            referencedRelation: "contacts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "contact_topic_optins_label_id_fkey"
+            columns: ["label_id"]
+            isOneToOne: false
+            referencedRelation: "labels"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       contacts: {
         Row: {
           address_line_1: string | null
@@ -6021,8 +6067,17 @@ export type Database = {
           queued: number
         }[]
       }
+      comms_audience_caller_ok: { Args: never; Returns: boolean }
       comms_interest_form_is_valid: {
         Args: { def: Json }
+        Returns: boolean
+      }
+      interest_topic_allowed: {
+        Args: { p_contact_id: string; p_label_id: string }
+        Returns: boolean
+      }
+      interest_topic_unconsented: {
+        Args: { p_contact_id: string; p_label_id: string }
         Returns: boolean
       }
       find_library_matches_for_user: {

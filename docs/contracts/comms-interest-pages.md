@@ -1,6 +1,7 @@
 # Contract: Communications interest sign-up pages (data layer)
 
 Migration **510** (`supabase/migrations/510_comms_interest_pages.sql`, rollback in `supabase/rollbacks/`).
+Migration **511** (`supabase/migrations/511_comms_interest_audience_guard.sql`, stacked on 510) adds the marketing guard, section 10.
 Status: DRAFT, not applied anywhere. Owner: Hub Data. Backend builds the API against this, UI builds the pages against the API.
 
 A staff member creates an **interest page** at `/interest/<slug>`, tied to a **label** (a topic, e.g. "Missions Trips").
@@ -133,7 +134,7 @@ The server does this in one request handler. The database does not do it automat
 
 1. Find or create the contact from the standard fields (match on normalised email, then phone).
 2. Upsert the sign-up row (`page_id`, `contact_id`, `answers`, `keep_updated`, `consent_text`, `source`).
-3. **Label, on every sign-up (ticked or not)**: upsert `contact_labels (contact_id, label_id = page.label_id, added_via = 'interest_page')`.
+3. **Label, on every sign-up (ticked or not)**: add `contact_labels (contact_id, label_id = page.label_id, added_via = 'interest:<page slug>')` with INSERT ... ON CONFLICT DO NOTHING (`addLabelToContact`, which ignores duplicates). **`added_via` must start with `interest:`** (migration 511 also accepts the older exact value `interest_page`). The first source wins, so never update `added_via` on an existing label row, and if the label row already existed (the helper returns no inserted row) the person is not "interest-added" and is never excluded by the guard.
 4. **Consent, only when ticked (`keep_updated = true`)**: insert one `consent_events` row:
    `kind = 'opted_in'` (or `'confirmed'` once double opt-in is done), `label_id = page.label_id`, `source = 'web_form'`, `evidence = {"page_slug": "...", "src": "...", "consent_text": "..."}`, and store the shown wording in `signups.consent_text`.
    (`consent_events.source` currently only allows the values in its check constraint; `'web_form'` is the right one today.)
@@ -160,6 +161,33 @@ Free text tag from the URL (e.g. `?src=flyer-june`, `?src=qr-gate`). Server trim
 2. **Identity fields.** Every form keeps requiring first name plus at least one of email or phone (`comms_interest_form_is_valid`). The default `form_definition` is first name and email required, last name shown and optional, phone hidden.
 3. **Deleting pages.** A page that has sign-ups cannot be deleted (FK `ON DELETE RESTRICT`); staff close it (`is_closed = true`) instead.
 
-## 10. Marketing risk to settle with Backend (Hub Data check, 10 Dec 2026)
+## 10. Marketing guard (migration 511, stacked on 510)
 
-`v_campaign_audience` on prod sends to the members of a campaign's labels (`contact_labels`) when `contacts.marketing_status = 'subscribed'`, minus unsubscribes and suppressions. It does not look at consent. `contacts.marketing_status` defaults to `'subscribed'`, so a sign-up with `keep_updated = false` that gets the page label can be emailed by a campaign aimed at that label. Section 6 above does not solve this; options are listed in the Hub Data report to Lead of 10 Dec 2026.
+Problem: `v_campaign_audience` (v1, read by every send and the composer counts) mails all members of a campaign's labels when `contacts.marketing_status = 'subscribed'`, and `marketing_status` defaults to `'subscribed'`. An unticked sign-up gets the label, so without a guard it could be emailed.
+
+511 changes `v_campaign_audience` only (columns, `security_invoker`, grants unchanged; comment extended). `v_campaign_audience_v2` and `campaign_audience_breakdown` (migration 505) are mirrored later in 512. The rule, per campaign label L:
+
+- **Skipped:** a contact whose membership of L came from an interest sign-up (`added_via` = `interest:%` or `interest_page`), who has a sign-up on a page with label L, who never ticked `keep_updated` on ANY page with label L, and who has no in-force opt-in for L in `consent_events` (`opted_in` / `confirmed` with `label_id = L`, earlier OR later than the sign-up, not undone by a later `muted_topic` / `unsubscribed` / `objected` / `deleted_request` for L or for everything).
+- **Not skipped:** anyone who already held L from another source (staff add, CSV, ticket, form, subscribe form, workflow) before or after: an unticked sign-up is not a withdrawal and does not override them. Anyone who ticked on any page for L. Anyone with an in-force opt-in.
+- **Hand-picked contacts (`campaign_contacts`):** a campaign's topic is its labels. A hand-picked person is skipped when the rule holds for ANY label on that campaign. A hand-picked-only campaign with no labels has no topic, so nothing is skipped by this guard (their `marketing_status` still applies). Per-topic unsubscribes still do not apply to hand-picked people (existing behaviour, unchanged).
+- Still applied exactly as before: global unsubscribe (except a valid topic allow, below), suppressions, per-topic unsubscribe for label members, `marketing_status = 'subscribed'`. Transactional mail does not read this view.
+- Helpers `public.interest_topic_unconsented(contact_id, label_id)` and `public.interest_topic_allowed(contact_id, label_id)` (access check `public.comms_audience_caller_ok()`): SECURITY DEFINER, EXECUTE revoked from PUBLIC and anon, they only answer the service role, a direct admin connection, admin / super_admin / comms_admin and staff with `campaigns.read|draft|send`, `communications.send_emails|manage_labels`; anyone else gets 42501. The server does not need to call them.
+- `public.contact_topic_optins (contact_id, label_id, granted_at, source, consent_event_id)`, PK `(contact_id, label_id)`: RLS on, staff read (admin, comms_admin, campaigns.read, communications.manage_labels, contacts.view), writes by the service role only (no write policy, no write grant to authenticated).
+- Topic-only allow: a globally unsubscribed contact with a valid `contact_topic_optins` row for label L is mailed by campaigns aimed at L through labels, and nothing else. See Backend step 4.
+
+### What Backend (server code) must do
+
+1. Label every sign-up with `added_via = 'interest:<slug>'` (section 6). Do not use a different prefix.
+2. **Unticked new contact:** create the contact with `marketing_status = 'pending'`, never `subscribed`. **Only a contact the interest flow itself created may move `pending` to `subscribed`, and only when they tick.** Never change `marketing_status` of an existing contact, and never touch `unsubscribed_all`, `bounced` or `complained`.
+3. **Re-subscribe on tick (topic only).** A contact who earlier unsubscribed from THIS topic (a per-label `unsubscribes` row) and now ticks: delete only that label's `unsubscribes` row, add the label, write the `opted_in` event. Do not touch the global state. Careful: the trigger `contact_label_removal_records_unsubscribe` writes a per-label unsubscribe whenever a label row is deleted, and a global `unsubscribes` insert deletes ALL labels; do not remove other labels or insert opt-out rows as a side effect.
+4. **Globally unsubscribed contact who ticks** (`marketing_status = 'unsubscribed_all'` and/or a global `unsubscribes` row) gets THAT topic only (design D, Lead 10 Dec 2026). With the service role, in this order:
+   1. add `contact_labels (contact_id, label_id = page.label_id, added_via = 'interest:<slug>')` (no trigger removes it; the global trigger only runs on an `unsubscribes` insert);
+   2. upsert the sign-up with `keep_updated = true` and `consent_text`;
+   3. insert `consent_events` `kind = 'opted_in'`, `label_id = page.label_id`, `source = 'web_form'`, evidence as in section 6 (no double opt-in: the tick itself counts);
+   4. insert `contact_topic_optins (contact_id, label_id = page.label_id, source = 'interest:<slug>', consent_event_id = <that event id>)` with `ON CONFLICT (contact_id, label_id) DO NOTHING`; if a per-label `unsubscribes` row exists for this label, delete only that row first;
+   5. change nothing else: do NOT set `marketing_status = 'subscribed'`, do NOT delete the global `unsubscribes` row, do NOT insert per-label opt-outs for other labels.
+   The view then mails them for campaigns aimed at that label only: not for other labels, not as a hand-pick. Bounced (`marketing_status = 'bounced'`) and suppressed addresses (hard bounce, complaint, manual) stay excluded whatever they tick, and `pending` contacts are not covered (step 2 applies to them).
+   **Revocation is automatic** (database triggers, 511): an `unsubscribes` insert (global: all allow rows; per-label: that label), `marketing_status` changing to `unsubscribed_all` or `bounced`, or a `consent_events` insert of `unsubscribed` / `objected` / `deleted_request` (any or no label) or `muted_topic` (that label) at or after `granted_at`. Backstop: the view also ignores an allow row older than such an event. A repeat "unsubscribe from all" is a no-op on the unique global row, so the preferences route MUST keep writing its `unsubscribed` consent event (it does today).
+   **Contact merge:** `contact_topic_optins` rows of the merged-away contact cascade away with it; the merge should re-point them (`INSERT ... SELECT target ... ON CONFLICT DO NOTHING`) like it does for `unsubscribes`.
+5. `bounced` / suppressed / complained addresses stay excluded whatever they tick.
+6. `enrollOnLabelAdded` (`src/lib/workflows/enroll-on-label.ts`): skip enrolling when the label was added by an interest sign-up and the guard rule holds (unticked, no in-force opt-in), so label-triggered workflow emails are held back too. The workflow runner is not changed.
