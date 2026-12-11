@@ -22,6 +22,7 @@ import EvaluatorsPortal from "./components/evaluators";
 import AdminPanel from "./components/admin-panel";
 import PracticeView from "./components/practice-view";
 import PrayerRoomChrome, { type TabDef, type TabKey } from "./components/chrome";
+import { SchedulingCard } from "@/components/prayer-sets/scheduling-card";
 
 interface Props {
   userId: string;
@@ -37,6 +38,8 @@ interface Props {
   bookingActions: number;
   /** ?tab= on the URL — the practice notifications link straight to PRACTICE. */
   initialTab?: TabKey;
+  /** Prayer set scheduling manager (Jaden, Lizaan, prayer room staff). */
+  canSchedulePrayerSets?: boolean;
 }
 
 export default function PrayerRoomClient({
@@ -50,6 +53,7 @@ export default function PrayerRoomClient({
   pendingCount,
   bookingActions,
   initialTab,
+  canSchedulePrayerSets = false,
 }: Props) {
   const [tab, setTab] = useState<TabKey>(initialTab ?? "week");
 
@@ -78,6 +82,7 @@ export default function PrayerRoomClient({
 
   return (
     <div className="ffsa-screen">
+      {canSchedulePrayerSets && <SchedulingCard />}
       {(tab === "week" || tab === "day") && (
         <ScheduleView
           userId={userId}
