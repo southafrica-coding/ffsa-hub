@@ -26,6 +26,29 @@ type Row = {
   match: Person | null;
 };
 
+/**
+ * What a CSV row changes on a matched person. Only the columns the sheet
+ * actually gave are considered, and only when their value differs from what's
+ * stored, so an import never blanks or rewrites something set by hand. An
+ * empty result means nothing to send: Hub Backend answers 400 "Nothing to
+ * update" to PATCH {}.
+ */
+export function csvUpdateBody(r: Pick<Row, "evaluation_level" | "cleared_positions" | "current_team">, match: Person) {
+  const body: Record<string, unknown> = {};
+  if (r.evaluation_level && r.evaluation_level !== match.evaluation_level) body.evaluation_level = r.evaluation_level;
+  if (r.cleared_positions.length && !sameSet(r.cleared_positions, match.cleared_positions)) {
+    body.cleared_positions = r.cleared_positions;
+  }
+  if (r.current_team && r.current_team !== match.current_team) body.current_team = r.current_team;
+  return body;
+}
+
+function sameSet(a: string[], b: string[]): boolean {
+  const x = [...new Set(a)].sort();
+  const y = [...new Set(b)].sort();
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+}
+
 const HEADERS = {
   name: ["name", "full name", "display name", "person"],
   first: ["first name", "first", "firstname"],
@@ -108,20 +131,33 @@ export function CsvImport({
     setFailed([]);
     const bad: { name: string; why: string }[] = [];
     let i = 0;
+    let updated = 0;
+    let added = 0;
+    let unchanged = 0;
     for (const r of rows) {
-      // Only the columns the sheet actually gave are sent, so an import never
-      // blanks a team or position someone set by hand.
-      const body: Record<string, unknown> = {};
-      if (r.evaluation_level) body.evaluation_level = r.evaluation_level;
-      if (r.cleared_positions.length) body.cleared_positions = r.cleared_positions;
-      if (r.current_team) body.current_team = r.current_team;
-      const res = r.match
-        ? await call(`/api/prayer-sets/people/${r.match.id}`, { method: "PATCH", body })
-        : await call("/api/prayer-sets/people", {
-            method: "POST",
-            body: { display_name: r.display_name, email: r.email, eligible: true, ...body },
-          });
-      if (!res.ok) bad.push({ name: r.display_name, why: errorText(res.error, "this person") });
+      if (r.match) {
+        const body = csvUpdateBody(r, r.match);
+        if (Object.keys(body).length === 0) {
+          unchanged++;
+          setProgress(++i);
+          continue;
+        }
+        const res = await call(`/api/prayer-sets/people/${r.match.id}`, { method: "PATCH", body });
+        if (res.ok) updated++;
+        else bad.push({ name: r.display_name, why: errorText(res.error, "this person") });
+      } else {
+        // Only the columns the sheet actually gave are sent.
+        const body: Record<string, unknown> = {};
+        if (r.evaluation_level) body.evaluation_level = r.evaluation_level;
+        if (r.cleared_positions.length) body.cleared_positions = r.cleared_positions;
+        if (r.current_team) body.current_team = r.current_team;
+        const res = await call("/api/prayer-sets/people", {
+          method: "POST",
+          body: { display_name: r.display_name, email: r.email, eligible: true, ...body },
+        });
+        if (res.ok) added++;
+        else bad.push({ name: r.display_name, why: errorText(res.error, "this person") });
+      }
       setProgress(++i);
     }
     setBusy(false);
@@ -129,7 +165,9 @@ export function CsvImport({
     if (bad.length === 0) {
       setText("");
       setProgress(0);
-      onDone(`Imported ${plural(rows.length, "row")}: ${updates} updated, ${rows.length - updates} added.`);
+      const parts = [`${updated} updated`, `${added} added`];
+      if (unchanged) parts.push(`${unchanged} unchanged`);
+      onDone(`Imported ${plural(rows.length, "row")}: ${parts.join(", ")}.`);
     }
   }
 

@@ -13,13 +13,13 @@ import { call, errorText, type ApiError } from "./api";
 import {
   COLOURS,
   STATUS_LABEL,
-  dayInputToTs,
   fmtDay,
   generateRotationDates,
   isWeekday,
   parseDay,
   tsToDayInput,
 } from "./format";
+import { buildRotationCreate, buildRotationPatch } from "./rotation-payload";
 import { Btn, ColourDot, DrawerFooter, Field, Group, Notice, Toggle } from "./ui";
 import type { Colour, Rotation, RotationDate, RotationStatus } from "./types";
 
@@ -140,28 +140,15 @@ export function RotationEditor({
     setProblem(null);
     setBusy(true);
     setError(null);
-    const body = {
-      name: d.name.trim(),
-      start_date: d.start_date,
-      end_date: d.end_date,
-      week1_colour: d.week1_colour,
-      form_opens_at: d.form_opens ? dayInputToTs(d.form_opens, "start") : null,
-      form_closes_at: d.form_closes ? dayInputToTs(d.form_closes, "end") : null,
-      reminder_days_before: [...d.reminder_days_before].sort((a, b) => b - a),
-      gate_enabled: d.gate_enabled,
-      ...(isNew ? {} : { status: d.status }),
-    };
-    // Hub Backend takes { date, colour }. On an existing rotation the dates
-    // are only sent when they changed, because replacing them rebuilds cells.
-    const dates = kept.map((x) => ({ date: x.set_date, colour: x.colour }));
-    const original = isNew ? "" : JSON.stringify((rotation as Rotation).dates.map((x) => ({ date: x.set_date, colour: x.colour })));
-    const payload = isNew || JSON.stringify(dates) !== original ? { ...body, dates } : body;
     const r = isNew
-      ? await call("/api/prayer-sets/rotations", { method: "POST", body: payload })
-      : await call(`/api/prayer-sets/rotations/${(rotation as Rotation).id}`, { method: "PATCH", body: payload });
+      ? await call("/api/prayer-sets/rotations", { method: "POST", body: buildRotationCreate(d) })
+      : await call(`/api/prayer-sets/rotations/${(rotation as Rotation).id}`, {
+          method: "PATCH",
+          body: buildRotationPatch(rotation as Rotation, d),
+        });
     setBusy(false);
     if (!r.ok) return setError(r.error);
-    onSaved(isNew ? `${body.name} created.` : `${body.name} saved.`);
+    onSaved(isNew ? `${d.name.trim()} created.` : `${d.name.trim()} saved.`);
   }
 
   const kept = d.dates.filter((x) => x.on).length;

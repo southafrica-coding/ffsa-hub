@@ -28,12 +28,17 @@ export function ExportTab({ rotation, onChanged }: { rotation: Rotation; onChang
   const [flash, setFlash] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const [copied, setCopied] = useState<"yes" | "no" | null>(null);
   const isFinal = rotation.status === "final" || rotation.status === "archived";
+  // Hub Backend only exports a rotation whose status is exactly "final"
+  // (409 otherwise), so archived and unfinished rotations never ask for it.
+  const canExport = rotation.status === "final";
   const url = `/api/prayer-sets/rotations/${rotation.id}/export?format=${format}`;
 
   useEffect(() => {
     let live = true;
     setText(null);
     setCopied(null);
+    setError(null);
+    if (!canExport) return;
     void callText(url).then((r) => {
       if (!live) return;
       if (r.ok) {
@@ -47,7 +52,7 @@ export function ExportTab({ rotation, onChanged }: { rotation: Rotation; onChang
     return () => {
       live = false;
     };
-  }, [url, rotation.status]);
+  }, [url, canExport]);
 
   async function finalize() {
     setBusy(true);
@@ -126,7 +131,12 @@ export function ExportTab({ rotation, onChanged }: { rotation: Rotation; onChang
           {!isFinal && (
             <p className="text-[12.5px] text-[color:var(--text-tertiary)]">This is a draft until the rotation is final.</p>
           )}
-          {error ? (
+          {rotation.status === "archived" && (
+            <p className="text-[12.5px] text-[color:var(--text-tertiary)]">
+              This rotation is archived. Set its stage back to Final in the rotation settings to export it.
+            </p>
+          )}
+          {!canExport ? null : error ? (
             <Notice tone="error">{errorText(error, "the export")}</Notice>
           ) : (
             <pre className="max-h-[320px] min-h-[120px] overflow-y-auto whitespace-pre-wrap break-words border border-rule-strong bg-surface-2 p-3 font-mono text-[11.5px] leading-[1.55] text-ink">
@@ -134,16 +144,20 @@ export function ExportTab({ rotation, onChanged }: { rotation: Rotation; onChang
             </pre>
           )}
           <div className="grid grid-cols-2 gap-2.5 md:flex md:justify-end">
-            <Btn tone="outline" onClick={copy} disabled={!text}>
+            <Btn tone="outline" onClick={copy} disabled={!canExport || !text}>
               {copied === "yes" ? "Copied" : "Copy"}
             </Btn>
-            <BtnLink
-              tone="solid"
-              href={url}
-              download={`${rotation.name}.${FORMATS.find((f) => f.value === format)!.ext}`}
-            >
-              Download
-            </BtnLink>
+            {canExport ? (
+              <BtnLink
+                tone="solid"
+                href={url}
+                download={`${rotation.name}.${FORMATS.find((f) => f.value === format)!.ext}`}
+              >
+                Download
+              </BtnLink>
+            ) : (
+              <Btn disabled>Download</Btn>
+            )}
           </div>
           {copied === "no" && (
             <Notice tone="info">Couldn&rsquo;t copy automatically. Use Download, or select the text above and copy it.</Notice>
