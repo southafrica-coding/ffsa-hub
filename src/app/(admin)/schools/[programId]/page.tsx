@@ -465,7 +465,11 @@ export default async function ProgramDetailPage({
   // Track tab data — empty (and the tab hidden) unless the school is split into
   // segments. Read via the service-role client for the same reason as above.
   const trackPipeline = await loadTrackPipeline(admin, programId);
-  const trackSummary = summariseTrack(trackPipeline.people, trackPipeline.segments);
+  const trackSummary = summariseTrack(
+    trackPipeline.people,
+    trackPipeline.segments,
+    trackPipeline.countsUnavailable
+  );
 
   // ProgramDetail carries its own `.ffsa-screen` root + Masthead, so this
   // route adds no wrapper of its own — an extra div here would put the

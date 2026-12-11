@@ -19,7 +19,14 @@ type ProgramRow = {
  * rather than an invented 0%.
  */
 export type ProgramStats = {
-  students: number;
+  /**
+   * Each person once, in their current stage (lib/training/stage-counts). Null
+   * when the people could not be matched across application and enrolment just
+   * now: shown as "—", never as a number that might count someone twice.
+   */
+  applied: number | null;
+  accepted: number | null;
+  enrolled: number | null;
   staff: number;
   term: { pct: number; phase: string | null; week: number | null } | null;
   wrapUpHref?: string | null;
@@ -42,6 +49,12 @@ export function ProgramsTable({
         title="Schools"
         meta={`${programs.length} ${statusFilter === "archived" ? "archived" : "active"}`}
       />
+
+      {programs.some((p) => stats?.[p.id]?.applied === null) && (
+        <p className="border-b border-rule px-6 py-3 text-[12px] text-[color:var(--text-tertiary)]">
+          Applied, Accepted and Enrolled are unavailable right now. Reload the page to try again.
+        </p>
+      )}
 
       {programs.length === 0 ? (
         <p className="mono-label px-6 py-12 text-center">
@@ -87,8 +100,18 @@ export function ProgramsTable({
               </div>
 
               <div className="w-16">
-                <Numeral size={34}>{stat?.students ?? 0}</Numeral>
-                <div className="mono-label mt-2">Students</div>
+                <Numeral size={34}>{stat ? (stat.applied ?? "—") : 0}</Numeral>
+                <div className="mono-label mt-2">Applied</div>
+              </div>
+
+              <div className="w-16">
+                <Numeral size={34}>{stat ? (stat.accepted ?? "—") : 0}</Numeral>
+                <div className="mono-label mt-2">Accepted</div>
+              </div>
+
+              <div className="w-16">
+                <Numeral size={34}>{stat ? (stat.enrolled ?? "—") : 0}</Numeral>
+                <div className="mono-label mt-2">Enrolled</div>
               </div>
 
               <div className="w-16">

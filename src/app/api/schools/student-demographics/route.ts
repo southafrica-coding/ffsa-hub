@@ -3,7 +3,8 @@ import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getSchoolsCountScopes } from "@/lib/auth/schools-count-scopes";
 import { getCountryTierMap } from "@/services/school-billing";
-import { getScopedPrograms } from "@/services/schools-analytics";
+import { getScopedPrograms, withEnrollmentUserEmails } from "@/services/schools-analytics";
+import { resolveStagePeople } from "@/lib/training/stage-counts";
 import {
   getEnrollmentPeople,
   getApplicantPeople,
@@ -24,19 +25,14 @@ import {
 
 // Fee tier / nationality / gender breakdowns for the dashboard.
 //
-// The population is ONE deduped set: every person with an accepted application
-// OR an enrollment that is awaiting arrival or arrived, counted once. Such a
-// student almost always has an accepted application row too, so we dedup per
-// (program, user) to avoid counting the same person twice. This deliberately
-// excludes rejected / waitlisted / cancelled applicants and dismissed /
-// decided_to_leave / graduated enrollments — the question is "who is accepted
-// or coming/here", not "who is on the roster" or "who ever applied".
+// The population is ONE deduped set: exactly the people the dashboard counts
+// as Accepted or Enrolled (lib/training/stage-counts), each once. Applied,
+// waitlisted, declined, withdrawn and left (dismissed / decided to leave)
+// people are not in it, and an accepted application whose enrolment was
+// dismissed does not count. So the three breakdowns total Accepted + Enrolled.
 //
 // On the service-role client, see the note in services/schools-demographics.ts.
 // Scope is enforced here; only aggregate counts leave this handler.
-
-const ENROLLED_STATUSES = ["waiting_for_arrival", "arrived"];
-const ACCEPTED_STATUS = "accepted";
 
 export async function GET() {
   const supabase = await createClient();
@@ -96,21 +92,29 @@ export async function GET() {
     );
   }
 
-  const enrolments = (enrolResult.data as EnrollmentPerson[]).filter((e) =>
-    ENROLLED_STATUSES.includes(e.status)
+  // The same people the dashboard counts as Accepted or Enrolled: one stage
+  // each, matched across application and enrolment (lib/training/stage-counts),
+  // so these widgets always add up to Accepted + Enrolled.
+  const enrolWithEmails = await withEnrollmentUserEmails(
+    () => admin,
+    enrolResult.data as EnrollmentPerson[],
+    applicantResult.data as ApplicantPerson[]
   );
-  const applicants = (applicantResult.data as ApplicantPerson[]).filter(
-    (a) => a.status === ACCEPTED_STATUS
+  if (enrolWithEmails.error) {
+    return NextResponse.json({ error: enrolWithEmails.error.message }, { status: 500 });
+  }
+  const peopleByProgram = resolveStagePeople(
+    applicantResult.data as ApplicantPerson[],
+    enrolWithEmails.data,
+    programIds
   );
+  const population = Array.from(peopleByProgram.values())
+    .flat()
+    .filter((p) => p.stage === "accepted" || p.stage === "enrolled");
 
-  // One users lookup covering both scopes.
+  // One users lookup for everyone in the population.
   const userIds = Array.from(
-    new Set(
-      [
-        ...enrolments.map((e) => e.user_id),
-        ...applicants.map((a) => a.user_id),
-      ].filter((id): id is string => typeof id === "string" && id.length > 0)
-    )
+    new Set(population.map((p) => p.userId).filter((id): id is string => !!id))
   );
   const usersResult = await getUserDemographics(admin, userIds);
   if (usersResult.error) {
@@ -118,93 +122,28 @@ export async function GET() {
   }
   const userById = new Map(usersResult.data.map((u) => [u.id, u]));
 
-  // Citizenship captured on the application form (applicant_info.nationality) is
-  // far more complete than the sparse users.nationality profile field, so we
-  // prefer it — including for enrolled students, whose enrollment row carries no
-  // nationality of its own. Keyed by user because nationality is a personal
-  // attribute: any of a person's applications (any status) carries the same
-  // citizenship, so we scan the full application set, not just accepted ones.
-  const appNationalityByUser = new Map<string, string>();
-  for (const a of applicantResult.data as ApplicantPerson[]) {
-    const nat = a.applicant_info?.nationality?.trim();
-    if (a.user_id && nat && !appNationalityByUser.has(a.user_id)) {
-      appNationalityByUser.set(a.user_id, nat);
-    }
-  }
-  // Application first, then the users profile as a fallback. Null for people
-  // with no user id (handled inline where an application row is in hand).
-  const nationalityFor = (userId: string | null): string | null => {
-    if (!userId) return null;
-    return appNationalityByUser.get(userId) ?? userById.get(userId)?.nationality ?? null;
-  };
-
-  // Gender is collected as a per-program application question and copied onto
-  // applicant_info.gender (see the apply routes + migration 148). Like
-  // nationality, it's far more complete there than the sparse users.gender
-  // profile field — and enrolled students carry no gender on the enrollment
-  // row — so we prefer the application value, keyed per user.
-  const appGenderByUser = new Map<string, string>();
-  for (const a of applicantResult.data as ApplicantPerson[]) {
-    const g = normaliseGender(a.applicant_info?.gender);
-    if (a.user_id && g && !appGenderByUser.has(a.user_id)) {
-      appGenderByUser.set(a.user_id, g);
-    }
-  }
-  const genderFor = (userId: string | null): string | null => {
-    if (!userId) return null;
-    return (
-      appGenderByUser.get(userId) ??
-      normaliseGender(userById.get(userId)?.gender) ??
-      null
-    );
-  };
-
+  // Citizenship and gender captured on the application form (applicant_info)
+  // are far more complete than the sparse users profile fields, and an
+  // enrolment carries neither — so use any of the person's applications (any
+  // status: they are the same human), then the users profile as a fallback.
   const byProgram = new Map<string, Breakdown>(
     programIds.map((id) => [id, emptyBreakdown()])
   );
-  // Tracks which users are already counted in a program, so an accepted
-  // applicant who is also enrolled isn't counted twice. Keyed per program:
-  // the same person may legitimately appear in two different schools.
-  const countedByProgram = new Map<string, Set<string>>(
-    programIds.map((id) => [id, new Set<string>()])
-  );
-
-  // Enrolled (awaiting-arrival or arrived) students first — they anchor the
-  // dedup set.
-  for (const row of enrolments) {
-    const target = byProgram.get(row.program_id);
-    if (!target) continue;
-    const person: Person = {
-      programId: row.program_id,
-      nationality: nationalityFor(row.user_id),
-      gender: genderFor(row.user_id),
-    };
-    addPerson(target, person, tierMap as Record<string, Tier>);
-    // An enrolment orphaned by a deleted account (migration 207) has no user to
-    // dedupe on — it still counts as a person, it just can't anchor the set.
-    if (row.user_id) countedByProgram.get(row.program_id)?.add(row.user_id);
-  }
-
-  // Accepted applicants, skipping anyone already counted as enrolled in the
-  // same program. Anonymous applicants (no user row) can't be deduped and each
-  // represents a distinct person, so they're always counted.
-  for (const row of applicants) {
-    const target = byProgram.get(row.program_id);
-    if (!target) continue;
-    if (row.user_id && countedByProgram.get(row.program_id)?.has(row.user_id)) {
-      continue;
-    }
-    // Nationality and gender from this application first (incl. anonymous
-    // applicants, who have no user row), then any other application / users
-    // profile.
-    const person: Person = {
-      programId: row.program_id,
-      nationality:
-        row.applicant_info?.nationality?.trim() || nationalityFor(row.user_id),
-      gender: normaliseGender(row.applicant_info?.gender) ?? genderFor(row.user_id),
-    };
-    addPerson(target, person, tierMap as Record<string, Tier>);
-    if (row.user_id) countedByProgram.get(row.program_id)?.add(row.user_id);
+  for (const person of population) {
+    const apps = person.applications;
+    const profile = person.userId ? userById.get(person.userId) : undefined;
+    const nationality =
+      apps.map((a) => a.applicant_info?.nationality?.trim()).find((n): n is string => !!n) ??
+      profile?.nationality ??
+      null;
+    const gender =
+      apps.map((a) => normaliseGender(a.applicant_info?.gender)).find((g) => !!g) ??
+      normaliseGender(profile?.gender) ??
+      null;
+    const programId = (person.enrollment ?? apps[0])?.program_id;
+    const target = programId ? byProgram.get(programId) : undefined;
+    if (!target || !programId) continue;
+    addPerson(target, { programId, nationality, gender } satisfies Person, tierMap as Record<string, Tier>);
   }
 
   const shape = (byProgram: Map<string, Breakdown>) => {

@@ -1,10 +1,15 @@
 "use client";
 
 import Link from "next/link";
+import { STAGE_KEYS, STAGE_LABELS, type StageCounts } from "@/lib/training/stage-counts";
 import { useSchoolsAnalytics } from "./use-schools-analytics";
 import { WidgetShell, WidgetEmpty } from "./widget-shell";
 
-// "How many students have applied to each school, and how many got in."
+// "How many people are applied, accepted and enrolled at each school."
+// Each person is in one stage only (lib/training/stage-counts), so Applied +
+// Accepted + Enrolled + the other stages (declined, withdrawn, ...) add up to
+// Total. The other stages are shown under the numbers so Total visibly adds up.
+// On a phone each school stacks: name on its own line, the four numbers below.
 // Self-hides for anyone the analytics endpoint refuses — the same belt-and-
 // braces the other permission-scoped cards use.
 export function SchoolsCountsCard() {
@@ -19,16 +24,30 @@ export function SchoolsCountsCard() {
       {/* Aggregate strip — only present for viewers scoped to every school. */}
       {totals && (
         <div
-          className="grid grid-cols-3"
           style={{
             padding: "1rem 1.5rem",
             borderBottom: "1px solid var(--rule)",
             background: "var(--surface-2)",
           }}
         >
-          <TotalCell label="Applications" value={totals.applications} />
-          <TotalCell label="Accepted" value={totals.accepted} accent />
-          <TotalCell label="Enrolled" value={totals.enrolled} />
+          <div className="grid grid-cols-4 gap-x-4">
+            <TotalCell label="Applied" value={totals.stages.applied} />
+            <TotalCell label="Accepted" value={totals.stages.accepted} accent />
+            <TotalCell label="Enrolled" value={totals.stages.enrolled} />
+            <TotalCell label="Total" value={totals.stages.total} />
+          </div>
+          {otherStages(totals.stages) && (
+            <p
+              style={{
+                fontSize: "11px",
+                color: "var(--text-tertiary)",
+                marginTop: "0.6rem",
+                letterSpacing: "0.02em",
+              }}
+            >
+              Total also includes {otherStages(totals.stages)}
+            </p>
+          )}
         </div>
       )}
 
@@ -37,23 +56,19 @@ export function SchoolsCountsCard() {
           <Link
             key={p.id}
             href={`/schools/${p.id}`}
-            className="grid items-center transition-colors duration-150 hover:bg-[color:var(--surface-2)]"
+            className="grid grid-cols-4 items-center gap-x-2.5 gap-y-2.5 transition-colors duration-150 hover:bg-[color:var(--surface-2)] min-[480px]:grid-cols-[minmax(0,1fr)_auto_auto_auto_auto]"
             style={{
-              gridTemplateColumns: "1fr auto auto auto",
-              gap: "1rem",
               padding: "0.85rem 1.5rem",
               borderBottom: "1px solid var(--surface-2)",
             }}
           >
-            <div style={{ minWidth: 0 }}>
+            <div className="col-span-4 min-[480px]:col-span-1" style={{ minWidth: 0 }}>
               <p
                 style={{
                   fontSize: "13px",
                   fontWeight: 500,
                   color: "var(--text-primary)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
+                  overflowWrap: "anywhere",
                 }}
               >
                 {p.name}
@@ -67,17 +82,30 @@ export function SchoolsCountsCard() {
                 }}
               >
                 {p.code}
-                {p.inFlight > 0 && (
+                {p.stages.applied > 0 && (
                   <span style={{ color: "var(--ink)" }}>
                     {" · "}
-                    {p.inFlight} awaiting decision
+                    {p.stages.applied} awaiting decision
                   </span>
                 )}
               </p>
+              {otherStages(p.stages) && (
+                <p
+                  style={{
+                    fontSize: "10px",
+                    color: "var(--text-tertiary)",
+                    marginTop: "2px",
+                    letterSpacing: "0.04em",
+                  }}
+                >
+                  Total also includes {otherStages(p.stages)}
+                </p>
+              )}
             </div>
-            <Count label="Applied" value={p.applications} />
-            <Count label="Accepted" value={p.accepted} accent />
-            <Count label="Enrolled" value={p.enrolled} />
+            <Count label="Applied" value={p.stages.applied} />
+            <Count label="Accepted" value={p.stages.accepted} accent />
+            <Count label="Enrolled" value={p.stages.enrolled} />
+            <Count label="Total" value={p.stages.total} />
           </Link>
         ))}
       </div>
@@ -85,6 +113,14 @@ export function SchoolsCountsCard() {
       {programs.length === 0 && <WidgetEmpty>No schools are active.</WidgetEmpty>}
     </WidgetShell>
   );
+}
+
+/** Declined, withdrawn and the rest, only when there are any. Not in the three headline numbers, but in Total. */
+function otherStages(stages: StageCounts): string | null {
+  const parts = STAGE_KEYS.filter(
+    (key) => !["applied", "accepted", "enrolled"].includes(key) && stages[key] > 0
+  ).map((key) => `${stages[key]} ${STAGE_LABELS[key].toLowerCase()}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 function Count({
@@ -97,7 +133,7 @@ function Count({
   accent?: boolean;
 }) {
   return (
-    <div style={{ textAlign: "right", minWidth: "62px" }}>
+    <div className="text-left min-[480px]:text-right" style={{ minWidth: "44px" }}>
       <p
         style={{
           fontFamily: "var(--font-condensed)", fontWeight: 900, textTransform: "uppercase",
@@ -145,12 +181,12 @@ function TotalCell({
           marginBottom: "3px",
         }}
       >
-        All schools · {label}
+        {label}
       </p>
       <p
         style={{
           fontFamily: "var(--font-condensed)", fontWeight: 900, textTransform: "uppercase",
-          fontSize: "1.9rem",
+          fontSize: "clamp(1.45rem, 6.4vw, 1.9rem)",
           lineHeight: 1,
           color: accent ? "var(--ink)" : "var(--text-primary)",
         }}

@@ -164,7 +164,7 @@ export function validateWrapUpPayload(input: {
     return { ok: false, status: 400, error: "This school has not ended yet." };
   }
   if (input.arrivedIds.length === 0) {
-    return { ok: false, status: 400, error: "There are no arrived students to wrap up." };
+    return { ok: false, status: 400, error: "There are no enrolled students to wrap up." };
   }
   if (input.outcomes.length === 0) {
     return { ok: false, status: 400, error: "Outcomes are required." };
@@ -185,7 +185,7 @@ export function validateWrapUpPayload(input: {
     return {
       ok: false,
       status: 400,
-      error: "Outcomes must include every student who arrived, and only those students.",
+      error: "Outcomes must include every enrolled student, and only those students.",
     };
   }
   return { ok: true };
@@ -195,8 +195,8 @@ export function validateWrapUpPayload(input: {
 export function enrollmentStatusDisplay(status: string): string {
   if (isWrapUpStatus(status)) return WRAP_UP_STATUS_LABELS[status];
   if (status === "completed") return "Graduated";
-  if (status === "waiting_for_arrival") return "Waiting for arrival";
-  if (status === "arrived") return "Arrived";
+  if (status === "waiting_for_arrival") return "Accepted";
+  if (status === "arrived") return "Enrolled";
   if (status === "dismissed") return "Dismissed";
   return status.replace(/_/g, " ");
 }

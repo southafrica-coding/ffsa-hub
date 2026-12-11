@@ -153,10 +153,10 @@ const STATUS_ORDER: StudentStatus["key"][] = [
 ];
 
 const STATUS_CHIP: Record<StudentStatus["key"], string> = {
-  expected: "Not arrived",
+  expected: "Not enrolled",
   no_show: "No-show",
   waiting: "Waiting",
-  arrived: "Arrived",
+  arrived: "Enrolled",
   between: "Between courses",
   finished: "Finished",
   graduated: "Graduated",
@@ -362,6 +362,10 @@ export function RosterTab({
           {actions}
         </div>
       </div>
+
+      <p className="roster-hint border-b border-rule px-5 py-2 text-[12px] text-[color:var(--text-tertiary)] md:px-8">
+        Accepted on the dashboard can include an accepted person with no enrolment row yet. They are not on this roster.
+      </p>
 
       {/* Column head — desktop only; the phone layout is a card per student. */}
       <div
