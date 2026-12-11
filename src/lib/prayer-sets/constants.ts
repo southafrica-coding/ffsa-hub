@@ -84,7 +84,7 @@ export const MAX_ROTATION_DATES = 120;
 
 /** Where members fill in the availability form (built by Hub UI). */
 export function availabilityFormPath(rotationId: string): string {
-  return `/prayer-sets/availability/${rotationId}`;
+  return `/prayer-room/scheduling/availability/${rotationId}`;
 }
 
 /**
