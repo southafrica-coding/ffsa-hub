@@ -102,7 +102,7 @@ export function subRequestMessage(n: SubRequestNotice): string {
     n.kind === "posted"
       ? [`:raising_hand: *Sub request:* ${who} needs a sub for ${when}.`, n.reason ? `> ${n.reason.replace(/\n/g, "\n> ")}` : null]
       : [`:white_check_mark: *Sub claimed:* ${n.claimantName ?? "Someone"} will cover ${who}'s ${when}. Mark it filled in the Hub to update the grid.`];
-  lines.push(`<${APP_URL}/prayer-sets|Open prayer set scheduling>`);
+  lines.push(`<${APP_URL}/prayer-room/scheduling|Open prayer set scheduling>`);
   return lines.filter(Boolean).join("\n");
 }
 
