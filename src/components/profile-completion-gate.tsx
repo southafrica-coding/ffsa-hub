@@ -26,6 +26,7 @@ import { AGREEMENTS_UNAVAILABLE_MESSAGE } from "@/lib/consent/unavailable";
 import { ReloadPageButton } from "./profile/reload-page-button";
 import { userIsStaff } from "@/lib/users/is-staff";
 import { familyGatePlan } from "@/lib/users/marital-status";
+import { AvailabilityGate } from "./prayer-sets/availability-gate";
 
 // Full-screen blocking overlay: blurs and disables the page behind the panel.
 function BlockingOverlay({
@@ -282,6 +283,11 @@ export async function ProfileCompletionGate({
     );
   }
 
+  // 2a) Profile and consent gates passed. Prayer set availability gate
+  //     (client side, FAILS OPEN): blocks only when the caller has an open,
+  //     gate-enabled rotation they haven't answered. See availability-gate.tsx.
+  const page = <AvailabilityGate>{children}</AvailabilityGate>;
+
   // 3) Cleared — non-blocking nudge if insurance is approaching expiry. Skip it
   //    when a valid successor policy is already queued: it auto-takes-over the
   //    day after this one lapses, so they won't lose access and don't need nudging.
@@ -304,7 +310,7 @@ export async function ProfileCompletionGate({
             ).slice(0, 10),
           }}
         />
-        {children}
+        {page}
       </>
     );
   }
@@ -330,10 +336,10 @@ export async function ProfileCompletionGate({
             health_insurance_no_expiry: "true",
           }}
         />
-        {children}
+        {page}
       </>
     );
   }
 
-  return <>{children}</>;
+  return page;
 }
