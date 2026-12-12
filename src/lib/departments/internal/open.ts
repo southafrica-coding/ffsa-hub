@@ -84,21 +84,28 @@ export type OpenedDepartment = Omit<DepartmentContext, "admin"> & {
   access: DepartmentAccessFlags;
 };
 
-/** detail: people/OKRs/rocks. budget: budget routes. any: the home itself. */
+/**
+ * detail: people/OKRs/rocks. budget: budget routes. any: the home itself
+ * (detail or budget; a HULC-role-only viewer does NOT pass "any").
+ * hulc: the HULC Follow-up service routes (canUseHulcFollowUp, slug hulk only).
+ */
 export async function openDepartment(
   slug: string,
-  need: "detail" | "budget" | "any"
+  need: "detail" | "budget" | "any" | "hulc"
 ): Promise<{ response: NextResponse } | OpenedDepartment> {
   const ctx = await loadDepartment(slug);
   if (!isDepartmentContext(ctx)) return ctx;
-  const decision = await loadMinistryAccess(ctx.supabase, ctx.department.id);
+  const decision = await loadMinistryAccess(ctx.supabase, ctx.department.id, { slug: ctx.department.slug });
   if (!decision.ok) return { response: notAuthorized() };
+  const { access } = decision;
   const allowed =
     need === "detail"
-      ? decision.access.canSeeDepartmentDetail
+      ? access.canSeeDepartmentDetail
       : need === "budget"
-        ? decision.access.canSeeBudget
-        : !decision.denied;
+        ? access.canSeeBudget
+        : need === "hulc"
+          ? access.canUseHulcFollowUp === true
+          : access.canSeeDepartmentDetail || access.canSeeBudget;
   if (!allowed) return { response: notFound("Department not found") };
   return { ...ctx, admin: createAdminClient(), access: decision.access };
 }

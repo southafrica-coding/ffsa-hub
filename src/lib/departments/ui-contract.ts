@@ -48,6 +48,15 @@ export interface DepartmentAccess {
   canEditBudget: boolean;
   canEditRocks: boolean;
   canSeePeopleEmails: boolean;
+  /**
+   * HULC Follow-up service (slug "hulk" only, HULC_FOLLOW_UP_ENABLED only):
+   * FFSA admin or a live HULC role. Does not open any department tab.
+   * Field-only viewers (this true, detail and budget false) see no tabs and
+   * land on /departments/hulk/follow-up. Contract: src/lib/hulc/contract.ts.
+   * Optional so existing fixtures stay valid; treat a missing value as false.
+   * The loaders always set it.
+   */
+  canUseHulcFollowUp?: boolean;
 }
 
 export interface DepartmentSummary {
