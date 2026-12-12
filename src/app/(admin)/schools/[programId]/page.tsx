@@ -116,7 +116,7 @@ function withDeletedPersonIdentity(rows: any[]): any[] {
 function staffApplicantFromResponse(
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   row: any,
-  review: { notes: string | null; interview_outcome: string } | undefined
+  review: { notes: string | null; interview_outcome: string; updated_at?: string | null } | undefined
 ): StaffApplicant {
   const user = Array.isArray(row.users) ? row.users[0] : row.users;
   const info = (row.applicant_info ?? {}) as Record<string, string | null>;
@@ -141,6 +141,7 @@ function staffApplicantFromResponse(
     answers,
     notes: form.notes,
     interviewOutcome: form.outcome,
+    reviewUpdatedAt: review?.updated_at ?? null,
   };
 }
 
@@ -238,12 +239,13 @@ export default async function ProgramDetailPage({
       application_response_id: string;
       notes: string | null;
       interview_outcome: string;
+      updated_at: string | null;
     }> = [];
     if (ids.length > 0) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const { data } = await (supabase as any)
         .from("application_staff_reviews")
-        .select("application_response_id, notes, interview_outcome")
+        .select("application_response_id, notes, interview_outcome, updated_at")
         .in("application_response_id", ids)
         .eq("author_id", session.user.id);
       reviewRows = data ?? [];
@@ -254,6 +256,7 @@ export default async function ProgramDetailPage({
         <StaffApplicants
           programId={programId}
           programName={program.name}
+          viewerId={session.user.id}
           applicants={hydrated.map((row: { id: string }) =>
             staffApplicantFromResponse(row, byResponse.get(row.id))
           )}

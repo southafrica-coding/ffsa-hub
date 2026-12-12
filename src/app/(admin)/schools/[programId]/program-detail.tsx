@@ -58,6 +58,8 @@ import { ApplicantReview, type PipelineStage, type ReviewCheck, type ShownInterv
 import { ResendAcceptanceAction } from "./resend-acceptance-action";
 import { SendBackSheet } from "@/components/schools/send-back-sheet";
 import { useSendBack } from "@/components/schools/use-send-back";
+import { useInterviewAutosave } from "@/components/schools/use-interview-autosave";
+import { InterviewSaveStatus } from "@/components/schools/interview-save-status";
 import {
   INTERVIEW_OUTCOME_LABEL,
   type InterviewOutcome,
@@ -65,9 +67,9 @@ import {
 import {
   draftFromSaved,
   emptyInterviewDraft,
-  interviewClearFlags,
   interviewFormFromReview,
   nextDraftAfterLoad,
+  ownInterviewReview,
   reconcileInterviewDraft,
   savedInterviewFor,
   type InterviewDraft,
@@ -395,8 +397,8 @@ function StorageImage({
   );
 }
 
-function isStoragePath(value: string): boolean {
-  return value.startsWith("applications/") && value.length > 20;
+function isStoragePath(value: unknown): value is string {
+  return typeof value === "string" && value.startsWith("applications/") && value.length > 20;
 }
 
 // ────────────────────────────────────────────────────────────
@@ -1817,7 +1819,9 @@ function ApplicantEmailStatusBadge({ email }: { email: ApplicantEmailRow }) {
  * a check it cannot answer would be worse than no check at all.
  */
 function reviewChecks(resp: AppResponse, refs: ReferenceRequest[]): ReviewCheck[] {
-  const answered = (resp.answers ?? []).filter((a) => a.answer?.trim()).length;
+  const answered = (resp.answers ?? []).filter(
+    (a) => typeof a.answer === "string" && a.answer.trim()
+  ).length;
   const total = (resp.answers ?? []).length;
   const refsIn = refs.filter((r) => r.status === "submitted").length;
   const decided = ["accepted", "waitlisted", "rejected"].includes(resp.status);
@@ -2122,11 +2126,13 @@ function ApplicantsTab({
   const [interviewReviews, setInterviewReviews] = useState<ShownInterviewReview[]>([]);
   const [interviewLoading, setInterviewLoading] = useState(false);
   const [interviewReady, setInterviewReady] = useState(false);
+  // updated_at of this reviewer's own row as last loaded (null = no row yet).
+  // Autosave names it on every save so a stale copy cannot overwrite newer notes.
+  const [interviewUpdatedAt, setInterviewUpdatedAt] = useState<string | null>(null);
   const [interviewNotes, setInterviewNotes] = useState("");
   const [savedInterviewNotes, setSavedInterviewNotes] = useState("");
   const [interviewOutcome, setInterviewOutcome] = useState<InterviewOutcome>("pending");
   const [savedInterviewOutcome, setSavedInterviewOutcome] = useState<InterviewOutcome>("pending");
-  const [interviewSaving, setInterviewSaving] = useState(false);
   const [interviewFeedback, setInterviewFeedback] = useState<{ tone: "ok" | "error"; text: string } | null>(null);
   const interviewRequest = useRef(0);
   const interviewDraft = useRef<InterviewDraft>(emptyInterviewDraft());
@@ -2153,6 +2159,29 @@ function ApplicantsTab({
     const next = reconcileInterviewDraft(interviewDraft.current, saved, reviewingResponse.id);
     if (next !== interviewDraft.current) commitInterviewDraft(next);
   }, [reviewingResponse, pipelineReviews, viewerId, commitInterviewDraft]);
+
+  // Interview notes are typed live. Keep a copy on this device as they are
+  // typed and save them to the Hub on blur, every 25 seconds and when the
+  // phone locks, so a reload, a dropped signal or a lapsed sign-in loses nothing.
+  const interviewAutosave = useInterviewAutosave({
+    userId: viewerId,
+    applicationId: reviewingResponse?.id ?? null,
+    ready: !!reviewingResponse && interviewReady && !interviewLoading,
+    draft: interviewDraft.current,
+    serverUpdatedAt: interviewUpdatedAt,
+    onRestore: (form) =>
+      commitInterviewDraft({ ...interviewDraft.current, notes: form.notes, outcome: form.outcome }),
+    onSaved: (next, review) => {
+      const applicationId = next.applicationId;
+      const stamp = (review as { updated_at?: unknown } | null)?.updated_at;
+      if (typeof stamp === "string") setInterviewUpdatedAt(stamp);
+      if (!applicationId || interviewDraft.current.applicationId !== applicationId) return;
+      interviewAuthoritative.current = true;
+      commitInterviewDraft(next);
+      void fetchInterviewReviews(applicationId, true);
+    },
+  });
+  const interviewSaving = interviewAutosave.saving;
 
   // Pipeline filter & search
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -2300,6 +2329,7 @@ function ApplicantsTab({
       };
     });
     setInterviewReviews(shown);
+    setInterviewUpdatedAt(ownInterviewReview(rows, viewerId)?.updated_at ?? null);
     interviewAuthoritative.current = true;
     const next = nextDraftAfterLoad(interviewDraft.current, rows, viewerId);
     if (next !== interviewDraft.current) commitInterviewDraft(next);
@@ -2340,13 +2370,14 @@ function ApplicantsTab({
     const interviewDirty =
       draft.notes.trim() !== draft.baselineNotes.trim() ||
       draft.outcome !== draft.baselineOutcome;
+    if (interviewDirty) interviewAutosave.flush();
     if (noteDirty || interviewDirty) {
       const what =
         noteDirty && interviewDirty
           ? "The internal note and the interview notes are not saved."
           : noteDirty
             ? "This internal note is not saved."
-            : "These interview notes are not saved.";
+            : "These interview notes are not saved to the Hub yet (this device keeps a copy).";
       if (!window.confirm(`${what} Close without saving?`)) return;
     }
     setReviewingResponse(null);
@@ -2386,45 +2417,8 @@ function ApplicantsTab({
 
   async function handleSaveInterview() {
     if (!reviewingResponse) return;
-    const applicationId = reviewingResponse.id;
-    setInterviewSaving(true);
     setInterviewFeedback(null);
-    const draft = interviewDraft.current;
-    const stored = draft.notes.trim();
-    const flags = interviewClearFlags(draft);
-    try {
-      const res = await fetch("/api/schools/applications/reviews", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          response_id: applicationId,
-          notes: stored,
-          interview_outcome: draft.outcome,
-          clear_outcome: flags.clear_outcome,
-          clear_notes: flags.clear_notes,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setInterviewFeedback({
-          tone: "error",
-          text: data.error || "Could not save the interview notes",
-        });
-        return;
-      }
-      if (interviewDraft.current.applicationId !== applicationId) return;
-      const storedForm = interviewFormFromReview(
-        data.review ?? { notes: stored, interview_outcome: draft.outcome }
-      );
-      interviewAuthoritative.current = true;
-      commitInterviewDraft(draftFromSaved(storedForm, applicationId));
-      setInterviewFeedback({ tone: "ok", text: "Saved" });
-      await fetchInterviewReviews(applicationId, true);
-    } catch {
-      setInterviewFeedback({ tone: "error", text: "Could not save the interview notes" });
-    } finally {
-      setInterviewSaving(false);
-    }
+    await interviewAutosave.saveNow();
   }
 
   // ── Bulk Actions ──
@@ -3361,6 +3355,9 @@ function ApplicantsTab({
             setInterviewFeedback(null);
           }}
           onSaveInterview={handleSaveInterview}
+          onInterviewBlur={interviewAutosave.flush}
+          interviewBlocked={interviewAutosave.conflict !== null}
+          interviewStatus={<InterviewSaveStatus autosave={interviewAutosave} />}
           interviewSaving={interviewSaving}
           interviewFeedback={interviewFeedback}
           acceptConsequence={

@@ -13,6 +13,7 @@
  * Module data still comes from src/config/modules.ts — unchanged.
  */
 
+import { guardSignOut } from "@/lib/schools/interview-signout-guard";
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import Image from "next/image";
@@ -50,7 +51,7 @@ interface AdminSidebarProps {
 /* ── 74px black rail ── */
 function SignOutForm({ className, children }: { className?: string; children: React.ReactNode }) {
   return (
-    <form action="/auth/sign-out" method="post">
+    <form action="/auth/sign-out" method="post" onSubmit={guardSignOut}>
       <button type="submit" title="Sign out" className={className}>
         {children}
       </button>
