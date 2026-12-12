@@ -34,7 +34,6 @@
 import { z } from "zod";
 import { normalizeEmail, normalizePhoneE164 } from "@/lib/phone";
 import { clientIp, getRateLimiter, retryAfterSeconds } from "@/lib/rate-limit";
-import { upsertContactWithDedup } from "@/services/contact-upsert";
 import {
   HULC_CONNECT_FIELDS,
   HULC_GUARDIAN_RELATIONSHIPS,
@@ -43,7 +42,9 @@ import {
   type HulcErrorCode,
 } from "./contract";
 import { hulcConnectCardOpen } from "./flags";
+import { hulcCrmContactId } from "./crm";
 import { ipBucketIdentity } from "./ip";
+import { requiredText, ZERO_WIDTH } from "./text";
 import { verifyTurnstile } from "./turnstile";
 import { hulcRateKeyHash } from "./rate-key";
 import { hulcErrorBody, hulcStatus, mapHulcDbError } from "./http";
@@ -128,7 +129,14 @@ export function honeypotTripped(body: unknown): boolean {
   return typeof website === "string" ? website.trim().length > 0 : true;
 }
 
-const blank = (value: unknown) => (value == null || (typeof value === "string" && value.trim() === "") ? undefined : value);
+// Zero-width characters: see ./text.ts. Optional fields drop to "absent",
+// required ones (first name, school) fail with their field message.
+const blank = (value: unknown) => {
+  if (value == null) return undefined;
+  if (typeof value !== "string") return value;
+  const cleaned = value.replace(ZERO_WIDTH, "");
+  return cleaned.trim() === "" ? undefined : cleaned;
+};
 const optionalText = (max: number) => z.preprocess(blank, z.string().trim().max(max).optional());
 const phoneField = z.string().trim().min(1).max(40).refine((value) => normalizePhoneE164(value) != null);
 
@@ -136,7 +144,7 @@ const common = {
   token: z.string().trim().min(32).max(64).regex(/^[A-Za-z0-9_-]+$/),
   turnstileToken: z.string().trim().min(1).max(2048),
   idempotencyKey: z.string().uuid().optional(),
-  firstName: z.string().trim().min(1).max(60),
+  firstName: requiredText(60),
   lastName: optionalText(80),
 };
 
@@ -151,14 +159,29 @@ const adultSchema = z.object({
   consent: z.literal(true),
 });
 
+// PROVISIONAL (Lead correction, 2 Dec; until POPIA sign-off). Jack: "Yes,
+// allow a parent or guardian contact for under-18s" — allowed, not required.
+// Each of name, WhatsApp and the aware tick is optional. If any of name,
+// WhatsApp or relationship is given, a name and a contact method are both
+// required. There is no guardian email column on hulc_person_contacts, so
+// the contact method is WhatsApp.
 const minorSchema = z.object({
   ...common,
   isAdult: z.literal(false),
-  school: z.string().trim().min(1).max(120),
+  school: requiredText(120),
   guardianName: optionalText(80),
-  guardianWhatsapp: z.preprocess(blank, phoneField.optional()),
+  guardianWhatsapp: z.preprocess(blank, z.string().trim().max(40).optional()),
   guardianRelationship: z.preprocess(blank, z.enum(HULC_GUARDIAN_RELATIONSHIPS).optional()),
+  // false / omitted = not ticked. Only the literal true records awareness.
+  guardianAware: z.preprocess((v) => (v === true ? true : v == null || v === false || v === "" ? undefined : v), z.literal(true).optional()),
 });
+
+/**
+ * PLACEHOLDER WORDING, PROVISIONAL RULE. Snapshotted on an under-18's
+ * capture (consent_given stays false: this records awareness, not consent).
+ */
+export const HULC_MINOR_GUARDIAN_AWARE_WORDING =
+  "[PROVISIONAL PLACEHOLDER, pending POPIA sign-off] Under 18: my parent or guardian knows I am sharing their name and number with HULC so they can be contacted about follow-up.";
 
 const FIELDS = new Set<string>(HULC_CONNECT_FIELDS);
 
@@ -187,8 +210,9 @@ const MESSAGES: Partial<Record<HulcConnectField, string>> = {
   consent: "Please agree so we can follow up.",
   school: "Please add your school or campus.",
   guardianName: "Please add the parent or guardian's name.",
-  guardianWhatsapp: "Please check the parent or guardian's number.",
+  guardianWhatsapp: "Please add the parent or guardian's WhatsApp number.",
   guardianRelationship: "Please check who this is.",
+  guardianAware: "Please tick this box, or leave it unticked.",
 };
 
 type Parsed =
@@ -203,11 +227,18 @@ export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | C
   if (raw.isAdult === false) {
     const parsed = minorSchema.safeParse(raw);
     if (!parsed.success) return invalid(fieldErrorsFrom(parsed.error));
-    const guardianWhatsapp = parsed.data.guardianWhatsapp ? normalizePhoneE164(parsed.data.guardianWhatsapp) : null;
-    // Both or neither: a name with no number, or a number with no name, is a half contact.
-    if (Boolean(parsed.data.guardianName) !== Boolean(guardianWhatsapp)) {
-      return invalid(parsed.data.guardianName ? { guardianWhatsapp: MESSAGES.guardianWhatsapp! } : { guardianName: MESSAGES.guardianName! });
-    }
+    const name = parsed.data.guardianName?.trim() || null;
+    const rawNumber = parsed.data.guardianWhatsapp?.trim() || "";
+    const relationship = parsed.data.guardianRelationship ?? null;
+    const anyDetail = Boolean(name || rawNumber || relationship);
+    if (!anyDetail) return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp: null } };
+    // A partial guardian contact: name and a WhatsApp number are both needed
+    // (no guardian email column to use as the other contact method).
+    const fieldErrors: Partial<Record<HulcConnectField, string>> = {};
+    if (!name) fieldErrors.guardianName = MESSAGES.guardianName!;
+    const guardianWhatsapp = rawNumber ? normalizePhoneE164(rawNumber) : null;
+    if (!guardianWhatsapp) fieldErrors.guardianWhatsapp = MESSAGES.guardianWhatsapp!;
+    if (Object.keys(fieldErrors).length > 0) return invalid(fieldErrors);
     return { ok: true, value: { kind: "minor", data: parsed.data, guardianWhatsapp } };
   }
 
@@ -239,33 +270,6 @@ function adminClient(make: () => Client): Client | null {
     return make();
   } catch {
     console.error("[hulc] admin client unavailable");
-    return null;
-  }
-}
-
-/** Name and contact details only. A CRM failure never loses the card: it is logged by code and captured without contact_id. */
-async function crmContactId(admin: Client, value: Extract<Parsed, { kind: "adult" }>): Promise<string | null> {
-  try {
-    const upsert = await upsertContactWithDedup(admin, {
-      contact: {
-        first_name: value.data.firstName,
-        last_name: value.data.lastName ?? null,
-        phone: value.whatsapp,
-        email: value.email,
-      } as never,
-      labelId: null,
-      addedVia: "hulc:connect",
-      userId: null,
-      source: "hulc:connect",
-      reviewSource: { type: "form", id: null },
-    });
-    if (upsert.error || !upsert.data) {
-      console.error("[hulc] connect crm upsert failed", (upsert.error as { code?: string } | null)?.code ?? "error");
-      return null;
-    }
-    return upsert.data.action === "queued_for_review" ? null : upsert.data.contactId;
-  } catch (error) {
-    console.error("[hulc] connect crm upsert threw", error instanceof Error ? error.name : "error");
     return null;
   }
 }
@@ -375,12 +379,14 @@ export async function submitHulcConnect(args: {
     email: value.kind === "adult" ? value.email : null,
     guardianName: value.kind === "minor" ? (value.data.guardianName ?? null) : null,
     guardianWhatsappE164: value.kind === "minor" ? value.guardianWhatsapp : null,
-    guardianRelationship: value.kind === "minor" && value.guardianWhatsapp ? (value.data.guardianRelationship ?? null) : null,
+    guardianRelationship: value.kind === "minor" ? (value.data.guardianRelationship ?? null) : null,
     // Under-18s answer no questions. Prayer text is kept only when "Need prayer" was ticked.
     responses,
     prayerNeed: value.kind === "adult" && responses.includes("need_prayer") ? (value.data.prayerNeed ?? null) : null,
-    // Adults tick consent on the card. Open question (Lead / POPIA): what an under-18 card records.
+    // Adults tick consent on the card. An under-18 records the guardian-aware tick
+    // (PROVISIONAL, placeholder wording), not consent.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
+    awarenessWording: value.kind === "minor" && value.data.guardianAware === true ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
     contactId: null,
     noContact: false,
     actorUserId: null,
@@ -391,7 +397,14 @@ export async function submitHulcConnect(args: {
   // rows from refused, matched or out-of-scope cards. A failure here keeps the
   // card (the person is saved; the CRM link can be made later).
   if (value.kind === "adult" && captured.data.outcome === "created" && captured.data.person_id) {
-    const contactId = await crmContactId(admin, value);
+    const contactId = await hulcCrmContactId(admin, {
+      firstName: value.data.firstName,
+      lastName: value.data.lastName ?? null,
+      whatsappE164: value.whatsapp,
+      email: value.email,
+      source: "hulc:connect",
+      actorUserId: null,
+    });
     if (contactId) {
       const linked = await linkPersonContact(admin, captured.data.person_id, contactId);
       if (linked.error) console.error("[hulc] connect crm link failed", linked.error.code ?? "error");

@@ -14,11 +14,15 @@ const MESSAGES: Record<HulcErrorCode, string> = {
   night_closed: "This night is already closed.",
   owner_at_cap: "They already have the most people they can follow up.",
   person_not_contactable: "This person asked not to be contacted, or was merged.",
+  already_granted: "They already have that role here.",
+  cannot_grant_self: "You can't give a role to yourself.",
+  consent_unavailable: "Consent wording isn't set up yet, so guests can't be added with a number.",
   gap_unresolved: "Add or explain every gap before closing.",
   owner_not_eligible: "That person can't take follow-ups on this campus.",
   opt_out_locked: "This person opted out. A captain can reverse that, with a reason.",
   busy: "Someone else changed this just now. Please try again.",
   already_owned: "Someone already has this person.",
+  existing_login_needs_admin_link: "That email already has a Hub or Store login. Ask an FFSA admin to link it before it can be given a HULC role.",
   server_error: "Something went wrong.",
 };
 
@@ -32,11 +36,15 @@ const STATUS: Record<HulcErrorCode, number> = {
   night_closed: 409,
   owner_at_cap: 409,
   person_not_contactable: 409,
+  already_granted: 409,
+  cannot_grant_self: 403,
+  consent_unavailable: 409,
   gap_unresolved: 409,
   owner_not_eligible: 409,
   opt_out_locked: 409,
   busy: 409,
   already_owned: 409,
+  existing_login_needs_admin_link: 409,
   server_error: 500,
 };
 

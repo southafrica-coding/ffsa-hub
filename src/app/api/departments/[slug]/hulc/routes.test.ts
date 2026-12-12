@@ -17,6 +17,8 @@ vi.mock("@/lib/hulc/viewer", async (importActual) => ({
   readHulcViewer: viewerMock.readHulcViewer,
 }));
 
+const crm = vi.hoisted(() => ({ hulcCrmContactId: vi.fn() }));
+vi.mock("@/lib/hulc/crm", () => crm);
 const limiter = vi.hoisted(() => ({ hit: vi.fn() }));
 vi.mock("@/lib/rate-limit", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/rate-limit")>()),
@@ -24,6 +26,7 @@ vi.mock("@/lib/rate-limit", async (importActual) => ({
 }));
 
 const store = vi.hoisted(() => ({
+  activeConsentText: vi.fn(),
   assignOwner: vi.fn(),
   bumpNightCount: vi.fn(),
   listHostNightPeople: vi.fn(),
@@ -37,6 +40,7 @@ const store = vi.hoisted(() => ({
   getPersonForAssign: vi.fn(),
   listCampusTeam: vi.fn(),
   listInboxPeople: vi.fn(),
+  linkPersonContact: vi.fn(),
   listReconnectRequests: vi.fn(),
   listNights: vi.fn(),
   ownerName: vi.fn(),
@@ -127,6 +131,9 @@ beforeEach(() => {
     ])
   );
   store.canRunNight.mockResolvedValue(ok(true));
+  store.activeConsentText.mockResolvedValue(ok({ id: "consent-1", body: "We may WhatsApp you about HULC." }));
+  crm.hulcCrmContactId.mockResolvedValue("contact-9");
+  store.linkPersonContact.mockResolvedValue(ok(true));
   store.captureByKey.mockResolvedValue(ok(null));
   store.ownerName.mockResolvedValue(null);
   store.readNightCounts.mockResolvedValue(ok({ in_room: 51, gave_life: 3 }));
@@ -299,9 +306,80 @@ describe("HULC routes: nights", () => {
     expect(input).toMatchObject({ source: "host_added", campusId: CAMPUS, nightId: NIGHT, noContact: true, contactId: null, consent: null, actorUserId: ME, isMinor: false });
   });
 
+  it("a guest with a number (PROVISIONAL, Lead 2 Dec): the host confirms consent; snapshot + CRM row like the card", async () => {
+    const guest = (extra: Record<string, unknown>) =>
+      guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", ...extra }), params({ nightId: NIGHT }));
+    expect(await json(await guest({}))).toMatchObject({ status: 400, body: { fieldErrors: { consentConfirmed: expect.any(String) } } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    store.activeConsentText.mockResolvedValueOnce(ok(null));
+    expect(await json(await guest({ consentConfirmed: true }))).toMatchObject({ status: 409, body: { code: "consent_unavailable" } });
+    expect(store.capturePerson).not.toHaveBeenCalled();
+
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    crm.hulcCrmContactId.mockResolvedValueOnce("contact-9");
+    const res = await guest({ consentConfirmed: true, email: "Thabo@Example.com", lastName: "Nkosi" });
+    expect(res.status).toBe(201);
+    // Item 5: the CRM row is made AFTER the capture succeeded, source hulc:host_added, then linked.
+    expect(crm.hulcCrmContactId).toHaveBeenCalledWith(ADMIN, {
+      firstName: "Thabo", lastName: "Nkosi", whatsappE164: "+27825550101", email: "thabo@example.com", source: "hulc:host_added", actorUserId: ME,
+    });
+    expect(store.capturePerson.mock.invocationCallOrder[0]!).toBeLessThan(crm.hulcCrmContactId.mock.invocationCallOrder[0]!);
+    expect(store.linkPersonContact).toHaveBeenCalledWith(ADMIN, PERSON, "contact-9");
+    // Item 4: attested, NOT consent. consent_given stays false (no `consent`).
+    const input = store.capturePerson.mock.calls[0]![1];
+    expect(input).toMatchObject({
+      source: "host_added",
+      consent: null,
+      hostAttested: { textId: "consent-1", wording: "We may WhatsApp you about HULC.", attestedBy: ME },
+      contactId: null,
+      email: "thabo@example.com",
+    });
+  });
+
+  it("no CRM row when the capture fails, matches, is out of scope, or is a retry", async () => {
+    const guest = (extra: Record<string, unknown> = {}) =>
+      guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true, ...extra }), params({ nightId: NIGHT }));
+    store.capturePerson.mockResolvedValueOnce(sqlstate("HU004"));
+    expect((await guest()).status).toBe(409);
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
+    expect((await guest()).status).toBe(201);
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, out_of_scope_match: true }));
+    expect((await guest()).status).toBe(201);
+    store.captureByKey.mockResolvedValueOnce(ok({ person_id: PERSON, night_id: NIGHT, captured_by: ME }));
+    expect((await guest()).status).toBe(201);
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+    expect(store.linkPersonContact).not.toHaveBeenCalled();
+  });
+
+  it("nit 4: Data refusing the attestation (42501: not a host of the night / covering captain) is a forbidden with a clear message on the number field", async () => {
+    store.capturePerson.mockResolvedValueOnce(sqlstate("42501"));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
+    expect(res).toMatchObject({
+      status: 403,
+      body: { code: "forbidden", fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a captain to add them." } },
+    });
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+  });
+
+  it("nit 3: a first name of only zero-width characters is a 400 before anything is captured", async () => {
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "\u200B\u200D\uFEFF" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(400);
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("a guest with no number needs no consent and gets no CRM row", async () => {
+    store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
+    const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo" }), params({ nightId: NIGHT }));
+    expect(res.status).toBe(201);
+    expect(crm.hulcCrmContactId).not.toHaveBeenCalled();
+    expect(store.activeConsentText).not.toHaveBeenCalled();
+    expect(store.capturePerson.mock.calls[0]![1]).toMatchObject({ consent: null, hostAttested: null, contactId: null, noContact: true });
+  });
+
   it("F1: a known number (any campus) answers IDENTICALLY to a new one: no personId, owner or campus", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: null, outcome: "matched", owner_user_id: null, capture_id: "c1", out_of_scope_match: true, reconnect_requested: false }));
-    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT })));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
     expect(res).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: false } } });
     expect(JSON.stringify(res.body)).not.toContain(PERSON);
     expect(JSON.stringify(res.body)).not.toContain(OTHER);
@@ -312,7 +390,7 @@ describe("HULC routes: nights", () => {
   });
 
   it("F1: created, matched and retried adds are byte-identical for the same input shape", async () => {
-    const body = { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" };
+    const body = { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true };
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const created = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, body), params({ nightId: NIGHT })));
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER, capture_id: "c1", out_of_scope_match: false, reconnect_requested: false }));
@@ -334,7 +412,7 @@ describe("HULC routes: nights", () => {
 
   it("a number first saved by someone else mid-add (Data matches it) is also neutral", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "matched", owner_user_id: OTHER }));
-    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101" }), params({ nightId: NIGHT })));
+    const res = await json(await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", whatsapp: "+27825550101", consentConfirmed: true }), params({ nightId: NIGHT })));
     expect(res.body).toEqual({ guest: { outcome: "saved", noContact: false } });
   });
 

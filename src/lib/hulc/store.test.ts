@@ -1,14 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testing/fake-supabase";
 import {
+  addNightHost,
   assignOwner,
   bumpNightCount,
   capturePerson,
+  findLiveGrant,
+  findUserByEmailPattern,
   linkPersonContact,
   listReconnectRequests,
   listHostNightPeople,
+  logAccess,
   readNightState,
   resolveConnectLink,
+  revokeGrant,
   type CaptureInput,
 } from "./store";
 
@@ -91,6 +96,21 @@ describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
     for (const key of ["whatsapp_e164", "email", "contact_id", "responses", "prayer_need", "consent_given"]) expect(p).not.toHaveProperty(key);
   });
 
+  it("an under-18 with the guardian-aware tick: the wording is snapshotted, consent_given not sent (PROVISIONAL)", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ isMinor: true, consent: null, awarenessWording: "Guardian is aware [PLACEHOLDER]" }));
+    const p = rpcArgs(fake).p;
+    expect(p).toMatchObject({ consent_wording: "Guardian is aware [PLACEHOLDER]" });
+    expect(p).not.toHaveProperty("consent_given");
+    expect(p).not.toHaveProperty("consent_text_id");
+  });
+
+  it("real consent wins over awareness wording", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ awarenessWording: "aware" }));
+    expect(rpcArgs(fake).p).toMatchObject({ consent_given: true, consent_wording: "Wording" });
+  });
+
   it("sends the campus AND the night as given: no placement, no match_other_campus, no self_consent_reopen", async () => {
     const fake = admin();
     await capturePerson(fake.client, input({ actorUserId: "host-1", source: "host_added" }));
@@ -98,6 +118,14 @@ describe("capturePerson: one hulc_capture call (must-fix 2)", () => {
     expect(p).toMatchObject({ campus_id: "c1", night_id: "n1", captured_by: "host-1" });
     expect(p).not.toHaveProperty("match_other_campus");
     expect(p).not.toHaveProperty("self_consent_reopen");
+  });
+
+  it("a host-added guest: Data's separate attested flag, consent_given NOT sent (PROVISIONAL)", async () => {
+    const fake = admin();
+    await capturePerson(fake.client, input({ source: "host_added", consent: null, hostAttested: { textId: "t1", wording: "We may WhatsApp you.", attestedBy: "host-1" }, actorUserId: "host-1" }));
+    const p = rpcArgs(fake).p;
+    expect(p).not.toHaveProperty("consent_given");
+    expect(p).toMatchObject({ consent_attested_by_host: true, attested_by: "host-1", consent_text_id: "t1", consent_wording: "We may WhatsApp you.", captured_by: "host-1" });
   });
 
   it("out-of-scope match (D4): person and owner are null, never a created person; answers were still only SENT to Data, which holds them", async () => {
@@ -221,5 +249,38 @@ describe("resolveConnectLink", () => {
     expect((await resolveConnectLink(link({ ...base, night: { status: "closed" } }), "t")).data?.accepting).toBe(false);
     expect((await resolveConnectLink(link({ ...base, night_id: null, night: null }), "t")).data?.accepting).toBe(true);
     expect((await resolveConnectLink(link(null), "t")).data).toBeNull();
+  });
+});
+
+describe("grants and access log (service role / session)", () => {
+  it("revoking an already-revoked or missing grant is P0002", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: null }) });
+    expect(await revokeGrant(fake.client, "r1", "me")).toMatchObject({ error: { code: "P0002" } });
+    const upd = fake.queries.find((q) => q.action === "update");
+    expect(upd?.payload).toMatchObject({ revoked_by: "me", revoked_at: expect.any(String) });
+  });
+
+  it("a host already on the night (23505) is fine; other errors are not", async () => {
+    const dup = createFakeSupabase({ resolve: () => ({ error: { code: "23505", message: "dup" } }) });
+    expect(await addNightHost(dup.client, "n1", "u1", "me")).toEqual({ data: true, error: null });
+    const bad = createFakeSupabase({ resolve: () => ({ error: { code: "42501", message: "no" } }) });
+    expect(await addNightHost(bad.client, "n1", "u1", "me")).toMatchObject({ error: { code: "42501" } });
+  });
+
+  it("findLiveGrant matches the live area exactly (nulls as IS NULL)", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ id: "r1" }] }) });
+    expect(await findLiveGrant(fake.client, { user_id: "u1", role: "host", scope_type: "campus", region_id: null, campus_id: "c1" })).toMatchObject({ data: { id: "r1" } });
+  });
+
+  it("nit 6: findUserByEmailPattern is deterministic: oldest account first", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [] }) });
+    await findUserByEmailPattern(fake.client, "thandi@example.com");
+    const q = fake.queries.find((x) => x.table === "users");
+    expect(q?.filters).toContainEqual({ op: "order", args: ["created_at", { ascending: true }] });
+  });
+
+  it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
+    const fake = createFakeSupabase({ resolve: (q) => (q.table === "rpc:hulc_log_access" ? { error: { code: "42501", message: "no" } } : { data: null }) });
+    expect(await logAccess(fake.client, "p1", "view_contact")).toMatchObject({ error: { code: "42501" } });
   });
 });

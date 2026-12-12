@@ -157,6 +157,19 @@ export type CaptureInput = {
   responses: HulcResponse[];
   prayerNeed: string | null;
   consent: { textId: string; wording: string } | null;
+  /**
+   * Host-added guest (PROVISIONAL, Lead 2 Dec): the host attests the guest
+   * agreed to be contacted. Sent as Data's separate flag
+   * consent_attested_by_host + attested_by (357930ee); consent_given stays
+   * false. The wording the host confirmed is kept in consent_wording with its
+   * text id. Ignored when consent is set.
+   */
+  hostAttested?: { textId: string; wording: string; attestedBy: string } | null;
+  /**
+   * Under-18s: the guardian-aware tick's wording (PROVISIONAL). Stored as
+   * consent_wording with consent_given = false. Ignored when consent is set.
+   */
+  awarenessWording?: string | null;
   /** CRM contacts.id; always null for minors (hulc_people_minor_no_crm). */
   contactId: string | null;
   noContact: boolean;
@@ -206,6 +219,14 @@ function captureRpcInput(input: CaptureInput): HulcCaptureInput {
     p.consent_given = true;
     p.consent_text_id = input.consent.textId;
     p.consent_wording = input.consent.wording;
+  } else if (input.hostAttested) {
+    p.consent_text_id = input.hostAttested.textId;
+    p.consent_wording = input.hostAttested.wording;
+    p.consent_attested_by_host = true;
+    p.attested_by = input.hostAttested.attestedBy;
+  } else if (input.awarenessWording) {
+    // Under-18 guardian-aware tick (PROVISIONAL): wording snapshot, consent_given stays false.
+    p.consent_wording = input.awarenessWording;
   }
   if (input.actorUserId) p.captured_by = input.actorUserId;
   return p;
@@ -536,4 +557,257 @@ export async function assignOwner(user: Client, personId: string, ownerUserId: s
   const row = (Array.isArray(data) ? data[0] : data) as PersonOwnerRow | undefined;
   if (!row?.id) return fail({ code: "P0002", message: "not_found" });
   return ok(row);
+}
+
+/* ------------------------- person follow-up (482) ----------------------- */
+
+export type PersonAccessLevel = HulcRpcs["hulc_person_access"]["returns"];
+
+export async function personAccess(user: Client, personId: string): Promise<Result<PersonAccessLevel>> {
+  const { data, error } = await user.rpc("hulc_person_access", { p_person_id: personId } satisfies HulcRpcs["hulc_person_access"]["args"]);
+  if (error) return fail(error);
+  return ok(data === "full" || data === "inbox" || data === "host" ? data : null);
+}
+
+export type PersonDetailRow = Pick<
+  HulcPersonRow,
+  | "id"
+  | "campus_id"
+  | "first_name"
+  | "last_name"
+  | "is_minor"
+  | "school_name"
+  | "year_of_study"
+  | "residence"
+  | "stage"
+  | "side_state"
+  | "owner_user_id"
+  | "next_step"
+  | "next_step_at"
+  | "no_contact"
+  | "opted_out_at"
+  | "merged_into"
+  | "first_source"
+  | "created_at"
+> & { responses: Array<{ response: HulcResponse }> | null };
+
+export async function readPerson(user: Client, personId: string): Promise<Result<PersonDetailRow | null>> {
+  const { data, error } = await user
+    .from("hulc_people")
+    .select(
+      "id, campus_id, first_name, last_name, is_minor, school_name, year_of_study, residence, stage, side_state, owner_user_id, next_step, next_step_at, no_contact, opted_out_at, merged_into, first_source, created_at, responses:hulc_person_responses(response)"
+    )
+    .eq("id", personId)
+    .maybeSingle();
+  if (error) return fail(error);
+  return ok((data ?? null) as PersonDetailRow | null);
+}
+
+export type PersonContactRow = {
+  whatsapp_e164: string | null;
+  email: string | null;
+  shared_phone: boolean;
+  guardian_name: string | null;
+  guardian_whatsapp_e164: string | null;
+  guardian_relationship: HulcGuardianRelationship | null;
+};
+
+/** 'full' access only (RLS). */
+export async function readPersonContact(user: Client, personId: string): Promise<Result<PersonContactRow | null>> {
+  const { data, error } = await user
+    .from("hulc_person_contacts")
+    .select("whatsapp_e164, email, shared_phone, guardian_name, guardian_whatsapp_e164, guardian_relationship")
+    .eq("person_id", personId)
+    .maybeSingle();
+  if (error) return fail(error);
+  return ok((data ?? null) as PersonContactRow | null);
+}
+
+/** Prayer needs: 'full' access only (RLS). */
+export async function readPrayerNeeds(user: Client, personId: string): Promise<Result<Array<{ body: string; created_at: string }>>> {
+  const { data, error } = await user
+    .from("hulc_person_private")
+    .select("body, created_at")
+    .eq("person_id", personId)
+    .eq("kind", "prayer_need")
+    .order("created_at", { ascending: false })
+    .limit(20);
+  if (error) return fail(error);
+  return ok((data ?? []) as Array<{ body: string; created_at: string }>);
+}
+
+export type TimelineEntry = { kind: string; from_value: string | null; to_value: string | null; created_at: string };
+
+export async function readTimeline(user: Client, personId: string): Promise<Result<TimelineEntry[]>> {
+  const { data, error } = await user
+    .from("hulc_timeline")
+    .select("kind, from_value, to_value, created_at")
+    .eq("person_id", personId)
+    .order("created_at", { ascending: false })
+    .limit(100);
+  if (error) return fail(error);
+  return ok((data ?? []) as TimelineEntry[]);
+}
+
+export async function setStage(
+  user: Client,
+  personId: string,
+  stage: HulcRpcs["hulc_set_stage"]["args"]["p_stage"],
+  sideState: HulcRpcs["hulc_set_stage"]["args"]["p_side_state"]
+): Promise<Result<PersonOwnerRow>> {
+  // 483: null keeps the current side state, "clear" clears it; opted out raises 22023 opt_out_locked.
+  const args: HulcRpcs["hulc_set_stage"]["args"] = { p_person_id: personId, p_stage: stage, p_side_state: sideState ?? null };
+  const { data, error } = await user.rpc("hulc_set_stage", args);
+  if (error) return fail(error);
+  const row = (Array.isArray(data) ? data[0] : data) as (PersonOwnerRow & { side_state?: string | null }) | undefined;
+  if (!row?.id) return fail({ code: "P0002", message: "not_found" });
+  return ok(row);
+}
+
+export async function setNextStep(
+  user: Client,
+  personId: string,
+  nextStep: string | null,
+  nextStepAt: string | null
+): Promise<Result<{ id: string; next_step: string | null; next_step_at: string | null }>> {
+  const args: HulcRpcs["hulc_set_next_step"]["args"] = { p_person_id: personId, p_next_step: nextStep, p_next_step_at: nextStepAt };
+  const { data, error } = await user.rpc("hulc_set_next_step", args);
+  if (error) return fail(error);
+  const row = (Array.isArray(data) ? data[0] : data) as { id: string; next_step: string | null; next_step_at: string | null } | undefined;
+  if (!row?.id) return fail({ code: "P0002", message: "not_found" });
+  return ok(row);
+}
+
+export async function logContact(
+  user: Client,
+  args: { personId: string; channel: HulcRpcs["hulc_log_contact"]["args"]["p_channel"]; note: string | null; markContacted: boolean }
+): Promise<Result<string>> {
+  const rpcArgs: HulcRpcs["hulc_log_contact"]["args"] = {
+    p_person_id: args.personId,
+    p_channel: args.channel,
+    p_note: args.note,
+    p_mark_contacted: args.markContacted,
+  };
+  const { data, error } = await user.rpc("hulc_log_contact", rpcArgs);
+  if (error) return fail(error);
+  return ok(String(data ?? ""));
+}
+
+/** Captain / national admin action (483, PROVISIONAL pending Jack D1). Reason 1-500 chars (22023 if blank). HU001 if the owner is at the cap. */
+export async function reverseOptOut(user: Client, personId: string, reason: string): Promise<Result<PersonOwnerRow>> {
+  const args: HulcRpcs["hulc_reverse_opt_out"]["args"] = { p_person_id: personId, p_reason: reason };
+  let { data, error } = await user.rpc("hulc_reverse_opt_out", args);
+  if (error?.code === "40001") ({ data, error } = await user.rpc("hulc_reverse_opt_out", args));
+  if (error) return fail(error);
+  const row = (Array.isArray(data) ? data[0] : data) as PersonOwnerRow | undefined;
+  if (!row?.id) return fail({ code: "P0002", message: "not_found" });
+  return ok(row);
+}
+
+/**
+ * hulc_access_log write with the caller's session. Not best effort: when a
+ * view_contact / view_private write fails, callers do NOT return that data,
+ * so nothing sensitive is ever shown unlogged.
+ */
+export async function logAccess(user: Client, personId: string, action: HulcRpcs["hulc_log_access"]["args"]["p_action"]): Promise<Result<true>> {
+  const { error } = await user.rpc("hulc_log_access", { p_person_id: personId, p_action: action } satisfies HulcRpcs["hulc_log_access"]["args"]);
+  if (error) return fail(error);
+  return ok(true);
+}
+
+/* ------------------------- roles and invites (admin) -------------------- */
+
+export type RoleGrantRow = Pick<
+  HulcRoleRow,
+  "id" | "user_id" | "role" | "scope_type" | "region_id" | "campus_id" | "expires_at" | "revoked_at"
+>;
+
+const ROLE_COLUMNS = "id, user_id, role, scope_type, region_id, campus_id, expires_at, revoked_at";
+
+/** Live grants for a campus and its region (service role; the caller was checked first). */
+export async function listGrantsForCampus(admin: Client, campus: { id: string; region_id: string }): Promise<Result<RoleGrantRow[]>> {
+  const { data, error } = await admin
+    .from("hulc_roles")
+    .select(ROLE_COLUMNS)
+    .is("revoked_at", null)
+    .or(`campus_id.eq.${campus.id},region_id.eq.${campus.region_id}`)
+    // Expired rows that were never revoked are not live grants.
+    .or(`expires_at.is.null,expires_at.gt.${new Date().toISOString()}`)
+    .order("granted_at", { ascending: true })
+    .limit(500);
+  if (error) return fail(error);
+  return ok((data ?? []) as RoleGrantRow[]);
+}
+
+export async function getGrant(admin: Client, roleId: string): Promise<Result<RoleGrantRow | null>> {
+  const { data, error } = await admin.from("hulc_roles").select(ROLE_COLUMNS).eq("id", roleId).maybeSingle();
+  if (error) return fail(error);
+  return ok((data ?? null) as RoleGrantRow | null);
+}
+
+export async function insertGrant(
+  admin: Client,
+  row: Pick<HulcRoleRow, "user_id" | "role" | "scope_type" | "region_id" | "campus_id" | "expires_at" | "granted_by" | "note">
+): Promise<Result<RoleGrantRow>> {
+  const { data, error } = await admin.from("hulc_roles").insert(row).select(ROLE_COLUMNS).single();
+  if (error) return fail(error);
+  return ok(data as RoleGrantRow);
+}
+
+/** The live grant matching (user, role, area): the one hulc_roles_live_uidx keeps unique. */
+export async function findLiveGrant(
+  admin: Client,
+  row: Pick<HulcRoleRow, "user_id" | "role" | "scope_type" | "region_id" | "campus_id">
+): Promise<Result<RoleGrantRow | null>> {
+  let query = admin.from("hulc_roles").select(ROLE_COLUMNS).eq("user_id", row.user_id).eq("role", row.role).eq("scope_type", row.scope_type).is("revoked_at", null);
+  query = row.region_id ? query.eq("region_id", row.region_id) : query.is("region_id", null);
+  query = row.campus_id ? query.eq("campus_id", row.campus_id) : query.is("campus_id", null);
+  const { data, error } = await query.limit(1);
+  if (error) return fail(error);
+  return ok(((data ?? [])[0] ?? null) as RoleGrantRow | null);
+}
+
+export async function extendGrant(admin: Client, roleId: string, expiresAt: string | null): Promise<Result<RoleGrantRow>> {
+  const { data, error } = await admin.from("hulc_roles").update({ expires_at: expiresAt }).eq("id", roleId).select(ROLE_COLUMNS).single();
+  if (error) return fail(error);
+  return ok(data as RoleGrantRow);
+}
+
+export async function revokeGrant(admin: Client, roleId: string, revokedBy: string): Promise<Result<RoleGrantRow>> {
+  const { data, error } = await admin
+    .from("hulc_roles")
+    .update({ revoked_at: new Date().toISOString(), revoked_by: revokedBy })
+    .eq("id", roleId)
+    .is("revoked_at", null)
+    .select(ROLE_COLUMNS)
+    .maybeSingle();
+  if (error) return fail(error);
+  if (!data) return fail({ code: "P0002", message: "not_found" });
+  return ok(data as RoleGrantRow);
+}
+
+export async function addNightHost(admin: Client, nightId: string, userId: string, addedBy: string): Promise<Result<true>> {
+  const { error } = await admin.from("hulc_night_hosts").insert({ night_id: nightId, user_id: userId, added_by: addedBy });
+  if (error && error.code !== "23505") return fail(error);
+  return ok(true);
+}
+
+export type NightForHost = { id: string; campus_id: string; starts_at: string; status: HulcNightStatus };
+
+export async function getNightForHost(admin: Client, nightId: string): Promise<Result<NightForHost | null>> {
+  const { data, error } = await admin.from("hulc_nights").select("id, campus_id, starts_at, status").eq("id", nightId).maybeSingle();
+  if (error) return fail(error);
+  return ok((data ?? null) as NightForHost | null);
+}
+
+export type HubUser = { id: string; email: string | null; first_name: string | null; is_active: boolean };
+
+export async function findUserByEmailPattern(admin: Client, ilikePattern: string): Promise<Result<HubUser | null>> {
+  // ilike is case-insensitive. Two accounts that differ only in case must not
+  // error the invite: prefer the all-lower-case row, else the oldest active one.
+  const { data, error } = await admin.from("users").select("id, email, first_name, is_active").ilike("email", ilikePattern).order("created_at", { ascending: true }).limit(5);
+  if (error) return fail(error);
+  const rows = (data ?? []) as HubUser[];
+  const pick = rows.find((r) => r.email != null && r.email === r.email.toLowerCase() && r.is_active) ?? rows.find((r) => r.is_active) ?? rows[0] ?? null;
+  return ok(pick);
 }

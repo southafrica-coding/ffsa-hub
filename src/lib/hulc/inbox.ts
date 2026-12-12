@@ -56,6 +56,10 @@ export function ownerOption(team: TeamRow): HulcOwnerOption {
  * (Residence / year matching from the mockup needs owner residence and year;
  * hulc_owner_load does not return them in phase 1.)
  */
+// Lead (2 Dec, provisional until POPIA sign-off): suggestions stay
+// workload-only. TODO(hulc): prefer owners matching residence / year of study
+// once Data's hulc_owner_load returns them (only if the schema already has them).
+// FFSA admins are intentionally never offered as owners (Lead Q5, intended).
 export function suggestOwner(team: readonly TeamRow[]): HulcOwnerOption | null {
   const options = team.map(ownerOption);
   const byLoad = (a: HulcOwnerOption, b: HulcOwnerOption) => a.activeCount - b.activeCount || a.name.localeCompare(b.name);

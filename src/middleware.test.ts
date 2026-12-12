@@ -820,6 +820,22 @@ describe("middleware: HULC Follow-up", () => {
       expect(location(await middleware(req("/login")))!.pathname).toBe("/home");
     });
 
+    it("/ and /home keep reads light: HULC rpc first, user_roles only when it says yes, never Missio", async () => {
+      signedIn({ hulcRole: false });
+      expect(location(await middleware(req("/home")))).toBeNull();
+      expect(hulcRpcCalls()).toHaveLength(1);
+      expect(current.queries.some((q) => q.table === "user_roles")).toBe(false);
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+
+      signedIn({ hulcRole: true });
+      expect(location(await middleware(req("/home")))!.pathname).toBe(FOLLOW_UP);
+      expect(current.queries.some((q) => q.table === "user_roles")).toBe(true);
+      expect(current.queries.some((q) => q.table === "org_staff_roles")).toBe(false);
+
+      signedIn({ hulcRole: true, failRead: "user_roles" });
+      expect(location(await middleware(req("/home")))).toBeNull();
+    });
+
     it("a remembered destination still wins on /login", async () => {
       signedIn({ hulcRole: true });
       const loc = location(await middleware(req("/login?redirect=%2Fdepartments%2Fhulk%2Ffollow-up%2Fnights")))!;
