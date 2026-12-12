@@ -125,9 +125,9 @@ export async function POST(
   // Mirror real-send deliverability headers so the test is an honest preview
   // of how Gmail/Yahoo/Outlook will route the actual campaign.
   const domain = identity.from_email.split("@")[1] ?? "ffsahub.com";
-  const prefsUrl = `${APP_URL}/preferences?t=test`;
+  const oneClickUrl = `${APP_URL}/api/unsubscribe/one-click?token=test`;
   const headers: Record<string, string> = {
-    "List-Unsubscribe": `<${prefsUrl}>`,
+    "List-Unsubscribe": `<${oneClickUrl}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "List-ID": `campaigns.${domain} <campaign-test-${id}.${domain}>`,
     Precedence: "bulk",
