@@ -25,6 +25,7 @@ describe("hulcSkipsStaffProfileGate", () => {
 
   it("skips only for a HULC-role-only person", async () => {
     vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
     expect(await hulcSkipsStaffProfileGate(client({ hulcRole: true }).client, "u1")).toBe(true);
     expect(await hulcSkipsStaffProfileGate(client({ hulcRole: false }).client, "u1")).toBe(false);
     expect(await hulcSkipsStaffProfileGate(client({ hulcRole: true, roles: ["admin"] }).client, "u1")).toBe(false);

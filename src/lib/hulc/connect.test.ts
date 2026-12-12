@@ -9,6 +9,7 @@ const store = vi.hoisted(() => ({
   captureKeySeen: vi.fn(),
   linkPersonContact: vi.fn(),
   capturePerson: vi.fn(),
+  readConnectCard: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", () => store);
 vi.mock("./store", () => store);
@@ -26,7 +27,7 @@ vi.mock("@/lib/rate-limit", async (importActual) => {
 });
 
 import { HULC_CONNECT_RESPONSE_FLOOR_MS, HULC_MINOR_GUARDIAN_AWARE_WORDING, honeypotTripped, padToFloor, parseConnectBody, submitHulcConnect } from "./connect";
-import { POST } from "@/app/api/hulc/connect/route";
+import { GET, POST } from "@/app/api/hulc/connect/route";
 
 const TOKEN = "tok_abcdefghijklmnopqrstuvwxyz012345";
 const CAMPUS = "11111111-1111-4111-8111-111111111111";
@@ -592,6 +593,72 @@ describe("submitHulcConnect: what is stored", () => {
   });
 });
 
+describe("GET /api/hulc/connect?token= (card header, delta 3 item 2)", () => {
+  const card = { campus_name: "Wits", night_name: "Jesus Night", night_date: "2026-12-05T17:00:00Z", accepting: true };
+  const getCard = (token: string | null = TOKEN, ip = "203.0.113.9") =>
+    GET(new Request(`https://hub.test/api/hulc/connect${token === null ? "" : `?token=${token}`}`, { headers: { "x-forwarded-for": ip } }));
+  beforeEach(() => {
+    store.readConnectCard.mockResolvedValue(ok(card));
+  });
+
+  it("returns the campus name and the night's name and date, and nothing else", async () => {
+    const res = await getCard();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ campusName: "Wits", nightName: "Jesus Night", nightDate: "2026-12-05T17:00:00Z" });
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    // Names only: the lookup was made with the token alone, no write, no capture.
+    expect(store.capturePerson).not.toHaveBeenCalled();
+  });
+
+  it("a campus card has no night", async () => {
+    store.readConnectCard.mockResolvedValue(ok({ ...card, night_name: null, night_date: null }));
+    expect(await (await getCard()).json()).toEqual({ campusName: "Wits", nightName: null, nightDate: null });
+  });
+
+  it("card_closed (404, the submit's rules): flag off, no Turnstile secret, unknown / revoked / closed, no consent text, bad token", async () => {
+    vi.stubEnv("HULC_CONNECT_CARD_LIVE", "false");
+    expect((await getCard()).status).toBe(404);
+    vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
+    vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "");
+    expect(await (await getCard()).json()).toMatchObject({ code: "card_closed" });
+    vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "ts-secret");
+    expect(store.readConnectCard).not.toHaveBeenCalled();
+
+    store.readConnectCard.mockResolvedValue(ok(null));
+    expect(await (await getCard()).json()).toMatchObject({ code: "card_closed" });
+    store.readConnectCard.mockResolvedValue(ok({ ...card, accepting: false }));
+    expect((await getCard()).status).toBe(404);
+    store.readConnectCard.mockResolvedValue(ok(card));
+    store.activeConsentText.mockResolvedValue(ok(null));
+    expect((await getCard()).status).toBe(404);
+    store.activeConsentText.mockResolvedValue(ok({ id: "consent-1", body: "x" }));
+    for (const bad of [null, "short", "has spaces in it which is not allowed at all!!"]) {
+      expect((await getCard(bad === null ? null : encodeURIComponent(bad))).status).toBe(404);
+    }
+  });
+
+  it("M3: a valid token is limited per IP + token at 600 / 10 min; an unknown token only spends the bad-token bucket (no cardread key)", async () => {
+    limiter.hit.mockResolvedValue({ allowed: false, remaining: 0, resetAt: new Date(Date.now() + 30_000) });
+    const res = await getCard();
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBeTruthy();
+    const read = limiter.hit.mock.calls.find((c) => (c[0] as string).startsWith("hulc:connect:cardread:"))!;
+    expect(read[0]).toMatch(/^hulc:connect:cardread:[A-Za-z0-9_-]{43}:[A-Za-z0-9_-]{43}$/);
+    expect(read[1].limit).toBe(600);
+
+    limiter.hit.mockReset();
+    limiter.hit.mockResolvedValue({ allowed: true, remaining: 5, resetAt: new Date(Date.now() + 60_000) });
+    store.readConnectCard.mockResolvedValue(ok(null));
+    await getCard();
+    const keys = limiter.hit.mock.calls.map((c) => c[0] as string);
+    expect(keys.some((k) => k.startsWith("hulc:connect:cardread:"))).toBe(false);
+    expect(keys.some((k) => k.startsWith("hulc:connect:badtoken:"))).toBe(true);
+    // Keys are hashes: no raw token or IP in them.
+    expect(keys.join()).not.toContain(TOKEN);
+    expect(keys.join()).not.toContain("203.0.113.9");
+  });
+});
+
 describe("C2 nit: an idempotency replay with a spent token is the original 201 no-op", () => {
   const KEY = "5b0c4a8e-7a43-4a55-8a27-0d1a64a3a111";
 
@@ -694,5 +761,28 @@ describe("S2: every public answer takes at least the floor", () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(await outcome).toBeDefined();
     expect(settled).toBe(true);
+  });
+});
+
+describe("M3: header reads per IP + token", () => {
+  const other = "O".repeat(40);
+  it("600 reads from one IP of one token pass, the 601st is refused; another token and another IP have their own buckets", async () => {
+    vi.stubEnv("HULC_CONNECT_CARD_LIVE", "true");
+    vi.stubEnv("HULC_TURNSTILE_SECRET_KEY", "ts-secret");
+    store.readConnectCard.mockResolvedValue(ok({ campus_name: "Wits", night_name: null, night_date: null, accepting: true }));
+    store.activeConsentText.mockResolvedValue(ok({ id: "c", body: "x" }));
+    const counts = new Map<string, number>();
+    limiter.hit.mockImplementation(async (key: string, opts: { limit: number }) => {
+      const n = (counts.get(key) ?? 0) + 1;
+      counts.set(key, n);
+      return { allowed: n <= opts.limit, remaining: 0, resetAt: new Date(Date.now() + 60_000) };
+    });
+    const read = (token: string, ip: string) => GET(new Request(`https://hub.test/api/hulc/connect?token=${token}`, { headers: { "x-forwarded-for": ip } }));
+    let ok200 = 0;
+    for (let i = 0; i < 601; i++) if ((await read(TOKEN, "198.51.100.7")).status === 200) ok200++;
+    expect(ok200).toBe(600);
+    expect((await read(TOKEN, "198.51.100.7")).status).toBe(429);
+    expect((await read(other, "198.51.100.7")).status).toBe(200);
+    expect((await read(TOKEN, "198.51.100.8")).status).toBe(200);
   });
 });

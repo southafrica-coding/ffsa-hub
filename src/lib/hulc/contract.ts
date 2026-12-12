@@ -82,6 +82,20 @@ export const HULC_FOLLOW_UP_FLAG = "HULC_FOLLOW_UP_ENABLED" as const;
 /** Live public connect card. Default off until POPIA sign-off. */
 export const HULC_CONNECT_LIVE_FLAG = "HULC_CONNECT_CARD_LIVE" as const;
 /**
+ * PROVISIONAL (Lead, pending Jack). ON BY DEFAULT while HULC follow-up is on;
+ * only the exact value "false" turns it off. HULC data routes answer 403
+ * agreement_required until a volunteer who skips the staff profile gate has
+ * accepted the version from hulc_current_agreement_version().
+ */
+export const HULC_AGREEMENT_FLAG = "HULC_AGREEMENT_REQUIRED" as const;
+/**
+ * Data's hulc_current_agreement_version() is the source of truth for the
+ * current volunteer agreement version (PLACEHOLDER until POPIA sign-off).
+ * Backend does not pin a copy: bumping is a Data migration that replaces that
+ * function. This constant is only the known placeholder for tests and comments.
+ */
+export const HULC_AGREEMENT_VERSION = "2026-12-draft-1" as const;
+/**
  * Turnstile secret (server) and site key (public, for UI). Env names only:
  * Backend sets nothing. With the card flag on and no secret the card is
  * closed (card_closed), so it cannot go live without Turnstile.
@@ -120,7 +134,12 @@ export const HULC_ERROR_CODES = [
   "owner_at_cap", // 409 HU001: a core team owner already has HULC_CORE_TEAM_CAP active people
   "owner_not_eligible", // 409 HU002
   "already_owned", // 409 core team tried to take a person who already has an owner
+  "agreement_required", // 403 HULC volunteer agreement not accepted yet (PROVISIONAL; on by default; HULC_AGREEMENT_REQUIRED="false" turns it off)
+  "agreement_outdated", // 409 reserved, never returned: a wrong/stale POST /agreement version is 400 invalid_input; a bumped version for someone who already accepted is 403 agreement_required. Kept so clients that already handle this code stay safe.
   "existing_login_needs_admin_link", // 409 invite: the email already has a Hub / Store login the invite did not create; an FFSA admin must link it
+  "minor_not_allowed", // 400 HU005 on confirm / attach: under-18s are never reconnected or given answers
+  "already_resolved", // 409 reconnect request already confirmed / resolved
+  "use_confirm_reconnect", // 409 held capture has an open reconnect request: confirm that instead
   "person_not_contactable", // 409 HU009: opted out or merged
   "cannot_grant_self", // 403 a caller can never grant any role to their own account
   "already_granted", // 409 the person already holds that live role there (hosts: expiry is extended instead)
@@ -294,7 +313,9 @@ export type HulcCloseResult = {
 // GET  /nights                     ?status=&campusId=          -> { nights: HulcNightSummary[] }
 // POST /nights                     HulcCreateNightBody         -> 201 { night: HulcNightSummary }
 // GET  /nights/:nightId                                        -> { night: HulcNightDetail }
-// POST /nights/:nightId/counts     HulcCountBody               -> { counts: HulcCounts }
+// POST /nights/:nightId/counts     HulcCountBody               -> { counts: HulcCounts }   (delta + optional idempotencyKey)
+// GET  /nights/:nightId/connect-link                           -> { link: HulcConnectLink | null }   (host of the night / captain / national admin / FFSA admin)
+// POST /nights/:nightId/connect-link  { rotate?: boolean }     -> 201 { link: HulcConnectLink }      (creates if none; rotate: captain / national admin / FFSA admin only)
 // GET  /nights/:nightId/guests                                 -> { guests: HulcNightGuest[] }
 // POST /nights/:nightId/guests     HulcAddGuestBody            -> 201 { guest: HulcAddGuestResult }
 // POST /nights/:nightId/gaps       HulcExplainGapBody          -> { night: HulcNightDetail }
@@ -311,15 +332,18 @@ export type HulcCreateNightBody = {
 };
 
 /**
- * Absolute value (hulc_set_count is idempotent, so an offline retry is
- * safe). The screen sends the number it shows after a tap.
+ * Counts (PROVISIONAL): tap and offline replay both send a CHANGE, so offline
+ * batches add to what other hosts counted instead of overwriting it.
+ *   delta           1 <= |delta| <= 1000, added atomically (Data's hulc_add_count, 484), floored at 0.
+ *   idempotencyKey  optional, [A-Za-z0-9_-]{16,100}. Live taps send none (the server uses a fresh key:
+ *                   a plain atomic add, no dedupe). An offline batch sends ONE summed delta with ONE
+ *                   key per sealed batch and reuses that key on every retry. A repeated key changes
+ *                   nothing (Data returns the first result). The route re-reads the current sums and
+ *                   answers with those, also after the night closed, so a late retry is not stale if
+ *                   another host added in between (S1).
+ * The legacy absolute { value } body (hulc_set_count) is removed: the UI sends deltas.
  */
-/**
- * Exactly one of:
- *   value  absolute count (hulc_set_count): use it for offline replays;
- *   delta  tap-to-add (hulc_bump_count): atomic, floored at 0, 1 <= |delta| <= 1000, NOT idempotent.
- */
-export type HulcCountBody = { kind: HulcCountKind; value: number; delta?: never } | { kind: HulcCountKind; delta: number; value?: never };
+export type HulcCountBody = { kind: HulcCountKind; delta: number; idempotencyKey?: string };
 
 /**
  * Host adds a guest (adults only in phase 1). First name and number are enough.
@@ -478,6 +502,7 @@ export type HulcViewer = {
 // POST /people/:personId/next-step       HulcNextStepBody   -> { person: HulcPersonState }
 // POST /people/:personId/contact-log     HulcContactLogBody -> 201 { contactLogId: string, person: HulcPersonState }
 // POST /people/:personId/reverse-opt-out HulcReverseOptOutBody -> { person: HulcPersonState }  captain / national admin; 409 not opted out is invalid_input
+// POST /people/:personId/unassign         {}                 -> { person: HulcAssignResult }  captain / national admin / FFSA admin, or the person's current owner
 
 export type HulcAccessLevel = "full" | "inbox" | "host";
 
@@ -517,7 +542,23 @@ export type HulcPersonDetail = HulcPersonState & {
   /** 'full' access only. */
   prayerNeeds: Array<{ body: string; createdAt: string }> | null;
   /** 'full' access only. */
-  timeline: Array<{ kind: string; from: string | null; to: string | null; at: string }> | null;
+  timeline: HulcTimelineEntry[] | null;
+  /** Null when the campus can't be read. */
+  campusName: string | null;
+  /** 'full' access only (hosts and the inbox never learn an owner's name); null when unowned. */
+  ownerName: string | null;
+};
+
+export type HulcTimelineEntry = {
+  kind: string;
+  from: string | null;
+  to: string | null;
+  at: string;
+  /** Who did it: their display name. Null for the system or when the account is gone. */
+  actorName: string | null;
+  /** owner_changed only: names for the from / to user ids. Otherwise null. */
+  fromName: string | null;
+  toName: string | null;
 };
 
 /** sideState omitted / null keeps the current one; "clear" clears it. Opted out: 409 opt_out_locked. */
@@ -548,6 +589,12 @@ export type HulcGrant = {
   regionId: string | null;
   campusId: string | null;
   expiresAt: string | null;
+  /**
+   * Who the grant belongs to. Filled in ONLY for a grant the caller may manage
+   * (the same rule as granting and revoking it); null otherwise. Never for a
+   * grant someone else holds that the caller cannot manage.
+   */
+  grantee: { displayName: string; email: string | null } | null;
 };
 
 /**
@@ -584,3 +631,113 @@ export type HulcGrantBody = {
  *        30 invites per caller per hour.
  */
 export type HulcInviteResult = { status: "invited" };
+
+/* ------------------------------------------------------------------ */
+/* Delta 3: pickers, card header, host QR, my people, agreement        */
+/* ------------------------------------------------------------------ */
+
+// GET  /api/hulc/connect?token=            PUBLIC -> HulcConnectCardInfo  | 404 card_closed | 429
+// GET  /campuses                                  -> { campuses: HulcCampusOption[] }
+// GET  /night-types                               -> { nightTypes: HulcNightTypeOption[] }
+// GET  /my-people                                 -> { people: HulcMyPerson[] }
+// GET  /agreement                                 -> HulcAgreementStatus                  (never gated)
+// POST /agreement  { version }                    -> 201 { accepted: true } | 400 invalid_input (any other version string)  (never gated)
+
+/**
+ * Public card header: names only. No ids, no counts, no people. Same
+ * card_closed rules as the submit (flag off, no Turnstile secret, unknown /
+ * revoked token, closed night, inactive campus, no active consent text).
+ * Rate limited per IP (429).
+ */
+export type HulcConnectCardInfo = {
+  campusName: string;
+  /** Null on a permanent campus card. Title if the night has one, else its type ("Jesus Night"). */
+  nightName: string | null;
+  /** The night's start, ISO. Null on a campus card. */
+  nightDate: string | null;
+};
+
+/** Only campuses the caller holds a live HULC role for (or all active ones for an FFSA admin). */
+export type HulcCampusOption = {
+  id: string;
+  name: string;
+  regionId: string;
+  city: string | null;
+  /** The caller's live roles that cover this campus (empty for an FFSA admin with no grant). */
+  roles: HulcRole[];
+  can: { inbox: boolean; createNight: boolean; assign: boolean; manageTeam: boolean };
+};
+
+export type HulcNightTypeOption = { id: string; slug: string; name: string; countsResponses: boolean };
+
+/** A host's QR for one night. The token IS the credential: show it, never log it. */
+export type HulcConnectLink = {
+  nightId: string;
+  campusId: string;
+  token: string;
+  /** "/connect/hulc/<token>" */
+  path: string;
+  /** Absolute, from the request's origin. */
+  url: string;
+  createdAt: string;
+};
+
+/** Core team "my people": owner = me. Same fields as an inbox row, plus when they were taken. */
+export type HulcMyPerson = {
+  id: string;
+  campusId: string;
+  /** "Lerato M." */
+  displayName: string;
+  stage: HulcStage;
+  sideState: HulcSideState | null;
+  source: HulcCaptureSource;
+  summary: string;
+  isMinor: boolean;
+  createdAt: string;
+  ownerAssignedAt: string | null;
+  nextStep: string | null;
+  nextStepAt: string | null;
+};
+
+/**
+ * HULC volunteer confidentiality agreement (PROVISIONAL, pending Jack).
+ * `version` is the server's CURRENT version (hulc_current_agreement_version()).
+ * `required` says whether the gate is on (default on; "false" turns it off)
+ * AND applies to this caller (a volunteer who skips the staff profile gate).
+ * While required and not accepted, HULC data routes answer 403
+ * agreement_required. These two routes, /campuses and /night-types stay open.
+ */
+export type HulcAgreementStatus = { accepted: boolean; version: string; required: boolean };
+export type HulcAgreementBody = { version: string };
+export type HulcAgreementResult = { accepted: true };
+
+/* ---- Data's efef1b18 wiring: reconnect, held answers (provisional, pending Jack) ---- */
+
+// POST /reconnect-requests/:requestId/confirm   HulcReasonBody -> 200 { confirmed: true }
+//   Captain / national admin in scope / FFSA admin (Data's hulc_confirm_reconnect, by REQUEST id from
+//   inbox.reconnectRequests[].id). One transaction: clears the opt-out, attaches THAT request's held
+//   answers, resolves that request, writes the timeline. 404 for a request you can't see, 403,
+//   409 already_resolved, 400 (blank reason), 400 minor_not_allowed (HU005: under-18).
+// GET  /nights/:nightId/held-captures                           -> { held: HulcHeldCapture[] }
+//   Night-campus captain / national admin / FFSA admin only (403 otherwise). The out-of-scope guests
+//   whose answers are held (D4b): typed fields and held answers, NO link to a person.
+// POST /nights/:nightId/held-captures/:captureId/attach  HulcReasonBody -> 200 { attached: true }
+//   Data's hulc_attach_held_capture (full access only). 409 use_confirm_reconnect when the capture has
+//   an open reconnect request, 409 opt_out_locked, 400 minor_not_allowed for an under-18, 404, 403. The response never
+//   says which person the answers went to.
+
+export type HulcReasonBody = { reason: string };
+
+/** D4b: a held out-of-scope capture. Keyed by capture id; never a person id. */
+export type HulcHeldCapture = {
+  captureId: string;
+  source: HulcCaptureSource;
+  capturedAt: string;
+  firstName: string;
+  lastName: string | null;
+  email: string | null;
+  responses: HulcResponse[];
+  prayerNeed: string | null;
+  /** Set once the held answers were attached to a person. */
+  appliedAt: string | null;
+};

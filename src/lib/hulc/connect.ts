@@ -38,6 +38,7 @@ import {
   HULC_CONNECT_FIELDS,
   HULC_GUARDIAN_RELATIONSHIPS,
   HULC_RESPONSES,
+  type HulcConnectCardInfo,
   type HulcConnectField,
   type HulcErrorCode,
 } from "./contract";
@@ -54,6 +55,7 @@ import {
   capturePerson,
   getCampus,
   linkPersonContact,
+  readConnectCard,
   resolveConnectLink,
   type Client,
 } from "./store";
@@ -97,11 +99,13 @@ export type ConnectResult =
   | { ok: true }
   | { ok: false; status: number; body: Record<string, unknown>; headers?: Record<string, string> };
 
-function refuse(code: HulcErrorCode, extra?: Record<string, unknown>, headers?: Record<string, string>): ConnectResult {
+type Refusal = Extract<ConnectResult, { ok: false }>;
+
+function refuse(code: HulcErrorCode, extra?: Record<string, unknown>, headers?: Record<string, string>): Refusal {
   return { ok: false, status: hulcStatus(code), body: hulcErrorBody(code, extra), headers };
 }
 
-function invalid(fieldErrors: Partial<Record<HulcConnectField, string>>): ConnectResult {
+function invalid(fieldErrors: Partial<Record<HulcConnectField, string>>): Refusal {
   return refuse("invalid_input", { fieldErrors });
 }
 
@@ -256,7 +260,7 @@ export function parseConnectBody(body: unknown): { ok: true; value: Parsed } | C
 }
 
 /** Keys are HMACs (never the raw IP or token in the limiter store). */
-async function limit(buckets: ReadonlyArray<readonly [string, number]>): Promise<ConnectResult | null> {
+async function limit(buckets: ReadonlyArray<readonly [string, number]>): Promise<Refusal | null> {
   const limiter = getRateLimiter();
   for (const [key, max] of buckets) {
     const hit = await limiter.hit(key, { limit: max, windowSeconds: HULC_CONNECT_WINDOW_SECONDS });
@@ -429,4 +433,59 @@ export async function padToFloor(startedAt: number, floorMs: number = HULC_CONNE
 
 export function connectClientIp(request: Request): string {
   return clientIp(request);
+}
+
+/* ------------------------------------------------------------------ */
+/* Card header: GET /api/hulc/connect?token=                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Header reads per IP AND token per 10 min (#847 review M3; Lead 3 Dec, provisional):
+ * a venue on one Wi-Fi NAT or a carrier CGNAT scans the same token from one
+ * IP, so the cap is high. It is cosmetic data (names only), the junk-token
+ * bucket still slows enumeration, and Turnstile guards the submit.
+ */
+export const HULC_CONNECT_CARD_READ_LIMIT = 600;
+const TOKEN_FORMAT = /^[A-Za-z0-9_-]{32,64}$/;
+
+export type ConnectCardResult = { ok: true; card: HulcConnectCardInfo } | Extract<ConnectResult, { ok: false }>;
+
+/**
+ * What the public card shows above the form: the campus name and the night's
+ * name and date. Nothing else: no ids, counts or people. The card_closed
+ * rules are the submit's (flag, Turnstile secret, unknown / revoked token,
+ * closed night, inactive campus, no active consent text), all answering the
+ * same 404. Like the submit, the token is resolved FIRST (a service-role
+ * readConnectCard lookup) before any limiter for an unknown or closed token:
+ * the per-IP "bad token" bucket only changes the answer to 429, it does not
+ * skip the lookup. Cheap, no data is exposed, and junk tokens never mint
+ * rate-limit rows. Left as-is (review nit, 3 Dec). A valid token is then
+ * limited per IP + token (600 / 10 min).
+ */
+export async function readHulcConnectCard(args: { token: unknown; ip: string; adminClient: () => Client }): Promise<ConnectCardResult> {
+  if (!hulcConnectCardOpen()) return refuse("card_closed");
+  const rateKey = hulcRateKeyHash(ipBucketIdentity(args.ip));
+  if (!rateKey) {
+    console.error("[hulc] connect rate key missing");
+    return refuse("server_error");
+  }
+  const badToken = [`hulc:connect:badtoken:${rateKey}`, HULC_CONNECT_BAD_TOKEN_IP_LIMIT] as const;
+  if (typeof args.token !== "string" || !TOKEN_FORMAT.test(args.token)) return (await limit([badToken])) ?? refuse("card_closed");
+  const admin = adminClient(args.adminClient);
+  if (!admin) return refuse("server_error");
+
+  const tokenKey = hulcRateKeyHash(`link:${args.token}`);
+  if (!tokenKey) return refuse("server_error");
+
+  const card = await readConnectCard(admin, args.token);
+  if (card.error) return refuse(mapHulcDbError(card.error, "connect card"));
+  if (!card.data || !card.data.accepting) return (await limit([badToken])) ?? refuse("card_closed");
+  // A valid, open token: this IP's reads of THIS token.
+  const slowed = await limit([[`hulc:connect:cardread:${rateKey}:${tokenKey}`, HULC_CONNECT_CARD_READ_LIMIT]]);
+  if (slowed) return slowed;
+  // No consent text yet: the submit would be closed, so the header is too.
+  const consent = await activeConsentText(admin, "en");
+  if (consent.error) return refuse(mapHulcDbError(consent.error, "connect consent"));
+  if (!consent.data) return refuse("card_closed");
+  return { ok: true, card: { campusName: card.data.campus_name, nightName: card.data.night_name, nightDate: card.data.night_date } };
 }

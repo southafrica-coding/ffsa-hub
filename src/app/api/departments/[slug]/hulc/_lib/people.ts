@@ -12,12 +12,14 @@ import {
   type HulcAccessLevel,
   type HulcPersonDetail,
   type HulcPersonState,
+  type HulcTimelineEntry,
 } from "@/lib/hulc/contract";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
 import {
+  getCampus,
   logAccess,
   logContact,
-  ownerName,
+  displayNames,
   personAccess,
   readPerson,
   readPersonContact,
@@ -94,7 +96,15 @@ export async function personRoute(_request: Request, slug: string, personId: str
     whatsappLink: null,
     prayerNeeds: null,
     timeline: null,
+    campusName: null,
+    ownerName: null,
   };
+
+  // Campus name: the caller's own session read (RLS), so no more than the campus id already shows.
+  if (row.campus_id) {
+    const campus = await getCampus(ctx.supabase, row.campus_id);
+    if (!campus.error) detail.campusName = campus.data?.name ?? null;
+  }
 
   if (full) {
     const [contact, prayer, timeline] = await Promise.all([
@@ -103,7 +113,28 @@ export async function personRoute(_request: Request, slug: string, personId: str
       readTimeline(ctx.supabase, personId),
     ]);
     if (timeline.error) return hulcError(mapHulcDbError(timeline.error, "timeline read"));
-    detail.timeline = timeline.data.map((t) => ({ kind: t.kind, from: t.from_value, to: t.to_value, at: t.created_at }));
+    // Names (hulc_display_names, the caller's session) for exactly the actors and (owner_changed) users on this timeline, and the owner. Full access only.
+    const ownerChanges = timeline.data.filter((t) => t.kind === "owner_changed");
+    const nameIds = [
+      ...timeline.data.map((t) => t.actor_user_id),
+      ...ownerChanges.flatMap((t) => [t.from_value, t.to_value]),
+      row.owner_user_id,
+    ].filter((id): id is string => typeof id === "string" && isUuid(id));
+    const names = await displayNames(ctx.supabase, nameIds);
+    // A names failure is not fatal: the screen falls back to "someone".
+    const nameOf = (id: string | null | undefined) => (id && !names.error ? (names.data.get(id) ?? null) : null);
+    detail.ownerName = nameOf(row.owner_user_id);
+    detail.timeline = timeline.data.map(
+      (t): HulcTimelineEntry => ({
+        kind: t.kind,
+        from: t.from_value,
+        to: t.to_value,
+        at: t.created_at,
+        actorName: nameOf(t.actor_user_id),
+        fromName: t.kind === "owner_changed" ? nameOf(t.from_value) : null,
+        toName: t.kind === "owner_changed" ? nameOf(t.to_value) : null,
+      })
+    );
 
     if (contact.error) return hulcError(mapHulcDbError(contact.error, "contact read"));
     if (contact.data) {
@@ -117,8 +148,8 @@ export async function personRoute(_request: Request, slug: string, personId: str
           guardianRelationship: contact.data.guardian_relationship,
         };
         if (!row.is_minor && !detail.optedOut && !row.merged_into && !row.no_contact) {
-          const me = await ownerName(ctx.admin, ctx.userId);
-          detail.whatsappLink = hulcWhatsAppLink(contact.data.whatsapp_e164, row.first_name, me?.split(" ")[0] ?? null);
+          const me = await displayNames(ctx.supabase, [ctx.userId]);
+          detail.whatsappLink = hulcWhatsAppLink(contact.data.whatsapp_e164, row.first_name, (me.error ? null : me.data.get(ctx.userId))?.split(" ")[0] ?? null);
         }
       } else {
         mapHulcDbError(logged.error, "access log view_contact");
@@ -201,8 +232,9 @@ const reverseSchema = z.object({ reason: z.string().trim().min(1).max(500) });
 /**
  * Captain / national admin: reverse an opt-out with a reason (Data's
  * hulc_reverse_opt_out, PROVISIONAL pending Jack D1). Writes an
- * opt_out_reversed timeline row. The public card's self-consent reopen is
- * a separate interim service-role path (store.reopenOptedOut).
+ * opt_out_reversed timeline row. To act on a specific reconnect request use
+ * POST /reconnect-requests/:requestId/confirm (hulc_confirm_reconnect, which also
+ * attaches that request's held answers). Nothing reopens anyone from the public card.
  */
 export async function reverseOptOutRoute(request: Request, slug: string, personId: string) {
   const opened = await openHulc(slug);

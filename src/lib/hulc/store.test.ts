@@ -3,7 +3,10 @@ import { createFakeSupabase, type FakeQuery, type FakeResult } from "@/lib/testi
 import {
   addNightHost,
   assignOwner,
-  bumpNightCount,
+  attachHeldCapture,
+  confirmReconnect,
+  listNightHeldCaptures,
+  addNightCount,
   capturePerson,
   findLiveGrant,
   findUserByEmailPattern,
@@ -11,9 +14,15 @@ import {
   listReconnectRequests,
   listHostNightPeople,
   logAccess,
+  readAcceptance,
+  currentAgreementVersion,
+  readConnectCard,
   readNightState,
+  acceptAgreement,
   resolveConnectLink,
   revokeGrant,
+  displayNames,
+  ensureNightLink,
   type CaptureInput,
 } from "./store";
 
@@ -201,10 +210,10 @@ describe("listReconnectRequests", () => {
 });
 
 describe("night counts and host reads (483)", () => {
-  it("bump is hulc_bump_count with the delta", async () => {
+  it("add is hulc_add_count with the delta and the key", async () => {
     const fake = createFakeSupabase({ resolve: () => ({ data: 7 }) });
-    expect(await bumpNightCount(fake.client, "n1", "in_room", 1)).toEqual({ data: 7, error: null });
-    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_bump_count", rpc: { args: { p_night_id: "n1", p_kind: "in_room", p_delta: 1 } } });
+    expect(await addNightCount(fake.client, "n1", "in_room", 1, "k".repeat(20))).toEqual({ data: 7, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_add_count", rpc: { args: { p_night_id: "n1", p_kind: "in_room", p_delta: 1, p_idempotency_key: "k".repeat(20) } } });
   });
 
   it("the guest list is hulc_host_night_people", async () => {
@@ -282,5 +291,112 @@ describe("grants and access log (service role / session)", () => {
   it("logAccess is an rpc with the caller's session and surfaces errors", async () => {
     const fake = createFakeSupabase({ resolve: (q) => (q.table === "rpc:hulc_log_access" ? { error: { code: "42501", message: "no" } } : { data: null }) });
     expect(await logAccess(fake.client, "p1", "view_contact")).toMatchObject({ error: { code: "42501" } });
+  });
+});
+
+describe("delta 3 store reads and writes", () => {
+  it("ensureNightLink is hulc_ensure_night_link with the night and the rotate flag; a row without a token is not_found", async () => {
+    const link = { id: "l1", token: "T".repeat(32), campus_id: "c1", night_id: "n1", created_at: "2026-12-02T20:00:00Z" };
+    const fake = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { data: link } : undefined));
+    expect((await ensureNightLink(fake.client, "n1", true)).data).toEqual(link);
+    expect(fake.queries[0]).toMatchObject({ rpc: { name: "hulc_ensure_night_link", args: { p_night_id: "n1", p_rotate: true } } });
+    expect((await ensureNightLink(admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { data: null } : undefined)).client, "n1", false)).error?.code).toBe("P0002");
+    expect((await ensureNightLink(admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "42501", message: "x" } } : undefined)).client, "n1", false)).error?.code).toBe("42501");
+  });
+
+  it("S2: a 23505 on first-open re-reads the winner's link once (never re-rotates); a second 23505 is surfaced; other errors do not retry", async () => {
+    const link = { id: "l1", token: "T".repeat(32), campus_id: "c1", night_id: "n1", created_at: "2026-12-02T20:00:00Z" };
+    let calls = 0;
+    const raced = admin((q) => {
+      if (q.table !== "rpc:hulc_ensure_night_link") return undefined;
+      calls += 1;
+      return calls === 1 ? { error: { code: "23505", message: "dup" } } : { data: link };
+    });
+    expect((await ensureNightLink(raced.client, "n1", false)).data).toEqual(link);
+    expect(raced.queries.map((q) => q.rpc?.args)).toEqual([
+      { p_night_id: "n1", p_rotate: false },
+      { p_night_id: "n1", p_rotate: false },
+    ]);
+
+    let n = 0;
+    const rot = admin((q) => {
+      if (q.table !== "rpc:hulc_ensure_night_link") return undefined;
+      n += 1;
+      return n === 1 ? { error: { code: "23505", message: "dup" } } : { data: link };
+    });
+    expect((await ensureNightLink(rot.client, "n1", true)).data).toEqual(link);
+    expect(rot.queries.map((q) => (q.rpc?.args as { p_rotate?: boolean } | undefined)?.p_rotate)).toEqual([true, false]);
+
+    const twice = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "23505", message: "dup" } } : undefined));
+    expect((await ensureNightLink(twice.client, "n1", false)).error?.code).toBe("23505");
+    expect(twice.queries).toHaveLength(2);
+
+    const forbidden = admin((q) => (q.table === "rpc:hulc_ensure_night_link" ? { error: { code: "42501", message: "x" } } : undefined));
+    expect((await ensureNightLink(forbidden.client, "n1", false)).error?.code).toBe("42501");
+    expect(forbidden.queries).toHaveLength(1);
+  });
+
+  it("displayNames is hulc_display_names with the caller's session: names only, blank and unknown ids simply absent, no users table read", async () => {
+    const fake = admin((q) => (q.table === "rpc:hulc_display_names" ? { data: [{ user_id: "u1", display_name: " Thandi M " }, { user_id: "u2", display_name: null }] } : undefined));
+    const res = await displayNames(fake.client, ["u1", "u2", "u1", "u3"]);
+    expect([...(res.data ?? new Map()).entries()]).toEqual([["u1", "Thandi M"]]);
+    expect(fake.queries.map((q) => q.table)).toEqual(["rpc:hulc_display_names"]);
+    expect(fake.queries[0]).toMatchObject({ rpc: { args: { p_user_ids: ["u1", "u2", "u3"] } } });
+    const none = admin();
+    expect((await displayNames(none.client, [])).data?.size).toBe(0);
+    expect(none.queries).toHaveLength(0);
+  });
+
+  it("readConnectCard: names only, night name falls back to the type, a closed night is not accepting", async () => {
+    const row = (night: object | null, revoked: string | null = null) => ({
+      data: { revoked_at: revoked, night_id: night ? "n1" : null, campus: { name: "Wits", is_active: true }, night },
+    });
+    const card = async (r: { data: object }) => (await readConnectCard(admin((q) => (q.table === "hulc_connect_links" ? r : undefined)).client, "tok")).data;
+    expect(await card(row({ title: null, starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: { name: "Jesus Night" } }))).toEqual({
+      campus_name: "Wits", night_name: "Jesus Night", night_date: "2026-12-05T17:00:00Z", accepting: true,
+    });
+    expect((await card(row({ title: " Freshers ", starts_at: "2026-12-05T17:00:00Z", status: "open", night_type: [{ name: "Jesus Night" }] })))?.night_name).toBe("Freshers");
+    expect(await card(row(null))).toMatchObject({ night_name: null, night_date: null, accepting: true });
+    expect((await card(row({ title: null, starts_at: "x", status: "closed", night_type: null })))?.accepting).toBe(false);
+    expect((await card(row(null, "2026-12-01T00:00:00Z")))?.accepting).toBe(false);
+    // Nit: a link to a night whose row didn't join is closed, like the submit (resolveConnectLink)
+    expect((await card({ data: { revoked_at: null, night_id: "n1", campus: { name: "Wits", is_active: true }, night: null } }))?.accepting).toBe(false);
+    expect((await card({ data: { revoked_at: null, night_id: "n1", campus: { name: "Wits", is_active: true }, night: { title: null, starts_at: "x", status: "open", night_type: null } } }))?.accepting).toBe(true);
+  });
+
+  it("agreement: reads own acceptance of a version; records through hulc_accept_agreement", async () => {
+    const seen = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [{ version: "v1" }] } : undefined));
+    expect((await readAcceptance(seen.client, "me", "v1")).data).toBe(true);
+    const none = admin((q) => (q.table === "hulc_confidentiality_acceptances" ? { data: [] } : undefined));
+    expect((await readAcceptance(none.client, "me", "v1")).data).toBe(false);
+    const rec = admin();
+    expect((await currentAgreementVersion(admin((q) => (q.table === "rpc:hulc_current_agreement_version" ? { data: "2026-12-draft-1" } : undefined)).client)).data).toBe("2026-12-draft-1");
+    expect((await acceptAgreement(rec.client, "v1")).error).toBeNull();
+    // Data's hulc_accept_agreement(p_version): the user comes from the session, never from the app
+    expect(rec.queries.find((x) => x.table === "rpc:hulc_accept_agreement")).toMatchObject({ rpc: { args: { p_version: "v1" } } });
+    expect(rec.queries.some((x) => x.table === "hulc_confidentiality_acceptances" && x.action !== "select")).toBe(false);
+  });
+});
+
+describe("Data efef1b18 RPCs", () => {
+  it("confirmReconnect and attachHeldCapture send the right args, retry once on 40001 and surface errors", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: { id: "p1" } }) });
+    expect(await confirmReconnect(fake.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_confirm_reconnect", rpc: { args: { p_request_id: "req-1", p_reason: "why" } } });
+    expect(await attachHeldCapture(fake.client, "cap-1", "why")).toEqual({ data: true, error: null });
+    expect(fake.queries[1]).toMatchObject({ table: "rpc:hulc_attach_held_capture", rpc: { args: { p_capture_id: "cap-1", p_reason: "why" } } });
+    let first = true;
+    const busy = createFakeSupabase({ resolve: () => { if (first) { first = false; return { error: { code: "40001", message: "x" } }; } return { data: null }; } });
+    expect(await confirmReconnect(busy.client, "req-1", "why")).toEqual({ data: true, error: null });
+    expect(busy.queries).toHaveLength(2);
+    const bad = createFakeSupabase({ resolve: () => ({ error: { code: "42501", message: "no" } }) });
+    expect(await confirmReconnect(bad.client, "r", "w")).toMatchObject({ error: { code: "42501" } });
+    expect(await attachHeldCapture(bad.client, "c", "w")).toMatchObject({ error: { code: "42501" } });
+  });
+
+  it("listNightHeldCaptures is hulc_night_held_captures with the night id", async () => {
+    const fake = createFakeSupabase({ resolve: () => ({ data: [{ capture_id: "c1" }] }) });
+    expect(await listNightHeldCaptures(fake.client, "n1")).toMatchObject({ data: [{ capture_id: "c1" }] });
+    expect(fake.queries[0]).toMatchObject({ table: "rpc:hulc_night_held_captures", rpc: { args: { p_night_id: "n1" } } });
   });
 });

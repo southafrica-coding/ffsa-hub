@@ -28,7 +28,7 @@ vi.mock("@/lib/rate-limit", async (importActual) => ({
 const store = vi.hoisted(() => ({
   activeConsentText: vi.fn(),
   assignOwner: vi.fn(),
-  bumpNightCount: vi.fn(),
+  addNightCount: vi.fn(),
   listHostNightPeople: vi.fn(),
   canRunNight: vi.fn(),
   captureByKey: vi.fn(),
@@ -43,10 +43,9 @@ const store = vi.hoisted(() => ({
   linkPersonContact: vi.fn(),
   listReconnectRequests: vi.fn(),
   listNights: vi.fn(),
-  ownerName: vi.fn(),
+  displayNames: vi.fn(),
   readNightCounts: vi.fn(),
   readNightState: vi.fn(),
-  setNightCount: vi.fn(),
 }));
 vi.mock("@/lib/hulc/store", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/hulc/store")>()),
@@ -116,6 +115,7 @@ const ADMIN = { session: "service" };
 
 beforeEach(() => {
   vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
   limiter.hit.mockResolvedValue({ allowed: true, remaining: 59, resetAt: new Date(Date.now() + 60_000) });
   open.openDepartment.mockResolvedValue({ supabase: USER, admin: ADMIN, userId: ME, department: { slug: "hulk" }, access: {} });
   viewerMock.readHulcViewer.mockResolvedValue(asViewer([grant("captain")]));
@@ -135,7 +135,7 @@ beforeEach(() => {
   crm.hulcCrmContactId.mockResolvedValue("contact-9");
   store.linkPersonContact.mockResolvedValue(ok(true));
   store.captureByKey.mockResolvedValue(ok(null));
-  store.ownerName.mockResolvedValue(null);
+  store.displayNames.mockResolvedValue(ok(new Map()));
   store.readNightCounts.mockResolvedValue(ok({ in_room: 51, gave_life: 3 }));
   store.getPersonForAssign.mockResolvedValue(ok({ id: PERSON, campus_id: CAMPUS, owner_user_id: null, stage: "new" }));
   store.assignOwner.mockImplementation(async (_c: unknown, id: string, owner: string) => ok({ id, campus_id: CAMPUS, owner_user_id: owner, stage: "assigned" }));
@@ -281,21 +281,6 @@ describe("HULC routes: nights", () => {
     expect(night.gaps.find((g) => g.kind === "gave_life")!.missing).toBe(1);
   });
 
-  it("sets an absolute count through hulc_set_count; HU004 is night_closed", async () => {
-    store.setNightCount.mockResolvedValueOnce(ok(51));
-    const res = await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 51 }), params({ nightId: NIGHT }));
-    expect(await json(res)).toMatchObject({ status: 200, body: { counts: { in_room: 51, gave_life: 3, healed: 0 } } });
-    expect(store.setNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 51);
-    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: -1 }), params({ nightId: NIGHT }))).status).toBe(400);
-    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "needs_prayer", value: 1 }), params({ nightId: NIGHT }))).status).toBe(400);
-
-    store.setNightCount.mockResolvedValueOnce(sqlstate("HU004"));
-    const closed = await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 52 }), params({ nightId: NIGHT }));
-    expect(await json(closed)).toMatchObject({ status: 409, body: { code: "night_closed" } });
-    store.setNightCount.mockResolvedValueOnce(sqlstate("42501"));
-    expect((await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", value: 52 }), params({ nightId: NIGHT }))).status).toBe(403);
-  });
-
   it("a host-added guest: run check with the session, capture with the service role, no CRM; no number = no_contact", async () => {
     store.capturePerson.mockResolvedValueOnce(ok({ person_id: PERSON, outcome: "created" }));
     const res = await guestsPOST(post(`/nights/${NIGHT}/guests`, { idempotencyKey: KEY, firstName: "Thabo", responses: ["gave_life"] }), params({ nightId: NIGHT }));
@@ -383,7 +368,7 @@ describe("HULC routes: nights", () => {
     expect(res).toEqual({ status: 201, body: { guest: { outcome: "saved", noContact: false } } });
     expect(JSON.stringify(res.body)).not.toContain(PERSON);
     expect(JSON.stringify(res.body)).not.toContain(OTHER);
-    expect(store.ownerName).not.toHaveBeenCalled();
+    expect(store.displayNames).not.toHaveBeenCalled();
     // No lookup at all: capturePerson is the only store call about the number.
     expect(Object.keys(store)).not.toContain("personByWhatsapp");
     expect(store.capturePerson.mock.calls[0]![1]).not.toHaveProperty("existingPersonId");
@@ -473,15 +458,17 @@ describe("HULC routes: nights", () => {
     expect(JSON.stringify(body)).not.toMatch(new RegExp(`${PERSON}|${OTHER}|assigned|"stage"|personId|campus`));
   });
 
-  it("counts: { delta } bumps atomically, { value } sets (replays); not both, never zero", async () => {
-    store.bumpNightCount.mockResolvedValueOnce(ok(52));
-    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52 } } });
-    expect(store.bumpNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 1);
-    expect(store.setNightCount).not.toHaveBeenCalled();
-    for (const bad of [{ kind: "in_room", delta: 0 }, { kind: "in_room", delta: 1001 }, { kind: "in_room", delta: 1, value: 3 }]) {
+  it("counts: { delta } adds atomically through hulc_add_count; never zero; HU004 is night_closed", async () => {
+    store.addNightCount.mockResolvedValueOnce(ok(52));
+    store.readNightCounts.mockResolvedValueOnce(ok({ in_room: 52, gave_life: 3 }));
+    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 200, body: { counts: { in_room: 52, gave_life: 3 } } });
+    expect(store.addNightCount).toHaveBeenCalledWith(USER, NIGHT, "in_room", 1, expect.stringMatching(/^[A-Za-z0-9_-]{16,100}$/));
+    for (const bad of [{ kind: "in_room", delta: 0 }, { kind: "in_room", delta: 1001 }, { kind: "in_room", delta: 1, value: 3 }, { kind: "in_room", value: 3 }]) {
       expect((await countsPOST(post(`/nights/${NIGHT}/counts`, bad), params({ nightId: NIGHT }))).status).toBe(400);
     }
-    expect(store.bumpNightCount).toHaveBeenCalledTimes(1);
+    expect(store.addNightCount).toHaveBeenCalledTimes(1);
+    store.addNightCount.mockResolvedValueOnce(sqlstate("HU004"));
+    expect(await json(await countsPOST(post(`/nights/${NIGHT}/counts`, { kind: "in_room", delta: 1 }), params({ nightId: NIGHT })))).toMatchObject({ status: 409, body: { code: "night_closed" } });
   });
 
   it("explaining a gap: refused where there is no gap, or more than is missing", async () => {
@@ -610,7 +597,7 @@ describe("HULC routes: inbox", () => {
   it("defaults to the one campus a viewer leads; asks when there are several", async () => {
     await inboxGET(get("/inbox"), params({}));
     expect(store.listInboxPeople).toHaveBeenCalledWith(USER, CAMPUS);
-    expect(store.listCampusTeam).toHaveBeenCalledWith(USER, ADMIN, CAMPUS);
+    expect(store.listCampusTeam).toHaveBeenCalledWith(USER, CAMPUS);
     viewerMock.readHulcViewer.mockResolvedValueOnce(asViewer([grant("captain"), grant("captain", "campus", "other-campus")]));
     expect(await json(await inboxGET(get("/inbox"), params({})))).toMatchObject({ status: 400, body: { fieldErrors: { campusId: expect.any(String) } } });
   });

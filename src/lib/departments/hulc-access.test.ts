@@ -28,6 +28,7 @@ describe("viewerCanUseHulcFollowUp", () => {
     const off = client({ isAdmin: true, hulcRole: true });
     expect(await viewerCanUseHulcFollowUp(off.client, "hulk")).toBe(false);
     vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
     expect(await viewerCanUseHulcFollowUp(off.client, "media")).toBe(false);
     expect(await viewerCanUseHulcFollowUp(off.client, undefined)).toBe(false);
     expect(off.rpcs()).toEqual([]);

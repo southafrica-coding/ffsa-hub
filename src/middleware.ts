@@ -22,6 +22,12 @@ import { HULC_FOLLOW_UP_HREF } from "@/lib/hulc/contract";
 import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
 import { callerHasLiveHulcRole } from "@/lib/hulc/viewer";
 
+/**
+ * Public static files, matched on the whole path (no prefixes). HULC Follow-up
+ * PWA: public/hulc-sw.js and public/hulc.webmanifest.
+ */
+const PUBLIC_EXACT_FILES: ReadonlySet<string> = new Set(["/hulc-sw.js", "/hulc.webmanifest"]);
+
 /** Set by middleware only, on the public Sunday feedback form page. Never trusted from the client. */
 const MISSIO_PUBLIC_PATH_HEADER = "x-missio-public-path";
 const SUNDAY_FEEDBACK_FORM_PATH = /^\/missio\/sunday-feedback\/[A-Za-z0-9_-]+\/?$/;
@@ -172,11 +178,17 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     pathname.startsWith("/store/admin/") ||
     pathname === "/api/store/admin" ||
     pathname.startsWith("/api/store/admin/");
+  // Exact files, not prefixes: the HULC Follow-up PWA's service worker and
+  // manifest must load for anonymous connect-card visitors (no session). A
+  // prefix like "/hulc" would also open "/hulc/anything". Its icons, if any
+  // are added later, are .png / .svg and already skip middleware (matcher).
+  const isPublicExactFile = PUBLIC_EXACT_FILES.has(pathname);
   const isPublicRoute =
-    !storeStaffArea &&
-    publicRoutes.some(
-      (route) => pathname === route || pathname.startsWith(`${route}/`)
-    );
+    isPublicExactFile ||
+    (!storeStaffArea &&
+      publicRoutes.some(
+        (route) => pathname === route || pathname.startsWith(`${route}/`)
+      ));
 
   // Public ticket checkout — the only public sub-route under
   // /api/events/. Everything else under /api/events/ is admin and

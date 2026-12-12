@@ -4,12 +4,14 @@
 //   GET  /nights                    ?status= &campusId=
 //   POST /nights                    HulcCreateNightBody
 //   GET  /nights/:nightId
-//   POST /nights/:nightId/counts    HulcCountBody
+//   POST /nights/:nightId/counts    HulcCountBody (delta + optional idempotencyKey; value is legacy)
 //   POST /nights/:nightId/guests    HulcAddGuestBody
 //   POST /nights/:nightId/gaps      HulcExplainGapBody
 //   POST /nights/:nightId/close
 //   GET  /inbox                     ?campusId=
 //   POST /people/:personId/assign   HulcAssignBody
+//   (delta 3, in extras.ts: /campuses, /night-types, /my-people, /agreement,
+//    /nights/:id/connect-link, /people/:id/unassign)
 //
 // Gate, in order: slug must be "hulk" and HULC_FOLLOW_UP_ENABLED "true"
 // (else 404); signed in and active (401 / 403); canUseHulcFollowUp (else
@@ -46,6 +48,7 @@ import {
   type HulcRole,
   type HulcViewer,
 } from "@/lib/hulc/contract";
+import { agreementStatus, hulcAgreementRequired } from "@/lib/hulc/agreement";
 import { hulcFollowUpEnabled } from "@/lib/hulc/flags";
 import { requiredText } from "@/lib/hulc/text";
 import { hulcError, hulcJson, mapHulcDbError } from "@/lib/hulc/http";
@@ -54,7 +57,7 @@ import { gapLines, toCounts, toNightDetail, toNightSummary } from "@/lib/hulc/ni
 import {
   activeConsentText,
   assignOwner,
-  bumpNightCount,
+  addNightCount,
   canRunNight,
   captureByKey,
   capturePerson,
@@ -71,7 +74,6 @@ import {
   listNights,
   readNightCounts,
   readNightState,
-  setNightCount,
   type CampusRow,
   type NightState,
 } from "@/lib/hulc/store";
@@ -82,12 +84,22 @@ export type Ctx = OpenedDepartment & { viewer: HulcViewer };
 const statusCode = (status: number): HulcErrorCode =>
   status === 401 ? "not_authenticated" : status === 403 ? "forbidden" : status === 404 ? "not_found" : "server_error";
 
-export async function openHulc(slug: string): Promise<{ response: Response } | { ctx: Ctx }> {
+/**
+ * `open: true` skips the volunteer agreement gate: the agreement routes and
+ * the pickers that bootstrap the screens (/campuses, /night-types) use it.
+ * Every other HULC route is gated unless HULC_AGREEMENT_REQUIRED is "false" (default on).
+ */
+export async function openHulc(slug: string, options: { open?: boolean } = {}): Promise<{ response: Response } | { ctx: Ctx }> {
   if (slug !== HULC_DEPARTMENT_SLUG || !hulcFollowUpEnabled()) return { response: hulcError("not_found") };
   const opened = await openDepartment(slug, "hulc");
   if (!isOpened(opened)) return { response: hulcError(statusCode(opened.response.status)) };
   const viewer = await readHulcViewer(opened.supabase, opened.userId);
   if (!viewer.canUseHulcFollowUp) return { response: hulcError("not_found") };
+  if (!options.open && hulcAgreementRequired()) {
+    const check = await agreementStatus(opened.supabase, opened.userId, viewer.isFfsaAdmin);
+    if (!check.ok) return { response: hulcError("server_error") };
+    if (check.status.required) return { response: hulcError("agreement_required") };
+  }
   return { ctx: { ...opened, viewer } as Ctx };
 }
 
@@ -220,29 +232,44 @@ export async function getNightRoute(_request: Request, slug: string, nightId: st
   return hulcJson({ night: toNightDetail(night.state, await seesFullSummary(opened.ctx, night.state.night.campus_id)) });
 }
 
-const countSchema = z.union([
-  z.object({ kind: z.enum(HULC_COUNT_KINDS), value: z.number().int().min(0).max(100_000) }).strict(),
-  z
-    .object({ kind: z.enum(HULC_COUNT_KINDS), delta: z.number().int().min(-1000).max(1000).refine((d) => d !== 0) })
-    .strict(),
-]);
+const IDEMPOTENCY_KEY = z.string().regex(/^[A-Za-z0-9_-]{16,100}$/);
 
-/** { value } through hulc_set_count (idempotent, for replays) or { delta } through hulc_bump_count (atomic tap-to-add, not idempotent). Data checks the caller can run the night and it is not closed. */
+const countSchema = z
+  .object({
+    kind: z.enum(HULC_COUNT_KINDS),
+    delta: z.number().int().min(-1000).max(1000).refine((d) => d !== 0),
+    idempotencyKey: IDEMPOTENCY_KEY.optional(),
+  })
+  .strict();
+
+/**
+ * { delta, idempotencyKey? } through Data's hulc_add_count (484): an atomic add, floored at 0, that checks the
+ * caller can run the night and that it is not closed. Data requires a key, so a live tap (no key) gets a fresh
+ * server key: an atomic add with no dedupe, which is right for a tap (a retried tap IS another tap). An offline
+ * batch sends ONE summed delta with ONE key and reuses it on every retry: a repeat of the key answers the stored
+ * result and changes nothing. The legacy absolute { value } path (hulc_set_count) is gone: the UI sends deltas.
+ */
 export async function countRoute(request: Request, slug: string, nightId: string) {
   const opened = await openHulc(slug);
   if ("response" in opened) return opened.response;
   if (!isUuid(nightId)) return hulcError("not_found");
   const parsed = await body(request, countSchema);
   if ("response" in parsed) return parsed.response;
-  // value: absolute (replays); delta: tap-to-add, atomic (hulc_bump_count).
-  const saved =
-    "delta" in parsed.value
-      ? await bumpNightCount(opened.ctx.supabase, nightId, parsed.value.kind, parsed.value.delta)
-      : await setNightCount(opened.ctx.supabase, nightId, parsed.value.kind, parsed.value.value);
+  const ctx = opened.ctx;
+  const value = parsed.value;
+
+  const saved = await addNightCount(ctx.supabase, nightId, value.kind, value.delta, value.idempotencyKey ?? crypto.randomUUID());
   if (saved.error) return hulcError(mapHulcDbError(saved.error, "night count"));
-  const counts = await readNightCounts(opened.ctx.supabase, nightId);
-  if (counts.error) return hulcJson({ counts: toCounts({ [parsed.value.kind]: saved.data }) });
-  return hulcJson({ counts: toCounts({ ...counts.data, [parsed.value.kind]: saved.data }) });
+  // A key replay returns Data's stored first result, which is stale if another
+  // host added since. Prefer a fresh read of the current sums (S1); fall back
+  // to the RPC result only if that read fails.
+  const counts = await readNightCounts(ctx.supabase, nightId);
+  if (counts.error) {
+    // The fallback can be stale on a replay; log the failure (code only, no PII) and still answer.
+    console.error("[hulc] night count re-read failed; returning the RPC result", counts.error.code ?? "error");
+    return hulcJson({ counts: toCounts({ [value.kind]: saved.data }) });
+  }
+  return hulcJson({ counts: toCounts(counts.data) });
 }
 
 const guestSchema = z.object({
@@ -371,8 +398,8 @@ export async function addGuestRoute(request: Request, slug: string, nightId: str
     actorUserId: ctx.userId,
   });
   if (captured.error) {
-    // Data (0867389f) lets a live host of the night, a captain, a covering national admin or an FFSA
-    // admin attest a guest's consent; anyone else gets 42501: say so, not a bare "forbidden".
+    // Data lets a live host of the night, a captain, a covering national admin or an FFSA admin
+    // attest a guest's consent (efef1b18); anyone else gets 42501: say so, not a bare "forbidden".
     if (captured.error.code === "42501" && hostAttested) {
       return hulcError("forbidden", { fieldErrors: { whatsapp: "Only a host of this night, a captain or an admin can add a guest with a number. Ask a captain to add them." } });
     }
@@ -518,7 +545,7 @@ export async function inboxRoute(request: Request, slug: string) {
   const mayReverse = covers(ctx, found.campus, HULC_ASSIGNER_ROLES);
   const [people, team, reconnects] = await Promise.all([
     listInboxPeople(ctx.supabase, campusId),
-    listCampusTeam(ctx.supabase, ctx.admin, campusId),
+    listCampusTeam(ctx.supabase, campusId),
     // Data's RLS gives this only to captains / national admins; core team gets [].
     mayReverse ? listReconnectRequests(ctx.supabase, campusId) : Promise.resolve({ data: [], error: null }),
   ]);

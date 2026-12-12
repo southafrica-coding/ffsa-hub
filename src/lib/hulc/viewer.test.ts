@@ -57,6 +57,7 @@ describe("HULC viewer", () => {
 
   it("fails closed when the reads fail", async () => {
     vi.stubEnv("HULC_FOLLOW_UP_ENABLED", "true");
+  vi.stubEnv("HULC_AGREEMENT_REQUIRED", "false"); // the gate is on by default; these tests are not about it
     const fake = createFakeSupabase({ resolve: () => ({ error: { message: "nope" } }) });
     expect(await readHulcViewer(fake.client, "u1")).toMatchObject({ canUseHulcFollowUp: false, isFfsaAdmin: false, grants: [] });
     expect(await callerHasLiveHulcRole(fake.client)).toBe(false);
