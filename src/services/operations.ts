@@ -466,3 +466,50 @@ export function listUsersSlack(admin: Client, ids: string[]) {
 export function listTeamHosts(admin: Client, teamIds: string[]) {
   return admin.from("visiting_teams").select("id, host_user_id").in("id", teamIds);
 }
+
+// ────────────────────────────────────────────────────────────
+// Room notes and photos (migration 466). Files are handled in
+// src/lib/operations/photos.ts; these are the rows only.
+// ────────────────────────────────────────────────────────────
+
+export function listRoomNotes(supabase: Client, roomId: string) {
+  return supabase
+    .from("ops_room_notes")
+    .select("id, body, author_name, created_at")
+    .eq("room_id", roomId)
+    .order("created_at", { ascending: false })
+    .limit(200);
+}
+
+export function addRoomNote(supabase: Client, row: { room_id: string; body: string; author_user_id: string; author_name: string | null }) {
+  return supabase.from("ops_room_notes").insert(row).select("id").single();
+}
+
+const PHOTO_SELECT = "id, room_id, item_id, path, content_type, caption, source, taken_by_user_id, taken_by_name, created_at";
+
+/** A room's photos: uploaded on it, or sent with a request that is in it now. */
+export function listRoomPhotos(supabase: Client, roomId: string, itemIds: string[]) {
+  const ids = itemIds.filter((x) => /^[0-9a-f-]{36}$/i.test(x));
+  const filter = ids.length ? `room_id.eq.${roomId},item_id.in.(${ids.join(",")})` : `room_id.eq.${roomId}`;
+  return supabase.from("ops_photos").select(PHOTO_SELECT).or(filter).order("created_at", { ascending: false }).limit(200);
+}
+
+export function listItemPhotos(supabase: Client, itemId: string) {
+  return supabase.from("ops_photos").select(PHOTO_SELECT).eq("item_id", itemId).order("created_at", { ascending: true });
+}
+
+export function getPhoto(supabase: Client, id: string) {
+  return supabase.from("ops_photos").select(PHOTO_SELECT).eq("id", id).maybeSingle();
+}
+
+export function addPhoto(
+  supabase: Client,
+  row: { id: string; room_id: string | null; item_id: string | null; path: string; content_type: string; caption: string | null; source: "upload" | "request"; taken_by_user_id: string | null; taken_by_name: string | null }
+) {
+  return supabase.from("ops_photos").insert(row);
+}
+
+/** Returns the deleted rows: none when RLS refused. */
+export function deletePhoto(supabase: Client, id: string) {
+  return supabase.from("ops_photos").delete().eq("id", id).select("id");
+}

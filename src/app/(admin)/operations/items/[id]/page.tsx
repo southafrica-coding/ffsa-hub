@@ -4,7 +4,8 @@ import { Masthead, SectionBar, StatusPill } from "@/components/ffsa";
 import { STATUS_LABEL, STATUS_TONE, areaLabel, isStatus } from "@/lib/operations/areas";
 import { toItem } from "@/lib/operations/change";
 import { dayLabel, dueWords, sastDate } from "@/lib/operations/dates";
-import { getItem, getItemUpdates, listBuildings, listRooms } from "@/services/operations";
+import { getItem, getItemUpdates, listBuildings, listItemPhotos, listRooms } from "@/services/operations";
+import { PhotoGrid } from "../../buildings/notes-photos";
 import type { Building, Room } from "@/lib/operations/rooms";
 import { RoomPicker, type RoomOption } from "../../buildings/buildings-forms";
 import { opsContext } from "../../context";
@@ -50,12 +51,14 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
   const { id } = await params;
   // Not team-only: the person a task was given to can open it (RLS decides).
   const { supabase, isTeam, people } = await opsContext({ teamOnly: false });
-  const [{ data: row }, { data: updates }, { data: roomRows }, { data: buildingRows }] = await Promise.all([
+  const [{ data: row }, { data: updates }, { data: roomRows }, { data: buildingRows }, { data: photoRows }] = await Promise.all([
     getItem(supabase, id),
     getItemUpdates(supabase, id),
     // The base map (464) is the operations team's; RLS gives others nothing.
     isTeam ? listRooms(supabase) : Promise.resolve({ data: [] }),
     isTeam ? listBuildings(supabase) : Promise.resolve({ data: [] }),
+    // Photos sent with it (466): RLS shows them to the team and whoever has it.
+    listItemPhotos(supabase, id),
   ]);
   if (!row) notFound();
   const rooms = (roomRows ?? []) as Room[];
@@ -90,10 +93,20 @@ export default async function ItemPage({ params }: { params: Promise<{ id: strin
             {item.requested_by_name && (<><dt className="mono-label pt-0.5">Asked by</dt><dd className="text-ink">{item.requested_by_name}</dd></>)}
             <dt className="mono-label pt-0.5">Came in</dt>
             <dd className="text-ink">{dayLabel(sastDate(item.created_at))} {time(item.created_at)}{item.out_of_hours && " · out of hours"}</dd>
-            {!!item.photo_count && (<><dt className="mono-label pt-0.5">Photos</dt><dd className="text-ink">{item.photo_count} in the Slack thread</dd></>)}
+            {!!item.photo_count && !(photoRows ?? []).length && (<><dt className="mono-label pt-0.5">Photos</dt><dd className="text-ink">{item.photo_count} in the Slack thread</dd></>)}
           </dl>
           {item.details && item.details !== item.title && (
             <p className="whitespace-pre-wrap border-t border-rule px-5 py-5 text-[15px] leading-relaxed text-ink md:px-8">{item.details}</p>
+          )}
+          {(photoRows ?? []).length > 0 && (
+            <div className="border-t border-rule">
+              <PhotoGrid
+                photos={((photoRows ?? []) as { id: string; caption: string | null; taken_by_name: string | null; created_at: string }[]).map((p) => ({
+                  id: p.id, caption: p.caption, by: p.taken_by_name, when: dayLabel(sastDate(p.created_at)), request: null, mine: false,
+                }))}
+                canRemoveAll={false}
+              />
+            </div>
           )}
           {isMaint && (
             <div className="border-t border-rule px-5 py-4 md:px-8">
