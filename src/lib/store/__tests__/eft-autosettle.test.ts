@@ -344,20 +344,24 @@ describe("Revoke", () => {
     expect(db.table("store_entitlements")).toHaveLength(1);
   });
 
-  it("removes the buyer's access, the gift code (and what it unlocked) and marks the order unpaid; twice is safe", async () => {
+  it("removes only the buyer's access, keeps a redeemed code, deletes an unused one, and marks the order unpaid; twice is safe", async () => {
     seed({ extraItems: "gift" });
     await upload();
     expect(db.table("store_codes")).toHaveLength(1);
-    // The friend already redeemed the gift.
-    const code = db.table("store_codes")[0];
-    db.table("store_entitlements").push({ id: "ent-gift", product_id: IDS.review, email: "friend@example.org", user_id: null, source: "code", order_item_id: null, code_id: code.id, includes_pdf: false, revoked_at: null });
+    const gift = db.table("store_codes")[0];
+    gift.redeemed_at = "2026-12-14T09:10:00Z";
+    gift.redeemed_email = "friend@example.org";
+    db.table("store_entitlements").push({ id: "ent-gift", product_id: IDS.review, email: "friend@example.org", user_id: null, source: "code", order_item_id: null, code_id: gift.id, includes_pdf: false, revoked_at: null });
+    db.table("store_codes").push({ id: "code-unused", code: "ABCD-EFGH-JKMN", kind: "pack", product_id: IDS.review, order_item_id: GIFT_ITEM, recipient_email: null, includes_pdf: false, redeemed_at: null, redeemed_email: null });
     asStaff();
     const res = await revoke();
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ outcome: "revoked", removed: { entitlements: 1, codeEntitlements: 1, codes: 1, fulfilment: false } });
+    expect(await res.json()).toMatchObject({ outcome: "revoked", removed: { entitlements: 1, codeEntitlements: 0, codes: 1, fulfilment: false } });
     expect(db.table("store_entitlements").filter((e) => e.source === "purchase")).toHaveLength(0);
-    expect(db.table("store_entitlements").find((e) => e.id === "ent-gift")?.revoked_at).toEqual(expect.any(String));
-    expect(db.table("store_codes")).toHaveLength(0);
+    const kept = db.table("store_entitlements").find((e) => e.id === "ent-gift");
+    expect(kept?.revoked_at ?? null).toBeNull();
+    expect(kept?.code_id).toBe(gift.id);
+    expect(db.table("store_codes").map((c) => c.id)).toEqual([gift.id]);
     expect(order()).toMatchObject({ status: "pending", paid_at: null, marked_paid_by: null, eft_revoked_by: STAFF.id });
     expect(isAwaitingEftVerification(order() as never)).toBe(false);
 
@@ -369,6 +373,8 @@ describe("Revoke", () => {
     expect((await confirm()).status).toBe(409);
     expect((await upload()).status).toBe(409);
     expect(db.table("store_entitlements").filter((e) => e.source === "purchase")).toHaveLength(0);
+    expect(db.table("store_entitlements").find((e) => e.id === "ent-gift")?.revoked_at ?? null).toBeNull();
+    expect(db.table("store_codes")).toHaveLength(1);
   });
 
   it("removes an unpacked fulfilment; if the money turns up later, Mark paid grants again", async () => {

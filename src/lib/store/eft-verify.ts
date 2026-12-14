@@ -9,12 +9,14 @@
 //                      STORE_XERO_EFT_ACCOUNT_CODE (see recordEftXeroPayment);
 //                      otherwise, as with Mark paid today, Finance reconciles
 //                      the EFT against the checkout invoice from the bank feed.
-//   Revoke           → takes back what the order granted (purchase
-//                      entitlements deleted, entitlements from its gift/pack
-//                      codes revoked, its codes deleted, an unpacked
-//                      fulfilment removed) and puts the order back to
-//                      'pending' (unpaid), so Mark paid still works if the
-//                      money turns up later.
+//   Revoke           → takes back the buyer's own purchase entitlements,
+//                      deletes gift/pack codes nobody has redeemed yet, and
+//                      removes an unpacked fulfilment. Someone who already
+//                      redeemed a code keeps that access, and the code stays.
+//                      The order goes back to 'pending' (unpaid), so Mark paid
+//                      still works if the money turns up later. Stock is not
+//                      put back; Media does that by hand, before any later
+//                      Mark paid.
 //
 // Both are single conditional UPDATEs on the order first (the claim), so a
 // double click, a retry or Confirm racing Revoke can only ever do one of
@@ -50,7 +52,8 @@ export async function listEftToVerify(supabase: Client, limit = 200) {
     .is("eft_verified_at", null)
     // A hand Mark paid is finished (it clears a revoke stamp and sets
     // marked_paid_by). A revoke that stopped after the claim is still paid,
-    // so it stays here and can be pressed again.
+    // so it stays here and can be pressed again. The partial index
+    // store_orders_eft_to_verify_idx (520) uses this same predicate.
     .is("marked_paid_by", null)
     .order("eft_auto_settled_at", { ascending: true })
     .limit(limit);
@@ -187,7 +190,7 @@ export async function revokeEftOrder(admin: Client, orderId: string, userId: str
   if (itemsErr) return { outcome: "error", error: itemsErr.message ?? "items read failed" };
   const itemIds = ((itemRows ?? []) as Array<{ id: string }>).map((i) => i.id);
   let entitlements = 0;
-  let codeEntitlements = 0;
+  const codeEntitlements = 0; // redeemed code access is kept, never revoked here
   let codes = 0;
   if (itemIds.length) {
     // The buyer's own access: deleted, like undoFreeOrder, so a later Mark paid can grant it again
@@ -195,15 +198,14 @@ export async function revokeEftOrder(admin: Client, orderId: string, userId: str
     const del = await admin.from("store_entitlements").delete().in("order_item_id", itemIds).eq("source", "purchase").select("id");
     if (del.error) return { outcome: "error", error: del.error.message ?? "entitlements not removed" };
     entitlements = (del.data ?? []).length;
-    // Gift and pack codes: anyone who already redeemed one loses that access too, then the codes go.
-    const { data: codeRows, error: codesErr } = await admin.from("store_codes").select("id").in("order_item_id", itemIds);
+    // Unredeemed gift/pack codes are deleted so they can't be used later.
+    // A redeemed code, and the entitlement it already gave someone, stay.
+    // The delete is itself conditional on redeemed_at still being null.
+    const { data: codeRows, error: codesErr } = await admin.from("store_codes").select("id, redeemed_at").in("order_item_id", itemIds);
     if (codesErr) return { outcome: "error", error: codesErr.message ?? "codes read failed" };
-    const codeIds = ((codeRows ?? []) as Array<{ id: string }>).map((c) => c.id);
-    if (codeIds.length) {
-      const rev = await admin.from("store_entitlements").update({ revoked_at: new Date().toISOString() }).in("code_id", codeIds).is("revoked_at", null).select("id");
-      if (rev.error) return { outcome: "error", error: rev.error.message ?? "code entitlements not revoked" };
-      codeEntitlements = (rev.data ?? []).length;
-      const gone = await admin.from("store_codes").delete().in("id", codeIds).select("id");
+    const unredeemed = ((codeRows ?? []) as Array<{ id: string; redeemed_at: string | null }>).filter((c) => !c.redeemed_at).map((c) => c.id);
+    if (unredeemed.length) {
+      const gone = await admin.from("store_codes").delete().in("id", unredeemed).is("redeemed_at", null).select("id");
       if (gone.error) return { outcome: "error", error: gone.error.message ?? "codes not removed" };
       codes = (gone.data ?? []).length;
     }
@@ -211,7 +213,7 @@ export async function revokeEftOrder(admin: Client, orderId: string, userId: str
   const fd = await admin.from("store_fulfilments").delete().eq("order_id", orderId).in("status", REVOCABLE_FULFILMENT).select("id");
   if (fd.error) return { outcome: "error", error: fd.error.message ?? "fulfilment not removed" };
 
-  // Unpaid again. Stock taken for merch isn't put back (as with undoFreeOrder): Media adjusts it.
+  // Unpaid again. Stock taken for merch isn't put back: Media does that by hand, before any later Mark paid.
   const { error: unpaidErr } = await admin
     .from("store_orders")
     .update({ status: "pending", paid_at: null, marked_paid_by: null })

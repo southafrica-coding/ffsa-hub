@@ -84,6 +84,7 @@ export function EftVerifyList({ orders, canManage, initialSteps }: { orders: Eft
                   amount={formatZar(o.total_cents)}
                   buyerName={o.buyer_name}
                   hasProof={!!o.eft_proof_path}
+                  canConfirm={!o.eft_revoked_at}
                   initialStep={initialSteps?.[o.id]}
                 />
               </div>

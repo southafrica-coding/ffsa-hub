@@ -101,7 +101,7 @@ export default async function StoreOrderPage({ params }: { params: Promise<{ id:
           <SectionBar title="EFT to verify" meta="PAID ON PROOF" />
           <div className="px-5 py-4 md:px-8">
             <p className="mb-3 text-[14px] leading-snug text-[color:var(--text-secondary)]">The buyer already has this order. Check the bank for {formatZar(order.total_cents)} with reference {order.reference}.</p>
-            <EftVerifyActions orderId={order.id} reference={order.reference} amount={formatZar(order.total_cents)} buyerName={order.buyer_name} hasProof={false} />
+            <EftVerifyActions orderId={order.id} reference={order.reference} amount={formatZar(order.total_cents)} buyerName={order.buyer_name} hasProof={false} canConfirm={!order.eft_revoked_at} />
           </div>
         </>
       )}
