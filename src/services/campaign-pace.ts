@@ -29,11 +29,27 @@ export type PacePlan<T> = {
   error?: string;
 };
 
-/** Null means "no cap" — including blank, zero, and anything that isn't a positive integer. */
-export function normalizeDailySendCap(value: unknown): number | null {
+export const DAILY_SEND_CAP_MAX = 100_000;
+
+function capNumber(value: unknown): number | null {
   if (value == null || value === "") return null;
   const n = typeof value === "number" ? value : Number(String(value).trim());
-  if (!Number.isInteger(n) || n < 1 || n > 100_000) return null;
+  return Number.isFinite(n) ? n : null;
+}
+
+/**
+ * A cap above 100,000 is a mistake, not "send everyone". Callers that send
+ * mail must refuse it. Blank, zero, and non-integers are "no cap".
+ */
+export function dailySendCapTooHigh(value: unknown): boolean {
+  const n = capNumber(value);
+  return n != null && Number.isInteger(n) && n > DAILY_SEND_CAP_MAX;
+}
+
+/** Null means "no cap" — blank, zero, and anything that isn't a whole number from 1 to 100000. A number above 100000 is also null here; senders must check dailySendCapTooHigh first and refuse. */
+export function normalizeDailySendCap(value: unknown): number | null {
+  const n = capNumber(value);
+  if (n == null || !Number.isInteger(n) || n < 1 || n > DAILY_SEND_CAP_MAX) return null;
   return n;
 }
 
@@ -193,6 +209,15 @@ export async function planCampaignSend<T extends { contact_id: string }>(
   }
 ): Promise<PacePlan<T>> {
   const now = args.now ?? new Date();
+  if (dailySendCapTooHigh(args.dailySendCap)) {
+    return {
+      toSend: [],
+      dailyCap: null,
+      sentToday: 0,
+      held: false,
+      error: "Daily send cap cannot be more than 100000.",
+    };
+  }
   const dailyCap = normalizeDailySendCap(args.dailySendCap);
   const base = { dailyCap, sentToday: 0, held: false };
 

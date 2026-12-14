@@ -29,6 +29,23 @@ export function isPlainLetter(body: { design?: { layout?: string } | null }): bo
   return body.design?.layout === "plain";
 }
 
+/** The starter used to ship these words. Sending them would sign the letter as a placeholder. */
+const SIGNATURE_PLACEHOLDER_NAME = "your name";
+const SIGNATURE_PLACEHOLDER_ROLE = "your role";
+
+export function plainSignatureSendError(design?: {
+  layout?: string;
+  signature?: { name?: string; role?: string };
+} | null): string | null {
+  if (design?.layout !== "plain") return null;
+  const name = design.signature?.name?.trim().toLowerCase() ?? "";
+  const role = design.signature?.role?.trim().toLowerCase() ?? "";
+  if (name === SIGNATURE_PLACEHOLDER_NAME || role === SIGNATURE_PLACEHOLDER_ROLE) {
+    return "Replace “Your name” and “Your role” in the signature before sending, or leave both blank.";
+  }
+  return null;
+}
+
 /** Image and image-text blocks, including ones still waiting for a file. */
 export function plainImageCount(blocks: CampaignBlock[]): number {
   let n = 0;

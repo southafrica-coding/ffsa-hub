@@ -310,7 +310,7 @@ const PLAIN: CampaignTemplate = {
       borderRadiusPx: 0,
       pageBgColor: "#ffffff",
       contentBgColor: "#ffffff",
-      signature: { name: "Your name", role: "Your role" },
+      signature: { name: "", role: "" },
     },
     blocks: [
       b(id, "text", { text: "Hi [First Name]," }),

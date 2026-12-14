@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mergeBrand } from "@/services/brand";
 import { renderCampaignHtml, renderCampaignText } from "@/lib/campaigns/blocks";
 import { getCampaignTemplate } from "@/lib/campaigns/templates";
-import { PLAIN_LETTER_FONT } from "@/lib/campaigns/plain-letter";
+import { PLAIN_LETTER_FONT, plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 import { substituteFirstName } from "@/lib/email/placeholders";
 
 const brand = mergeBrand(null);
@@ -22,12 +22,23 @@ describe("plain letter template", () => {
     expect(body.blocks.some((b) => b.type === "button" || b.type === "cta" || b.type === "image")).toBe(false);
     const greeting = body.blocks.find((b) => b.type === "text");
     expect(greeting && greeting.type === "text" && greeting.text).toContain("[First Name]");
-    expect(body.design?.signature?.name).toBeTruthy();
-    expect(body.design?.signature?.role).toBeTruthy();
+    expect(body.design?.signature?.name ?? "").toBe("");
+    expect(body.design?.signature?.role ?? "").toBe("");
+    expect(plainSignatureSendError(body.design)).toBeNull();
+    expect(
+      plainSignatureSendError({ layout: "plain", signature: { name: "Your name", role: "" } })
+    ).toMatch(/Your name/);
+    expect(
+      plainSignatureSendError({ layout: "plain", signature: { name: "Ada", role: "Your role" } })
+    ).toMatch(/Your role/);
   });
 
   it("renders at a phone width with system fonts, no banner, card, button or second image", () => {
     const body = plainBody();
+    body.design = {
+      ...body.design,
+      signature: { name: "Amahle Dlamini", role: "Communications" },
+    };
     body.blocks.push(
       {
         id: "photo",

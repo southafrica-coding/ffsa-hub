@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  dailySendCapTooHigh,
   normalizeDailySendCap,
   orderRecipientsByEngagement,
   planCampaignSend,
@@ -24,6 +25,10 @@ describe("normalizeDailySendCap", () => {
     expect(normalizeDailySendCap(1.5)).toBeNull();
     expect(normalizeDailySendCap(40)).toBe(40);
     expect(normalizeDailySendCap("25")).toBe(25);
+    expect(normalizeDailySendCap(100_000)).toBe(100_000);
+    expect(dailySendCapTooHigh(100_001)).toBe(true);
+    expect(dailySendCapTooHigh(100_000)).toBe(false);
+    expect(dailySendCapTooHigh(null)).toBe(false);
   });
 });
 
@@ -86,6 +91,22 @@ describe("orderRecipientsByEngagement", () => {
 });
 
 describe("planCampaignSend", () => {
+  it("refuses a cap above 100000 instead of sending with no cap", async () => {
+    const from = vi.fn(() => {
+      throw new Error("no query");
+    });
+    const plan = await planCampaignSend({ from }, {
+      campaignId: "cmp",
+      pending: [person("a"), person("b")],
+      maxRecipients: 100,
+      dailySendCap: 100_001,
+      now,
+    });
+    expect(plan.error).toMatch(/100000/);
+    expect(plan.toSend).toEqual([]);
+    expect(from).not.toHaveBeenCalled();
+  });
+
   it("does not reorder or query when no cap is set", async () => {
     const from = vi.fn(() => {
       throw new Error("no query");

@@ -52,7 +52,7 @@ import {
   sectionColumnWeights,
   newBlockId,
 } from "@/lib/campaigns/blocks";
-import { plainImageCount } from "@/lib/campaigns/plain-letter";
+import { plainImageCount, plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 import type { SocialLink } from "@/services/brand";
 import {
   findLocation,
@@ -155,12 +155,19 @@ const STATUS_TONE: Record<string, "good" | "warn" | "quiet" | "bad"> = {
   cancelled: "quiet",
 };
 
-function dailyCapPayload(raw: string): number | null | "invalid" {
+function dailyCapPayload(raw: string): number | null | "invalid" | "too_high" {
   const t = raw.trim();
   if (!t) return null;
   const n = Number(t);
-  if (!Number.isInteger(n) || n < 1 || n > 100_000) return "invalid";
+  if (!Number.isInteger(n) || n < 1) return "invalid";
+  if (n > 100_000) return "too_high";
   return n;
+}
+
+function dailyCapError(result: ReturnType<typeof dailyCapPayload>): string | null {
+  if (result === "too_high") return "Daily send cap cannot be more than 100000.";
+  if (result === "invalid") return "Daily send cap must be a whole number from 1 to 100000, or blank.";
+  return null;
 }
 
 // Regenerate all block ids (including nested section columns + their children)
@@ -578,10 +585,19 @@ export function CampaignComposer({
     setBody((b) => treeMoveBlock(b, id, l.container, dest));
   }
 
+  function capField(cap: number | null): { daily_send_cap?: number | null } {
+    // Omit the column when nothing is set. A save before migration 521 then
+    // does not mention daily_send_cap. Clearing a cap that was already saved
+    // still sends null.
+    if (cap == null && campaign.daily_send_cap == null) return {};
+    return { daily_send_cap: cap };
+  }
+
   async function save() {
     const cap = dailyCapPayload(dailyCap);
-    if (cap === "invalid") {
-      setErr("Daily send cap must be a whole number from 1 to 100000, or blank.");
+    const capErr = dailyCapError(cap);
+    if (capErr) {
+      setErr(capErr);
       return;
     }
     setBusy(true);
@@ -598,7 +614,7 @@ export function CampaignComposer({
         label_ids: labelIds,
         contact_ids: pickedContacts.map((c) => c.id),
         sending_identity_id: identityId || undefined,
-        daily_send_cap: cap,
+        ...capField(cap as number | null),
       }),
     });
     setBusy(false);
@@ -614,8 +630,9 @@ export function CampaignComposer({
 
   async function persist(): Promise<boolean> {
     const cap = dailyCapPayload(dailyCap);
-    if (cap === "invalid") {
-      setErr("Daily send cap must be a whole number from 1 to 100000, or blank.");
+    const capErr = dailyCapError(cap);
+    if (capErr) {
+      setErr(capErr);
       return false;
     }
     const res = await fetch(`/api/campaigns/${campaign.id}`, {
@@ -629,7 +646,7 @@ export function CampaignComposer({
         label_ids: labelIds,
         contact_ids: pickedContacts.map((c) => c.id),
         sending_identity_id: identityId || undefined,
-        daily_send_cap: cap,
+        ...capField(cap as number | null),
       }),
     });
     return res.ok;
@@ -641,6 +658,8 @@ export function CampaignComposer({
       return "Pick an audience label or add individual contacts.";
     if (!identityId) return "Pick a sending identity.";
     if (body.blocks.length === 0) return "Add at least one content block.";
+    const signature = plainSignatureSendError(body.design);
+    if (signature) return signature;
     return null;
   }
 
@@ -652,6 +671,8 @@ export function CampaignComposer({
       return setErr("Add at least one content block before sending a test.");
     if (!subject.trim()) return setErr("Add a subject before sending a test.");
     if (!identityId) return setErr("Pick a sending identity first.");
+    const signature = plainSignatureSendError(body.design);
+    if (signature) return setErr(signature);
 
     // Persist so the test renders the latest content.
     if (!(await persist()))
@@ -887,8 +908,8 @@ export function CampaignComposer({
     if (capPause) {
       setMsg(
         totalSent > 0
-          ? `Today's send limit is reached — ${totalSent} sent. The rest goes out on the following days, most engaged people first.`
-          : "Today's send limit is already reached. The rest goes out on the following days, most engaged people first."
+          ? `Today's send limit is reached — ${totalSent} sent. The rest send from midnight, up to the cap each day.`
+          : "Today's send limit is already reached. The rest send from midnight, up to the cap each day."
       );
     } else if (handedOff) {
       setMsg(
@@ -990,16 +1011,16 @@ export function CampaignComposer({
       : null;
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
+        <div className="flex w-full min-w-0 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
         <Input
           value={name}
           onChange={(e) => setName(e.target.value)}
           disabled={sent}
-          className="flex-1 text-base font-semibold"
+          className="min-w-0 w-full text-base font-semibold sm:max-w-md sm:flex-1"
         />
-        <div className="flex items-center gap-2">
+        <div className="flex w-full min-w-0 flex-wrap items-center gap-2 sm:w-auto sm:max-w-full sm:justify-end">
           {!sent && (
             <Button
               variant="outline"
@@ -1020,7 +1041,7 @@ export function CampaignComposer({
               variant="outline"
               size="sm"
               onClick={() => applyTemplate("plain")}
-              className="h-7 text-xs"
+              className="h-11 min-h-11 px-3 text-xs sm:h-7 sm:min-h-0 sm:px-3"
               title="A personal letter: no banner, cards or buttons"
             >
               Plain letter
@@ -1285,11 +1306,11 @@ export function CampaignComposer({
         }}
         onDragEnd={handleDragEnd}
       >
-        <div className="grid gap-3 lg:grid-cols-[200px_minmax(0,1fr)_330px] lg:items-start">
+        <div className="grid min-w-0 gap-3 lg:grid-cols-[200px_minmax(0,1fr)_330px] lg:items-start">
           {/* Palette */}
           <Card
             data-dnd-no-autoscroll
-            className="self-start lg:sticky lg:top-4 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
+            className="min-w-0 self-start lg:sticky lg:top-4 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
           >
             <CardHeader className="pb-2 space-y-2">
               <div className="flex items-center justify-between gap-1">
@@ -1386,7 +1407,7 @@ export function CampaignComposer({
           </Card>
 
           {/* Live canvas */}
-          <Card className="self-start">
+          <Card className="min-w-0 self-start">
             <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
               <CardTitle className="text-sm">Canvas</CardTitle>
               <SegmentedPicker
@@ -1416,7 +1437,7 @@ export function CampaignComposer({
           {/* Inspector */}
           <Card
             data-dnd-no-autoscroll
-            className="self-start lg:sticky lg:top-4 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
+            className="min-w-0 self-start lg:sticky lg:top-4 lg:max-h-[calc(100vh-1.5rem)] lg:overflow-y-auto"
           >
             <CardHeader className="pb-2">
               <CardTitle className="text-sm">
@@ -1600,17 +1621,17 @@ export function CampaignComposer({
                   />
                   <span className="mt-1 block text-[11px] text-muted-foreground">
                     Leave blank to send everyone in one run. A number sends that
-                    many people each day, most recently engaged first, and the
-                    morning job continues the next day.
+                    many people each day, most recently engaged first. The rest
+                    send from midnight, up to the cap each day.
                   </span>
                 </label>
-                <div className="flex flex-wrap items-end gap-4">
-                  <Button onClick={sendNow} disabled={busy}>
+                <div className="flex w-full min-w-0 flex-col items-stretch gap-3 sm:flex-row sm:flex-wrap sm:items-end sm:gap-4">
+                  <Button onClick={sendNow} disabled={busy} className="w-full sm:w-auto">
                     Send now to {audienceCount}
                   </Button>
-                  <span className="text-sm text-muted-foreground">or</span>
-                  <div className="flex items-end gap-2">
-                    <label className="block">
+                  <span className="hidden text-sm text-muted-foreground sm:inline">or</span>
+                  <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:items-end">
+                    <label className="block min-w-0 max-w-full">
                       <span className="block text-muted-foreground mb-1 text-xs">
                         Schedule for (your local time, SAST)
                       </span>
@@ -1618,10 +1639,10 @@ export function CampaignComposer({
                         type="datetime-local"
                         value={scheduleAt}
                         onChange={(e) => setScheduleAt(e.target.value)}
-                        className="w-auto"
+                        className="w-full min-w-0 max-w-full sm:w-auto"
                       />
                     </label>
-                    <Button variant="outline" onClick={schedule} disabled={busy}>
+                    <Button variant="outline" onClick={schedule} disabled={busy} className="w-full sm:w-auto">
                       Schedule
                     </Button>
                   </div>

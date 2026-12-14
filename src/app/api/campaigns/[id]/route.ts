@@ -12,7 +12,7 @@ import {
   type CampaignBody,
 } from "@/lib/campaigns/blocks";
 import { getEffectiveBrand } from "@/services/brand";
-import { normalizeDailySendCap } from "@/services/campaign-pace";
+import { dailySendCapTooHigh, normalizeDailySendCap } from "@/services/campaign-pace";
 import { getAuthedUser, canManageComms } from "@/lib/api-auth";
 import type { Json } from "@/types/database";
 
@@ -83,6 +83,12 @@ export async function PATCH(
   if (body.scheduled_at !== undefined) patch.scheduled_at = body.scheduled_at;
   if (body.status !== undefined) patch.status = body.status;
   if (body.daily_send_cap !== undefined) {
+    if (dailySendCapTooHigh(body.daily_send_cap)) {
+      return NextResponse.json(
+        { error: "Daily send cap cannot be more than 100000." },
+        { status: 400 }
+      );
+    }
     const cap = normalizeDailySendCap(body.daily_send_cap);
     if (body.daily_send_cap != null && body.daily_send_cap !== "" && cap == null) {
       return NextResponse.json(
