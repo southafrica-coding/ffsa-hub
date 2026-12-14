@@ -735,7 +735,7 @@ function imageHtml(
   // inside a section column.
   if (block.fullBleed && !ctx.nested) {
     // Visually break out of the standard 56px card padding.
-    return `<tr><td style="${td}"><div style="margin:0 -56px;">${img}</div>${caption ? `<div style="padding:0 56px;">${caption}</div>` : ""}</td></tr>`;
+    return `<tr><td style="${td}"><div class="ff-bleed" style="margin:0;">${img}</div>${caption ? `<div style="padding:0 56px;">${caption}</div>` : ""}</td></tr>`;
   }
   return `<tr><td style="${td}">${img}${caption}</td></tr>`;
 }
@@ -1043,6 +1043,13 @@ ${fontHref ? `<link rel="preconnect" href="https://fonts.googleapis.com"><link r
     .ff-gap{display:none!important;width:0!important;height:8px!important;}
     .ff-container{width:100%!important;}
     .ff-pad{padding-left:24px!important;padding-right:24px!important;}
+  }
+  /* Full-bleed images only break out of the card padding on wide screens.
+     On phones the padding is 24px, so a fixed -56px margin pushed the image
+     32px past each edge and clipped it. Default (and any client that ignores
+     media queries) keeps the image inside the card. */
+  @media only screen and (min-width:601px){
+    .ff-bleed{margin-left:-56px!important;margin-right:-56px!important;}
   }
   a{text-decoration:none;}
 </style>
