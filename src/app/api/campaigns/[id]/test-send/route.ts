@@ -2,13 +2,10 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getCampaignById } from "@/services/campaigns";
 import { getEffectiveBrand } from "@/services/brand";
-import {
-  renderCampaignHtml,
-  renderCampaignText,
-  type CampaignBody,
-} from "@/lib/campaigns/blocks";
+import { renderCampaignText, type CampaignBody } from "@/lib/campaigns/blocks";
 import { sendViaResend } from "@/lib/email/resend-send";
-import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
+import { substituteFirstName } from "@/lib/email/placeholders";
+import { campaignMessageHtml } from "@/services/campaign-send";
 import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
@@ -18,8 +15,8 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 // POST /api/campaigns/[id]/test-send
 // Body: { to: string }
 //
-// Renders the campaign through the same renderer used for real sends,
-// including the brand kit attached to the campaign's sending identity.
+// Renders the campaign through campaignMessageHtml, the same path as a real
+// send, including the brand kit and the newsletter UTM tags on Hub links.
 // Subject is unchanged from the real campaign so deliverability mirrors
 // production exactly — no [TEST] prefix (it tanks spam scores). A subtle
 // preview banner inside the email body indicates it's a preview.
@@ -102,14 +99,15 @@ export async function POST(
     firstName = (me?.first_name as string | null)?.trim() || "there";
   }
 
-  const html = substituteFirstName(
-    renderCampaignHtml(source, {
-      previewText: campaign.preview_text ?? undefined,
-      brand,
-      testNotice,
-    }),
-    escapeHtml(firstName)
-  );
+  const html = campaignMessageHtml({
+    body: source,
+    campaignId: id,
+    campaignName: campaign.name,
+    previewText: campaign.preview_text ?? undefined,
+    brand,
+    testNotice,
+    firstName,
+  });
   const text = substituteFirstName(
     renderCampaignText(source, { brand, testNotice }),
     firstName

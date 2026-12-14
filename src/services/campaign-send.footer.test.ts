@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 import {
+  campaignMessageHtml,
   deliverabilityHeaders,
   footerHtml,
   footerText,
@@ -47,6 +48,38 @@ describe("campaign unsubscribe + POPIA s69(4) footer", () => {
     expect(text).toContain("Unsubscribe");
     expect(text).toContain("receiving this because");
     expect(text).not.toContain("Steve Biko");
+  });
+});
+
+describe("campaign HTML for a real send and a test send", () => {
+  it("tags Hub links after filling in the first name, and leaves the preferences footer", () => {
+    const html = campaignMessageHtml({
+      body: {
+        version: 1 as const,
+        blocks: [
+          {
+            id: "b1",
+            type: "button",
+            text: "Shop",
+            url: "https://www.ffsahub.com/hi/[First Name]",
+          },
+        ],
+      },
+      campaignId: "cmp-123",
+      campaignName: "Spring Letter",
+      firstName: "Ada",
+      testNotice: "Preview send to ada@example.com.",
+      footerHtml: footerHtml({
+        prefsUrl: "https://www.ffsahub.com/preferences?t=abc",
+        reason: "You're receiving this because you're a contact of FFSA.",
+      }),
+    });
+    expect(html).toContain("Preview send to ada@example.com.");
+    expect(html).toContain(
+      "https://www.ffsahub.com/hi/Ada?utm_source=newsletter&amp;utm_medium=email&amp;utm_campaign=spring-letter"
+    );
+    expect(html).toContain("https://www.ffsahub.com/preferences?t=abc");
+    expect(html.match(/utm_campaign=spring-letter/g)).toHaveLength(1);
   });
 });
 
