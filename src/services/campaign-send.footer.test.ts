@@ -21,12 +21,28 @@ describe("campaign unsubscribe + POPIA s69(4) footer", () => {
   it("List-Unsubscribe names the RFC 8058 POST endpoint, with the same signed token", () => {
     const { prefsUrl, oneClickUrl } = unsubscribeLinksFor("c-1", "cmp-1");
     const h = deliverabilityHeaders({ oneClickUrl, campaignId: "cmp-1", fromEmail: "news@ffsahub.com", contactId: "c-1" });
-    expect(h["List-Unsubscribe"]).toMatch(/^<https:\/\/[^>]+\/api\/unsubscribe\/one-click\?token=[^>]+>$/);
+    expect(h["List-Unsubscribe"]).toMatch(/^<https:\/\/[^>]+\/api\/email\/unsubscribe\?t=[^>]+>$/);
     expect(h["List-Unsubscribe"]).not.toContain("/preferences");
     expect(h["List-Unsubscribe-Post"]).toBe("List-Unsubscribe=One-Click");
-    const token = decodeURIComponent(new URL(oneClickUrl).searchParams.get("token")!);
+    expect(h).not.toHaveProperty("Precedence");
+    const token = decodeURIComponent(new URL(oneClickUrl).searchParams.get("t")!);
     expect(verifyPrefsToken(token)).toMatchObject({ valid: true, contactId: "c-1", campaignId: "cmp-1" });
     expect(prefsUrl).toContain("/preferences?t=");
+  });
+
+  it("keeps a mailto on List-Unsubscribe when the caller already has one", () => {
+    const { oneClickUrl } = unsubscribeLinksFor("c-1", "cmp-1");
+    const h = deliverabilityHeaders({
+      oneClickUrl,
+      campaignId: "cmp-1",
+      fromEmail: "news@ffsahub.com",
+      contactId: "c-1",
+      mailto: "mailto:unsubscribe@ffsahub.com",
+    });
+    expect(h["List-Unsubscribe"]).toBe(
+      `<${oneClickUrl}>, <mailto:unsubscribe@ffsahub.com>`
+    );
+    expect(h).not.toHaveProperty("Precedence");
   });
 
   it("names only the public lists; neutral wording otherwise", () => {

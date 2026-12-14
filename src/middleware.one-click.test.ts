@@ -38,4 +38,18 @@ describe("middleware: RFC 8058 one-click endpoint is public", () => {
     await middleware(new NextRequest(new URL("/api/unsubscribe-admin", "https://hub.test"))).catch(() => null);
     expect(built.n).toBeGreaterThan(0);
   });
+
+  it("POST /api/email/unsubscribe passes through without auth", async () => {
+    built.n = 0;
+    const res = await middleware(
+      new NextRequest(new URL("/api/email/unsubscribe?t=x", "https://hub.test"), {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "List-Unsubscribe=One-Click",
+      })
+    );
+    expect(res.headers.get("location")).toBeNull();
+    expect(res.status).not.toBe(401);
+    expect(built.n).toBe(0);
+  });
 });

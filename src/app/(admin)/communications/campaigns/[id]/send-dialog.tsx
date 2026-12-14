@@ -17,6 +17,8 @@ export type SendProgress = {
   failed: number;
   /** Resend said "try later" — the cron sends the rest server-side. */
   handedOff: boolean;
+  /** Today's per-campaign cap is full; the cron continues on later days. */
+  dailyCapReached?: boolean;
 };
 
 type Stats = {
@@ -205,6 +207,14 @@ export function SendDialog({
                 <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
                 The mail provider asked us to slow down, so the rest goes out
                 automatically shortly. You can close this tab.
+              </p>
+            )}
+
+            {progress.dailyCapReached && (
+              <p className="flex items-start gap-2 rounded border border-amber-500/40 bg-amber-500/10 p-2 text-xs text-amber-600 dark:text-amber-400">
+                <Clock className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                Today&apos;s send limit is reached. The rest goes out on the
+                following days, most engaged people first. You can close this tab.
               </p>
             )}
 

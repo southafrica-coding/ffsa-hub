@@ -51,7 +51,6 @@ export type ResendSendInput = {
    *   List-Unsubscribe        — RFC 2369 unsubscribe URL
    *   List-Unsubscribe-Post   — RFC 8058 one-click unsubscribe signal
    *   List-ID                 — RFC 2919 list identifier
-   *   Precedence: bulk        — flags as bulk mail
    */
   headers?: Record<string, string>;
   /** Not supported by sendBatchViaResend — Resend's batch API has no attachments. */

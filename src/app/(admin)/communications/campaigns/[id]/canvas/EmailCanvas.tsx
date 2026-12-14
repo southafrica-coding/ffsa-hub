@@ -32,7 +32,10 @@ export function EmailCanvas({
   onDuplicate: (id: string) => void;
 }) {
   const theme = resolveTheme(brand, body.design);
-  const width = device === "mobile" ? 375 : theme.contentWidth;
+  const plain = body.design?.layout === "plain";
+  const width = device === "mobile" ? 390 : plain ? 560 : theme.contentWidth;
+  const signatureName = body.design?.signature?.name?.trim() ?? "";
+  const signatureRole = body.design?.signature?.role?.trim() ?? "";
 
   return (
     <div
@@ -46,13 +49,14 @@ export function EmailCanvas({
           width,
           maxWidth: "100%",
           background: theme.contentBg,
-          borderRadius: theme.cardBorderRadius,
-          border: theme.cardBorderWidth
-            ? `${theme.cardBorderWidth}px solid ${theme.cardBorderColor}`
-            : undefined,
+          borderRadius: plain ? 0 : theme.cardBorderRadius,
+          border:
+            !plain && theme.cardBorderWidth
+              ? `${theme.cardBorderWidth}px solid ${theme.cardBorderColor}`
+              : undefined,
         }}
       >
-        {theme.showHeader && (
+        {theme.showHeader && !plain && (
           <>
             <div
               style={{
@@ -77,7 +81,12 @@ export function EmailCanvas({
         )}
         <div
           style={{
-            padding: device === "mobile" ? "20px 24px 40px" : "20px 56px 40px",
+            padding: plain || device === "mobile" ? "24px 20px 32px" : "20px 56px 40px",
+            fontFamily: plain
+              ? "Georgia, 'Iowan Old Style', Palatino, 'Times New Roman', serif"
+              : undefined,
+            fontSize: plain ? 17 : undefined,
+            lineHeight: plain ? 1.65 : undefined,
           }}
         >
           {body.blocks.length === 0 ? (
@@ -119,6 +128,14 @@ export function EmailCanvas({
                 </div>
               ))}
             </>
+          )}
+          {plain && (signatureName || signatureRole) && (
+            <div style={{ marginTop: 28 }}>
+              {signatureName && <div>{signatureName}</div>}
+              {signatureRole && (
+                <div style={{ color: "#5c5c5c" }}>{signatureRole}</div>
+              )}
+            </div>
           )}
         </div>
       </div>

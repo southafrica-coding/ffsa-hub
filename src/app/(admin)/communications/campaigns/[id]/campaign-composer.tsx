@@ -47,12 +47,12 @@ import {
   type LogoAlign,
   COLUMN_ALLOWED_TYPES,
   FONT_CATALOG,
-  editorWebFontsHref,
   resolveTheme,
   renderBlock,
   sectionColumnWeights,
   newBlockId,
 } from "@/lib/campaigns/blocks";
+import { plainImageCount } from "@/lib/campaigns/plain-letter";
 import type { SocialLink } from "@/services/brand";
 import {
   findLocation,
@@ -97,6 +97,7 @@ type CampaignMeta = {
   sending_identity_id: string | null;
   status: string;
   scheduled_at: string | null;
+  daily_send_cap: number | null;
 };
 
 // A preset is a palette entry that inserts an ordinary block pre-filled for a
@@ -153,6 +154,14 @@ const STATUS_TONE: Record<string, "good" | "warn" | "quiet" | "bad"> = {
   failed: "bad",
   cancelled: "quiet",
 };
+
+function dailyCapPayload(raw: string): number | null | "invalid" {
+  const t = raw.trim();
+  if (!t) return null;
+  const n = Number(t);
+  if (!Number.isInteger(n) || n < 1 || n > 100_000) return "invalid";
+  return n;
+}
 
 // Regenerate all block ids (including nested section columns + their children)
 // so an applied template's blocks are unique within this email.
@@ -212,6 +221,9 @@ export function CampaignComposer({
   const [name, setName] = useState(campaign.name);
   const [subject, setSubject] = useState(campaign.subject);
   const [previewText, setPreviewText] = useState(campaign.preview_text);
+  const [dailyCap, setDailyCap] = useState(
+    campaign.daily_send_cap != null ? String(campaign.daily_send_cap) : ""
+  );
   const [labelIds, setLabelIds] = useState<string[]>(campaign.label_ids);
   const [pickedContacts, setPickedContacts] = useState<PickableContact[]>(initialContacts);
   const [picksSaving, setPicksSaving] = useState(false);
@@ -225,6 +237,7 @@ export function CampaignComposer({
   const [sendDialog, setSendDialog] = useState<SendPhase | null>(null);
   const [sendError, setSendError] = useState<string | null>(null);
   const [handedOff, setHandedOff] = useState(false);
+  const [dailyCapReached, setDailyCapReached] = useState(false);
   const [sendProgress, setSendProgress] = useState({ sent: 0, failed: 0 });
   const [testEmail, setTestEmail] = useState(currentUserEmail ?? "");
   const [testState, setTestState] = useState<"idle" | "sending" | "done">("idle");
@@ -503,11 +516,23 @@ export function CampaignComposer({
     if (id) setDesignOpen(false);
   }
   function addBlock(type: CampaignBlockType, preset?: PalettePreset) {
+    if (
+      body.design?.layout === "plain" &&
+      (type === "image" || type === "image-text") &&
+      plainImageCount(body.blocks) >= 1
+    ) {
+      setErr("A plain letter can have one image.");
+      return;
+    }
     const blk = newBlock(type, preset);
     setBody((b) => insertAt(b, "root", b.blocks.length, blk));
     selectBlock(blk.id);
   }
   function addSection(layout: SectionLayout) {
+    if (body.design?.layout === "plain") {
+      setErr("A plain letter stays one column.");
+      return;
+    }
     const sec = newSection(layout);
     setBody((b) => insertAt(b, "root", b.blocks.length, sec));
     selectBlock(sec.id);
@@ -554,6 +579,11 @@ export function CampaignComposer({
   }
 
   async function save() {
+    const cap = dailyCapPayload(dailyCap);
+    if (cap === "invalid") {
+      setErr("Daily send cap must be a whole number from 1 to 100000, or blank.");
+      return;
+    }
     setBusy(true);
     setErr(null);
     setMsg(null);
@@ -568,6 +598,7 @@ export function CampaignComposer({
         label_ids: labelIds,
         contact_ids: pickedContacts.map((c) => c.id),
         sending_identity_id: identityId || undefined,
+        daily_send_cap: cap,
       }),
     });
     setBusy(false);
@@ -576,11 +607,17 @@ export function CampaignComposer({
       setErr(data.error ?? "Failed to save");
       return;
     }
-    setMsg("Saved");
+    const data = (await res.json().catch(() => ({}))) as { warning?: string };
+    setMsg(data.warning ?? "Saved");
     router.refresh();
   }
 
   async function persist(): Promise<boolean> {
+    const cap = dailyCapPayload(dailyCap);
+    if (cap === "invalid") {
+      setErr("Daily send cap must be a whole number from 1 to 100000, or blank.");
+      return false;
+    }
     const res = await fetch(`/api/campaigns/${campaign.id}`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
@@ -592,6 +629,7 @@ export function CampaignComposer({
         label_ids: labelIds,
         contact_ids: pickedContacts.map((c) => c.id),
         sending_identity_id: identityId || undefined,
+        daily_send_cap: cap,
       }),
     });
     return res.ok;
@@ -711,22 +749,24 @@ export function CampaignComposer({
       return;
     }
     const built = tpl.build(newBlockId);
-    setBody((b) => ({ ...built, design: b.design }));
+    setBody((b) =>
+      tpl.id === "plain"
+        ? built
+        : {
+            ...built,
+            design: {
+              ...b.design,
+              ...built.design,
+              layout: undefined,
+              signature: undefined,
+            },
+          }
+    );
     setTemplatesOpen(false);
     setMsg(`Applied template: ${tpl.name}. Save to keep the changes.`);
   }
 
-  // Load the curated webfonts once so the live canvas preview matches whatever
-  // font the user picks (the sent email loads them via its own <link>).
-  useEffect(() => {
-    const id = "composer-webfonts";
-    if (document.getElementById(id)) return;
-    const link = document.createElement("link");
-    link.id = id;
-    link.rel = "stylesheet";
-    link.href = editorWebFontsHref();
-    document.head.appendChild(link);
-  }, []);
+  // Sent campaign HTML uses system fonts and does not load Google Fonts.
 
   // Load saved custom templates for the gallery.
   useEffect(() => {
@@ -789,6 +829,7 @@ export function CampaignComposer({
     setMsg(null);
     setSendError(null);
     setHandedOff(false);
+    setDailyCapReached(false);
     setSendProgress({ sent: 0, failed: 0 });
     setSendDialog("confirm");
   }
@@ -805,6 +846,7 @@ export function CampaignComposer({
     let totalSent = 0;
     let totalFailed = 0;
     let handedOff = false; // local tally; mirrored into state at the end
+    let capPause = false;
     for (let i = 0; i < 1000; i++) {
       const res = await fetch(`/api/campaigns/${campaign.id}/send`, {
         method: "POST",
@@ -821,11 +863,16 @@ export function CampaignComposer({
         failed: number;
         done: boolean;
         throttled?: boolean;
+        dailyCapReached?: boolean;
       };
       totalSent += r.sent;
       totalFailed += r.failed;
       setSendProgress({ sent: totalSent, failed: totalFailed });
       if (r.done) break;
+      if (r.dailyCapReached) {
+        capPause = true;
+        break;
+      }
       // Resend said "try later" (plan quota or rate limit). Stop looping; the
       // cron resumes the rest server-side whether or not this tab stays open.
       if (r.throttled) {
@@ -835,8 +882,15 @@ export function CampaignComposer({
     }
     setSendState("done");
     setHandedOff(handedOff);
+    setDailyCapReached(capPause);
     setSendDialog("done");
-    if (handedOff) {
+    if (capPause) {
+      setMsg(
+        totalSent > 0
+          ? `Today's send limit is reached — ${totalSent} sent. The rest goes out on the following days, most engaged people first.`
+          : "Today's send limit is already reached. The rest goes out on the following days, most engaged people first."
+      );
+    } else if (handedOff) {
       setMsg(
         `Sending has started — ${totalSent} sent so far. The rest will send ` +
           `automatically shortly (the mail provider asked us to slow down). ` +
@@ -965,6 +1019,17 @@ export function CampaignComposer({
             <Button
               variant="outline"
               size="sm"
+              onClick={() => applyTemplate("plain")}
+              className="h-7 text-xs"
+              title="A personal letter: no banner, cards or buttons"
+            >
+              Plain letter
+            </Button>
+          )}
+          {!sent && (
+            <Button
+              variant="outline"
+              size="sm"
               onClick={() => setTemplatesOpen(true)}
               className="h-7 text-xs"
               title="Start from a template, or save this design as one"
@@ -1059,7 +1124,42 @@ export function CampaignComposer({
               disabled={sent}
               placeholder="The grey text shown after the subject"
             />
-          </Field>
+            </Field>
+
+          {body.design?.layout === "plain" && (
+            <>
+              <Field label="Signature name">
+                <Input
+                  value={body.design.signature?.name ?? ""}
+                  onChange={(e) =>
+                    updateDesign({
+                      signature: {
+                        ...body.design?.signature,
+                        name: e.target.value,
+                      },
+                    })
+                  }
+                  disabled={sent}
+                  placeholder="The name at the end of the letter"
+                />
+              </Field>
+              <Field label="Signature role">
+                <Input
+                  value={body.design.signature?.role ?? ""}
+                  onChange={(e) =>
+                    updateDesign({
+                      signature: {
+                        ...body.design?.signature,
+                        role: e.target.value,
+                      },
+                    })
+                  }
+                  disabled={sent}
+                  placeholder="Role, as you would sign a letter"
+                />
+              </Field>
+            </>
+          )}
 
           <FieldGroup label="Audience labels (anyone with ANY of these receives the send)">
             <div className="space-y-2">
@@ -1222,15 +1322,22 @@ export function CampaignComposer({
                 </p>
               ) : paletteTab === "modules" ? (
                 <>
-                  {ADD_GROUPS.map((g) => (
+                  {ADD_GROUPS.map((g) => {
+                    const items = g.items
+                      .filter((t) => t.preset !== "subscribe" || subscribeLink)
+                      .filter((t) => {
+                        if (body.design?.layout !== "plain") return true;
+                        if (t.type === "image" && plainImageCount(body.blocks) >= 1) return false;
+                        return t.type === "text" || t.type === "heading" || t.type === "image";
+                      });
+                    if (items.length === 0) return null;
+                    return (
                     <div key={g.group} className="space-y-1">
                       <p className="text-[10px] uppercase tracking-wider text-muted-foreground font-semibold">
                         {g.group}
                       </p>
                       <div className="flex flex-col gap-1">
-                        {g.items
-                          .filter((t) => t.preset !== "subscribe" || subscribeLink)
-                          .map((t) => (
+                        {items.map((t) => (
                             <PaletteItem
                               key={t.preset ?? t.type}
                               type={t.type}
@@ -1246,9 +1353,13 @@ export function CampaignComposer({
                           ))}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                   <p className="pt-1 text-[10px] text-muted-foreground">
                     Click to add, or drag onto the email.
+                    {body.design?.layout === "plain"
+                      ? " A plain letter is one column, with at most one image."
+                      : ""}
                   </p>
                 </>
               ) : (
@@ -1354,6 +1465,7 @@ export function CampaignComposer({
                     onDown={() => nudgeBlock(selectedBlock.id, 1)}
                     canUp={selectedIdx > 0}
                     canDown={selectedIdx < selectedContainerLen - 1}
+                    plainLetter={body.design?.layout === "plain"}
                   />
                 </div>
               ) : (
@@ -1465,7 +1577,7 @@ export function CampaignComposer({
                 "—"
               }
               audienceCount={audienceCount}
-              progress={{ ...sendProgress, handedOff }}
+              progress={{ ...sendProgress, handedOff, dailyCapReached }}
               error={sendError}
               onConfirm={runSend}
               onClose={() => {
@@ -1475,6 +1587,23 @@ export function CampaignComposer({
             />
             {sendState === "idle" && (
               <div className="space-y-2">
+                <label className="block max-w-xs">
+                  <span className="mb-1 block text-xs text-muted-foreground">
+                    Daily send cap
+                  </span>
+                  <Input
+                    inputMode="numeric"
+                    value={dailyCap}
+                    onChange={(e) => setDailyCap(e.target.value.replace(/[^\d]/g, ""))}
+                    disabled={sent}
+                    placeholder="No cap"
+                  />
+                  <span className="mt-1 block text-[11px] text-muted-foreground">
+                    Leave blank to send everyone in one run. A number sends that
+                    many people each day, most recently engaged first, and the
+                    morning job continues the next day.
+                  </span>
+                </label>
                 <div className="flex flex-wrap items-end gap-4">
                   <Button onClick={sendNow} disabled={busy}>
                     Send now to {audienceCount}
@@ -1562,6 +1691,7 @@ type BlockEditorProps = {
   onDown: () => void;
   canUp: boolean;
   canDown: boolean;
+  plainLetter?: boolean;
 };
 
 function TemplateGalleryDialog({
@@ -2042,6 +2172,7 @@ function BlockEditor({
   onDown,
   canUp,
   canDown,
+  plainLetter,
   dragHandleProps,
 }: BlockEditorProps & {
   dragHandleProps?: {
@@ -2122,6 +2253,7 @@ function BlockEditor({
               return data.polished;
             }}
           />
+          {plainLetter !== true && (
           <label className="flex items-center gap-2 text-xs text-muted-foreground select-none">
             <input
               type="checkbox"
@@ -2134,6 +2266,7 @@ function BlockEditor({
             />
             Drop cap on first letter (editorial accent)
           </label>
+          )}
         </>
       )}
       {block.type === "button" && (
@@ -2719,8 +2852,8 @@ function SegmentedPicker<T extends string>({
   );
 }
 
-// Grouped font dropdown backed by FONT_CATALOG. Brand fonts first, then a
-// curated menu of web-safe families and Google webfonts, grouped by style.
+// Grouped font dropdown. Webfonts are not offered: campaign mail uses a
+// system stack and does not load Google Fonts.
 const FONT_GROUPS: { label: string; group: string }[] = [
   { label: "Brand", group: "brand" },
   { label: "Sans-serif", group: "sans" },
@@ -2754,7 +2887,7 @@ function FontSelect({
       >
         {FONT_GROUPS.map((g) => (
           <optgroup key={g.group} label={g.label}>
-            {FONT_CATALOG.filter((f) => f.group === g.group).map((f) => (
+            {FONT_CATALOG.filter((f) => f.group === g.group && !f.google).map((f) => (
               <option key={f.key} value={f.key}>
                 {f.label}
               </option>

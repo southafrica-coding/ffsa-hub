@@ -122,6 +122,10 @@ export default async function CampaignComposerPage({
             sending_identity_id: campaign.sending_identity_id,
             status: campaign.status,
             scheduled_at: campaign.scheduled_at,
+            daily_send_cap:
+              typeof (campaign as { daily_send_cap?: unknown }).daily_send_cap === "number"
+                ? (campaign as { daily_send_cap: number }).daily_send_cap
+                : null,
           }}
           initialBody={body}
           labels={labels ?? []}
