@@ -111,6 +111,14 @@ export type StoreOrder = {
   eft_proof_path: string | null;
   paid_at: string | null;
   created_at: string;
+  /** Migration 519: settled on the buyer's proof upload, before anyone checked the bank. */
+  eft_auto_settled_at?: string | null;
+  /** 519: Media saw the money in the bank (Confirm received). */
+  eft_verified_at?: string | null;
+  eft_verified_by?: string | null;
+  /** 519: Media found no money and took the access back (Revoke). */
+  eft_revoked_at?: string | null;
+  eft_revoked_by?: string | null;
 };
 
 export type StoreOrderItem = {

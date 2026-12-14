@@ -6,6 +6,8 @@ import type { StoreCode, StoreFulfilment, StoreOrder, StoreOrderItem } from "@/l
 import { getCoupon, getFulfilment, getOrder, getOrderItems, listCodesForItems } from "@/services/store";
 import { storeAdminGuard } from "../../guard";
 import { OrderActions } from "./order-actions";
+import { EftVerifyActions } from "../../eft-to-verify/eft-verify-actions";
+import { isAwaitingEftVerification } from "@/lib/store/eft-verify-shared";
 
 export const dynamic = "force-dynamic";
 
@@ -35,6 +37,15 @@ export default async function StoreOrderPage({ params }: { params: Promise<{ id:
           <div className="mono-label mb-1.5">Status</div>
           <StatusPill tone={order.status === "paid" ? "good" : order.status === "pending" ? "warn" : "quiet"}>{order.status}</StatusPill>
           {order.paid_at && <p className="mt-1.5 text-[12px] text-[color:var(--text-tertiary)]">Paid {new Date(order.paid_at).toLocaleString("en-ZA")}</p>}
+          {order.eft_auto_settled_at && (
+            <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">
+              {order.eft_verified_at
+                ? `Paid on proof · bank confirmed ${new Date(order.eft_verified_at).toLocaleString("en-ZA")}`
+                : order.eft_revoked_at
+                  ? `Paid on proof · revoked ${new Date(order.eft_revoked_at).toLocaleString("en-ZA")}`
+                  : "Paid on proof · bank not checked yet"}
+            </p>
+          )}
         </div>
         <div className="border-b border-rule px-5 py-4 md:border-b-0 md:border-r md:px-8">
           <div className="mono-label mb-1.5">Buyer</div>
@@ -77,6 +88,16 @@ export default async function StoreOrderPage({ params }: { params: Promise<{ id:
           <div className="px-5 py-4 md:px-8">
             {a && <p className="mb-3 text-[14px]">{[a.line1, a.line2, a.city, a.province, a.postal_code].filter(Boolean).join(", ")}</p>}
             {fulfilment.tracking && <p className="mb-3 text-[13px]">Tracking: {fulfilment.tracking}</p>}
+          </div>
+        </>
+      )}
+
+      {canManage && isAwaitingEftVerification(order) && (
+        <>
+          <SectionBar title="EFT to verify" meta="PAID ON PROOF" />
+          <div className="px-5 py-4 md:px-8">
+            <p className="mb-3 text-[14px] leading-snug text-[color:var(--text-secondary)]">The buyer already has this order. Check the bank for {formatZar(order.total_cents)} with reference {order.reference}.</p>
+            <EftVerifyActions orderId={order.id} reference={order.reference} amount={formatZar(order.total_cents)} buyerName={order.buyer_name} hasProof={false} />
           </div>
         </>
       )}

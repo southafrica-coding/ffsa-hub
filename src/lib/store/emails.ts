@@ -35,6 +35,9 @@ export type StoreEmail = {
   category: string;
   sourceId?: string | null;
   attachments?: StoreEmailAttachment[];
+  /** Sender override; defaults to sendTransactional's (Fire & Fragrance SA, RESEND_FROM_EMAIL or noreply@ffsahub.com). */
+  fromName?: string;
+  fromEmail?: string;
 };
 
 export type StoreEmailSender = (email: StoreEmail) => Promise<{ ok: boolean; skipped?: boolean; error?: string }>;
@@ -56,6 +59,8 @@ export const sendStoreEmail: StoreEmailSender = async (email) => {
     sourceId: email.sourceId ?? null,
     reason: "Fire & Fragrance Store",
     replyTo: STORE_REPLY_TO,
+    ...(email.fromName ? { fromName: email.fromName } : {}),
+    ...(email.fromEmail ? { fromEmail: email.fromEmail } : {}),
     ...(email.attachments?.length ? { attachments: email.attachments } : {}),
   });
   return res.ok ? { ok: true } : { ok: false, error: res.error };
@@ -577,4 +582,49 @@ export function eftDetails(): EftDetails | null {
   const branchCode = process.env.STORE_EFT_BRANCH_CODE?.trim();
   if (!bank || !accountName || !accountNumber || !branchCode) return null;
   return { bank, accountName, accountNumber, branchCode };
+}
+
+// ── EFT paid on proof (519) ─────────────────────────────────
+/** Who hears about each EFT order settled on the buyer's proof (Jack, 14 Dec 2026). */
+export const EFT_VERIFY_NOTIFY_TO = "media@ffsouthafrica.com";
+/** Sent as Fire & Fragrance SA <noreply@ffsahub.com>, whatever RESEND_FROM_EMAIL says. */
+export const EFT_VERIFY_FROM = { name: "Fire & Fragrance SA", email: "noreply@ffsahub.com" } as const;
+
+/**
+ * Media's notice that an EFT order was settled on the buyer's proof of
+ * payment, before anyone checked the bank. Reference, buyer, amount, a link
+ * to the proof (the staff-only proof route, which opens a 60-second signed
+ * URL, so the email itself never carries a storage link) and the queue.
+ * Subject: "Store: ST-XXXXXX paid on proof · check the bank · <Buyer>".
+ */
+export function eftAutoSettledEmail(
+  order: Pick<StoreOrder, "reference" | "buyer_name" | "buyer_email" | "total_cents" | "paid_at">,
+  items: EftEmailItem[],
+  links: { proofUrl: string; queueUrl: string; orderUrl: string }
+) {
+  const name = subjectText(order.buyer_name);
+  const who = name || subjectText(order.buyer_email);
+  const body = [
+    feEyebrow(`Store · EFT to verify · ${order.reference}`),
+    feHeading(`${order.reference} was paid on proof. Check the bank.`),
+    feParagraph(
+      `The buyer uploaded proof of an EFT, so the Hub gave them their purchase straight away. Look for ${feEsc(formatZar(order.total_cents))} with reference ${feEsc(order.reference)} in the bank, then press <strong>Confirm received</strong> in the EFT to verify queue. If the money never arrives, press <strong>Revoke</strong> there to take the access back.`
+    ),
+    feCoords([
+      { label: "Reference", value: order.reference },
+      { label: "Amount", value: formatZar(order.total_cents) },
+      { label: "Buyer", value: name || "No name given" },
+      { label: "Paid on proof", value: sastDateTime(order.paid_at) || "Just now" },
+    ]),
+    order.buyer_email ? feParagraph(`<a href="mailto:${feEsc(order.buyer_email)}" style="color:${FE.YELLOW};">${feEsc(order.buyer_email)}</a>`) : "",
+    items.length ? orderLinesTable(items) : "",
+    feButton(links.proofUrl, "Open the proof of payment"),
+    feButton(links.queueUrl, "EFT to verify queue", "outline"),
+    feButton(links.orderUrl, "Open the order", "link"),
+    feParagraph("The proof link needs a Hub sign-in with Store access."),
+  ].join("");
+  return mail(
+    who ? `Store: ${order.reference} paid on proof · check the bank · ${who}` : `Store: ${order.reference} paid on proof · check the bank`,
+    doc(`${order.reference} · ${formatZar(order.total_cents)}${name ? ` · ${name}` : ""} · check the bank`, body)
+  );
 }
