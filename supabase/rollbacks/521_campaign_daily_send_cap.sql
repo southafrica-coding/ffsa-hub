@@ -1,7 +1,7 @@
 -- ============================================================
 -- FFSA Hub — Rollback 521: optional daily send cap
 --
--- Drops campaigns.daily_send_cap. Existing sends go back to full speed.
+-- Drops campaigns.daily_send_cap and its check (null, or 1..100000).
 -- Idempotent. Run on prod only with Jack's explicit OK.
 -- Do not apply migration 521, or this rollback, until that word.
 -- ============================================================

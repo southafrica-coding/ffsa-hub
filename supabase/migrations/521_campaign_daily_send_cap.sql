@@ -28,7 +28,7 @@ ALTER TABLE public.campaigns
 
 ALTER TABLE public.campaigns
   ADD CONSTRAINT campaigns_daily_send_cap_ck
-  CHECK (daily_send_cap IS NULL OR daily_send_cap >= 1);
+  CHECK (daily_send_cap IS NULL OR (daily_send_cap >= 1 AND daily_send_cap <= 100000));
 
 COMMENT ON COLUMN public.campaigns.daily_send_cap IS
   'Optional. When set, the campaign sender sends at most this many recipients per Johannesburg day, most recently engaged first. NULL keeps the existing full-speed send.';

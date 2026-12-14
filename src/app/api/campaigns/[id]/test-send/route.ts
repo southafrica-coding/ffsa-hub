@@ -12,6 +12,7 @@ import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
 import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
+import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 
@@ -75,6 +76,10 @@ export async function POST(
       { error: "Add at least one content block first" },
       { status: 400 }
     );
+  }
+  const signatureError = plainSignatureSendError(source.design);
+  if (signatureError) {
+    return NextResponse.json({ error: signatureError }, { status: 400 });
   }
 
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);

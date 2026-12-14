@@ -29,8 +29,14 @@ describe("plain letter template", () => {
       plainSignatureSendError({ layout: "plain", signature: { name: "Your name", role: "" } })
     ).toMatch(/Your name/);
     expect(
-      plainSignatureSendError({ layout: "plain", signature: { name: "Ada", role: "Your role" } })
-    ).toMatch(/Your role/);
+      plainSignatureSendError({ layout: "plain", signature: { name: "YOUR NAME", role: "Editor" } })
+    ).toMatch(/Your name/);
+    expect(
+      plainSignatureSendError({ layout: "plain", signature: { name: "", role: "" } })
+    ).toBeNull();
+    expect(
+      plainSignatureSendError({ layout: "plain", signature: { name: "Ada", role: "Communications" } })
+    ).toBeNull();
   });
 
   it("renders at a phone width with system fonts, no banner, card, button or second image", () => {

@@ -85,3 +85,60 @@ describe("campaign sends are refused outside production (S1)", () => {
     expect(from).not.toHaveBeenCalled();
   });
 });
+
+describe("plain letter placeholder signature is refused by the sender", () => {
+  function liveCampaign(signature: { name: string; role: string }) {
+    const calls: string[] = [];
+    return {
+      calls,
+      from(table: string) {
+        calls.push(table);
+        const builder: Record<string, (...args: unknown[]) => unknown> = {};
+        const chain = () => builder;
+        builder.select = chain;
+        builder.eq = chain;
+        builder.update = chain;
+        builder.maybeSingle = () =>
+          Promise.resolve({
+            data: {
+              status: "scheduled",
+              subject: "Hello",
+              name: "Note",
+              body_source: {
+                version: 1,
+                blocks: [{ id: "t", type: "text", text: "Hi" }],
+                design: { layout: "plain", signature },
+              },
+              sending_identities: {
+                from_email: "news@ffsahub.com",
+                from_name: "FFSA",
+                reply_to: null,
+                sending_domains: null,
+              },
+              campaign_labels: [{ label_id: "lab" }],
+              campaign_contacts: [],
+            },
+            error: null,
+          });
+        return builder;
+      },
+    };
+  }
+
+  it("a scheduled or drip run does not send when the signature is still the placeholder", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    const supabase = liveCampaign({ name: "YOUR NAME", role: "Editor" });
+    const r = await sendCampaignBatch(supabase, "cmp-1");
+    expect(r.ok).toBe(false);
+    expect(r.error).toMatch(/Your name/);
+    expect(r.sent).toBe(0);
+    expect(supabase.calls).toEqual(["campaigns"]);
+  });
+
+  it("your role is refused the same way", async () => {
+    vi.stubEnv("VERCEL_ENV", "production");
+    const refused = await sendCampaignBatch(liveCampaign({ name: "Ada", role: "Your Role" }), "cmp-1");
+    expect(refused.ok).toBe(false);
+    expect(refused.error).toMatch(/Your role/);
+  });
+});

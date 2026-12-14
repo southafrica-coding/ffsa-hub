@@ -10,6 +10,7 @@ import { sendingBlockedReason, checkDomain } from "@/lib/email/dns-checks";
 import { signPrefsToken } from "@/lib/tokens/unsubscribe";
 import { getEffectiveBrand } from "@/services/brand";
 import { planCampaignSend } from "@/services/campaign-pace";
+import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -320,6 +321,16 @@ export async function sendCampaignBatch(
   if (labelCount === 0 && pickedCount === 0) {
     return { ...base, ok: false, error: "Campaign has no audience — add a label or individual contacts" };
   }
+
+  // Plain letters must not go out signed "Your name" / "Your role". Blank is
+  // allowed. The composer checks this too; the send route and the drip cron
+  // both come through here, so a scheduled run cannot skip it.
+  const signatureError = plainSignatureSendError(
+    campaign.body_source && typeof campaign.body_source === "object"
+      ? (campaign.body_source as { design?: { layout?: string; signature?: { name?: string; role?: string } } }).design
+      : null
+  );
+  if (signatureError) return { ...base, ok: false, error: signatureError };
 
   if (campaign.status !== "sending") {
     await supabase.from("campaigns").update({ status: "sending" }).eq("id", campaignId);

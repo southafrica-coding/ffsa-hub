@@ -1027,7 +1027,7 @@ export function CampaignComposer({
               size="sm"
               onClick={requestLayoutSuggestion}
               disabled={suggesting || busy}
-              className="gap-1.5 h-7 text-xs"
+              className="h-11 min-h-11 gap-1.5 text-xs sm:h-7 sm:min-h-0"
               title="Ask AI for a stronger editorial layout"
             >
               <Sparkles
@@ -1052,7 +1052,7 @@ export function CampaignComposer({
               variant="outline"
               size="sm"
               onClick={() => setTemplatesOpen(true)}
-              className="h-7 text-xs"
+              className="h-11 min-h-11 px-3 text-xs sm:h-7 sm:min-h-0 sm:px-3"
               title="Start from a template, or save this design as one"
             >
               Templates
@@ -1063,7 +1063,7 @@ export function CampaignComposer({
               variant="outline"
               size="sm"
               onClick={saveAsTemplate}
-              className="h-7 text-xs"
+              className="h-11 min-h-11 px-3 text-xs sm:h-7 sm:min-h-0 sm:px-3"
               title="Save the current design as a reusable template"
             >
               Save as template
@@ -1078,6 +1078,7 @@ export function CampaignComposer({
               size="sm"
               onClick={save}
               disabled={busy}
+              className="h-11 min-h-11 text-xs sm:h-7 sm:min-h-0"
             >
               Save draft
             </Button>
