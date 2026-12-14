@@ -918,6 +918,9 @@ export type Database = {
           address_line_1: string | null
           address_line_2: string | null
           city: string | null
+          consent_at: string | null
+          consent_basis: string | null
+          consent_source: string | null
           country: string | null
           created_at: string
           date_of_birth: string | null
@@ -948,6 +951,9 @@ export type Database = {
           address_line_1?: string | null
           address_line_2?: string | null
           city?: string | null
+          consent_at?: string | null
+          consent_basis?: string | null
+          consent_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null
@@ -978,6 +984,9 @@ export type Database = {
           address_line_1?: string | null
           address_line_2?: string | null
           city?: string | null
+          consent_at?: string | null
+          consent_basis?: string | null
+          consent_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null
@@ -5949,6 +5958,22 @@ export type Database = {
           },
         ]
       }
+      v_campaign_stats: {
+        Row: {
+          bounce_recovered: number | null
+          bounced: number | null
+          campaign_id: string | null
+          clicked: number | null
+          complained: number | null
+          delivered: number | null
+          opened: number | null
+          pending: number | null
+          sent: number | null
+          total: number | null
+          unsubscribed: number | null
+        }
+        Relationships: []
+      }
       v_comms_interest_pages_public: {
         Row: {
           blurb: string | null
@@ -6081,6 +6106,15 @@ export type Database = {
       reclaim_order_inventory: {
         Args: { p_order_id: string }
         Returns: boolean
+      }
+      recipient_terminal_status: {
+        Args: {
+          p_bounced_at: string
+          p_complained_at: string
+          p_delivered_at: string
+          p_sent_at: string
+        }
+        Returns: string
       }
       redeem_promo_code: {
         Args: { p_promo_code_id: string }
