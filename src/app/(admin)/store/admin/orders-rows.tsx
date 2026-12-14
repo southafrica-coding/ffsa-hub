@@ -4,6 +4,7 @@ import type { AdminOrderListItem } from "@/lib/store/admin-orders-client";
 import { fulfilmentOf } from "@/lib/store/admin-orders-client";
 import { formatZar } from "@/lib/store/money";
 import { fulfilmentLabel } from "@/lib/store/fulfilment-label";
+import { isAwaitingEftVerification } from "@/lib/store/eft-verify-shared";
 
 function orderDate(iso: string): string {
   return new Date(iso).toLocaleDateString("en-ZA", { day: "numeric", month: "short" });
@@ -44,6 +45,7 @@ export function OrdersRows({ orders }: { orders: AdminOrderListItem[] }) {
                 <p className="mt-1 line-clamp-2 text-[13px] text-[color:var(--text-secondary)]">{itemsLine(o)}</p>
                 <div className="mt-2 flex flex-wrap gap-1">
                   <StatusPill tone={statusTone(o)}>{statusLabel(o)}</StatusPill>
+                  {isAwaitingEftVerification(o) && <StatusPill tone="warn">EFT to verify</StatusPill>}
                   {f && <StatusPill tone="quiet">{fulfilmentLabel(f.status)}</StatusPill>}
                 </div>
               </Link>
@@ -74,6 +76,7 @@ export function OrdersRows({ orders }: { orders: AdminOrderListItem[] }) {
                   <td className="px-5 py-3 tabular-nums md:px-8">{formatZar(o.total_cents)}</td>
                   <td className="space-x-1 px-5 py-3 md:px-8">
                     <StatusPill tone={statusTone(o)}>{statusLabel(o)}</StatusPill>
+                    {isAwaitingEftVerification(o) && <StatusPill tone="warn">EFT to verify</StatusPill>}
                     {f && <StatusPill tone="quiet">{fulfilmentLabel(f.status)}</StatusPill>}
                   </td>
                 </tr>

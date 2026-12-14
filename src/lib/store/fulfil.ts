@@ -14,7 +14,8 @@ import { appUrl, storeEmailsEnabled } from "./flags";
 import { emailPdfPath } from "./signing";
 import { planSettlement } from "./settle";
 import { orderHasPrintedBook } from "./printed-order";
-import { giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
+import { EFT_VERIFY_FROM, EFT_VERIFY_NOTIFY_TO, eftAutoSettledEmail, giftEmail, mediaNoticeEmail, mediaNotifyAddresses, orderConfirmationEmail, sendStoreEmail, type EmailPdfLink, type EmailReadLink, type StoreEmailSender } from "./emails";
+import { EFT_VERIFY_PATH, isMissingColumnError } from "./eft-verify-shared";
 import type { StoreCode, StoreEntitlement, StoreOrderItem } from "./types";
 import { invoiceStoreOrder, storeInvoiceApplies, storeXeroConfig } from "./xero-invoice";
 import { afterResponse } from "./after-response";
@@ -23,11 +24,37 @@ import { makeBuyerSignInLink } from "./sign-in";
 
 type Client = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
+/**
+ * `eftAutoSettle` (519): the buyer just uploaded EFT proof. The order is
+ * settled the same way, but stamped eft_auto_settled_at in the guarded
+ * update (so it waits in Media's "EFT to verify" queue), and Media gets the
+ * EFT-to-verify email instead of the plain paid notice. No Xero payment is
+ * recorded here (EFT never records one at settle). "unavailable" means
+ * migration 519 isn't applied: nothing changed, the order stays pending.
+ */
 export async function settleAndNotify(
   admin: Client,
   input: { orderId: string; providerPaymentId?: string | null; markedPaidBy?: string | null },
   send: StoreEmailSender = sendStoreEmail
 ): Promise<"settled" | "already" | "error"> {
+  const outcome = await settleAndNotifyCore(admin, input, send);
+  return outcome === "unavailable" ? "error" : outcome; // unreachable without eftAutoSettle
+}
+
+/** The buyer uploaded EFT proof: settle now, flagged for Media's EFT to verify queue (519). */
+export async function autoSettleEftOnProof(
+  admin: Client,
+  orderId: string,
+  send: StoreEmailSender = sendStoreEmail
+): Promise<"settled" | "already" | "error" | "unavailable"> {
+  return settleAndNotifyCore(admin, { orderId, eftAutoSettle: true }, send);
+}
+
+async function settleAndNotifyCore(
+  admin: Client,
+  input: { orderId: string; providerPaymentId?: string | null; markedPaidBy?: string | null; eftAutoSettle?: boolean },
+  send: StoreEmailSender
+): Promise<"settled" | "already" | "error" | "unavailable"> {
   // Current subscription ends, so renewing extends rather than overlaps.
   const { data: pre } = await admin.from("store_orders").select("buyer_email, buyer_user_id").eq("id", input.orderId).maybeSingle();
   const currentEnds = new Map<string, Date>();
@@ -45,11 +72,32 @@ export async function settleAndNotify(
     orderId: input.orderId,
     providerPaymentId: input.providerPaymentId,
     markedPaidBy: input.markedPaidBy,
+    ...(input.eftAutoSettle ? { eftAutoSettle: true } : {}),
     planFor: (order, items, products) => planSettlement(order, items, products, { currentEnds }),
   });
   if (result.outcome !== "settled") {
+    if (result.outcome === "error" && input.eftAutoSettle && isMissingColumnError(result)) {
+      console.info("[store/settle] EFT auto-settle skipped (migration 519 not applied); order stays pending", input.orderId);
+      return "unavailable";
+    }
     if (result.outcome === "error") console.error("[store/settle]", input.orderId, result.error);
     return result.outcome;
+  }
+
+  // Mark paid after a Revoke: drop the revoke stamp in a follow-up write.
+  // It is not in the pending→paid UPDATE, because those columns are missing
+  // until 519 and a missing column fails the whole claim. A 42703 here is
+  // ignored; the settle already happened. Revoke also refuses once
+  // marked_paid_by is set, so a second press can't take the access back.
+  if (!input.eftAutoSettle) {
+    const cleared = await admin
+      .from("store_orders")
+      .update({ eft_revoked_at: null, eft_revoked_by: null })
+      .eq("id", result.order.id)
+      .not("eft_revoked_at", "is", null);
+    if (cleared.error && !isMissingColumnError(cleared.error)) {
+      console.error("[store/settle] could not clear an EFT revoke stamp", input.orderId, cleared.error.message);
+    }
   }
 
   const { order } = result;
@@ -96,7 +144,8 @@ export async function settleAndNotify(
     }
 
     const short = result.stockShort.length ? "Some sizes ran out between checkout and payment. Check stock before packing." : undefined;
-    const notify = mediaNotifyAddresses();
+    // Auto-settled EFT: media@ gets the EFT-to-verify email below instead.
+    const notify = mediaNotifyAddresses().filter((a) => !(input.eftAutoSettle && a.toLowerCase() === EFT_VERIFY_NOTIFY_TO));
     let couponCode: string | null = null;
     if (notify.length && order.coupon_id) {
       const { data: coupon } = await admin.from("store_coupons").select("code").eq("id", order.coupon_id).maybeSingle();
@@ -108,6 +157,21 @@ export async function settleAndNotify(
     }
   } catch (e) {
     console.error("[store/settle] email step failed for", order.id, e instanceof Error ? e.message : e);
+  }
+  // One per settle: only the caller that won the guarded update gets here.
+  // A failed notice is logged and never undoes the settle.
+  if (input.eftAutoSettle) {
+    try {
+      const mail = eftAutoSettledEmail(order, items, {
+        proofUrl: `${base}/api/store/admin/orders/${order.id}/eft-proof`,
+        queueUrl: `${base}${EFT_VERIFY_PATH}`,
+        orderUrl: `${base}/store/admin/orders/${order.id}`,
+      });
+      const sent = await send({ to: EFT_VERIFY_NOTIFY_TO, ...mail, category: "store_eft_to_verify", sourceId: order.id, fromName: EFT_VERIFY_FROM.name, fromEmail: EFT_VERIFY_FROM.email });
+      if (!sent.ok) console.error("[store/settle] EFT-to-verify notice not sent for", order.id, sent.error ?? "send failed");
+    } catch (e) {
+      console.error("[store/settle] EFT-to-verify notice failed for", order.id, e instanceof Error ? e.message : e);
+    }
   }
   // Card orders: the paid Xero invoice, emailed with its PDF as a receipt.
   // (EFT orders got their invoice at checkout; free orders get none.)
