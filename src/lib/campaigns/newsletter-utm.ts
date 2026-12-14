@@ -3,7 +3,7 @@
 // here sets a tracking flag or inserts a pixel. Visits are counted from the
 // landing page's query string.
 
-const HUB_HOSTS = new Set(["www.ffsahub.com", "ffsahub.com"]);
+const HUB_HOSTS = new Set(["www.ffsahub.com", "ffsahub.com", "ffsa-hub.vercel.app"]);
 
 /** Query keys that mark a one-off or signed link. Never rewritten. */
 const TOKEN_KEYS = new Set(["t", "token", "token_hash", "sig", "signature"]);
@@ -43,14 +43,28 @@ export function newsletterCampaignSlug(
   return slug || id.trim() || "campaign";
 }
 
+function codePointChar(code: number, fallback: string): string {
+  if (!Number.isInteger(code) || code < 0 || code > 0x10ffff) return fallback;
+  return String.fromCodePoint(code);
+}
+
+/**
+ * One pass. Numeric references such as &#38; and &#x26; are ampersands, so
+ * the "#" inside the entity is not a fragment marker. The replacement is not
+ * scanned again.
+ */
 function decodeEntities(s: string): string {
-  return s
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#0*39;|&#x0*27;/gi, "'")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&amp;/gi, "&");
+  return s.replace(/&(#x[0-9a-f]+|#\d+|amp|quot|lt|gt|nbsp);/gi, (entity) => {
+    const body = entity.slice(1, -1).toLowerCase();
+    if (body === "amp") return "&";
+    if (body === "quot") return '"';
+    if (body === "lt") return "<";
+    if (body === "gt") return ">";
+    if (body === "nbsp") return " ";
+    if (body.startsWith("#x")) return codePointChar(parseInt(body.slice(2), 16), entity);
+    if (body.startsWith("#")) return codePointChar(parseInt(body.slice(1), 10), entity);
+    return entity;
+  });
 }
 
 function escapeAttr(s: string): string {
@@ -145,33 +159,131 @@ function tagHref(decoded: string, hosts: Set<string>, slug: string): string | nu
 }
 
 /**
+ * The href attribute on an opening tag, and not data-href or the letters
+ * href= sitting inside another attribute's value.
+ */
+function readHrefAttribute(
+  attrs: string
+): { start: number; end: number; quote: string; value: string } | null {
+  let i = 0;
+  while (i < attrs.length) {
+    while (i < attrs.length && /\s/.test(attrs[i])) i++;
+    if (i >= attrs.length) return null;
+    const nameStart = i;
+    while (
+      i < attrs.length &&
+      attrs[i] !== "=" &&
+      !/\s/.test(attrs[i]) &&
+      attrs[i] !== "/" &&
+      attrs[i] !== ">"
+    ) {
+      i++;
+    }
+    const name = attrs.slice(nameStart, i);
+    while (i < attrs.length && /\s/.test(attrs[i])) i++;
+    if (i >= attrs.length || attrs[i] !== "=") {
+      // A "/" or other mark that isn't a name would otherwise stall the scan.
+      if (i === nameStart) i++;
+      continue;
+    }
+    i++;
+    while (i < attrs.length && /\s/.test(attrs[i])) i++;
+    if (i >= attrs.length) return null;
+    const quote = attrs[i] === '"' || attrs[i] === "'" ? attrs[i] : "";
+    let valueEnd: number;
+    let value: string;
+    if (quote) {
+      i++;
+      const valueStart = i;
+      while (i < attrs.length && attrs[i] !== quote) i++;
+      valueEnd = i;
+      value = attrs.slice(valueStart, valueEnd);
+      if (i < attrs.length) i++;
+    } else {
+      const valueStart = i;
+      while (i < attrs.length && !/\s/.test(attrs[i]) && attrs[i] !== ">") i++;
+      valueEnd = i;
+      value = attrs.slice(valueStart, valueEnd);
+    }
+    if (name.toLowerCase() === "href") {
+      return {
+        start: nameStart,
+        end: quote ? valueEnd + 1 : valueEnd,
+        quote: quote || '"',
+        value,
+      };
+    }
+  }
+  return null;
+}
+
+/** Hold HTML comments so an `<a href>` inside one is not a link. */
+function withoutComments(html: string): { masked: string; restore: (s: string) => string } {
+  const held: string[] = [];
+  const masked = html.replace(/<!--[\s\S]*?-->/g, (comment) => {
+    const token = `\uE000${held.length}\uE001`;
+    held.push(comment);
+    return token;
+  });
+  return {
+    masked,
+    restore: (s) => s.replace(/\uE000(\d+)\uE001/g, (_m, n) => held[Number(n)] ?? ""),
+  };
+}
+
+/**
  * Add utm_source=newsletter, utm_medium=email and utm_campaign to every
- * `<a href>` that points at the Hub. External links, mailto, tel, unsubscribe
- * and manage-preferences links, and one-off token links are unchanged.
+ * real `<a href>` that points at the Hub. External links, mailto, tel,
+ * unsubscribe and manage-preferences links, and one-off token links are
+ * unchanged. data-href, an href= buried in another attribute, and anchors
+ * inside HTML comments are not links.
  *
  * `appUrl` defaults to NEXT_PUBLIC_APP_URL. Its host is treated as a Hub host
- * alongside www.ffsahub.com and ffsahub.com.
+ * alongside www.ffsahub.com, ffsahub.com and ffsa-hub.vercel.app.
  */
 export function tagNewsletterLinks(
   html: string,
   campaign: NewsletterCampaign,
   appUrl: string | null | undefined = process.env.NEXT_PUBLIC_APP_URL
 ): string {
-  if (!html || (!html.includes("<a") && !html.includes("<A"))) return html;
+  if (!html) return html;
+  const { masked, restore } = withoutComments(html);
+  if (!masked.includes("<a") && !masked.includes("<A")) return restore(masked);
   const hosts = hostsFor(appUrl);
   const slug = newsletterCampaignSlug(campaign.name, campaign.id);
-  return html.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrs: string, inner: string) => {
+  const tagged = masked.replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (full, attrs: string, inner: string) => {
     if (COMPLIANCE_LABELS.has(visibleLabel(inner))) return full;
-    const hrefMatch = attrs.match(/\bhref\s*=\s*(["'])([\s\S]*?)\1/i);
-    if (!hrefMatch) return full;
-    const tagged = tagHref(decodeEntities(hrefMatch[2]).trim(), hosts, slug);
-    if (tagged == null) return full;
-    const quote = hrefMatch[1];
-    const replacement = `href=${quote}${escapeAttr(tagged)}${quote}`;
-    const at = attrs.indexOf(hrefMatch[0]);
-    if (at < 0) return full;
-    const newAttrs =
-      attrs.slice(0, at) + replacement + attrs.slice(at + hrefMatch[0].length);
+    const href = readHrefAttribute(attrs);
+    if (!href) return full;
+    const next = tagHref(decodeEntities(href.value).trim(), hosts, slug);
+    if (next == null) return full;
+    const replacement = `href=${href.quote}${escapeAttr(next)}${href.quote}`;
+    const newAttrs = attrs.slice(0, href.start) + replacement + attrs.slice(href.end);
     return `<a${newAttrs}>${inner}</a>`;
+  });
+  return restore(tagged);
+}
+
+const TRAILING_PUNCT = /[),.;:!?]+$/;
+
+/**
+ * Same rules as tagNewsletterLinks, for the plain-text part. mailto and tel
+ * are not http(s) URLs, so they stay. A trailing . or ) is not part of the URL.
+ */
+export function tagNewsletterText(
+  text: string,
+  campaign: NewsletterCampaign,
+  appUrl: string | null | undefined = process.env.NEXT_PUBLIC_APP_URL
+): string {
+  if (!text || !/https?:\/\//i.test(text)) return text;
+  const hosts = hostsFor(appUrl);
+  const slug = newsletterCampaignSlug(campaign.name, campaign.id);
+  return text.replace(/https?:\/\/[^\s<>"']+/gi, (raw) => {
+    const tail = raw.match(TRAILING_PUNCT)?.[0] ?? "";
+    const url = tail ? raw.slice(0, -tail.length) : raw;
+    if (!url) return raw;
+    const next = tagHref(decodeEntities(url).trim(), hosts, slug);
+    if (next == null) return raw;
+    return next + tail;
   });
 }

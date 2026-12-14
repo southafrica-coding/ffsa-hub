@@ -4,6 +4,7 @@ vi.mock("server-only", () => ({}));
 
 import {
   campaignMessageHtml,
+  campaignMessageText,
   deliverabilityHeaders,
   footerHtml,
   footerText,
@@ -80,6 +81,41 @@ describe("campaign HTML for a real send and a test send", () => {
     );
     expect(html).toContain("https://www.ffsahub.com/preferences?t=abc");
     expect(html.match(/utm_campaign=spring-letter/g)).toHaveLength(1);
+  });
+
+  it("tags Hub links in the plain-text part and leaves the preferences link", () => {
+    const text = campaignMessageText({
+      body: {
+        version: 1 as const,
+        blocks: [
+          {
+            id: "b1",
+            type: "button",
+            text: "Shop",
+            url: "https://www.ffsahub.com/store?ref=spring#top",
+          },
+          {
+            id: "b2",
+            type: "text",
+            text: `<p><a href="https://instagram.com/ffsa">Instagram</a></p>`,
+          },
+        ],
+      },
+      campaignId: "cmp-123",
+      campaignName: "Spring Letter",
+      firstName: "Ada",
+      footerText: footerText({
+        prefsUrl: "https://www.ffsahub.com/preferences?t=abc",
+        reason: "You're receiving this because you're a contact of FFSA.",
+      }),
+    });
+    expect(text).toContain(
+      "https://www.ffsahub.com/store?ref=spring&utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter#top"
+    );
+    expect(text).toContain("https://instagram.com/ffsa");
+    expect(text).not.toContain("instagram.com/ffsa?");
+    expect(text).toContain("https://www.ffsahub.com/preferences?t=abc");
+    expect(text).not.toContain("preferences?t=abc&");
   });
 });
 

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderCampaignHtml } from "./blocks";
-import { tagNewsletterLinks } from "./newsletter-utm";
+import { tagNewsletterLinks, tagNewsletterText } from "./newsletter-utm";
 
 const campaign = { id: "cmp-123", name: "Spring Letter" };
 
@@ -109,6 +109,78 @@ describe("tagNewsletterLinks", () => {
     );
     expect(once).toContain(`href="https://www.ffsahub.com/fonts.css"`);
     expect(tagNewsletterLinks(once, campaign)).toBe(once);
+  });
+
+  it("keeps params that follow a numeric ampersand entity, including the real fragment", () => {
+    const html = [
+      `<a href="https://www.ffsahub.com/store?a=1&#38;b=2#buy">Decimal</a>`,
+      `<a href="https://ffsahub.com/store?a=1&#x26;b=2#buy">Hex</a>`,
+    ].join("");
+    expect(decodedHrefs(tagNewsletterLinks(html, campaign))).toEqual([
+      "https://www.ffsahub.com/store?a=1&b=2&utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter#buy",
+      "https://ffsahub.com/store?a=1&b=2&utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter#buy",
+    ]);
+  });
+
+  it("tags ffsa-hub.vercel.app and leaves other vercel hosts", () => {
+    const html = [
+      `<a href="https://ffsa-hub.vercel.app/store">Hub</a>`,
+      `<a href="https://other.vercel.app/store">Other</a>`,
+    ].join("");
+    expect(decodedHrefs(tagNewsletterLinks(html, campaign))).toEqual([
+      "https://ffsa-hub.vercel.app/store?utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter",
+      "https://other.vercel.app/store",
+    ]);
+  });
+
+  it("only rewrites a real href on an anchor, not data-href, a quoted href, or a comment", () => {
+    const html = [
+      `<a data-href="https://www.ffsahub.com/events" href="https://ffsahub.com/store">Shop</a>`,
+      `<a title="href=&quot;https://www.ffsahub.com/events&quot;" href="https://example.com">External</a>`,
+      `<!-- <a href="https://www.ffsahub.com/events">hidden</a> -->`,
+      `<a href="https://www.ffsahub.com/schools">Schools</a>`,
+    ].join("");
+    const tagged = tagNewsletterLinks(html, campaign);
+    expect(tagged).toContain(`data-href="https://www.ffsahub.com/events"`);
+    expect(tagged).toContain(`title="href=&quot;https://www.ffsahub.com/events&quot;" href="https://example.com"`);
+    expect(tagged).toContain(`<!-- <a href="https://www.ffsahub.com/events">hidden</a> -->`);
+    expect(decodedHrefs(tagged)).toEqual([
+      "https://ffsahub.com/store?utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter",
+      "https://example.com",
+      "https://www.ffsahub.com/events",
+      "https://www.ffsahub.com/schools?utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter",
+    ]);
+  });
+
+  it("tags Hub urls in plain text and skips the same links as html", () => {
+    const text = [
+      "Shop https://www.ffsahub.com/store?ref=spring#buy.",
+      "Bare https://ffsahub.com/events",
+      "Preview https://ffsa-hub.vercel.app/login",
+      "External https://instagram.com/ffsa",
+      "Mail mailto:hello@ffsahub.com",
+      "Call tel:+27115550000",
+      "Prefs https://www.ffsahub.com/preferences?t=abc",
+      "Token https://www.ffsahub.com/store/thanks?order=1&t=signed",
+    ].join("\n");
+    const tagged = tagNewsletterText(text, campaign);
+    expect(tagged).toContain(
+      "https://www.ffsahub.com/store?ref=spring&utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter#buy."
+    );
+    expect(tagged).toContain(
+      "https://ffsahub.com/events?utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter"
+    );
+    expect(tagged).toContain(
+      "https://ffsa-hub.vercel.app/login?utm_source=newsletter&utm_medium=email&utm_campaign=spring-letter"
+    );
+    expect(tagged).toContain("https://instagram.com/ffsa");
+    expect(tagged).not.toContain("instagram.com/ffsa?");
+    expect(tagged).toContain("mailto:hello@ffsahub.com");
+    expect(tagged).toContain("tel:+27115550000");
+    expect(tagged).toContain("https://www.ffsahub.com/preferences?t=abc");
+    expect(tagged).not.toContain("preferences?t=abc&utm");
+    expect(tagged).toContain("https://www.ffsahub.com/store/thanks?order=1&t=signed");
+    expect(tagNewsletterText(tagged, campaign)).toBe(tagged);
   });
 
   it("tags a rendered campaign button and leaves the preferences footer", () => {

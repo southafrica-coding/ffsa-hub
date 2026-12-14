@@ -4,7 +4,7 @@ import {
   type CampaignBody,
   type RenderOpts,
 } from "@/lib/campaigns/blocks";
-import { tagNewsletterLinks } from "@/lib/campaigns/newsletter-utm";
+import { tagNewsletterLinks, tagNewsletterText } from "@/lib/campaigns/newsletter-utm";
 import { createHash } from "node:crypto";
 import { sendBatchViaResend, getEmailSendMode } from "@/lib/email/resend-send";
 import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
@@ -189,7 +189,6 @@ export function footerText(args: { prefsUrl: string; reason: string }): string {
 /**
  * HTML for one recipient, shared by the live send and the test send.
  * First-name tokens are filled in, then Hub links get newsletter UTM tags.
- * The plain-text part is built separately and is not rewritten here.
  */
 export function campaignMessageHtml(args: {
   body: CampaignBody;
@@ -211,6 +210,30 @@ export function campaignMessageHtml(args: {
     escapeHtml(args.firstName)
   );
   return tagNewsletterLinks(html, { id: args.campaignId, name: args.campaignName });
+}
+
+/**
+ * Plain-text twin of campaignMessageHtml. Same Hub hosts and the same
+ * skip rules (external, mailto, tel, unsubscribe, one-off tokens).
+ */
+export function campaignMessageText(args: {
+  body: CampaignBody;
+  campaignId: string;
+  campaignName?: string | null;
+  brand?: RenderOpts["brand"];
+  testNotice?: string;
+  firstName: string;
+  footerText?: string;
+}): string {
+  const bodyText = substituteFirstName(
+    renderCampaignText(args.body, {
+      brand: args.brand,
+      testNotice: args.testNotice,
+    }),
+    args.firstName
+  );
+  const text = args.footerText ? `${bodyText}\n\n${args.footerText}` : bodyText;
+  return tagNewsletterText(text, { id: args.campaignId, name: args.campaignName });
 }
 
 /**
@@ -422,10 +445,14 @@ export async function sendCampaignBatch(
         footerHtml: footerHtml(footer),
         firstName,
       });
-      const text = substituteFirstName(
-        renderCampaignText(body, { brand }),
-        firstName
-      );
+      const text = campaignMessageText({
+        body,
+        campaignId,
+        campaignName: campaign.name,
+        brand,
+        firstName,
+        footerText: footerText(footer),
+      });
       return {
         fromEmail,
         fromName,
@@ -433,7 +460,7 @@ export async function sendCampaignBatch(
         to: recipient.email,
         subject: substituteFirstName(campaign.subject, firstName),
         html,
-        text: `${text}\n\n${footerText(footer)}`,
+        text,
         category: `campaign:${campaignId}`,
         headers: deliverabilityHeaders({
           oneClickUrl,

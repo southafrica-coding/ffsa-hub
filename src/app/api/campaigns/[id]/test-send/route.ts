@@ -2,10 +2,10 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getCampaignById } from "@/services/campaigns";
 import { getEffectiveBrand } from "@/services/brand";
-import { renderCampaignText, type CampaignBody } from "@/lib/campaigns/blocks";
+import { type CampaignBody } from "@/lib/campaigns/blocks";
 import { sendViaResend } from "@/lib/email/resend-send";
 import { substituteFirstName } from "@/lib/email/placeholders";
-import { campaignMessageHtml } from "@/services/campaign-send";
+import { campaignMessageHtml, campaignMessageText } from "@/services/campaign-send";
 import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
@@ -15,8 +15,9 @@ const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 // POST /api/campaigns/[id]/test-send
 // Body: { to: string }
 //
-// Renders the campaign through campaignMessageHtml, the same path as a real
-// send, including the brand kit and the newsletter UTM tags on Hub links.
+// Renders the campaign through campaignMessageHtml and campaignMessageText,
+// the same path as a real send, including the brand kit and the newsletter
+// UTM tags on Hub links in both the HTML and the plain-text part.
 // Subject is unchanged from the real campaign so deliverability mirrors
 // production exactly — no [TEST] prefix (it tanks spam scores). A subtle
 // preview banner inside the email body indicates it's a preview.
@@ -108,10 +109,14 @@ export async function POST(
     testNotice,
     firstName,
   });
-  const text = substituteFirstName(
-    renderCampaignText(source, { brand, testNotice }),
-    firstName
-  );
+  const text = campaignMessageText({
+    body: source,
+    campaignId: id,
+    campaignName: campaign.name,
+    brand,
+    testNotice,
+    firstName,
+  });
   const subject = substituteFirstName(campaign.subject, firstName);
 
   const identity = campaign.sending_identities as {
