@@ -9,12 +9,19 @@
 --   * revokes it                  → eft_revoked_at / eft_revoked_by, access
 --                                   removed, status back to 'pending'.
 --
--- Additive only: five nullable columns, one partial index, comments. No
--- backfill: every existing order keeps NULLs, which reads as "settled the
--- old way" (Mark paid / card / free) and never enters the queue. No status
--- or CHECK change, no policy or grant change (store_orders' existing staff
--- UPDATE policy and table grants already cover new columns; the app writes
--- them with the service role).
+-- Additive only: five nullable columns, one CHECK
+-- (store_orders_eft_verify_check: verified and revoked are exclusive, neither
+-- happens without auto-settle, and auto-settle is EFT only), one partial
+-- index, comments. No backfill: every existing order keeps NULLs, which
+-- reads as "settled the old way" (Mark paid / card / free) and never enters
+-- the queue. No status change, no policy or grant change (store_orders'
+-- existing staff UPDATE policy and table grants already cover new columns;
+-- the app writes them with the service role).
+--
+-- Locks: ADD COLUMN of nullable columns with no default is catalogue-only.
+-- The CHECK is validated against existing rows (all NULL, so it passes).
+-- Both take a brief ACCESS EXCLUSIVE lock; lock_timeout fails fast instead
+-- of queueing behind a long query (just re-run).
 --
 -- Safe in either order with the app:
 --   * App before 519: the upload route's guarded UPDATE names
@@ -23,6 +30,10 @@
 --     The queue page and Confirm / Revoke say "needs migration 519".
 --   * 519 before the app: nothing reads or writes the columns; all NULL.
 -- ============================================================
+
+BEGIN;
+
+SET LOCAL lock_timeout = '5s';
 
 alter table public.store_orders
   add column if not exists eft_auto_settled_at timestamptz,
@@ -52,3 +63,5 @@ comment on column public.store_orders.eft_verified_at is 'Media confirmed the EF
 comment on column public.store_orders.eft_verified_by is 'Who pressed Confirm received.';
 comment on column public.store_orders.eft_revoked_at is 'Media found no EFT and took the access back; the order is pending again (Revoke, 519).';
 comment on column public.store_orders.eft_revoked_by is 'Who pressed Revoke.';
+
+COMMIT;

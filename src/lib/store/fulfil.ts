@@ -84,6 +84,22 @@ async function settleAndNotifyCore(
     return result.outcome;
   }
 
+  // Mark paid after a Revoke: drop the revoke stamp in a follow-up write.
+  // It is not in the pending→paid UPDATE, because those columns are missing
+  // until 519 and a missing column fails the whole claim. A 42703 here is
+  // ignored; the settle already happened. Revoke also refuses once
+  // marked_paid_by is set, so a second press can't take the access back.
+  if (!input.eftAutoSettle) {
+    const cleared = await admin
+      .from("store_orders")
+      .update({ eft_revoked_at: null, eft_revoked_by: null })
+      .eq("id", result.order.id)
+      .not("eft_revoked_at", "is", null);
+    if (cleared.error && !isMissingColumnError(cleared.error)) {
+      console.error("[store/settle] could not clear an EFT revoke stamp", input.orderId, cleared.error.message);
+    }
+  }
+
   const { order } = result;
   const { data: itemRows } = await admin.from("store_order_items").select("*").eq("order_id", order.id);
   const items = (itemRows ?? []) as StoreOrderItem[];

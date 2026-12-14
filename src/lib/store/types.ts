@@ -110,6 +110,8 @@ export type StoreOrder = {
   provider_payment_id: string | null;
   eft_proof_path: string | null;
   paid_at: string | null;
+  /** Set when a person presses Mark paid. Null on an EFT auto-settle. */
+  marked_paid_by?: string | null;
   created_at: string;
   /** Migration 519: settled on the buyer's proof upload, before anyone checked the bank. */
   eft_auto_settled_at?: string | null;

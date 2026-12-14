@@ -68,7 +68,7 @@ export function EftVerifyActions({
       <div role="alertdialog" aria-label={`Revoke ${reference}`} className="min-w-0 border border-destructive bg-bone px-4 py-3">
         <p className="font-semibold leading-snug">Revoke {reference}?</p>
         <p className="mt-1 text-[13px] leading-snug text-[color:var(--text-secondary)]">
-          {buyerName || "The buyer"} loses access to what they bought, any gift or pack codes stop working, and the order goes back to unpaid. Only do this if the money never arrived.
+          {buyerName || "The buyer"} loses access to what they bought, any gift or pack codes stop working, and the order goes back to unpaid. Merch stock is not put back: put it back yourself. Only do this if the money never arrived.
         </p>
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Button variant="destructive" className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={() => act("revoke")}>

@@ -399,10 +399,12 @@ describe("Revoke", () => {
     expect(db.table("store_entitlements")).toHaveLength(1);
   });
 
-  it("a revoke that stopped part-way finishes when pressed again", async () => {
+  it("a revoke that stopped part-way stays reachable and finishes when pressed again", async () => {
     await upload();
     order().eft_revoked_at = "2026-12-14T09:00:00Z"; // claimed, access not yet removed
     order().eft_revoked_by = STAFF.id;
+    expect(order().status).toBe("paid");
+    expect(isAwaitingEftVerification(order() as never)).toBe(true);
     asStaff();
     expect((await (await revoke()).json()).outcome).toBe("revoked");
     expect(order().status).toBe("pending");
@@ -418,6 +420,23 @@ describe("Revoke", () => {
     const revoked = !!order().eft_revoked_at;
     expect(verified !== revoked).toBe(true);
     expect(outs).toContain(verified ? "confirmed" : "revoked");
+  });
+
+  it("mark paid after a revoke clears the stamp, and a second revoke cannot take the access back", async () => {
+    await upload();
+    asStaff();
+    expect((await (await revoke()).json()).outcome).toBe("revoked");
+    expect(order().eft_revoked_at).toEqual(expect.any(String));
+    expect(db.table("store_entitlements").filter((e) => e.source === "purchase")).toHaveLength(0);
+    expect((await (await markPaid()).json()).outcome).toBe("settled");
+    expect(order()).toMatchObject({ status: "paid", marked_paid_by: STAFF.id, eft_revoked_at: null, eft_revoked_by: null });
+    expect(db.table("store_entitlements").filter((e) => e.source === "purchase")).toHaveLength(1);
+    expect(isAwaitingEftVerification(order() as never)).toBe(false);
+    const again = await revoke();
+    expect(again.status).toBe(409);
+    expect((await again.json()).error).toMatch(/marked paid/i);
+    expect(order().status).toBe("paid");
+    expect(db.table("store_entitlements").filter((e) => e.source === "purchase")).toHaveLength(1);
   });
 
   it("refuses an order Media marked paid by hand", async () => {

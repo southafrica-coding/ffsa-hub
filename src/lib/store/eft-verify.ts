@@ -19,8 +19,11 @@
 // Both are single conditional UPDATEs on the order first (the claim), so a
 // double click, a retry or Confirm racing Revoke can only ever do one of
 // them, once. Revoke's claim (eft_revoked_at) comes before the access is
-// removed; a Revoke that failed part-way is finished by pressing it again.
-// Without migration 519 every function here answers "unavailable".
+// removed. A Revoke that failed part-way leaves the order paid, so it stays
+// on the queue and the order page and is finished by pressing Revoke there.
+// Mark paid after a revoke clears the stamp; Revoke then refuses, so it
+// can't take a paying buyer's access. Without migration 519 every function
+// here answers "unavailable".
 // ============================================================
 
 import "server-only";
@@ -45,7 +48,10 @@ export async function listEftToVerify(supabase: Client, limit = 200) {
     .eq("payment_method", "eft")
     .not("eft_auto_settled_at", "is", null)
     .is("eft_verified_at", null)
-    .is("eft_revoked_at", null)
+    // A hand Mark paid is finished (it clears a revoke stamp and sets
+    // marked_paid_by). A revoke that stopped after the claim is still paid,
+    // so it stays here and can be pressed again.
+    .is("marked_paid_by", null)
     .order("eft_auto_settled_at", { ascending: true })
     .limit(limit);
   if (res.error && isMissingColumnError(res.error)) return { data: [], error: null, unavailable: true as const };
@@ -149,6 +155,9 @@ export async function revokeEftOrder(admin: Client, orderId: string, userId: str
   const o = { ...(order as StoreOrder), ...(flags ?? {}) } as StoreOrder;
   if (o.payment_method !== "eft" || !o.eft_auto_settled_at) return { outcome: "not_eligible", reason: "Only EFT orders paid on proof can be revoked here" };
   if (o.eft_verified_at) return { outcome: "not_eligible", reason: "The EFT was already confirmed as received" };
+  // Mark paid after a revoke (or any hand settle) must not be undone here.
+  // The stamp is cleared on that settle; this also covers a clear that didn't land.
+  if (o.status === "paid" && o.marked_paid_by) return { outcome: "not_eligible", reason: "This order was marked paid by hand" };
   if (o.eft_revoked_at && o.status !== "paid") return { outcome: "already" };
   if (o.status !== "paid") return { outcome: "not_eligible", reason: `The order is ${o.status}` };
 

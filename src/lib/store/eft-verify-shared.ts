@@ -18,11 +18,17 @@ export const EFT_VERIFY_PATH = "/store/admin/eft-to-verify";
 /** Columns migration 519 adds to store_orders. */
 export const EFT_VERIFY_COLUMNS = ["eft_auto_settled_at", "eft_verified_at", "eft_verified_by", "eft_revoked_at", "eft_revoked_by"] as const;
 
-/** Paid on proof and still waiting for Media to check the bank. */
+/**
+ * Paid on proof and still Media's to finish: the bank isn't confirmed, and
+ * nobody has marked it paid by hand. A revoke that stopped after the claim
+ * (eft_revoked_at set, status still paid) stays true, so Revoke is still on
+ * the order. A finished revoke is pending, so it drops off.
+ */
 export function isAwaitingEftVerification(
-  o: Pick<StoreOrder, "status" | "payment_method"> & Partial<Pick<StoreOrder, "eft_auto_settled_at" | "eft_verified_at" | "eft_revoked_at">>
+  o: Pick<StoreOrder, "status" | "payment_method"> &
+    Partial<Pick<StoreOrder, "eft_auto_settled_at" | "eft_verified_at" | "eft_revoked_at" | "marked_paid_by">>
 ): boolean {
-  return o.status === "paid" && o.payment_method === "eft" && !!o.eft_auto_settled_at && !o.eft_verified_at && !o.eft_revoked_at;
+  return o.status === "paid" && o.payment_method === "eft" && !!o.eft_auto_settled_at && !o.eft_verified_at && !o.marked_paid_by;
 }
 
 /**

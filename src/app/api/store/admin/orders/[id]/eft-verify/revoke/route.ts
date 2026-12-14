@@ -28,6 +28,6 @@ export async function POST(_request: Request, { params }: { params: Promise<{ id
       return NextResponse.json({ error: "EFT verification needs migration 519 on this database" }, { status: 503 });
     default:
       console.error("[store/admin/eft-verify/revoke]", id, result.error);
-      return NextResponse.json({ error: "Revoke failed part-way. Press Revoke again to finish it." }, { status: 500 });
+      return NextResponse.json({ error: "Revoke didn't finish. The order is still open: open it and press Revoke there to finish." }, { status: 500 });
   }
 }

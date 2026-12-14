@@ -41,9 +41,13 @@ export default async function StoreOrderPage({ params }: { params: Promise<{ id:
             <p className="mt-1 text-[12px] text-[color:var(--text-tertiary)]">
               {order.eft_verified_at
                 ? `Paid on proof · bank confirmed ${new Date(order.eft_verified_at).toLocaleString("en-ZA")}`
-                : order.eft_revoked_at
-                  ? `Paid on proof · revoked ${new Date(order.eft_revoked_at).toLocaleString("en-ZA")}`
-                  : "Paid on proof · bank not checked yet"}
+                : order.marked_paid_by
+                  ? "Paid on proof · marked paid"
+                  : order.eft_revoked_at && order.status === "paid"
+                    ? "Paid on proof · revoke didn't finish"
+                    : order.eft_revoked_at
+                      ? `Paid on proof · revoked ${new Date(order.eft_revoked_at).toLocaleString("en-ZA")}`
+                      : "Paid on proof · bank not checked yet"}
             </p>
           )}
         </div>
