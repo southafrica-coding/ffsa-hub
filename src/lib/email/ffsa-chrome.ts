@@ -140,16 +140,19 @@ export function feNotice(label: string, html: string): string {
 // Deck-style coordinate block: mono yellow label + white value, e.g.
 // WHEN / WHERE (mirrors the storefront's information design).
 export function feCoords(items: Array<{ label: string; value: string }>): string {
+  // Inline-block cells wrap onto the next line on a phone instead of pushing
+  // the email wider than the screen. Outlook ignores inline-block and stacks
+  // them, which is also fine.
   const cells = items
     .map(
       (c) =>
-        `<td valign="top" style="padding:0 28px 0 0;">
+        `<div style="display:inline-block;vertical-align:top;margin:0 28px 14px 0;max-width:100%;">
           <p style="margin:0 0 7px;font-family:${MONO};font-size:10px;font-weight:700;letter-spacing:0.22em;text-transform:uppercase;color:${FE.YELLOW};">${feEsc(c.label)}</p>
           <p style="margin:0;font-family:${DISPLAY};font-size:15px;font-weight:700;letter-spacing:0.01em;text-transform:uppercase;color:${FE.WHITE};line-height:1.3;">${feEsc(c.value)}</p>
-        </td>`
+        </div>`
     )
     .join("");
-  return `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:2px 0 18px;"><tr>${cells}</tr></table>`;
+  return `<div style="margin:2px 0 4px;">${cells}</div>`;
 }
 
 export function feDivider(style: "rule" | "dots" | "space" = "rule"): string {
@@ -211,15 +214,25 @@ export function ffsaEmailDocument(opts: FfsaEmailDocOptions): string {
   <meta name="supported-color-schemes" content="dark" />
   <title>${feEsc(title)}</title>
   ${FFSA_FONT_LINK}
+  <style>
+    /* Phones: tighter gutters. Clients that drop <style> keep the inline
+       values, which still fit because the frame is fluid. */
+    @media only screen and (max-width: 480px) {
+      .fe-outer { padding: 14px 0 !important; }
+      .fe-pad { padding-left: 20px !important; padding-right: 20px !important; }
+      .fe-body { padding: 28px 20px 26px 20px !important; }
+    }
+  </style>
 </head>
 <body style="margin:0;padding:0;background:${FE.BLACK};font-family:${BODY};color:${FE.WHITE};">
   ${preview}
-  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" bgcolor="#000000" style="background:${FE.BLACK};padding:26px 12px;">
-    <tr><td align="center">
-      <table role="presentation" cellpadding="0" cellspacing="0" width="600" bgcolor="#000000" style="max-width:600px;background:${FE.BLACK};table-layout:fixed;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#000000" style="width:100%;background:${FE.BLACK};">
+    <tr><td align="center" class="fe-outer" style="padding:26px 0;">
+      <!--[if mso]><table role="presentation" cellpadding="0" cellspacing="0" border="0" width="600" align="center"><tr><td width="600"><![endif]-->
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" bgcolor="#000000" style="width:100%;max-width:600px;margin:0 auto;background:${FE.BLACK};">
 
         <!-- Masthead -->
-        <tr><td bgcolor="#000000" style="background:${FE.BLACK};padding:20px 30px;border-bottom:1px solid ${FE.LINE};">
+        <tr><td bgcolor="#000000" class="fe-pad" style="background:${FE.BLACK};padding:20px 30px;border-bottom:1px solid ${FE.LINE};">
           <table role="presentation" cellpadding="0" cellspacing="0" width="100%"><tr>
             <td valign="middle" style="font-family:${DISPLAY};font-size:16px;font-weight:900;letter-spacing:0.02em;text-transform:uppercase;color:${FE.WHITE};">Fire &amp; Fragrance</td>
             <td valign="middle" align="right" style="font-family:${MONO};font-size:10px;font-weight:700;color:${FE.BONE};letter-spacing:0.22em;text-transform:uppercase;">South&nbsp;Africa</td>
@@ -227,17 +240,17 @@ export function ffsaEmailDocument(opts: FfsaEmailDocOptions): string {
         </td></tr>
 
         <!-- Yellow slogan band (the landing page's marquee, static) -->
-        <tr><td bgcolor="${FE.YELLOW}" align="center" style="background:${FE.YELLOW};padding:11px 20px;font-family:${DISPLAY};font-size:13px;font-weight:900;letter-spacing:0.05em;text-transform:uppercase;color:${FE.BLACK};line-height:1.2;">
+        <tr><td bgcolor="${FE.YELLOW}" align="center" class="fe-pad" style="background:${FE.YELLOW};padding:11px 20px;font-family:${DISPLAY};font-size:13px;font-weight:900;letter-spacing:0.05em;text-transform:uppercase;color:${FE.BLACK};line-height:1.2;">
           ${slogan}
         </td></tr>
 
         <!-- Body -->
-        <tr><td bgcolor="#000000" style="background:${FE.BLACK};padding:40px 34px 34px 34px;">
+        <tr><td bgcolor="#000000" class="fe-body" style="background:${FE.BLACK};padding:40px 34px 34px 34px;">
           ${opts.bodyHtml}
         </td></tr>
 
         <!-- Footer — deck cover contact row -->
-        <tr><td bgcolor="#000000" align="center" style="background:${FE.BLACK};border-top:1px solid ${FE.LINE};padding:34px 30px 40px 30px;">
+        <tr><td bgcolor="#000000" align="center" class="fe-pad" style="background:${FE.BLACK};border-top:1px solid ${FE.LINE};padding:34px 30px 40px 30px;">
           <p style="margin:0;font-family:${MONO};font-size:10px;font-weight:700;color:${FE.YELLOW};letter-spacing:0.2em;text-transform:uppercase;">${feEsc(FFSA_BRAND.slogan.ffsa)}</p>
           <p style="margin:14px 0 0;font-family:${MONO};font-size:10px;color:${FE.FAINT};letter-spacing:0.08em;line-height:1.7;">
             ${feEsc(contact.instagram)}&nbsp;&nbsp;&middot;&nbsp;&nbsp;${feEsc(contact.website)}<br />${feEsc(contact.address)}
@@ -247,6 +260,7 @@ export function ffsaEmailDocument(opts: FfsaEmailDocOptions): string {
         </td></tr>
 
       </table>
+      <!--[if mso]></td></tr></table><![endif]-->
     </td></tr>
   </table>
 </body>

@@ -48,7 +48,8 @@ describe("placeholder pages are hidden from navigation", () => {
 
   it("keeps every working module for a Super Admin", () => {
     const visible = ids(getAccessibleModules(ADMIN_MODULES, ["super_admin"]));
-    const working = ids(ADMIN_MODULES).filter((id) => !PLACEHOLDERS.includes(id));
+    // Access-list modules (Building access) follow their list, not the role.
+    const working = ids(ADMIN_MODULES).filter((id) => !PLACEHOLDERS.includes(id) && !ACCESS_LIST_MODULES.has(id));
     expect(visible).toEqual(working);
     expect(ids(getAccessibleModules(SYSTEM_MODULES, ["super_admin"]))).toEqual(
       ids(SYSTEM_MODULES).filter((id) => !ACCESS_LIST_MODULES.has(id))
@@ -63,6 +64,22 @@ describe("placeholder pages are hidden from navigation", () => {
     expect(has(["legal_admin"], ["legal"])).toBe(false);
     expect(has(["staff"], ["legal-documents"])).toBe(true);
     expect(has(["super_admin"], ["legal-documents"])).toBe(true);
+  });
+
+  it("shows Building access only when the server's canOpenAccess check allowed it, whatever the role", () => {
+    const has = (roles: string[], permitted: string[]) =>
+      ids(getAccessibleModules(ADMIN_MODULES, roles, new Set(permitted))).includes("building-access");
+    expect(has(["super_admin"], [])).toBe(false);
+    expect(has(["admin"], [])).toBe(false);
+    expect(has(["staff"], [])).toBe(false);
+    expect(has(["staff"], ["operations"])).toBe(false);
+    expect(has(["staff"], ["building-access"])).toBe(true);
+    expect(has(["super_admin"], ["building-access"])).toBe(true);
+    const entry = ADMIN_MODULES.find((m) => m.id === "building-access");
+    expect(entry?.href).toBe("/operations/access");
+    expect(entry?.label).toBe("Building access");
+    // In the Operations menu (ADMIN_MODULES), not System or the personal tabs.
+    expect(SYSTEM_MODULES.some((m) => m.id === "building-access")).toBe(false);
   });
 
   it("shows Staff decisions to Leadership Team and Super Admin, never to a plain admin", () => {

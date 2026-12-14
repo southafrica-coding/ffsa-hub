@@ -26,6 +26,7 @@ import {
   Car,
   ClipboardList,
   ShoppingBag,
+  DoorOpen,
   type LucideIcon,
 } from "lucide-react";
 
@@ -111,6 +112,17 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     requiredRoles: ["super_admin", "admin"], // others via fleet.* permissions
   },
   {
+    // Operations → Building access (/operations/access): the access list, onboarding,
+    // lockup sign-offs and the alarm. Shown only to people who can open that page
+    // (see ACCESS_LIST_MODULES): the server decides with canOpenAccess.
+    id: "building-access",
+    label: "Building access",
+    href: "/operations/access",
+    icon: DoorOpen,
+    description: "Who may enter the building, onboarding, lockups and the alarm",
+    requiredRoles: [],
+  },
+  {
     // The Hub Store's staff side: products, PDF uploads, orders, fulfilment.
     // Run by the Media team. Admins see it; anyone else needs store.manage
     // or store.view (migration 412, module 'store').
@@ -119,7 +131,9 @@ export const ADMIN_MODULES: ModuleDefinition[] = [
     // into the Services panel instead of a second ownership model here.
     // Buyers never get this: they have no users row or roles.
     id: "store",
-    label: "Store",
+    // "Store" (no suffix) is the public shop, shown to everyone in the main
+    // nav by StoreNavEntry. This is the staff side, so it says so.
+    label: "Store admin",
     href: "/store/admin",
     icon: ShoppingBag,
     description: "Products, reviews and merch, orders and fulfilment",
@@ -350,8 +364,13 @@ export const ROLE_ONLY_MODULES: Record<string, string> = {
  * permittedModules only for people on the list. Legal → Documents holds
  * the legal officer's own papers and she is herself a super admin, so a
  * role rule would show it to every admin (migration 446).
+ *
+ * Building access is the same shape: the server asks canOpenAccess (the
+ * page's own rule), so the menu shows it to exactly the people the page
+ * lets in — access admins, the face enroller, walkthrough sign-off, ministry
+ * leaders and anyone with a list row — and to admins, who can open it.
  */
-export const ACCESS_LIST_MODULES = new Set(["legal-documents"]);
+export const ACCESS_LIST_MODULES = new Set(["legal-documents", "building-access"]);
 
 /**
  * Pages that are still only a "Not built yet" placeholder. They stay

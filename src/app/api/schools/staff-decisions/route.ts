@@ -62,7 +62,7 @@ export async function POST(request: Request) {
     .maybeSingle();
   if (!existing && !canBeDecided(enrollment)) {
     return NextResponse.json(
-      { error: "Only students who arrived can be decided on." },
+      { error: "Only enrolled students can be decided on." },
       { status: 400 }
     );
   }

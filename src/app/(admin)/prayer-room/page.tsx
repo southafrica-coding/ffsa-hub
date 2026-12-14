@@ -4,6 +4,7 @@ import { getPendingApplicationCount } from "@/services/prayer-room";
 import { countBookingSuggestions } from "@/services/prayer-room-booking-suggestions";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getMemberFlags } from "@/services/prayer-room-members";
+import { canManagePrayerSets } from "@/components/prayer-sets/access";
 import PrayerRoomClient from "./prayer-room-client";
 import type { TabKey } from "./components/chrome";
 
@@ -22,7 +23,7 @@ export default async function PrayerRoomPage({
   } = await supabase.auth.getUser();
   if (!user) return null;
 
-  const [isStaff, isEvaluator, canSeeDirectory, memberRes, meRes, qualRes] = await Promise.all([
+  const [isStaff, isEvaluator, canSeeDirectory, memberRes, meRes, qualRes, canSchedule] = await Promise.all([
     isPrayerRoomStaff(supabase, user.id),
     isPrayerRoomEvaluator(supabase, user.id),
     canViewDirectory(supabase, user.id),
@@ -39,6 +40,8 @@ export default async function PrayerRoomPage({
       .eq("user_id", user.id)
       .eq("state", "signed_off")
       .limit(1),
+    // Prayer set scheduling managers (516): Jaden, Lizaan, prayer room staff.
+    canManagePrayerSets(supabase, user.id),
   ]);
 
   const me = meRes.data as { first_name: string | null; last_name: string | null; preferred_name: string | null } | null;
@@ -68,6 +71,7 @@ export default async function PrayerRoomPage({
       isEvaluator={isEvaluator}
       canViewDirectory={canSeeDirectory}
       pendingCount={pendingCount}
+      canSchedulePrayerSets={canSchedule}
       initialTab={initialTab === "manage" && !isStaff ? undefined : initialTab}
     />
   );

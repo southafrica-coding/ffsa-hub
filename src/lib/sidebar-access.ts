@@ -1,6 +1,7 @@
 import { grantCounts } from "@/lib/auth/grant-scope";
 import { getAccessibleSchoolsProgramIds } from "@/lib/auth/schools-program-access";
 import { getPermissionRowsForRoles } from "@/services/permissions";
+import { accessNavFacts, canOpenFromFacts, NO_ACCESS_NAV_FACTS, ACCESS_OPEN_KEYS } from "@/lib/operations/building-access/nav";
 
 export interface SidebarAccess {
   /** Role names assigned to the user (e.g. "super_admin", "events_admin"). */
@@ -132,13 +133,22 @@ export async function getSidebarAccess(
     // those — getAccessibleModules does the filtering.
     const isSuperAdmin = result.userRoles.includes("super_admin");
 
+    // Building access (OPS): shown to whoever canOpenAccess lets in, so the menu
+    // and the page agree (see ACCESS_LIST_MODULES and building-access/nav.ts).
+    // The admin roles always can, with no query. Everyone else is decided below
+    // from the grants read here plus two small reads that run beside them, so
+    // the check adds no round trip. Any error there means "no", never a flagged menu.
+    const isAdminRole = isSuperAdmin || result.userRoles.includes("admin");
+    if (isAdminRole) result.permittedModules.add("building-access");
+    const accessKeys = new Set<string>();
+
     if (!isSuperAdmin) {
       // Direct grants and role-bundle grants are independent reads — fetch
       // them together.
       const roleIds = unscopedRoles
         .map((r) => r.role_id)
         .filter((id): id is string => typeof id === "string");
-      const [permRows, roleDerived, staffSeat, schoolsAccess] = await Promise.all([
+      const [permRows, roleDerived, staffSeat, schoolsAccess, accessFacts] = await Promise.all([
         readOrThrow<
           Array<{
             scope_type?: string | null;
@@ -170,11 +180,14 @@ export async function getSidebarAccess(
           .catch(() => [] as { id: string }[]),
         // Program-scoped schools grants light Training without opening every module.
         getAccessibleSchoolsProgramIds(supabase, userId),
+        // Building access: ministry leader / own list row (see nav.ts). Skipped for admins.
+        isAdminRole ? NO_ACCESS_NAV_FACTS : accessNavFacts(supabase, userId),
       ]);
 
       for (const row of permRows ?? []) {
         const perm = Array.isArray(row.permissions) ? row.permissions[0] : row.permissions;
         if (!perm?.module || !grantCounts(row.scope_type, row.scope_id, undefined, perm.key)) continue;
+        if (ACCESS_OPEN_KEYS.has(perm.key)) accessKeys.add(perm.key);
         // Training itself is decided by getAccessibleSchoolsProgramIds, so a
         // lone schools.assignable_as_contact grant cannot light the entry.
         if (perm.module !== "schools") result.permittedModules.add(perm.module);
@@ -192,6 +205,7 @@ export async function getSidebarAccess(
 
       // Also count modules reachable through assigned roles' bundles.
       for (const perm of roleDerived) {
+        if (ACCESS_OPEN_KEYS.has(perm.key)) accessKeys.add(perm.key);
         if (perm.module !== "schools") result.permittedModules.add(perm.module);
         if (perm.key === "schools.manage") result.permittedModules.add("users");
         if (perm.module === "vehicles" || perm.module === "equipment") result.permittedModules.add("bookings");
@@ -204,6 +218,10 @@ export async function getSidebarAccess(
 
       if (schoolsAccess === "all" || schoolsAccess.length > 0) result.permittedModules.add("schools");
       if (staffSeat.length > 0) result.permittedModules.add("schools");
+
+      if (canOpenFromFacts({ ...accessFacts, adminRole: isAdminRole, permissionKeys: accessKeys })) {
+        result.permittedModules.add("building-access");
+      }
     }
   } catch {
     // Authenticated, but we couldn't load access. Don't render a misleading

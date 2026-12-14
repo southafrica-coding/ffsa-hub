@@ -154,15 +154,6 @@ async function renderStoreProductCard(opts: {
   );
 }
 
-/** Store index: white editorial typographic card (PNG). */
-export async function storeIndexOgCard(): Promise<ImageResponse> {
-  return renderStoreProductCard({
-    title: "Store",
-    meta: "Reviews, books and merch",
-    cover: null,
-  });
-}
-
 /** Declared and served type for /store/p/[slug]/opengraph-image.
  *  Cover, typographic fallback, and hidden/default paths all JPEG so
  *  Next's static `contentType` matches the response. */

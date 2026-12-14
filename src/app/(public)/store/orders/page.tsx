@@ -4,9 +4,12 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { StatusPill } from "@/components/ffsa";
 import { createClient } from "@/lib/supabase/server";
+import { storeAdminClient } from "@/lib/store/db";
 import { getBuyer } from "@/lib/store/access";
 import { thanksPath } from "@/lib/store/signing";
 import { formatZar } from "@/lib/store/money";
+import { PRINTED_OPENS_LINE } from "@/lib/store/printed-edition";
+import { printedBookProductIds } from "@/lib/store/printed-order";
 import { fulfilmentLabel } from "@/lib/store/settle";
 import type { FulfilmentStatus, StoreCode, StoreOrder, StoreOrderItem } from "@/lib/store/types";
 import { listBuyerOrders, listCodesForItems } from "@/services/store";
@@ -33,6 +36,8 @@ export default async function OrdersPage() {
   const packItems = orders.flatMap((o) => (o.status === "paid" ? o.store_order_items.filter((i) => i.purpose !== "self") : []));
   const { data: codeRows } = packItems.length ? await listCodesForItems(supabase, packItems.map((i) => i.id)) : { data: [] };
   const codes = (codeRows ?? []) as StoreCode[];
+  // Which lines are the printed Year-End Review (read-only slug lookup, public data).
+  const printedIds = await printedBookProductIds(storeAdminClient(), orders.flatMap((o) => o.store_order_items.map((i) => i.product_id)));
 
   return (
     <>
@@ -41,6 +46,8 @@ export default async function OrdersPage() {
         {orders.length === 0 && <p className="text-[14px] text-[color:var(--text-secondary)]">No orders on this email yet.</p>}
         {orders.map((o) => {
           const f = Array.isArray(o.store_fulfilments) ? o.store_fulfilments[0] : o.store_fulfilments;
+          // Paid, not yet on its way or handed over: say when shipping and collection open.
+          const printedOpens = o.status === "paid" && o.store_order_items.some((i) => printedIds.has(i.product_id)) && (!f || f.status === "preorder" || f.status === "to_pack" || f.status === "ready_to_collect");
           return (
             <section key={o.id}>
               <div className="section-bar">
@@ -92,6 +99,9 @@ export default async function OrdersPage() {
                     );
                   })}
                 </ul>
+                {printedOpens && (
+                  <p data-printed-opens="" className="border-t border-rule border-l-[3px] border-l-yellow bg-bone px-4 py-3 text-[13px] font-bold leading-snug text-ink">{PRINTED_OPENS_LINE}</p>
+                )}
                 {o.status === "pending" && (
                   <Link href={thanksPath(o.id)} className="block border-t border-rule px-4 py-3 font-mono text-[10px] font-bold uppercase tracking-[0.14em] hover:bg-bone">
                     {o.payment_method === "eft" ? "EFT details and proof of payment →" : "Check payment →"}

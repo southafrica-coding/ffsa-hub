@@ -1,18 +1,16 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { StageCounts } from "@/lib/training/stage-counts";
 
 export type ProgramAnalytics = {
   id: string;
   name: string;
   code: string;
-  applications: number;
-  accepted: number;
-  enrolled: number;
-  arrived: number;
-  inFlight: number;
+  /** Each person once, in their current stage. The stages add up to `total`. */
+  stages: StageCounts;
   acceptanceRate: number | null;
-  arrivalRate: number | null;
+  enrollmentRate: number | null;
   // Null for "view"-level grants — the per-status breakdown is management detail.
   byStatus: Record<string, number> | null;
 };
@@ -20,13 +18,9 @@ export type ProgramAnalytics = {
 export type SchoolsAnalytics = {
   programs: ProgramAnalytics[];
   totals: {
-    applications: number;
-    accepted: number;
-    enrolled: number;
-    arrived: number;
-    inFlight: number;
+    stages: StageCounts;
     acceptanceRate: number | null;
-    arrivalRate: number | null;
+    enrollmentRate: number | null;
   } | null;
   canSeeAll: boolean;
 };

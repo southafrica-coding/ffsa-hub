@@ -11,9 +11,18 @@
 // Callers must treat rateLimited as transient — stop the run without recording
 // the recipient, so a later run retries them.
 
+//
+// Send mode: getResend() returns a sandboxed client everywhere except
+// production (VERCEL_ENV=production), so these wrappers — and every other
+// send path — make no real Resend call from a preview, local dev or a test
+// unless the recipient is on EMAIL_SANDBOX_ALLOWLIST. A skipped sandbox send
+// comes back as success with a "sandbox-skipped-…" message id. See
+// ./send-mode.ts.
+
 import { getResend, isEmailConfigured } from "@/lib/email/resend";
 
 export { isEmailConfigured };
+export { getEmailSendMode, type EmailSendMode } from "@/lib/email/send-mode";
 
 export type ResendAttachment = {
   filename: string;

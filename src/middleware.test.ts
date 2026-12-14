@@ -602,6 +602,13 @@ describe("middleware: bearer tokens (phone app)", () => {
     expect(res.status).toBe(200);
     expect(current.getUserCalls).toHaveLength(0);
   });
+  it("only the /alarm manifest is public; /alarm itself still signs in", async () => {
+    const res = await middleware(req("/alarm.webmanifest"));
+    expect(location(res)).toBeNull();
+    expect(res.status).toBe(200);
+    expect(location(await middleware(req("/alarm")))?.pathname).toBe("/login");
+    expect(location(await middleware(req("/alarm.webmanifest-x")))?.pathname).toBe("/login");
+  });
 });
 
 describe("middleware: daily activity (DAU / WAU)", () => {

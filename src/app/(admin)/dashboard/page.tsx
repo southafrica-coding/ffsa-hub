@@ -33,6 +33,10 @@ import {
   type RegistrationRow,
 } from "./recent-registrations-card";
 import { DashboardGrid, type GridSlot } from "./dashboard-grid";
+import { AlarmShortcutCard } from "./alarm-shortcut-card";
+import { BuildingAccessLinkCard } from "./building-access-link-card";
+import { alarmShortcutFor, NO_ALARM_SHORTCUT } from "@/lib/operations/building-access/shortcut";
+import { accessNavFor, NO_ACCESS_NAV } from "@/lib/operations/building-access/nav";
 
 export default async function DashboardPage() {
   const supabase = await createClient();
@@ -63,6 +67,8 @@ export default async function DashboardPage() {
     notifications,
     pendingApprovals,
     slackLink,
+    alarm,
+    accessNav,
   ] = await Promise.all([
     on("stat-cards")
       ? supabase.from("contacts").select("*", { count: "exact", head: true }).eq("status", "active")
@@ -102,6 +108,12 @@ export default async function DashboardPage() {
     authUser
       ? getSlackLink(createAdminClient(), authUser.id).catch(() => null)
       : null,
+    // Building access: the Alarm shortcut, decided on the server (one RPC,
+    // never an Olarm call). Hidden on any error.
+    alarmShortcutFor(supabase, authUser?.id).catch(() => NO_ALARM_SHORTCUT),
+    // Building access: access admins get a plain link even when they are not on
+    // the list (so have no alarm shortcut). Read-only, hidden on any error.
+    accessNavFor(supabase, authUser?.id).catch(() => NO_ACCESS_NAV),
   ]);
 
   // Every widget the layout may reference. Client widgets that fetch their own
@@ -159,6 +171,9 @@ export default async function DashboardPage() {
             : `${pendingApprovals} staff members are waiting on approval`}
         </NeedsYou>
       )}
+
+      <AlarmShortcutCard shortcut={alarm} />
+      <BuildingAccessLinkCard show={accessNav.isAdmin} />
 
       <SlackConnectBanner show={!!authUser && !!slackLink && !slackLink.slackUserId} />
 

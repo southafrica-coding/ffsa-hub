@@ -58,6 +58,7 @@ export default async function CommunicationsPage() {
               Inbox{newReplies > 0 ? ` · ${newReplies}` : ""}
             </SubNav>
             <SubNav href="/communications/automations">Automations</SubNav>
+            <SubNav href="/communications/interest">Interest pages</SubNav>
             <SubNav href="/communications/labels">Labels</SubNav>
             <SubNav href="/communications/identities">Identities</SubNav>
             <SubNav href="/communications/domains">Sending domains</SubNav>

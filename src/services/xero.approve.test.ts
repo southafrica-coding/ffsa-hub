@@ -91,6 +91,26 @@ describe("createScheduledInvoice", () => {
     expect(calls.some((c) => /\/Email$/.test(c.url))).toBe(false);
   });
 
+  it("a code-less line with its own account posts there (tax NONE), without asking Xero for a revenue account", async () => {
+    const res = await createScheduledInvoice(tokens(), {
+      ...baseParams,
+      lineItems: [
+        { itemCode: "STORE-CAP-BROWN", description: "Cap", amount: 375 },
+        { itemCode: null, accountCode: "1000", taxType: "NONE", description: "Delivery", amount: 99 },
+      ],
+      autoSend: false,
+      approve: true,
+      xeroEmail: false,
+    });
+    expect(res).toMatchObject({ success: true, status: "AUTHORISED" });
+    expect(calls.some((c) => /Accounts\?where/.test(c.url))).toBe(false);
+    const inv = (calls.find((c) => c.method === "POST" && /\/Invoices$/.test(c.url))!.body as { Invoices: Array<{ LineItems: Array<Record<string, unknown>> }> }).Invoices[0];
+    expect(inv.LineItems[0]).toMatchObject({ ItemCode: "STORE-CAP-BROWN" });
+    expect(inv.LineItems[0]).not.toHaveProperty("AccountCode");
+    expect(inv.LineItems[1]).toMatchObject({ AccountCode: "1000", TaxType: "NONE" });
+    expect(inv.LineItems[1]).not.toHaveProperty("ItemCode");
+  });
+
   it("approve refuses, creating nothing, when a line can't be approved", async () => {
     on("GET", /Accounts\?where/, { Accounts: [] });
     const res = await createScheduledInvoice(tokens(), {

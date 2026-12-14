@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
   canManage: false,
   canRead: true,
   wrote: [] as Array<Record<string, unknown>>,
-  existing: null as { notes: string | null; interview_outcome: string } | null,
+  existing: null as { notes: string | null; interview_outcome: string; updated_at?: string } | null,
   existingError: null as { message: string } | null,
 }));
 
@@ -224,5 +224,59 @@ describe("staff reviews", () => {
     const res = await put({ response_id: "a1", notes: "", interview_outcome: "pending" });
     expect(res.status).toBe(500);
     expect(h.wrote).toEqual([]);
+  });
+});
+
+describe("stale-write guard (expected_updated_at)", () => {
+  const stored = { notes: "Newer laptop notes", interview_outcome: "hold", updated_at: "2026-12-07T14:29:48.339438+00:00" };
+
+  it("answers 409 with the current row when the row moved since the writer loaded it", async () => {
+    h.existing = stored;
+    const res = await put({
+      response_id: "a1",
+      notes: "Old phone draft",
+      interview_outcome: "hold",
+      expected_updated_at: "2026-12-02T08:00:00.000Z",
+    });
+    expect(res.status).toBe(409);
+    const body = await res.json();
+    expect(body.code).toBe("stale_review");
+    expect(body.current).toMatchObject({ notes: "Newer laptop notes", updated_at: stored.updated_at });
+    expect(h.wrote).toEqual([]);
+  });
+
+  it("saves when the writer's version is the stored one, in any timestamp format", async () => {
+    h.existing = stored;
+    const res = await put({
+      response_id: "a1",
+      notes: "Builds on it",
+      interview_outcome: "hold",
+      expected_updated_at: "2026-12-07T14:29:48.339Z",
+    });
+    expect(res.status).toBe(200);
+    expect(h.wrote[0]).toMatchObject({ notes: "Builds on it" });
+  });
+
+  it("treats null as 'there was no row': 409 if one has appeared since", async () => {
+    h.existing = stored;
+    const res = await put({ response_id: "a1", notes: "First!", interview_outcome: "hold", expected_updated_at: null });
+    expect(res.status).toBe(409);
+    expect(h.wrote).toEqual([]);
+  });
+
+  it("null with no row is a normal first save", async () => {
+    const res = await put({ response_id: "a1", notes: "First!", interview_outcome: "hold", expected_updated_at: null });
+    expect(res.status).toBe(200);
+  });
+
+  it("older clients that omit the field keep working", async () => {
+    h.existing = stored;
+    const res = await put({ response_id: "a1", notes: "Manual save", interview_outcome: "recommend" });
+    expect(res.status).toBe(200);
+  });
+
+  it("rejects a malformed expected_updated_at", async () => {
+    const res = await put({ response_id: "a1", notes: "x", interview_outcome: "hold", expected_updated_at: 5 });
+    expect(res.status).toBe(400);
   });
 });

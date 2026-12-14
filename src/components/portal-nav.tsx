@@ -1,5 +1,6 @@
 "use client";
 
+import { guardSignOut } from "@/lib/schools/interview-signout-guard";
 import Link from "next/link";
 import Image from "next/image";
 import { usePathname } from "next/navigation";
@@ -51,7 +52,7 @@ export function PortalNav() {
             );
           })}
 
-          <form action="/auth/sign-out" method="post">
+          <form action="/auth/sign-out" method="post" onSubmit={guardSignOut}>
             <Button
               type="submit"
               variant="ghost"

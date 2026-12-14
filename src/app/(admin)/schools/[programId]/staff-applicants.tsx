@@ -14,11 +14,12 @@ import {
 } from "@/lib/schools/interview-outcomes";
 import {
   draftFromSaved,
-  interviewClearFlags,
   interviewFormFromReview,
   reconcileInterviewDraft,
   type InterviewDraft,
 } from "@/lib/schools/interview-review-form";
+import { useInterviewAutosave } from "@/components/schools/use-interview-autosave";
+import { InterviewSaveStatus } from "@/components/schools/interview-save-status";
 
 export type StaffApplicant = {
   id: string;
@@ -29,22 +30,27 @@ export type StaffApplicant = {
   answers: Array<{ label: string; answer: string }>;
   notes: string;
   interviewOutcome: InterviewOutcome;
+  /** `updated_at` of the viewer's own review row; null when there is none yet. */
+  reviewUpdatedAt: string | null;
 };
 
 // The school a staff member actually sees: the applicants assigned to them,
 // and a place to leave notes and an interview outcome. No fees, no form
 // editor, no email editor.
 function serverStamp(rows: StaffApplicant[]) {
-  return JSON.stringify(rows.map((row) => [row.id, row.interviewOutcome, row.notes]));
+  return JSON.stringify(rows.map((row) => [row.id, row.interviewOutcome, row.notes, row.reviewUpdatedAt]));
 }
 
 export function StaffApplicants({
   programId,
   programName,
+  viewerId,
   applicants: initialApplicants,
 }: {
   programId: string;
   programName: string;
+  /** Signed-in reviewer. Keys the copy of unsaved notes kept on this device. */
+  viewerId: string;
   applicants: StaffApplicant[];
 }) {
   const [applicants, setApplicants] = useState(initialApplicants);
@@ -74,6 +80,7 @@ export function StaffApplicants({
                 <ApplicantReview
                   applicant={applicant}
                   programName={programName}
+                  viewerId={viewerId}
                   onSaved={(next) =>
                     setApplicants((rows) => rows.map((row) => (row.id === next.id ? next : row)))
                   }
@@ -95,18 +102,17 @@ export function StaffApplicants({
 function ApplicantReview({
   applicant,
   programName,
+  viewerId,
   onSaved,
   onStatus,
 }: {
   applicant: StaffApplicant;
   programName: string;
+  viewerId: string;
   onSaved: (next: StaffApplicant) => void;
   onStatus: (status: string) => void;
 }) {
   const sendBack = useSendBack(applicant.id);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
   const savedForm = interviewFormFromReview({
     notes: applicant.notes,
     interview_outcome: applicant.interviewOutcome,
@@ -115,37 +121,27 @@ function ApplicantReview({
   const view = reconcileInterviewDraft(draft, savedForm, applicant.id);
   if (view !== draft) setDraft(view);
 
-  async function save() {
-    setBusy(true);
-    setError(null);
-    setSaved(false);
-    const stored = view.notes.trim();
-    const flags = interviewClearFlags(view);
-    const res = await fetch("/api/schools/applications/reviews", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        response_id: applicant.id,
-        notes: stored,
-        interview_outcome: view.outcome,
-        clear_outcome: flags.clear_outcome,
-        clear_notes: flags.clear_notes,
-      }),
-    });
-    setBusy(false);
-    if (!res.ok) {
-      const data = (await res.json().catch(() => ({}))) as { error?: string };
-      setError(data.error ?? "Could not save the review");
-      return;
-    }
-    const data = (await res.json().catch(() => ({}))) as { review?: unknown };
-    const storedForm = interviewFormFromReview(
-      data.review ?? { notes: stored, interview_outcome: view.outcome }
-    );
-    setDraft(draftFromSaved(storedForm, applicant.id));
-    onSaved({ ...applicant, notes: storedForm.notes, interviewOutcome: storedForm.outcome });
-    setSaved(true);
-  }
+  // Notes are kept on this device as they are typed and saved to the Hub on
+  // blur and every 25 seconds, so a reload or a dropped signal loses nothing.
+  const autosave = useInterviewAutosave({
+    userId: viewerId,
+    applicationId: applicant.id,
+    ready: true,
+    draft: view,
+    serverUpdatedAt: applicant.reviewUpdatedAt,
+    onRestore: (form) => setDraft((prev) => ({ ...prev, notes: form.notes, outcome: form.outcome })),
+    onSaved: (next, review) => {
+      setDraft(next);
+      const stamp = (review as { updated_at?: unknown } | null)?.updated_at;
+      onSaved({
+        ...applicant,
+        notes: next.baselineNotes,
+        interviewOutcome: next.baselineOutcome,
+        reviewUpdatedAt: typeof stamp === "string" ? stamp : applicant.reviewUpdatedAt,
+      });
+    },
+  });
+  const busy = autosave.saving;
 
   return (
     <div className="px-4 py-4">
@@ -216,6 +212,8 @@ function ApplicantReview({
             onChange={(event) =>
               setDraft({ ...view, outcome: event.target.value as InterviewOutcome })
             }
+            onBlur={autosave.flush}
+            disabled={autosave.conflict !== null}
           >
             {INTERVIEW_OUTCOMES.map((value) => (
               <option key={value} value={value}>
@@ -231,14 +229,21 @@ function ApplicantReview({
           <Textarea
             value={view.notes}
             onChange={(event) => setDraft({ ...view, notes: event.target.value })}
-            rows={4}
+            onBlur={autosave.flush}
+            disabled={autosave.conflict !== null}
+            rows={6}
             placeholder="What you want the leaders to know"
           />
         </label>
       </div>
 
       <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
-        <Button type="button" size="sm" onClick={save} disabled={busy || sendBack.busy}>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => void autosave.saveNow()}
+          disabled={busy || sendBack.busy || autosave.conflict !== null}
+        >
           {busy ? "Saving…" : "Save review"}
         </Button>
         <Button
@@ -251,9 +256,9 @@ function ApplicantReview({
         >
           {sendBack.sendBackLabel}
         </Button>
-        {saved && <p className="text-sm text-muted-foreground">Saved.</p>}
-        {error && <p className="text-sm text-destructive">{error}</p>}
       </div>
+      <InterviewSaveStatus autosave={autosave} />
+      {(autosave.unsaved || autosave.saving) && <span hidden data-pause-auto-refresh="" />}
 
       {sendBack.open && (
         <SendBackSheet

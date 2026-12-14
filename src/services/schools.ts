@@ -211,7 +211,7 @@ export async function listActiveEnrollmentSchools(supabase: Client) {
 }
 
 /** Roster enrolments that are either waiting to arrive or arrived — the
- *  Users page derives "Not arrived yet" from these. */
+ *  Users page derives "Not enrolled yet" from these. */
 export async function listArrivalEnrollments(supabase: Client) {
   return supabase
     .from("enrollments")
@@ -316,7 +316,7 @@ export async function wrapUpSchool(
       return {
         ok: false,
         status: 400,
-        error: "Outcomes must include every student who arrived, and only those students.",
+        error: "Outcomes must include every enrolled student, and only those students.",
       };
     }
     return { ok: false, status: 500, error: msg || "Failed to wrap up this school." };
