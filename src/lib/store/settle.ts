@@ -44,7 +44,17 @@ export function planSettlement(
   order: Pick<StoreOrder, "buyer_email" | "buyer_user_id" | "fulfilment_method">,
   items: StoreOrderItem[],
   products: StoreProduct[],
-  opts: { now?: Date; makeCode?: () => string; currentEnds?: Map<string, Date> } = {}
+  opts: {
+    now?: Date;
+    makeCode?: () => string;
+    currentEnds?: Map<string, Date>;
+    /**
+     * Codes already on these items (a Revoke leaves redeemed ones). Mint only
+     * the shortfall: a gift needs one, a pack needs `quantity`. A redeemed
+     * code is not minted again.
+     */
+    existingCodes?: ReadonlyArray<{ order_item_id: string }>;
+  } = {}
 ): SettlementPlan {
   const now = opts.now ?? new Date();
   const makeCode = opts.makeCode ?? (() => generateCode());
@@ -77,16 +87,21 @@ export function planSettlement(
         if (item.variant_id && !product.is_preorder) plan.stock.push({ variant_id: item.variant_id, quantity: item.quantity });
       }
     } else if (item.purpose === "gift") {
-      plan.codes.push({
-        code: uniqueCode(makeCode, seen),
-        kind: "gift",
-        product_id: product.id,
-        order_item_id: item.id,
-        recipient_email: item.gift_recipient_email,
-        includes_pdf: includesPdf,
-      });
+      const kept = (opts.existingCodes ?? []).filter((c) => c.order_item_id === item.id).length;
+      if (kept < 1) {
+        plan.codes.push({
+          code: uniqueCode(makeCode, seen),
+          kind: "gift",
+          product_id: product.id,
+          order_item_id: item.id,
+          recipient_email: item.gift_recipient_email,
+          includes_pdf: includesPdf,
+        });
+      }
     } else {
-      for (let i = 0; i < item.quantity; i++) {
+      const kept = (opts.existingCodes ?? []).filter((c) => c.order_item_id === item.id).length;
+      const missing = Math.max(0, item.quantity - kept);
+      for (let i = 0; i < missing; i++) {
         plan.codes.push({
           code: uniqueCode(makeCode, seen),
           kind: "pack",

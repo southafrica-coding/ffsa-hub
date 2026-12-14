@@ -1,6 +1,6 @@
 -- Proposed pgTAP for 519 (for Hub Data: supabase/tests/519_store_eft_autosettle.test.sql)
 begin;
-select plan(14);
+select plan(15);
 
 select has_column('public', 'store_orders', 'eft_auto_settled_at', 'eft_auto_settled_at exists');
 select col_type_is('public', 'store_orders', 'eft_auto_settled_at', 'timestamp with time zone', 'eft_auto_settled_at is timestamptz');
@@ -12,6 +12,14 @@ select has_column('public', 'store_orders', 'eft_revoked_at', 'eft_revoked_at ex
 select has_column('public', 'store_orders', 'eft_revoked_by', 'eft_revoked_by exists');
 select fk_ok('public', 'store_orders', 'eft_revoked_by', 'public', 'users', 'id');
 select has_index('public', 'store_orders', 'store_orders_eft_to_verify_idx', 'queue index exists');
+-- 520: the partial index matches listEftToVerify (paid EFT, auto-settled, not
+-- verified, not marked paid by hand). A half-finished revoke stays in it.
+select ok(
+  position('marked_paid_by IS NULL' in pg_get_indexdef('public.store_orders_eft_to_verify_idx'::regclass)) > 0
+  AND position('payment_method' in pg_get_indexdef('public.store_orders_eft_to_verify_idx'::regclass)) > 0
+  AND position('eft_revoked_at IS NULL' in pg_get_indexdef('public.store_orders_eft_to_verify_idx'::regclass)) = 0,
+  '520 queue index matches listEftToVerify'
+);
 
 -- Fixture order (made-up, rolled back).
 insert into public.store_orders (id, reference, buyer_email, buyer_name, status, payment_method, subtotal_cents, total_cents)

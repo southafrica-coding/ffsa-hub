@@ -16,11 +16,11 @@ let root: Root | null = null;
 let host: HTMLDivElement;
 const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response(JSON.stringify({ success: true }), { status: 200 }));
 
-function render() {
+function render(props: { canConfirm?: boolean } = {}) {
   host = document.createElement("div");
   document.body.appendChild(host);
   root = createRoot(host);
-  act(() => root!.render(<EftVerifyActions orderId="ord-1" reference="ST-TEST01" amount="R150.00" buyerName="Example Buyer" hasProof />));
+  act(() => root!.render(<EftVerifyActions orderId="ord-1" reference="ST-TEST01" amount="R150.00" buyerName="Example Buyer" hasProof canConfirm={props.canConfirm} />));
 }
 const button = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent === label) as HTMLButtonElement | undefined;
 async function click(el: HTMLElement | undefined) {
@@ -53,8 +53,9 @@ describe("EftVerifyActions", () => {
     render();
     await click(button("Revoke"));
     expect(host.textContent).toContain("Revoke ST-TEST01?");
-    expect(host.textContent).toContain("Example Buyer loses access");
-    expect(host.textContent).toContain("put it back yourself");
+    expect(host.textContent).toContain("Example Buyer loses what they bought");
+    expect(host.textContent).toContain("Put merch back yourself");
+    expect(host.textContent).toContain("before anyone marks this paid again");
     await click(button("Keep it"));
     expect(button("Revoke")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -75,6 +76,13 @@ describe("EftVerifyActions", () => {
     expect(host.textContent).toContain("Seen R150.00 with reference ST-TEST01 in the bank?");
     await click(button("Yes, it's in"));
     expect(fetchMock).toHaveBeenCalledWith("/api/store/admin/orders/ord-1/eft-verify/confirm", { method: "POST" });
+  });
+
+  it("hides Confirm once a revoke has been claimed and not finished", () => {
+    render({ canConfirm: false });
+    expect(button("Confirm received")).toBeUndefined();
+    expect(button("Revoke")).toBeTruthy();
+    expect(host.querySelector("a")?.getAttribute("href")).toBe("/api/store/admin/orders/ord-1/eft-proof");
   });
 
   it("shows the server's error and stays put", async () => {

@@ -68,12 +68,30 @@ async function settleAndNotifyCore(
     }
   }
 
+  // Codes a Revoke left behind (redeemed gifts and packs). Mint only the
+  // shortfall, so Mark paid does not create a second copy of a used code.
+  const { data: preItemRows, error: preItemsErr } = await admin.from("store_order_items").select("id").eq("order_id", input.orderId);
+  if (preItemsErr) {
+    console.error("[store/settle] could not read order items", input.orderId, preItemsErr.message);
+    return "error";
+  }
+  const preItemIds = ((preItemRows ?? []) as Array<{ id: string }>).map((i) => i.id);
+  let existingCodes: Array<{ order_item_id: string }> = [];
+  if (preItemIds.length) {
+    const { data: codeRows, error: codesErr } = await listCodesForItems(admin, preItemIds);
+    if (codesErr) {
+      console.error("[store/settle] could not read existing codes", input.orderId, codesErr.message);
+      return "error";
+    }
+    existingCodes = (codeRows ?? []) as StoreCode[];
+  }
+
   const result = await settleStoreOrder(admin, {
     orderId: input.orderId,
     providerPaymentId: input.providerPaymentId,
     markedPaidBy: input.markedPaidBy,
     ...(input.eftAutoSettle ? { eftAutoSettle: true } : {}),
-    planFor: (order, items, products) => planSettlement(order, items, products, { currentEnds }),
+    planFor: (order, items, products) => planSettlement(order, items, products, { currentEnds, existingCodes }),
   });
   if (result.outcome !== "settled") {
     if (result.outcome === "error" && input.eftAutoSettle && isMissingColumnError(result)) {
@@ -130,7 +148,9 @@ async function settleAndNotifyCore(
     if (giftItems.length) {
       const { data: codes } = await listCodesForItems(admin, giftItems.map((i) => i.id));
       for (const code of (codes ?? []) as StoreCode[]) {
-        if (code.kind !== "gift" || !code.recipient_email) continue;
+        // A code redeemed before a Revoke already reached its person. Mark paid
+        // must not send that code again. A newly minted replacement still sends.
+        if (code.kind !== "gift" || !code.recipient_email || code.redeemed_at) continue;
         const item = giftItems.find((i) => i.id === code.order_item_id);
         const mail = giftEmail({
           fromName: order.buyer_name,
