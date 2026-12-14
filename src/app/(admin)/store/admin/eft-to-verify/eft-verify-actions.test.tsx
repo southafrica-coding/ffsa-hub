@@ -53,9 +53,9 @@ describe("EftVerifyActions", () => {
     render();
     await click(button("Revoke"));
     expect(host.textContent).toContain("Revoke ST-TEST01?");
-    expect(host.textContent).toContain("Example Buyer loses access");
-    expect(host.textContent).toContain("put it back yourself");
-    expect(host.textContent).toContain("before anyone marks this order paid again");
+    expect(host.textContent).toContain("Example Buyer loses what they bought");
+    expect(host.textContent).toContain("Put merch back yourself");
+    expect(host.textContent).toContain("before anyone marks this paid again");
     await click(button("Keep it"));
     expect(button("Revoke")).toBeTruthy();
     expect(fetchMock).not.toHaveBeenCalled();

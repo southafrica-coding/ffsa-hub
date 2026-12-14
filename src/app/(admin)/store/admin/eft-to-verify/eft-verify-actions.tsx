@@ -71,7 +71,7 @@ export function EftVerifyActions({
       <div role="alertdialog" aria-label={`Revoke ${reference}`} className="min-w-0 border border-destructive bg-bone px-4 py-3">
         <p className="font-semibold leading-snug">Revoke {reference}?</p>
         <p className="mt-1 text-[13px] leading-snug text-[color:var(--text-secondary)]">
-          {buyerName || "The buyer"} loses access to what they bought. A gift or pack code nobody has used yet stops working; someone who already redeemed one keeps that access. The order goes back to unpaid. Merch stock is not put back: put it back yourself, and do that before anyone marks this order paid again. Only do this if the money never arrived.
+          {buyerName || "The buyer"} loses what they bought. Unused codes stop working. A redeemed code stays. Put merch back yourself before anyone marks this paid again. Only if the money never arrived.
         </p>
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Button variant="destructive" className="min-h-11 w-full sm:w-auto" disabled={busy} onClick={() => act("revoke")}>

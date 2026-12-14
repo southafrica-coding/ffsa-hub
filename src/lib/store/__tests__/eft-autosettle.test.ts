@@ -62,6 +62,7 @@ const ORDER = "22222222-2222-4222-8222-222222222222";
 const ITEM = "33333333-3333-4333-8333-333333333333";
 const GIFT_ITEM = "44444444-4444-4444-8444-444444444444";
 const TEE_ITEM = "55555555-5555-4555-8555-555555555555";
+const PACK_ITEM = "66666666-6666-4666-8666-666666666666";
 
 function seed(opts: { missingColumns?: string[]; extraItems?: "gift" | "tee"; order?: Record<string, unknown> } = {}) {
   db = createMemoryDb(
@@ -426,6 +427,50 @@ describe("Revoke", () => {
     const revoked = !!order().eft_revoked_at;
     expect(verified !== revoked).toBe(true);
     expect(outs).toContain(verified ? "confirmed" : "revoked");
+  });
+
+  it("mark paid after a revoke does not remint or re-email a redeemed gift", async () => {
+    seed({ extraItems: "gift" });
+    await upload();
+    const gift = db.table("store_codes")[0];
+    const original = gift.code;
+    gift.redeemed_at = "2026-12-14T09:10:00Z";
+    gift.redeemed_email = "friend@example.org";
+    asStaff();
+    expect((await (await revoke()).json()).outcome).toBe("revoked");
+    expect(db.table("store_codes")).toHaveLength(1);
+    sendTransactional.mockClear();
+    expect((await (await markPaid()).json()).outcome).toBe("settled");
+    expect(db.table("store_codes")).toHaveLength(1);
+    expect(db.table("store_codes")[0]).toMatchObject({ code: original, redeemed_at: "2026-12-14T09:10:00Z" });
+    expect(sentCategory("store_gift")).toHaveLength(0);
+  });
+
+  it("mark paid after a revoke remints only the pack codes that were not redeemed", async () => {
+    seed();
+    db.table("store_order_items").push({
+      id: PACK_ITEM, order_id: ORDER, product_id: IDS.review, variant_id: null, title: "Example Review", variant_label: null,
+      quantity: 3, unit_price_cents: 15000, purpose: "code_pack", gift_recipient_email: null, gift_message: null,
+    });
+    await upload();
+    const packs = db.table("store_codes").filter((c) => c.kind === "pack");
+    expect(packs).toHaveLength(3);
+    const redeemed = packs.slice(0, 2).map((c) => c.code);
+    for (const c of packs.slice(0, 2)) {
+      c.redeemed_at = "2026-12-14T09:10:00Z";
+      c.redeemed_email = "reader@example.org";
+    }
+    asStaff();
+    expect((await (await revoke()).json()).outcome).toBe("revoked");
+    expect(db.table("store_codes").map((c) => c.code).sort()).toEqual([...redeemed].sort());
+    sendTransactional.mockClear();
+    expect((await (await markPaid()).json()).outcome).toBe("settled");
+    const after = db.table("store_codes").filter((c) => c.kind === "pack");
+    expect(after).toHaveLength(3);
+    expect(after.filter((c) => c.redeemed_at).map((c) => c.code).sort()).toEqual([...redeemed].sort());
+    expect(after.filter((c) => !c.redeemed_at)).toHaveLength(1);
+    expect(redeemed).not.toContain(after.find((c) => !c.redeemed_at)?.code);
+    expect(sentCategory("store_gift")).toHaveLength(0);
   });
 
   it("mark paid after a revoke clears the stamp, and a second revoke cannot take the access back", async () => {
