@@ -500,6 +500,49 @@ export type Database = {
           },
         ]
       }
+      campaign_lists: {
+        Row: {
+          added_at: string
+          added_by: string | null
+          campaign_id: string
+          list_id: string
+        }
+        Insert: {
+          added_at?: string
+          added_by?: string | null
+          campaign_id: string
+          list_id: string
+        }
+        Update: {
+          added_at?: string
+          added_by?: string | null
+          campaign_id?: string
+          list_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "campaign_lists_added_by_fkey"
+            columns: ["added_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "campaign_lists_campaign_id_fkey"
+            columns: ["campaign_id"]
+            isOneToOne: false
+            referencedRelation: "campaigns"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "campaign_lists_list_id_fkey"
+            columns: ["list_id"]
+            isOneToOne: false
+            referencedRelation: "contact_lists"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       campaign_recipients: {
         Row: {
           bounce_reason: string | null
@@ -574,6 +617,49 @@ export type Database = {
           },
         ]
       }
+      campaign_segments: {
+        Row: {
+          added_at: string
+          added_by: string | null
+          campaign_id: string
+          segment_id: string
+        }
+        Insert: {
+          added_at?: string
+          added_by?: string | null
+          campaign_id: string
+          segment_id: string
+        }
+        Update: {
+          added_at?: string
+          added_by?: string | null
+          campaign_id?: string
+          segment_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "campaign_segments_added_by_fkey"
+            columns: ["added_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "campaign_segments_campaign_id_fkey"
+            columns: ["campaign_id"]
+            isOneToOne: false
+            referencedRelation: "campaigns"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "campaign_segments_segment_id_fkey"
+            columns: ["segment_id"]
+            isOneToOne: false
+            referencedRelation: "segments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       campaigns: {
         Row: {
           body_html: string
@@ -583,6 +669,7 @@ export type Database = {
           id: string
           name: string
           preview_text: string | null
+          require_consent_basis: boolean
           scheduled_at: string | null
           sending_identity_id: string
           sent_at: string | null
@@ -598,6 +685,7 @@ export type Database = {
           id?: string
           name: string
           preview_text?: string | null
+          require_consent_basis?: boolean
           scheduled_at?: string | null
           sending_identity_id: string
           sent_at?: string | null
@@ -613,6 +701,7 @@ export type Database = {
           id?: string
           name?: string
           preview_text?: string | null
+          require_consent_basis?: boolean
           scheduled_at?: string | null
           sending_identity_id?: string
           sent_at?: string | null
@@ -964,6 +1053,9 @@ export type Database = {
           address_line_1: string | null
           address_line_2: string | null
           city: string | null
+          consent_at: string | null
+          consent_basis: string | null
+          consent_source: string | null
           country: string | null
           created_at: string
           date_of_birth: string | null
@@ -994,6 +1086,9 @@ export type Database = {
           address_line_1?: string | null
           address_line_2?: string | null
           city?: string | null
+          consent_at?: string | null
+          consent_basis?: string | null
+          consent_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null
@@ -1024,6 +1119,9 @@ export type Database = {
           address_line_1?: string | null
           address_line_2?: string | null
           city?: string | null
+          consent_at?: string | null
+          consent_basis?: string | null
+          consent_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null
@@ -4709,6 +4807,47 @@ export type Database = {
           },
         ]
       }
+      segments: {
+        Row: {
+          archived: boolean
+          created_at: string
+          created_by: string | null
+          description: string | null
+          id: string
+          name: string
+          rule: Json
+          updated_at: string
+        }
+        Insert: {
+          archived?: boolean
+          created_at?: string
+          created_by?: string | null
+          description?: string | null
+          id?: string
+          name: string
+          rule: Json
+          updated_at?: string
+        }
+        Update: {
+          archived?: boolean
+          created_at?: string
+          created_by?: string | null
+          description?: string | null
+          id?: string
+          name?: string
+          rule?: Json
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "segments_created_by_fkey"
+            columns: ["created_by"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       sending_identities: {
         Row: {
           created_at: string
@@ -5995,6 +6134,42 @@ export type Database = {
           },
         ]
       }
+      v_campaign_audience_candidates: {
+        Row: {
+          campaign_id: string | null
+          contact_id: string | null
+          exclusion_reason: string | null
+          via: string[] | null
+        }
+        Relationships: []
+      }
+      v_campaign_audience_v2: {
+        Row: {
+          campaign_id: string | null
+          contact_id: string | null
+          email: string | null
+          email_normalized: string | null
+          first_name: string | null
+          last_name: string | null
+        }
+        Relationships: []
+      }
+      v_campaign_stats: {
+        Row: {
+          bounce_recovered: number | null
+          bounced: number | null
+          campaign_id: string | null
+          clicked: number | null
+          complained: number | null
+          delivered: number | null
+          opened: number | null
+          pending: number | null
+          sent: number | null
+          total: number | null
+          unsubscribed: number | null
+        }
+        Relationships: []
+      }
       v_comms_interest_pages_public: {
         Row: {
           blurb: string | null
@@ -6004,6 +6179,21 @@ export type Database = {
           opens_at: string | null
           slug: string | null
           title: string | null
+        }
+        Relationships: []
+      }
+      v_contact_engagement: {
+        Row: {
+          campaign_emails_sent_90d: number | null
+          contact_id: string | null
+          emails_clicked_90d: number | null
+          emails_opened_90d: number | null
+          emails_sent_90d: number | null
+          last_bounced_at: string | null
+          last_clicked_at: string | null
+          last_delivered_at: string | null
+          last_opened_at: string | null
+          last_sent_at: string | null
         }
         Relationships: []
       }
@@ -6033,6 +6223,13 @@ export type Database = {
       }
     }
     Functions: {
+      campaign_audience_breakdown: {
+        Args: { p_campaign_id: string }
+        Returns: {
+          contacts: number
+          reason: string
+        }[]
+      }
       finance_org_choices: {
         Args: never
         Returns: {
@@ -6137,6 +6334,15 @@ export type Database = {
         Args: { p_order_id: string }
         Returns: boolean
       }
+      recipient_terminal_status: {
+        Args: {
+          p_bounced_at: string
+          p_complained_at: string
+          p_delivered_at: string
+          p_sent_at: string
+        }
+        Returns: string
+      }
       redeem_promo_code: {
         Args: { p_promo_code_id: string }
         Returns: {
@@ -6227,6 +6433,27 @@ export type Database = {
       seed_default_reference_questions: {
         Args: { p_program_id: string }
         Returns: undefined
+      }
+      segment_members: {
+        Args: { p_segment_id: string }
+        Returns: {
+          contact_id: string
+        }[]
+      }
+      segment_members_preview: {
+        Args: { p_limit?: number; p_rule: Json }
+        Returns: {
+          contact_ids: string[]
+          total: number
+        }[]
+      }
+      segment_rule_contacts: {
+        Args: { p_rule: Json }
+        Returns: string[]
+      }
+      segment_rule_is_valid: {
+        Args: { p_depth?: number; p_rule: Json }
+        Returns: boolean
       }
       unlink_library_person: {
         Args: { p_person_id: string }

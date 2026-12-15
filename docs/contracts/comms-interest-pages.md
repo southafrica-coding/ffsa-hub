@@ -165,7 +165,7 @@ Free text tag from the URL (e.g. `?src=flyer-june`, `?src=qr-gate`). Server trim
 
 Problem: `v_campaign_audience` (v1, read by every send and the composer counts) mails all members of a campaign's labels when `contacts.marketing_status = 'subscribed'`, and `marketing_status` defaults to `'subscribed'`. An unticked sign-up gets the label, so without a guard it could be emailed.
 
-511 changes `v_campaign_audience` only (columns, `security_invoker`, grants unchanged; comment extended). `v_campaign_audience_v2` and `campaign_audience_breakdown` (migration 505) are mirrored later in 512. The rule, per campaign label L:
+511 changes `v_campaign_audience` only (columns, `security_invoker`, grants unchanged; comment extended). `v_campaign_audience_v2` and `campaign_audience_breakdown` (migration 505) get the same rules from **512** (section 11). The rule, per campaign label L:
 
 - **Skipped:** a contact whose membership of L came from an interest sign-up (`added_via` = `interest:%` or `interest_page`), who has a sign-up on a page with label L, who never ticked `keep_updated` on ANY page with label L, and who has no in-force opt-in for L in `consent_events` (`opted_in` / `confirmed` with `label_id = L`, earlier OR later than the sign-up, not undone by a later `muted_topic` / `unsubscribed` / `objected` / `deleted_request` for L or for everything).
 - **Not skipped:** anyone who already held L from another source (staff add, CSV, ticket, form, subscribe form, workflow) before or after: an unticked sign-up is not a withdrawal and does not override them. Anyone who ticked on any page for L. Anyone with an in-force opt-in.
@@ -191,3 +191,19 @@ Problem: `v_campaign_audience` (v1, read by every send and the composer counts) 
    **Contact merge:** `contact_topic_optins` rows of the merged-away contact cascade away with it; the merge should re-point them (`INSERT ... SELECT target ... ON CONFLICT DO NOTHING`) like it does for `unsubscribes`.
 5. `bounced` / suppressed / complained addresses stay excluded whatever they tick.
 6. `enrollOnLabelAdded` (`src/lib/workflows/enroll-on-label.ts`): skip enrolling when the label was added by an interest sign-up and the guard rule holds (unticked, no in-force opt-in), so label-triggered workflow emails are held back too. The workflow runner is not changed.
+
+## 11. Audience v2 (migration 512, needs 505 and 511)
+
+512 replaces only `v_campaign_audience_candidates` (same columns, `security_invoker`, grants); `v_campaign_audience_v2` and `campaign_audience_breakdown(uuid)` read it and are not replaced.
+
+- Label paths use the same guard and topic-only allow as v1.
+- **List and segment paths are treated like hand-picks:** the campaign's labels are its topic; a person reached by a list or segment is blocked when the guard holds for any campaign label. A list-only or segment-only campaign with no labels has no topic, so nobody is blocked there (even a segment "has label L"; attach L to the campaign to make it the topic).
+- New exclusion reason **`no_topic_consent`** (after `unsubscribed_label`, before `no_consent_basis`): every path that reaches them is muted or blocked by the guard.
+- `unsubscribed` / `not_subscribed` are skipped when a valid topic allow applies through a campaign label that reaches them.
+- For label and hand-picked campaigns v2 gives exactly the same recipients as v1 (tested). With no interest sign-ups and no allow rows every candidate row is as in 505.
+- Roll back 512 before 511.
+
+
+### Follow-up: v2 topics for lists and segments (Lead, 10 Dec 2026)
+
+Lead decided: don't count a segment's `has_label` rules as topics in 512, and don't widen 512. In v2, lists and segments use the campaign's labels as the topic, so a segment-only campaign with a "has label L" rule and no campaign labels isn't guarded. This is recorded as a follow-up for whenever v2 becomes a send path. Sends and composer counts read v1 today.
