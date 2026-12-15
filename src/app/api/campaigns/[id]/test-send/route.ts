@@ -12,6 +12,7 @@ import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
 import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
+import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 
@@ -76,6 +77,10 @@ export async function POST(
       { status: 400 }
     );
   }
+  const signatureError = plainSignatureSendError(source.design);
+  if (signatureError) {
+    return NextResponse.json({ error: signatureError }, { status: 400 });
+  }
 
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);
   const testNotice = `Preview send to ${to}. Recipients won't see this notice. The rest of the email is exactly what would be sent.`;
@@ -125,12 +130,11 @@ export async function POST(
   // Mirror real-send deliverability headers so the test is an honest preview
   // of how Gmail/Yahoo/Outlook will route the actual campaign.
   const domain = identity.from_email.split("@")[1] ?? "ffsahub.com";
-  const oneClickUrl = `${APP_URL}/api/unsubscribe/one-click?token=test`;
+  const oneClickUrl = `${APP_URL}/api/email/unsubscribe?t=test`;
   const headers: Record<string, string> = {
     "List-Unsubscribe": `<${oneClickUrl}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "List-ID": `campaigns.${domain} <campaign-test-${id}.${domain}>`,
-    Precedence: "bulk",
     "X-Entity-Ref-ID": `test:${id}:${Date.now()}`,
   };
 
