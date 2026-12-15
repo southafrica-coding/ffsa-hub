@@ -72,6 +72,7 @@ export function DepartmentView({
           {hasL10Teams ? <L10HomeLinkView slug={department.slug} /> : null}
           {hasSongwriting ? <SongwritingHomeLinkView slug={department.slug} /> : null}
           {peopleManager?.canUse ? <PeopleManagerHomeLinkView slug={department.slug} canManage={peopleManager.canManage} /> : null}
+          {department.slug === "operations" ? <BuildingAccessHomeLinkView /> : null}
         </>
       )}
       {tab === "people" && access.canSeeDepartmentDetail && peopleManager?.canUse ? (
@@ -306,4 +307,9 @@ export function PeopleManagerHomeLinkView({ slug, canManage }: { slug: string; c
   return (
     <StackLink href={canManage ? paths.home : paths.mine} title="People Manager" meta="Time off, who's away, and block-outs" />
   );
+}
+
+/** Operations only: the Building Access service (the page decides who may open it). */
+export function BuildingAccessHomeLinkView() {
+  return <StackLink href="/departments/operations/access" title="Building access" meta="Out-of-hours list, onboarding, alarm and lockups" />;
 }

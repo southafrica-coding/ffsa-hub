@@ -46,6 +46,7 @@ import { isMaintAction } from "@/lib/operations/maintenance";
 import { handleMaintenanceInteraction, isMaintView, type MaintInteraction } from "@/lib/operations/maintenance-slack";
 import { handleVehicleInteraction, isVehicleView, type VehicleInteraction } from "@/lib/vehicles/slack-interactions";
 import { handleLeaveInteraction, isLeaveInteraction, type LeaveInteraction } from "@/lib/people-manager/slack-interactions";
+import { handleAccessInteraction, isAccessAction, type AccessInteraction } from "@/lib/operations/building-access/slack";
 
 export const maxDuration = 60;
 export const dynamic = "force-dynamic";
@@ -146,6 +147,11 @@ export async function POST(request: Request) {
   // ── People Manager leave approvals (lib/slack/leave-approval) ──
   if (isLeaveInteraction(payload)) {
     return handleLeaveInteraction(admin, payload as unknown as LeaveInteraction);
+  }
+
+  // ── Operations → Building access: Approve / Decline on request cards ──
+  if (payload.type === "block_actions" && payload.actions?.[0] && isAccessAction(payload.actions[0].action_id)) {
+    return handleAccessInteraction(admin, payload as unknown as AccessInteraction);
   }
 
   // ── Operations → Maintenance: the request button, form and statuses ──

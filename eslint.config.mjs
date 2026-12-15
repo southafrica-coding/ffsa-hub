@@ -54,6 +54,9 @@ const adminImportAllowlist = [
   "src/app/\\(admin\\)/ministry/staff/\\[userId\\]/page.tsx",
   // Operations: names and ids of who a task can go to, read after the team check.
   "src/app/\\(admin\\)/operations/context.ts",
+  // Building access (r9): the alarm log, Olarm slot and cached state are
+  // server-only in the DB; written with the verified session's user id.
+  "src/lib/operations/building-access/context.ts",
   // Operations → Slack settings: who has Slack linked, read after the settings check.
   "src/app/\\(admin\\)/operations/settings/page.tsx",
   "src/app/\\(admin\\)/org-chart/import/page.tsx",
