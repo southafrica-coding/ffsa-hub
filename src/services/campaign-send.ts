@@ -2,7 +2,9 @@ import {
   renderCampaignHtml,
   renderCampaignText,
   type CampaignBody,
+  type RenderOpts,
 } from "@/lib/campaigns/blocks";
+import { tagNewsletterLinks, tagNewsletterText } from "@/lib/campaigns/newsletter-utm";
 import { createHash } from "node:crypto";
 import { sendBatchViaResend, getEmailSendMode } from "@/lib/email/resend-send";
 import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
@@ -186,6 +188,56 @@ ${escapeHtml(args.reason)}<br/>
 /** Plain-text twin of footerHtml. */
 export function footerText(args: { prefsUrl: string; reason: string }): string {
   return `———\n${args.reason}\nUnsubscribe or manage email preferences: ${args.prefsUrl}`;
+}
+
+/**
+ * HTML for one recipient, shared by the live send and the test send.
+ * First-name tokens are filled in, then Hub links get newsletter UTM tags.
+ */
+export function campaignMessageHtml(args: {
+  body: CampaignBody;
+  campaignId: string;
+  campaignName?: string | null;
+  previewText?: string;
+  brand?: RenderOpts["brand"];
+  footerHtml?: string;
+  testNotice?: string;
+  firstName: string;
+}): string {
+  const html = substituteFirstName(
+    renderCampaignHtml(args.body, {
+      previewText: args.previewText,
+      brand: args.brand,
+      footerHtml: args.footerHtml,
+      testNotice: args.testNotice,
+    }),
+    escapeHtml(args.firstName)
+  );
+  return tagNewsletterLinks(html, { id: args.campaignId, name: args.campaignName });
+}
+
+/**
+ * Plain-text twin of campaignMessageHtml. Same Hub hosts and the same
+ * skip rules (external, mailto, tel, unsubscribe, one-off tokens).
+ */
+export function campaignMessageText(args: {
+  body: CampaignBody;
+  campaignId: string;
+  campaignName?: string | null;
+  brand?: RenderOpts["brand"];
+  testNotice?: string;
+  firstName: string;
+  footerText?: string;
+}): string {
+  const bodyText = substituteFirstName(
+    renderCampaignText(args.body, {
+      brand: args.brand,
+      testNotice: args.testNotice,
+    }),
+    args.firstName
+  );
+  const text = args.footerText ? `${bodyText}\n\n${args.footerText}` : bodyText;
+  return tagNewsletterText(text, { id: args.campaignId, name: args.campaignName });
 }
 
 /**
@@ -419,18 +471,23 @@ export async function sendCampaignBatch(
       // first name. The name is HTML-escaped before it lands in HTML so an odd
       // name can't break the markup (mirrors the workflow email path).
       const firstName = recipient.first_name?.trim() || "there";
-      const html = substituteFirstName(
-        renderCampaignHtml(body, {
-          previewText: campaign.preview_text ?? undefined,
-          brand,
-          footerHtml: footerHtml(footer),
-        }),
-        escapeHtml(firstName)
-      );
-      const text = substituteFirstName(
-        renderCampaignText(body, { brand }),
-        firstName
-      );
+      const html = campaignMessageHtml({
+        body,
+        campaignId,
+        campaignName: campaign.name,
+        previewText: campaign.preview_text ?? undefined,
+        brand,
+        footerHtml: footerHtml(footer),
+        firstName,
+      });
+      const text = campaignMessageText({
+        body,
+        campaignId,
+        campaignName: campaign.name,
+        brand,
+        firstName,
+        footerText: footerText(footer),
+      });
       return {
         fromEmail,
         fromName,
@@ -438,7 +495,7 @@ export async function sendCampaignBatch(
         to: recipient.email,
         subject: substituteFirstName(campaign.subject, firstName),
         html,
-        text: `${text}\n\n${footerText(footer)}`,
+        text,
         category: `campaign:${campaignId}`,
         headers: deliverabilityHeaders({
           oneClickUrl,
