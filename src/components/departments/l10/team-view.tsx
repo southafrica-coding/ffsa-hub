@@ -4,53 +4,67 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createL10Api, l10Pages, L10_MEETING_ALREADY_OPEN, type FailureKind } from "./api";
+import { createL10V2Api, isSchemaPending } from "./v2-api";
 import {
-  formatDay,
-  formatDueDay,
   formatHm,
   formatMeasure,
-  goalLabel,
-  hasTrend,
   isAutoHeadline,
-  recapHeadlines,
-  runningMeetingOf,
   measureStatus,
   membersAsPeople,
-  nameOf,
   nextMeetingStart,
-  recapSourceName,
-  reportWeek,
+  recapHeadlines,
+  runningMeetingOf,
   scheduleLabel,
   scoreRows,
   todayIn,
   visibleHeadlines,
 } from "./derive";
 import { MEETING_MINUTES, SEGMENTS } from "./segments";
-import type { L10Headline, L10Rock, L10Team, L10TeamDetail } from "./types";
-import { AutoRecapCard, Avatar, BackLink, Checkbox, Empty, Masthead, Notice, SectionBar, TeamNotFound, failureCopy, useNow } from "./ui";
+import type { L10Headline, L10Team, L10TeamDetail } from "./types";
+import type {
+  CascadingMessageView,
+  MeetingHistoryResponse,
+  RockWithMilestones,
+  ScorecardHistoryResponse,
+} from "./v2-types";
+import { Avatar, BackLink, Masthead, Notice, TeamNotFound, failureCopy, useNow } from "./ui";
+import { RocksPanel } from "./rocks-panel";
+import { ScorecardPanel } from "./scorecard-panel";
+import { IssuesPanel } from "./issues-panel";
+import { TodosPanel } from "./todos-panel";
+import { MeetingsPanel } from "./meetings-panel";
 import styles from "./l10.module.css";
+import v2 from "./l10-v2.module.css";
+
+export { rockTag } from "./rock-tag";
+
+export type L10TabId = "rocks" | "scorecard" | "issues" | "todos" | "meetings";
+
+const VALID_TABS: readonly L10TabId[] = ["rocks", "scorecard", "issues", "todos", "meetings"];
 
 type Load = { state: "loading" } | { state: "failed"; kind: FailureKind } | { state: "ready"; detail: L10TeamDetail };
 
-const JUMPS = [
-  { id: "rocks", label: "Rocks" },
-  { id: "scorecard", label: "Scorecard" },
-  { id: "todos", label: "To-dos" },
-  { id: "issues", label: "Issues" },
-  { id: "headlines", label: "Headlines" },
-] as const;
+type AsyncError = { kind: FailureKind; code: string | null } | null;
 
-export function rockTag(rock: Pick<L10Rock, "status">) {
-  if (rock.status === "off_track") return <span className={styles.tagOff}>Off track</span>;
-  if (rock.status === "done") return <span className={styles.tagSolved}>Done</span>;
-  return <span className={styles.tagOn}>On track</span>;
+/** Reads ?tab= from the URL. Only called after mount, so server and first client render agree. */
+export function tabFromSearch(search: string): L10TabId | null {
+  const tab = new URLSearchParams(search).get("tab");
+  return tab && (VALID_TABS as readonly string[]).includes(tab) ? (tab as L10TabId) : null;
 }
 
 export function TeamView({ slug, departmentName, teamId }: { slug: string; departmentName: string; teamId: string }) {
   const api = useMemo(() => createL10Api(slug), [slug]);
+  const v2Api = useMemo(() => createL10V2Api(slug), [slug]);
   const pages = l10Pages(slug);
   const router = useRouter();
   const now = useNow(30_000);
+
+  // Always start on "rocks" (same on server and client), then apply a ?tab= deep link after mount.
+  const [activeTab, setActiveTab] = useState<L10TabId>("rocks");
+  useEffect(() => {
+    const fromUrl = tabFromSearch(window.location.search);
+    if (fromUrl) setActiveTab(fromUrl);
+  }, []);
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<FailureKind | null>(null);
@@ -60,48 +74,168 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
   const [pendingHeadline, setPendingHeadline] = useState<string | null>(null);
   const [siblingTeams, setSiblingTeams] = useState<L10Team[]>([]);
 
-  const refresh = useCallback(async () => {
+  // L10 v2 state
+  const [rocksWithMilestones, setRocksWithMilestones] = useState<RockWithMilestones[] | null>(null);
+  const [rocksQuarter, setRocksQuarter] = useState<string | null>(null);
+  const [rocksLoading, setRocksLoading] = useState(true);
+  const [rocksSchemaPending, setRocksSchemaPending] = useState(false);
+  const [rocksError, setRocksError] = useState<AsyncError>(null);
+
+  const [weeksWindow, setWeeksWindow] = useState<4 | 8 | 13>(13);
+  const [scorecardHistory, setScorecardHistory] = useState<ScorecardHistoryResponse | null>(null);
+  const [scorecardLoading, setScorecardLoading] = useState(true);
+  const [scorecardError, setScorecardError] = useState<AsyncError>(null);
+
+  const [meetingHistory, setMeetingHistory] = useState<MeetingHistoryResponse | null>(null);
+  const [meetingHistoryLoading, setMeetingHistoryLoading] = useState(true);
+  const [meetingHistoryError, setMeetingHistoryError] = useState<AsyncError>(null);
+  const [loadingMoreMeetings, setLoadingMoreMeetings] = useState(false);
+
+  const [incomingMessages, setIncomingMessages] = useState<CascadingMessageView[]>([]);
+  const [cascadingSchemaPending, setCascadingSchemaPending] = useState(false);
+
+  const refreshCore = useCallback(async () => {
     const [result, list] = await Promise.all([api.getTeam(teamId), api.listTeams()]);
     if (list.ok) setSiblingTeams(list.data.teams);
     setLoad(result.ok ? { state: "ready", detail: result.data } : { state: "failed", kind: result.kind });
     return result;
   }, [api, teamId]);
 
+  const refreshRocks = useCallback(async () => {
+    setRocksLoading(true);
+    const res = await v2Api.getTeamRocksWithMilestones(teamId);
+    setRocksLoading(false);
+    if (!res.ok) {
+      if (isSchemaPending(res)) {
+        setRocksSchemaPending(true);
+        setRocksError(null);
+      } else {
+        setRocksError({ kind: res.kind, code: res.code });
+      }
+      return;
+    }
+    setRocksSchemaPending(false);
+    setRocksError(null);
+    setRocksQuarter(res.data.quarter);
+    setRocksWithMilestones(res.data.rocks);
+  }, [v2Api, teamId]);
+
+  const refreshScorecard = useCallback(
+    async (weeks: 4 | 8 | 13 = weeksWindow) => {
+      setScorecardLoading(true);
+      const res = await v2Api.getScorecardHistory(teamId, { weeks });
+      setScorecardLoading(false);
+      if (!res.ok) {
+        setScorecardError({ kind: res.kind, code: res.code });
+        return;
+      }
+      setScorecardError(null);
+      setScorecardHistory(res.data);
+    },
+    [v2Api, teamId, weeksWindow]
+  );
+
+  const refreshMeetingsAndCascading = useCallback(async () => {
+    setMeetingHistoryLoading(true);
+    const [hist, incoming] = await Promise.all([
+      v2Api.getMeetingHistory(teamId, { limit: 10 }),
+      v2Api.listDepartmentCascadingMessages({ limit: 20 }),
+    ]);
+    setMeetingHistoryLoading(false);
+    if (!hist.ok) {
+      setMeetingHistoryError({ kind: hist.kind, code: hist.code });
+    } else {
+      setMeetingHistoryError(null);
+      setMeetingHistory(hist.data);
+    }
+    if (!incoming.ok) {
+      if (isSchemaPending(incoming)) setCascadingSchemaPending(true);
+    } else {
+      setCascadingSchemaPending(false);
+      setIncomingMessages(incoming.data.cascading_messages);
+    }
+  }, [v2Api, teamId]);
+
   useEffect(() => {
-    void refresh();
-  }, [refresh]);
+    void Promise.all([refreshCore(), refreshRocks(), refreshMeetingsAndCascading()]);
+  }, [refreshCore, refreshRocks, refreshMeetingsAndCascading]);
+
+  useEffect(() => {
+    void refreshScorecard(weeksWindow);
+  }, [refreshScorecard, weeksWindow]);
+
+  async function loadMoreMeetings() {
+    const cursor = meetingHistory?.pagination.next_cursor;
+    if (!cursor) return;
+    setLoadingMoreMeetings(true);
+    const res = await v2Api.getMeetingHistory(teamId, { limit: 10, cursor });
+    setLoadingMoreMeetings(false);
+    if (!res.ok) {
+      setMeetingHistoryError({ kind: res.kind, code: res.code });
+      return;
+    }
+    setMeetingHistory((prev) =>
+      prev
+        ? {
+            ...res.data,
+            meetings: [...prev.meetings, ...res.data.meetings],
+          }
+        : res.data
+    );
+  }
+
+  function selectTab(tab: L10TabId) {
+    setActiveTab(tab);
+    if (typeof window !== "undefined") {
+      const url = new URL(window.location.href);
+      url.searchParams.set("tab", tab);
+      window.history.replaceState(null, "", url.toString());
+    }
+  }
 
   if (load.state !== "ready") {
     if (load.state === "failed" && load.kind === "not_found") {
       return <TeamNotFound href={pages.teams} />;
     }
     return (
-      <div className={`${styles.root} ${styles.page}`}>
+      <div className={`${styles.root} ${v2.pageWide}`}>
         <BackLink href={pages.teams}>{departmentName} · L10</BackLink>
-        {load.state === "loading" ? <p className={styles.empty}>Loading…</p> : <Notice>{failureCopy(load.kind)}</Notice>}
+        {load.state === "loading" ? (
+          <div className={v2.stack} aria-label="Loading L10 team">
+            <div className={v2.skeletonCard}>
+              <div className={v2.skeletonBar} />
+              <div className={v2.skeletonBarShort} />
+            </div>
+            <div className={v2.skeletonCard}>
+              <div className={v2.skeletonBar} />
+              <div className={v2.skeletonBarShort} />
+            </div>
+          </div>
+        ) : (
+          <Notice>{failureCopy(load.kind)}</Notice>
+        )}
       </div>
     );
   }
 
   const { detail } = load;
   const { team } = detail;
+  // Fail closed: until the API confirms access, show read-only.
+  const canEdit = detail.access?.canEdit === true;
   const people = membersAsPeople(detail.members);
   const live = runningMeetingOf(detail);
   const start = nextMeetingStart(team, now);
   const schedule = scheduleLabel(team);
-  const week = reportWeek(now, team.meeting_timezone);
-  const rows = scoreRows(detail.measurables, detail.measurable_values, week);
-  const showTrend = hasTrend(rows);
   const today = todayIn(now, team.meeting_timezone);
   const openTodos = detail.todos.filter((todo) => !todo.done);
-  const doneTodos = detail.todos.filter((todo) => todo.done);
-  const openIssues = detail.issues
-    .filter((issue) => issue.status !== "solved")
-    .sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9));
-  const allHeadlines = visibleHeadlines(detail.headlines).sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const recaps = recapHeadlines(detail.headlines).sort((a, b) => b.created_at.localeCompare(a.created_at));
-  const headlines = allHeadlines.filter((headline) => !isAutoHeadline(headline)).slice(0, 10);
-
+  const openIssues = detail.issues.filter((issue) => issue.status !== "solved");
+  const recaps = recapHeadlines(detail.headlines);
+  const headlines = visibleHeadlines(detail.headlines).filter((h) => !isAutoHeadline(h));
+  const rocksOnTrack = detail.rocks.filter((r) => r.status !== "off_track").length;
+  const scorecardOnTrack = scorecardHistory
+    ? scorecardHistory.measurables.filter((m) => m.current.status === "on_track").length
+    : null;
+  const scorecardTotal = scorecardHistory ? scorecardHistory.measurables.length : detail.measurables.length;
 
   function applyHeadline(id: string, headline: L10Headline | undefined, dismissedAt: string | null) {
     setLoad((prev) =>
@@ -168,7 +302,7 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
       if (result.code === L10_MEETING_ALREADY_OPEN) {
         let openId = result.meetingId;
         if (!openId) {
-          const again = await refresh();
+          const again = await refreshCore();
           openId = again.ok ? runningMeetingOf(again.data)?.id ?? null : null;
         }
         setJoinMeetingId(openId);
@@ -206,16 +340,33 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
     ? "Resume meeting →"
     : start != null
       ? `Start meeting · ${formatHm(start, team.meeting_timezone)}`
-      : "Start meeting";
+      : "Start weekly meeting";
+
+  const tabs: Array<{ id: L10TabId; label: string; count: string; spanMobile?: boolean }> = [
+    { id: "rocks", label: "Goals (Rocks)", count: `${rocksOnTrack}/${detail.rocks.length} on track` },
+    {
+      id: "scorecard",
+      label: "Scorecard",
+      count: scorecardOnTrack !== null ? `${scorecardOnTrack}/${scorecardTotal} hit` : `${scorecardTotal} metrics`,
+    },
+    { id: "issues", label: "Issues (IDS)", count: `${openIssues.length} open` },
+    { id: "todos", label: "To-Dos", count: `${openTodos.length} open` },
+    {
+      id: "meetings",
+      label: "Meetings",
+      count: meetingHistory ? `${meetingHistory.pagination.total} past` : "Check-ins",
+      spanMobile: true,
+    },
+  ];
 
   return (
-    <div className={`${styles.root} ${styles.page}`}>
+    <div className={`${styles.root} ${v2.pageWide}`}>
       <BackLink href={pages.teams}>All teams</BackLink>
       <Masthead
         title={team.name}
         context={
           <>
-            <span>{departmentName} · L10</span>
+            <span>{departmentName} · Weekly L10</span>
             {schedule ? <span>{schedule}</span> : null}
           </>
         }
@@ -232,14 +383,17 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
         ) : null}
       </Masthead>
 
-      <div className={styles.startRow}>
-        <button type="button" className={live ? styles.btnYellow : styles.btnPrimary} onClick={startOrResume} disabled={busy}>
-          {busy ? "Starting…" : startLabel}
-        </button>
-        <span className={styles.mono}>
-          {MEETING_MINUTES} min · {SEGMENTS.length} segments
-        </span>
-      </div>
+      {canEdit ? (
+        <div className={styles.startRow}>
+          <button type="button" className={live ? styles.btnYellow : styles.btnPrimary} onClick={startOrResume} disabled={busy}>
+            {busy ? "Starting…" : startLabel}
+          </button>
+          <span className={styles.mono}>
+            {MEETING_MINUTES} min · {SEGMENTS.length} steps
+          </span>
+        </div>
+      ) : null}
+
       {problem ? <Notice>{failureCopy(problem, problemCode)}</Notice> : null}
       {joinMeetingId ? (
         <p className={styles.joinOpen}>
@@ -249,131 +403,119 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
         </p>
       ) : null}
 
-      <nav className={styles.jump} aria-label="Sections">
-        {JUMPS.map((jump) => (
-          <a key={jump.id} href={`#${jump.id}`} className={styles.jumpLink}>
-            {jump.label}
-          </a>
-        ))}
-      </nav>
-
-      <SectionBar id="rocks" title="Rocks" meta={`${detail.rocks.filter((r) => r.status !== "off_track").length}/${detail.rocks.length} on track`} />
-      <ul className={styles.list}>
-        {detail.rocks.length === 0 ? <Empty as="li">No rocks this quarter.</Empty> : null}
-        {detail.rocks.map((rock) => (
-          <li key={rock.id} className={`${styles.row} ${rock.status === "off_track" ? styles.rowOff : ""}`}>
-            <div className={styles.rowMain}>
-              <div className={styles.rowTitle}>{rock.title}</div>
-              <div className={styles.rowMeta}>
-                {nameOf(rock.owner_user_id, people) ?? "No owner"}
-                {rock.due_on ? ` · due ${formatDueDay(rock.due_on)}` : ""}
-              </div>
-            </div>
-            <div className={styles.rowEnd}>{rockTag(rock)}</div>
-          </li>
-        ))}
-      </ul>
-
-      <SectionBar id="scorecard" title="Scorecard" meta={`Week of ${formatDueDay(week)}`} />
-      <ul className={styles.list}>
-        {rows.length === 0 ? <Empty as="li">No measurables yet.</Empty> : null}
-        {rows.map((row) => (
-          <li key={row.measurable.id} className={`${styles.row} ${row.status === "off" ? styles.rowOff : ""}`}>
-            <div className={styles.rowMain}>
-              <div className={styles.rowTitle}>{row.measurable.title}</div>
-              <div className={styles.rowMeta}>
-                {nameOf(row.measurable.owner_id, people) ?? "No owner"} · goal {goalLabel(row.measurable)}
-              </div>
-              {showTrend ? <Trend row={row} /> : null}
-            </div>
-            <div className={styles.rowEnd}>
-              {row.status === "not_marked" ? (
-                <span className={styles.tagQuiet}>Not marked</span>
-              ) : (
-                <span className={`${styles.value} ${row.status === "off" ? styles.valueOff : ""}`}>
-                  {formatMeasure(row.measurable, row.value)}
-                </span>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-
-      <SectionBar id="todos" title="To-dos" meta={`${openTodos.length} open`} />
-      <ul className={styles.list}>
-        {detail.todos.length === 0 ? <Empty as="li">No to-dos.</Empty> : null}
-        {[...openTodos, ...doneTodos].map((todo) => {
-          const overdue = !todo.done && todo.due_on != null && todo.due_on < today;
+      <div className={v2.tabBar} role="tablist" aria-label="L10 sections">
+        {tabs.map((tab) => {
+          const active = activeTab === tab.id;
           return (
-            <li key={todo.id} className={`${styles.row} ${todo.done ? styles.rowDone : ""}`}>
-              <Checkbox
-                checked={todo.done}
-                label={todo.done ? `Mark "${todo.title}" not done` : `Mark "${todo.title}" done`}
-                disabled={pendingTodo === todo.id}
-                onToggle={() => toggleTodo(todo.id, !todo.done)}
-              />
-              <div className={styles.rowMain}>
-                <div className={styles.rowTitle}>{todo.title}</div>
-                <div className={styles.rowMeta}>
-                  {nameOf(todo.owner_id, people) ?? "No owner"}
-                  {todo.due_on ? ` · due ${formatDueDay(todo.due_on)}` : ""}
-                </div>
-              </div>
-              {overdue ? (
-                <div className={styles.rowEnd}>
-                  <span className={styles.tagOff}>Overdue</span>
-                </div>
-              ) : null}
-            </li>
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              className={`${active ? v2.tabActive : v2.tab} ${tab.spanMobile ? v2.tabSpanMobile : ""}`}
+              onClick={() => selectTab(tab.id)}
+            >
+              <span className={v2.tabLabel}>{tab.label}</span>
+              <span className={v2.tabCount}>{tab.count}</span>
+            </button>
           );
         })}
-      </ul>
+      </div>
 
-      <SectionBar id="issues" title="Issues" meta={`${openIssues.length} open`} />
-      <ul className={styles.list}>
-        {openIssues.length === 0 ? <Empty as="li">No open issues.</Empty> : null}
-        {openIssues.map((issue) => (
-          <li key={issue.id} className={styles.row}>
-            <div className={styles.rowMain}>
-              <div className={styles.rowTitle}>{issue.title}</div>
-              <div className={styles.rowMeta}>
-                {nameOf(issue.owner_id, people) ?? "Raised by the team"}
-                {issue.status === "discussed" ? " · kept from last week" : ""}
-              </div>
-            </div>
-            {issue.priority != null ? (
-              <div className={styles.rowEnd}>
-                <span className={styles.tagSolved}>#{issue.priority}</span>
-              </div>
-            ) : null}
-          </li>
-        ))}
-      </ul>
+      <div role="tabpanel">
+        {activeTab === "rocks" ? (
+          <RocksPanel
+            teamId={teamId}
+            v2Api={v2Api}
+            fallbackRocks={detail.rocks}
+            rocksWithMilestones={rocksWithMilestones}
+            loading={rocksLoading}
+            schemaPending={rocksSchemaPending}
+            error={rocksError}
+            people={people}
+            canEdit={canEdit}
+            quarter={rocksQuarter ?? detail.quarter ?? null}
+            onRefresh={refreshRocks}
+          />
+        ) : null}
 
-      <SectionBar id="headlines" title="Headlines" />
-      {recaps.map((headline) => (
-        <AutoRecapCard
-          key={headline.id}
-          headline={headline}
-          sourceTeamName={recapSourceName(headline, team, siblingTeams)}
-          onDismiss={() => void dismissHeadline(headline.id)}
-          onRestore={() => void restoreHeadline(headline.id)}
-          pending={pendingHeadline === headline.id}
-        />
-      ))}
-      <ul className={styles.list}>
-        {headlines.length === 0 && recaps.length === 0 ? <Empty as="li">No headlines yet.</Empty> : null}
-        {headlines.map((headline) => (
-          <li key={headline.id} className={styles.row}>
-            <div className={styles.rowMain}>
-              <div className={styles.rowWrap}>{headline.body}</div>
-              <div className={styles.rowMeta}>
-                {nameOf(headline.author_id, people) ?? "Team"} · {formatDay(Date.parse(headline.created_at), team.meeting_timezone)}
-              </div>
-            </div>
-          </li>
-        ))}
-      </ul>
+        {activeTab === "scorecard" ? (
+          <ScorecardPanel
+            teamId={teamId}
+            api={api}
+            v2Api={v2Api}
+            measurableValues={detail.measurable_values}
+            history={scorecardHistory}
+            weeksWindow={weeksWindow}
+            onChangeWindow={setWeeksWindow}
+            loading={scorecardLoading}
+            error={scorecardError}
+            canEdit={canEdit}
+            onValueRecorded={async () => {
+              await Promise.all([refreshScorecard(weeksWindow), refreshCore()]);
+            }}
+          />
+        ) : null}
+
+        {activeTab === "issues" ? (
+          <IssuesPanel
+            teamId={teamId}
+            api={api}
+            issues={detail.issues}
+            people={people}
+            today={today}
+            canEdit={canEdit}
+            onChanged={async () => {
+              await refreshCore();
+            }}
+          />
+        ) : null}
+
+        {activeTab === "todos" ? (
+          <TodosPanel
+            teamId={teamId}
+            api={api}
+            todos={detail.todos}
+            people={people}
+            today={today}
+            canEdit={canEdit}
+            onToggleTodo={toggleTodo}
+            pendingTodoId={pendingTodo}
+            onChanged={async () => {
+              await refreshCore();
+            }}
+          />
+        ) : null}
+
+        {activeTab === "meetings" ? (
+          <MeetingsPanel
+            team={team}
+            siblingTeams={siblingTeams}
+            api={api}
+            live={live}
+            startLabel={startLabel}
+            starting={busy}
+            onStartOrResume={() => void startOrResume()}
+            history={meetingHistory}
+            historyLoading={meetingHistoryLoading}
+            historyError={meetingHistoryError}
+            loadingMore={loadingMoreMeetings}
+            onLoadMore={() => void loadMoreMeetings()}
+            incomingMessages={incomingMessages}
+            cascadingSchemaPending={cascadingSchemaPending}
+            headlines={headlines}
+            recaps={recaps}
+            people={people}
+            canEdit={canEdit}
+            pendingHeadlineId={pendingHeadline}
+            onDismissHeadline={(id) => void dismissHeadline(id)}
+            onRestoreHeadline={(id) => void restoreHeadline(id)}
+            onHeadlineAdded={async () => {
+              await refreshCore();
+            }}
+          />
+        ) : null}
+      </div>
     </div>
   );
 }

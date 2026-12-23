@@ -164,7 +164,9 @@ describe("CampusInbox", () => {
     const host = render(inbox(true));
     expect(host.textContent).toContain("Follow-up inbox · Campus One");
     expect(host.textContent).toContain("3" + INBOX.waiting);
-    expect(host.textContent).toContain("1" + INBOX.over24h);
+    // S5: the summary tile now uses the 48h threshold; the 30h fixture is not over 48h.
+    expect(host.textContent).toContain("0" + INBOX.over48hTile);
+    expect(host.textContent).not.toContain(INBOX.over24h);
   });
 
   it("captains (canAssignOthers) get one-tap Assign for a suggested owner with room, and Choose", () => {

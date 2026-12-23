@@ -45,6 +45,7 @@ import {
   type HulcCloseResult,
   type HulcErrorCode,
   type HulcInbox,
+  type HulcInboxPerson,
   type HulcRole,
   type HulcViewer,
 } from "@/lib/hulc/contract";
@@ -78,6 +79,15 @@ import {
   type NightState,
 } from "@/lib/hulc/store";
 import { grantsCoverCampus, readHulcViewer } from "@/lib/hulc/viewer";
+import {
+  buildWhatsAppTemplate,
+  HULC_OVERDUE_HOURS,
+  inboxOverdue,
+  readCampusNames,
+  readSenderFirstName,
+  readVisiblePhones,
+  type HulcFollowUpExtras,
+} from "./overdue";
 
 export type Ctx = OpenedDepartment & { viewer: HulcViewer };
 
@@ -552,10 +562,31 @@ export async function inboxRoute(request: Request, slug: string) {
   if (people.error) return hulcError(mapHulcDbError(people.error, "inbox read"));
   if (team.error) return hulcError(mapHulcDbError(team.error, "inbox team"));
   if (reconnects.error) return hulcError(mapHulcDbError(reconnects.error, "inbox reconnect requests"));
-  const inbox: HulcInbox = {
+  // Wave 4: 48h overdue flag + WhatsApp template. Phones come from the caller's
+  // session, so at 'inbox' access (no phone) RLS returns none and only the
+  // message is filled in.
+  const now = Date.now();
+  const inboxIds = people.data.map((row) => row.id);
+  const [phones, campusNames, senderFirstName] = await Promise.all([
+    readVisiblePhones(ctx.supabase, inboxIds),
+    readCampusNames(ctx.supabase, [campusId]),
+    readSenderFirstName(ctx.supabase, ctx.userId),
+  ]);
+  const inboxPeople: Array<HulcInboxPerson & HulcFollowUpExtras> = people.data.map((row) => ({
+    ...toInboxPerson(row, team.data, now),
+    ...inboxOverdue(row, now),
+    whatsappTemplate: buildWhatsAppTemplate({
+      firstName: row.first_name,
+      senderFirstName,
+      campusName: found.campus.name ?? campusNames.get(campusId) ?? null,
+      phone: row.is_minor ? null : (phones.get(row.id) ?? null),
+    }),
+  }));
+  const inbox: Omit<HulcInbox, "people"> & { people: typeof inboxPeople; overdueAfterHours: number } = {
     campusId,
     campusName: found.campus.name,
-    people: people.data.map((row) => toInboxPerson(row, team.data)),
+    people: inboxPeople,
+    overdueAfterHours: HULC_OVERDUE_HOURS,
     owners: team.data.map(ownerOption),
     viewer: { userId: ctx.userId, canAssignOthers: mayReverse },
     reconnectRequests: reconnects.data.map((r) => {

@@ -201,6 +201,9 @@
 }
 
 .barTitle {
+  margin: 0;
+  padding: 6px 0;
+  color: #fff;
   font-family: var(--f-cond);
   font-size: 16px;
   font-weight: 900;

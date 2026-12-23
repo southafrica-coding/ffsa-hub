@@ -57,6 +57,7 @@ export default async function CommunicationsPage() {
             <SubNav href="/communications/inbox">
               Inbox{newReplies > 0 ? ` · ${newReplies}` : ""}
             </SubNav>
+            <SubNav href="/communications/segments">Segments</SubNav>
             <SubNav href="/communications/automations">Automations</SubNav>
             <SubNav href="/communications/interest">Interest pages</SubNav>
             <SubNav href="/communications/labels">Labels</SubNav>

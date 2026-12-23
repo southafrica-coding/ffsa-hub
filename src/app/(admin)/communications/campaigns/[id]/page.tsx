@@ -7,21 +7,18 @@ import {
   getCampaignLabelIds,
   getCampaignContacts,
   getCampaignRecipients,
-  getCampaignLinkClicks,
   listSendingIdentities,
 } from "@/services/campaigns";
 import { getCachedActiveLabels } from "@/lib/cached-reads";
 import {
   emptyCampaignBody,
-  renderCampaignHtml,
   type CampaignBody,
 } from "@/lib/campaigns/blocks";
-import { extractLinkLabels } from "@/lib/campaigns/link-labels";
 import { getEffectiveBrand } from "@/services/brand";
 import { Masthead } from "@/components/ffsa";
 import { CampaignComposer } from "./campaign-composer";
 import { CampaignAnalytics } from "./campaign-analytics";
-import { CampaignLinkClicks } from "./link-clicks";
+import { CampaignPreflightPanel } from "@/components/communications/campaign-preflight-panel";
 import {
   CampaignRecipientsTable,
   type RecipientRow,
@@ -89,28 +86,22 @@ export default async function CampaignComposerPage({
 
   const showStats =
     campaign.status === "sent" || campaign.status === "sending";
-  const [stats, recipientsRes, linkClicks] = showStats
+  const [stats, recipientsRes] = showStats
     ? await Promise.all([
         getCampaignStats(supabase, id),
         getCampaignRecipients(supabase, id),
-        getCampaignLinkClicks(supabase, id),
       ])
-    : [null, null, null];
+    : [null, null];
   const recipients = (recipientsRes?.data ?? []) as RecipientRow[];
-  // Name each clicked URL by the button / link text the reader saw.
-  const linkLabels = linkClicks
-    ? Object.fromEntries(extractLinkLabels(renderCampaignHtml(body, { brand })))
-    : {};
+  const showPreflight = campaign.status === "draft" || campaign.status === "scheduled";
 
   return (
     <div className="ffsa-screen">
       <Masthead context="Communications · Email" title={campaign.name} />
 
       <div className="space-y-4 px-5 py-6 md:px-8 md:py-7">
+        {showPreflight && <CampaignPreflightPanel campaignId={campaign.id} />}
         {stats && <CampaignAnalytics stats={stats} />}
-        {linkClicks && (
-          <CampaignLinkClicks links={linkClicks} labels={linkLabels} />
-        )}
         {showStats && <CampaignRecipientsTable recipients={recipients} />}
         <CampaignComposer
           campaign={{

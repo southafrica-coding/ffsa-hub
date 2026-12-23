@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { MeetingMode } from "@/components/departments/l10/meeting-mode";
 import { notFound } from "next/navigation";
 import { isUuid } from "@/lib/departments/validate";
+import { loadCascadingTargets } from "../../../cascading-targets";
 import { loadL10Team } from "../../../load-department";
 
 export const metadata: Metadata = { title: "L10 meeting" };
@@ -15,10 +16,19 @@ export default async function L10MeetingPage({
 }) {
   const { slug, teamId, meetingId } = await params;
   if (!isUuid(meetingId)) notFound();
-  const { department, viewerId } = await loadL10Team(
+  const { department, viewerId, supabase } = await loadL10Team(
     slug,
     teamId,
     `/departments/${slug}/l10/${teamId}/meetings/${meetingId}`
   );
-  return <MeetingMode slug={department.slug} teamId={teamId} meetingId={meetingId} viewerId={viewerId} />;
+  const departmentTargets = await loadCascadingTargets(supabase);
+  return (
+    <MeetingMode
+      slug={department.slug}
+      teamId={teamId}
+      meetingId={meetingId}
+      viewerId={viewerId}
+      departmentTargets={departmentTargets}
+    />
+  );
 }
