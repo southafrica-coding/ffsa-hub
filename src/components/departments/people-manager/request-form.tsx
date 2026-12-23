@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useMemo, useState } from "react";
 import pw from "@/components/song-library/pw.module.css";
-import { isIsoDate } from "@/lib/people-manager/days";
+import { addDays, isIsoDate, weekdayOf } from "@/lib/people-manager/days";
+import { getHolidaysInRange, getUpcomingSaHolidays } from "./sa-holidays";
 import { errorCopy, pmApi, pmPaths } from "./client";
 import {
   awayLine,
@@ -86,6 +87,12 @@ export function RequestForm({ slug }: { slug: string }) {
   }, [typeId, types]);
 
   const datesOk = isIsoDate(start) && isIsoDate(end) && end >= start;
+  const overviewToday = overview.data?.today ?? "";
+  const upcomingHolidays = useMemo(
+    () => (overviewToday ? getUpcomingSaHolidays(overviewToday, 4) : []),
+    [overviewToday]
+  );
+  const rangeHolidays = useMemo(() => (datesOk ? getHolidaysInRange(start, end) : []), [datesOk, start, end]);
   const oneDay = datesOk && start === end;
   const body = datesOk ? draftBody({ typeId, start, end, startPart, endPart, notes: "", coverId, coverNote: "" }) : null;
   const bodyKey = body ? JSON.stringify({ ...body, leave_type_id: body.leave_type_id || null }) : null;
@@ -120,7 +127,21 @@ export function RequestForm({ slug }: { slug: string }) {
     if (overview.loading) return <Loading />;
     return <p className={pm.formError}>{errorCopy(overview.code)}</p>;
   }
-  const { me, department, usage, goes_to, year } = overview.data;
+  const { me, department, usage, goes_to, year, today } = overview.data;
+
+  function pickDates(from: string, to: string) {
+    setStart(from);
+    setEnd(to);
+    setStartPart("full");
+    setEndPart("full");
+  }
+
+  function pickNextWorkweek() {
+    const dow = weekdayOf(today);
+    const daysUntilMonday = dow === 1 ? 7 : (8 - dow) % 7;
+    const monday = addDays(today, daysUntilMonday);
+    pickDates(monday, addDays(monday, 4));
+  }
   if (!me.can_request) {
     return (
       <Empty title="Not a member here">
@@ -183,6 +204,22 @@ export function RequestForm({ slug }: { slug: string }) {
 
       <div className={pw.field}>
         <span className={pw.label}>Dates</span>
+        <div className="mb-2 flex flex-wrap gap-2" role="group" aria-label="Quick date picks">
+          {[
+            ["Today", () => pickDates(today, today)],
+            ["Tomorrow", () => pickDates(addDays(today, 1), addDays(today, 1))],
+            ["Next Mon–Fri", pickNextWorkweek],
+          ].map(([label, action]) => (
+            <button
+              key={label as string}
+              type="button"
+              onClick={action as () => void}
+              className="inline-flex min-h-11 items-center border border-border bg-white px-3 py-2 text-xs font-medium text-ink hover:border-ink"
+            >
+              {label as string}
+            </button>
+          ))}
+        </div>
         <div className={pm.dates}>
           <label className={pm.dateBox} htmlFor={ids.start}>
             <span>FROM</span>
@@ -219,8 +256,34 @@ export function RequestForm({ slug }: { slug: string }) {
             </div>
           )
         ) : null}
+        {rangeHolidays.length > 0 && !preview ? (
+          <div className={pm.flag} aria-live="polite">
+            <span className={pm.flagI}>PUBLIC HOLIDAY</span>
+            <span>
+              {rangeHolidays.map((h) => h.name + " (" + h.shortDate + ")").join(", ")}{" "}
+              {rangeHolidays.length === 1 ? "is a public holiday and won't" : "are public holidays and won't"} count as leave.
+            </span>
+          </div>
+        ) : null}
         {preview ? <PreviewCount preview={preview} /> : null}
         {previewCode && datesOk ? <p className={pm.reqMsg}>{errorCopy(previewCode)}</p> : null}
+
+        {upcomingHolidays.length > 0 ? (
+          <div className="mt-3 border border-border bg-bone p-3">
+            <p className="text-xs font-semibold text-ink">Upcoming South African public holidays</p>
+            <p className="mt-0.5 text-xs text-[color:var(--text-secondary)]">
+              These days are never counted as leave.
+            </p>
+            <ul className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+              {upcomingHolidays.map((h) => (
+                <li key={h.day} className="flex items-baseline justify-between gap-2 border-b border-border/60 py-1 last:border-b-0">
+                  <span className="min-w-0 text-ink">{h.name}</span>
+                  <span className="shrink-0 tabular-nums text-[color:var(--text-secondary)]">{h.shortDate}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
 
       {type ? (
