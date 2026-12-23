@@ -42,6 +42,16 @@ import {
   type NightLinkRow,
 } from "@/lib/hulc/store";
 import { grantsCoverCampus } from "@/lib/hulc/viewer";
+import {
+  buildWhatsAppTemplate,
+  myPeopleOverdue,
+  readCampusNames,
+  readNoContact,
+  readSenderFirstName,
+  readVisiblePhones,
+  HULC_OVERDUE_HOURS,
+  type HulcFollowUpExtras,
+} from "./overdue";
 import { bad, body, campusFor, covers, isUuid, openHulc } from "./handlers";
 
 /* ------------------------------ pickers -------------------------------- */
@@ -99,7 +109,15 @@ export async function myPeopleRoute(_request: Request, slug: string) {
   const ctx = opened.ctx;
   const rows = await listMyPeople(ctx.supabase, ctx.userId);
   if (rows.error) return hulcError(mapHulcDbError(rows.error, "my people"));
-  const people: HulcMyPerson[] = rows.data.map((row) => ({
+  const ids = rows.data.map((row) => row.id);
+  const now = Date.now();
+  const [phones, campuses, noContact, senderFirstName] = await Promise.all([
+    readVisiblePhones(ctx.supabase, ids),
+    readCampusNames(ctx.supabase, rows.data.map((row) => row.campus_id ?? "")),
+    readNoContact(ctx.supabase, ids),
+    readSenderFirstName(ctx.supabase, ctx.userId),
+  ]);
+  const people: Array<HulcMyPerson & HulcFollowUpExtras> = rows.data.map((row) => ({
     id: row.id,
     campusId: row.campus_id ?? "",
     displayName: displayName(row.first_name, row.last_name),
@@ -112,8 +130,16 @@ export async function myPeopleRoute(_request: Request, slug: string) {
     ownerAssignedAt: row.owner_assigned_at,
     nextStep: row.next_step,
     nextStepAt: row.next_step_at,
+    ...myPeopleOverdue(row, now),
+    // Same rule as the person screen: no link for minors or people marked no contact.
+    whatsappTemplate: buildWhatsAppTemplate({
+      firstName: row.first_name,
+      senderFirstName,
+      campusName: campuses.get(row.campus_id ?? "") ?? null,
+      phone: row.is_minor || noContact.has(row.id) ? null : (phones.get(row.id) ?? null),
+    }),
   }));
-  return hulcJson({ people });
+  return hulcJson({ people, overdueAfterHours: HULC_OVERDUE_HOURS });
 }
 
 /* ------------------------------ unassign ------------------------------- */

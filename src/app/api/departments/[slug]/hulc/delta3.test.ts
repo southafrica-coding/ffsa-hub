@@ -344,6 +344,9 @@ describe("pickers and my people", () => {
         id: PERSON, campusId: CAMPUS, displayName: "Lerato M.", stage: "assigned", sideState: null, source: "connect_card",
         summary: "Gave their life · Jesus Night · scanned", isMinor: false, createdAt: "2026-12-02T18:00:00Z",
         ownerAssignedAt: "2026-12-02T19:00:00Z", nextStep: "Call", nextStepAt: null,
+        // Wave 4: overdue flag + WhatsApp template (no phone visible in this mock).
+        hoursWaiting: expect.any(Number), isOverdue48h: expect.any(Boolean),
+        whatsappTemplate: expect.objectContaining({ message: expect.stringContaining("Hi Lerato!"), url: null, phoneE164: null }),
       },
     ]);
   });
