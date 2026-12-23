@@ -207,7 +207,9 @@ const INVITE_EMAIL_ERROR = "That email doesn’t look right.";
 
 describe("TeamFlow", () => {
   const C1 = "11111111-1111-4111-8111-111111111111";
-  const NIGHT = { id: "n1", campusId: C1, campusName: "Example Campus", nightTypeName: "Jesus Night", title: null, location: null, startsAt: "2026-12-04T17:00:00.000Z", status: "open" as const };
+  const day = 24 * 60 * 60 * 1000;
+  const NOW = Date.now();
+  const NIGHT = { id: "n1", campusId: C1, campusName: "Example Campus", nightTypeName: "Jesus Night", title: null, location: null, startsAt: new Date(NOW + 2 * day).toISOString(), status: "open" as const };
   const GRANT = {
     id: "r1",
     userId: "u1",
@@ -226,7 +228,6 @@ describe("TeamFlow", () => {
     roles: ["captain"],
     can: { inbox: true, createNight: true, assign: true, manageTeam: true },
   };
-  const NOW = Date.parse("2026-12-02T10:00:00.000Z");
   const now = () => NOW;
 
   async function settle() {
@@ -407,7 +408,6 @@ describe("TeamFlow", () => {
   });
 
   it("the night picker only offers nights inside the 60-day window", async () => {
-    const day = 24 * 60 * 60 * 1000;
     const far = { ...NIGHT, id: "far", startsAt: new Date(NOW + 61 * day).toISOString() };
     const over = { ...NIGHT, id: "over", startsAt: new Date(NOW - 8 * day).toISOString() };
     const ok = { ...NIGHT, id: "ok", startsAt: new Date(NOW + 59 * day).toISOString() };

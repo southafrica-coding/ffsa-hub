@@ -18,6 +18,29 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+/** Monday-start UTC week, matching FeedbackBars. */
+function utcMonday(now: Date): Date {
+  const today = new Date(`${now.toISOString().slice(0, 10)}T12:00:00Z`);
+  const monday = new Date(today);
+  monday.setUTCDate(today.getUTCDate() - ((today.getUTCDay() + 6) % 7));
+  return monday;
+}
+
+function isoDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+function addUtcDays(date: Date, days: number): Date {
+  const next = new Date(date);
+  next.setUTCDate(next.getUTCDate() + days);
+  return next;
+}
+
+const NOW = new Date();
+const THIS_MONDAY = utcMonday(NOW);
+const THIS_WEEK_MEETING = isoDay(addUtcDays(THIS_MONDAY, 2));
+const TWO_WEEKS_AGO_MEETING = isoDay(addUtcDays(THIS_MONDAY, -12));
+
 describe("weekly feedback", () => {
   const roots: Array<ReturnType<typeof render>["root"]> = [];
   const hosts: HTMLElement[] = [];
@@ -32,10 +55,10 @@ describe("weekly feedback", () => {
   it("draws a missed week as a gap, never a zero", () => {
     const host = mount(
       <FeedbackBars
-        now={new Date("2026-11-19T12:00:00Z")}
+        now={NOW}
         entries={[
-          { meetingDate: "2026-11-18", attendance: 22, mood: "great", newNames: [], prayer: null, notes: null, submittedAt: "" },
-          { meetingDate: "2026-11-04", attendance: 18, mood: "okay", newNames: [], prayer: null, notes: null, submittedAt: "" },
+          { meetingDate: THIS_WEEK_MEETING, attendance: 22, mood: "great", newNames: [], prayer: null, notes: null, submittedAt: "" },
+          { meetingDate: TWO_WEEKS_AGO_MEETING, attendance: 18, mood: "okay", newNames: [], prayer: null, notes: null, submittedAt: "" },
         ]}
       />
     );
@@ -62,7 +85,7 @@ describe("weekly feedback", () => {
               name: null,
               meetingDay: "wednesday",
               coaches: ["Thandi Zulu"],
-              entries: [{ meetingDate: "2026-11-18", attendance: 22, mood: "great", newNames: ["Thabo"], prayer: null, notes: null, submittedAt: "" }],
+              entries: [{ meetingDate: THIS_WEEK_MEETING, attendance: 22, mood: "great", newNames: ["Thabo"], prayer: null, notes: null, submittedAt: "" }],
             },
           ],
         };
@@ -105,7 +128,7 @@ describe("weekly feedback", () => {
             name: null,
             meetingDay: "wednesday",
             coaches: ["Thandi Zulu"],
-            entries: [{ meetingDate: "2026-11-18", attendance: 22, mood: "great", newNames: [], prayer: null, notes: null, submittedAt: "" }],
+            entries: [{ meetingDate: THIS_WEEK_MEETING, attendance: 22, mood: "great", newNames: [], prayer: null, notes: null, submittedAt: "" }],
           },
         ],
       }),
