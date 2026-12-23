@@ -108,7 +108,7 @@ describe("L10 is department-agnostic", () => {
     const html = renderToStaticMarkup(<L10HomeLinkView slug="operations" />);
     expect(html).toContain("/departments/operations/l10");
     expect(html).toContain("L10");
-    expect(html).toContain("Weekly Level 10 meetings");
+    expect(html).toContain("A short weekly check-in on goals, numbers and issues");
     expect(html).not.toMatch(/Prayer|Worship|Production/i);
   });
 

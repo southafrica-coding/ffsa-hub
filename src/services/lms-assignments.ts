@@ -174,7 +174,48 @@ export type RosterStudent = {
 export async function gradingRoster(supabase: Client, programId: string): Promise<DbResult<RosterStudent[]>> {
   const { data, error } = await supabase.rpc("lms_grading_roster", { target_program_id: programId });
   if (error) return { data: null, error };
-  return { data: (data ?? []) as RosterStudent[], error: null };
+  const rows = (data ?? []) as RosterStudent[];
+  if (rows.length > 0) return { data: rows, error: null };
+  // 310's lms_grading_roster only answers lms_can_grade, so Training
+  // department members and cross-department Training access get no rows.
+  // 541's lms_gradebook_rows authorizes lms_can_grade OR Training view and
+  // returns the same roster (541 active enrolments) with names. It lists one
+  // row per published course, so de-duplicate by enrolment. A school with no
+  // published course still yields no rows here.
+  const fallback = await trainingRosterFrom541(supabase, programId);
+  return { data: fallback ?? rows, error: null };
+}
+
+async function trainingRosterFrom541(supabase: Client, programId: string): Promise<RosterStudent[] | null> {
+  try {
+    const { data, error } = await supabase.rpc("lms_gradebook_rows", {
+      p_program_id: programId,
+      p_course_id: null,
+    });
+    if (error || !Array.isArray(data)) return null;
+    const byEnrollment = new Map<string, RosterStudent>();
+    for (const r of data as Array<{
+      enrollment_id: string;
+      first_name: string | null;
+      last_name: string | null;
+      preferred_name: string | null;
+      enrollment_status: string;
+      viewer_role: string;
+    }>) {
+      if (r.viewer_role !== "staff") continue;
+      if (byEnrollment.has(r.enrollment_id)) continue;
+      byEnrollment.set(r.enrollment_id, {
+        enrollment_id: r.enrollment_id,
+        first_name: r.first_name,
+        last_name: r.last_name,
+        preferred_name: r.preferred_name,
+        status: r.enrollment_status,
+      } as RosterStudent);
+    }
+    return [...byEnrollment.values()];
+  } catch {
+    return null;
+  }
 }
 
 /** All submitted attempts (with files and grades) on these assignments. Graders only, under RLS. */

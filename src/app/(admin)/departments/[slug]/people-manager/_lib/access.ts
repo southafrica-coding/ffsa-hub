@@ -8,6 +8,8 @@ export type PeopleManagerAccess = {
   canRequest: boolean;
   /** A leader or an admin: the queue, the timeline, usage for everyone. */
   canManage: boolean;
+  /** Hub admin (leave_caller_is_admin). Optional; missing means not an admin. */
+  isAdmin?: boolean;
 };
 
 export const NO_PEOPLE_MANAGER: PeopleManagerAccess = { canUse: false, canRequest: false, canManage: false };
@@ -33,5 +35,5 @@ export async function peopleManagerAccess(
   }
   const canRequest = membership !== "none";
   const canManage = membership === "leader" || isAdmin;
-  return { canUse: canRequest || canManage, canRequest, canManage };
+  return { canUse: canRequest || canManage, canRequest, canManage, isAdmin };
 }
