@@ -36,6 +36,23 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     // apple-app-site-association (web PR 1) and the app handles the paths.
     // The app handles /scan/<token> (volunteer door); the AASA lists it.
     associatedDomains: ["applinks:www.ffsahub.com"],
+    // HTTPS, the Keychain and Face ID are exempt encryption. Declaring that
+    // here writes ITSAppUsesNonExemptEncryption=false so App Store Connect
+    // does not ask the export-compliance question on every upload.
+    config: {
+      usesNonExemptEncryption: false,
+    },
+    // Plugin strings below are the source of truth at prebuild; these
+    // Info.plist values match them so a reviewer (or `expo config`) sees
+    // the same purpose text even before a plugin runs.
+    infoPlist: {
+      NSCameraUsageDescription:
+        "FFSA Hub uses the camera to scan ticket QR codes at event check-in, to photograph receipts for outreach expenses, to photograph a vehicle when you collect or return it, and to photograph your driver's licence or passport page.",
+      NSPhotoLibraryUsageDescription:
+        "FFSA Hub lets you choose a photo of a receipt, a vehicle, or your driver's licence or passport page to attach in the app.",
+      NSFaceIDUsageDescription:
+        "FFSA Hub uses Face ID to unlock the app when you turn on Lock with Face ID.",
+    },
   },
   android: {
     package: androidPackage,
@@ -86,7 +103,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       "expo-camera",
       {
         cameraPermission:
-          "FFSA Hub uses the camera to scan ticket QR codes at event check-in, to photograph receipts for your outreach team's expenses, and to photograph a vehicle's condition when you collect or return it.",
+          "FFSA Hub uses the camera to scan ticket QR codes at event check-in, to photograph receipts for outreach expenses, to photograph a vehicle when you collect or return it, and to photograph your driver's licence or passport page.",
         microphonePermission: false,
         recordAudioAndroid: false,
         barcodeScannerEnabled: true,
@@ -102,9 +119,9 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
       "expo-image-picker",
       {
         cameraPermission:
-          "FFSA Hub uses the camera to scan ticket QR codes at event check-in, to photograph receipts for your outreach team's expenses, and to photograph a vehicle's condition when you collect or return it.",
+          "FFSA Hub uses the camera to scan ticket QR codes at event check-in, to photograph receipts for outreach expenses, to photograph a vehicle when you collect or return it, and to photograph your driver's licence or passport page.",
         photosPermission:
-          "FFSA Hub lets you choose a photo of a receipt to attach to an outreach expense, or a photo of a vehicle to attach to its collection or return check.",
+          "FFSA Hub lets you choose a photo of a receipt, a vehicle, or your driver's licence or passport page to attach in the app.",
         microphonePermission: false,
       },
     ],
@@ -113,7 +130,8 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     [
       "expo-local-authentication",
       {
-        faceIDPermission: "FFSA Hub uses Face ID to unlock the app.",
+        faceIDPermission:
+          "FFSA Hub uses Face ID to unlock the app when you turn on Lock with Face ID.",
       },
     ],
     // Push notifications (Expo push service). Android small icon is the

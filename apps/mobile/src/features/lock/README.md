@@ -51,5 +51,5 @@ tests set hardware, enrolment, types and `authenticateAsync` per test.
 Wiring through the real layouts: `app/__tests__/lock-gate.test.tsx`.
 
 Works in **Expo Go on iOS** (Face ID permission is built into Expo Go). A
-development or store build gets `NSFaceIDUsageDescription` from the
-`expo-local-authentication` plugin in `app.config.ts`.
+development or store build gets `NSFaceIDUsageDescription` from
+`ios.infoPlist` and the `expo-local-authentication` plugin in `app.config.ts`.

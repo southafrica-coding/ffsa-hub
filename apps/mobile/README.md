@@ -80,7 +80,7 @@ Anything `EXPO_PUBLIC_*` is baked into the app and readable by anyone who has it
 
 **Expo Go (quickest):** `npx expo start`, scan the QR code. Everything in the scaffold works in Expo Go.
 
-**Development build:** needed once the app uses native modules Expo Go doesn't include (camera, push and biometrics, coming later). A development build is made with EAS (`development` profile in `eas.json`) or locally with `npx expo run:ios` / `run:android` (Xcode / Android Studio required).
+**Development build:** needed for native modules Expo Go doesn't fully cover on every device (push notifications; camera, photo library and Face ID work in Expo Go for day-to-day checks). A development build is made with EAS (`development` profile in `eas.json`) or locally with `npx expo run:ios` / `run:android` (Xcode / Android Studio required).
 
 ## Commands
 
@@ -195,6 +195,7 @@ Built with the **Expo push service** (one server call reaches Apple APNs and Goo
 - Pages opened in the in-app browser don't share the app's sign-in, so the website may ask people to sign in there once.
 - Home's offline copy is per user and wiped on sign-out from Me. A forced sign-out (expired session) leaves it on the phone, keyed to that user only.
 - Deep links: `scheme: ffsahub` and `applinks:www.ffsahub.com` are declared, but the app doesn't handle any links yet. "Forgot password?" opens the website in the browser.
-- Push notifications are built (see "Push notifications" above) but stay off until Jack does the setup marked **needs Jack**. No biometrics yet.
+- Push notifications are built (see "Push notifications" above) but stay off until Jack does the setup marked **needs Jack**.
+- **Face ID lock** is built and off by default (Me › Settings). See `src/features/lock/README.md`.
 - The web is light-only, so pages opened in the in-app browser stay light in dark mode.
 - The app's tertiary grey is `#6B675D` (5.6:1 on white) since the redesign, so it is safe for body-size captions. (The web's `#7C786C` was 4.4:1.)
