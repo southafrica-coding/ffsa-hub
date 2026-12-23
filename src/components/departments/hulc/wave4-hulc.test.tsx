@@ -7,7 +7,7 @@ import { CoreHome } from "./core-home";
 import { PersonScreen } from "./person-screen";
 import { AgreementScreen } from "./agreement-screen";
 import { INBOX, CORE, PERSON, AGREEMENT } from "./copy";
-import { telHref, isInboxOverdue48h, isMyPersonOverdue48h, type HulcInboxWave4, type HulcMyPersonWave4 } from "./wave4-types";
+import { telHref, safeWhatsAppHref, isInboxOverdue48h, isMyPersonOverdue48h, type HulcInboxWave4, type HulcMyPersonWave4 } from "./wave4-types";
 import type { HulcPersonDetail } from "@/lib/hulc/contract";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -176,6 +176,15 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
     expect(phoneLink?.getAttribute("href")).toBe("tel:+27825550199");
     expect(el.textContent).not.toMatch(/Draft wording|Placeholder wording|PROVISIONAL/i);
     expect(PERSON.placeholderLabel).toBe("Suggested first message");
+  });
+
+  it("S7: safeWhatsAppHref only accepts https://wa.me/<digits> links", () => {
+    expect(safeWhatsAppHref("https://wa.me/27825550100?text=Hi%20Naledi")).toBe("https://wa.me/27825550100?text=Hi%20Naledi");
+    expect(safeWhatsAppHref("https://wa.me/27825550100")).toBe("https://wa.me/27825550100");
+    expect(safeWhatsAppHref("http://wa.me/27825550100")).toBeNull();
+    expect(safeWhatsAppHref("javascript:alert(1)")).toBeNull();
+    expect(safeWhatsAppHref("https://evil.example/wa.me/27825550100")).toBeNull();
+    expect(safeWhatsAppHref(null)).toBeNull();
   });
 
   it("AgreementScreen shows warm confidentiality header without Draft wording or PROVISIONAL", () => {

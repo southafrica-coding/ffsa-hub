@@ -57,10 +57,18 @@ export interface SegmentPreviewResponse {
   usesPreviewOnlyLeaves: boolean;
 }
 
+/**
+ * PR #895 request body, { rule } form: normalizeSegmentRules accepts { rule },
+ * { rules, match } or the flat form, and rejects a top-level "op" with 400.
+ */
 export interface SegmentPreviewRequest {
-  op: "and" | "or";
-  rules: SegmentRule[];
+  rule: { op: "and" | "or"; rules: SegmentRule[] };
   sampleSize?: number;
+}
+
+/** Builds the exact body POST /api/communications/segments/preview accepts. */
+export function buildSegmentPreviewRequest(matchOp: "and" | "or", rules: SegmentRule[], sampleSize = 10): SegmentPreviewRequest {
+  return { rule: { op: matchOp, rules }, sampleSize };
 }
 
 export type PreflightStatus = "pass" | "warn" | "fail";

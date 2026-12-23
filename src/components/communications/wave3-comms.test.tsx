@@ -33,6 +33,17 @@ afterEach(() => {
   host = null;
 });
 
+const PREVIEW_OK: SegmentPreviewResponse = {
+  count: 184,
+  matchedCount: 210,
+  sampleContacts: [],
+  excludedByConsentCount: 26,
+  excludedByConsent: { no_email: 4, suppressed: 3, unsubscribed: 9, not_subscribed: 2, unsubscribed_label: 5, interest_topic_unconsented: 3 },
+  interestGuardApplied: true,
+  rulesNormalized: { op: "and", rules: [{ type: "has_label", label_id: "11111111-1111-1111-1111-111111111111" }] },
+  usesPreviewOnlyLeaves: false,
+};
+
 describe("Comms CRM Wave 3 UI", () => {
   it("SegmentBuilder renders matched vs excluded counts and all non-zero PR #895 consent exclusions", async () => {
     const preview: SegmentPreviewResponse = {
@@ -105,9 +116,74 @@ describe("Comms CRM Wave 3 UI", () => {
     const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(payload), { status: 200 }));
     const el = await mountAsync(<CampaignPreflightPanel campaignId="camp-1" fetcher={fetcher} />);
 
-    expect(el.querySelector('[data-testid="preflight-tracking-off"]')).not.toBeNull();
+    // S4: tracking.confirmedOff === false → "Not confirmed", not "Open & click OFF".
+    expect(el.querySelector('[data-testid="preflight-tracking-off"]')).toBeNull();
+    expect(el.querySelector('[data-testid="preflight-tracking-unconfirmed"]')?.textContent).toContain("Not confirmed");
     expect(el.querySelector('[data-testid="preflight-check-resend_tracking"]')?.textContent).toContain("Open and click tracking off");
     expect(el.querySelector('input[type="checkbox"]')).toBeNull();
+  });
+
+  it("S4: privacy tile says Open & click OFF only when tracking.confirmedOff is true", async () => {
+    const payload: PreflightResult = {
+      campaignId: "camp-1",
+      status: "pass",
+      canSend: true,
+      checks: [{ id: "resend_tracking", label: "Open and click tracking off", status: "pass", message: "Confirmed off." }],
+      audience: { included: 120, excludedByConsent: 14, candidates: 134 },
+      tracking: { openTracking: false, clickTracking: false, confirmedOff: true, source: "env" },
+      checkedAt: "2026-12-23T21:00:00Z",
+    };
+    const fetcher = vi.fn().mockResolvedValue(new Response(JSON.stringify(payload), { status: 200 }));
+    const el = await mountAsync(<CampaignPreflightPanel campaignId="camp-1" fetcher={fetcher} />);
+    expect(el.querySelector('[data-testid="preflight-tracking-off"]')?.textContent).toContain("Open & click OFF");
+    expect(el.querySelector('[data-testid="preflight-tracking-unconfirmed"]')).toBeNull();
+  });
+
+  it("M1: SegmentBuilder posts the { rule: { op, rules }, sampleSize } body the preview endpoint accepts", async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(PREVIEW_OK), { status: 200 })));
+    const el = await mountAsync(
+      <SegmentBuilder labels={[{ id: "11111111-1111-1111-1111-111111111111", name: "Prayer Room Updates" }]} lists={[]} fetcher={fetcher} />
+    );
+    const orButton = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.includes("Any rule"))!;
+    await act(async () => {
+      orButton.click();
+    });
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('[data-testid="run-segment-preview"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const last = fetcher.mock.calls.at(-1)!;
+    const sent = JSON.parse((last[1] as RequestInit).body as string);
+    expect(sent).toEqual({
+      rule: { op: "or", rules: [{ type: "has_label", label_id: "11111111-1111-1111-1111-111111111111" }] },
+      sampleSize: 10,
+    });
+  });
+
+  it("S2: editing rules marks the previous preview out of date, and an error clears it", async () => {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(new Response(JSON.stringify(PREVIEW_OK), { status: 200 })));
+    const el = await mountAsync(
+      <SegmentBuilder labels={[{ id: "11111111-1111-1111-1111-111111111111", name: "Prayer Room Updates" }]} lists={[]} fetcher={fetcher} />
+    );
+    expect(el.querySelector('[data-testid="preview-included-count"]')?.textContent).toBe("184");
+    expect(el.querySelector('[data-testid="segment-preview-stale"]')).toBeNull();
+
+    const orButton = [...el.querySelectorAll<HTMLButtonElement>('[role="radio"]')].find((b) => b.textContent?.includes("Any rule"))!;
+    await act(async () => {
+      orButton.click();
+    });
+    expect(el.querySelector('[data-testid="segment-preview-stale"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="segment-preview-body"]')?.getAttribute("data-stale")).toBe("true");
+
+    fetcher.mockImplementation(() => Promise.resolve(new Response(JSON.stringify({ error: "x" }), { status: 500 })));
+    await act(async () => {
+      el.querySelector<HTMLButtonElement>('[data-testid="run-segment-preview"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(el.querySelector('[data-testid="segment-preview-error"]')).not.toBeNull();
+    expect(el.querySelector('[data-testid="preview-included-count"]')).toBeNull();
   });
 
   it("CampaignAnalytics shows privacy-first delivery stats only and never Opened or Clicked", async () => {

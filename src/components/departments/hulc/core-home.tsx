@@ -10,7 +10,7 @@
  */
 import Link from "next/link";
 import { HULC_CORE_TEAM_CAP, type HulcMyPerson } from "@/lib/hulc/contract";
-import { isMyPersonOverdue48h, type HulcMyPersonWave4 } from "./wave4-types";
+import { isMyPersonOverdue48h, safeWhatsAppHref, type HulcMyPersonWave4 } from "./wave4-types";
 import { COMMON, CORE, SIDE_STATE_LABEL, STAGE_LABEL } from "./copy";
 import { dayAndTime } from "./format";
 import { personHref } from "./hrefs";
@@ -84,7 +84,8 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
   }
 
   const sorted = sortMyPeople(people, now);
-  const overdue = sorted.filter((p) => dueKind(p, now) === "overdue").length;
+  // S6: count next-step overdue people plus people marked 48h overdue (not contacted) by PR #895.
+  const overdue = sorted.filter((p) => dueKind(p, now) === "overdue" || isMyPersonOverdue48h(p)).length;
   const today = sorted.filter((p) => dueKind(p, now) === "today").length;
   const active = people.filter(isActive).length;
 
@@ -136,10 +137,10 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
                     </span>
                   ) : null}
                 </Link>
-                {!person.isMinor && person.sideState !== "opted_out" && person.whatsappTemplate?.url ? (
+                {!person.isMinor && person.sideState !== "opted_out" && safeWhatsAppHref(person.whatsappTemplate?.url) ? (
                   <a
                     className={cx(styles.secondary, styles.rowWhatsapp)}
-                    href={person.whatsappTemplate.url}
+                    href={safeWhatsAppHref(person.whatsappTemplate?.url) ?? undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     data-testid="my-people-whatsapp"

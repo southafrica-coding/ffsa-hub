@@ -44,6 +44,15 @@ export function isMyPersonOverdue48h(person: HulcMyPersonWave4): boolean {
 }
 
 /**
+ * S7 defence in depth: only accept WhatsApp links the backend builds
+ * (https://wa.me/<digits>?text=...). Anything else renders no link.
+ */
+export function safeWhatsAppHref(url: string | null | undefined): string | null {
+  if (typeof url !== "string") return null;
+  return /^https:\/\/wa\.me\/[0-9]+(\?|$)/.test(url) ? url : null;
+}
+
+/**
  * Converts a stored phone number into a safe clickable tel: href.
  * Preserves leading "+" and digits only; returns null when too short.
  */

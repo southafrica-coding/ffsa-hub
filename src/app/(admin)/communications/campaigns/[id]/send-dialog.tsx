@@ -64,6 +64,10 @@ export function SendDialog({
 }) {
   const [stats, setStats] = useState<Stats | null>(null);
   const [preflight, setPreflight] = useState<PreflightResult | null>(null);
+  // S3: a previous check must not unlock Send when the dialog is opened again.
+  useEffect(() => {
+    if (!open) setPreflight(null);
+  }, [open]);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Poll delivery counters once the send finishes. Resend's delivery
@@ -153,8 +157,9 @@ export function SendDialog({
               <Button variant="outline" onClick={onClose}>
                 Cancel
               </Button>
-              <Button onClick={onConfirm} disabled={preflight !== null && !preflight.canSend}>
-                Send now
+              {/* S3: Send stays off until the pre-flight check has returned and allows sending. */}
+              <Button onClick={onConfirm} disabled={preflight === null || !preflight.canSend}>
+                {preflight === null ? "Checking…" : "Send now"}
               </Button>
             </div>
           </div>

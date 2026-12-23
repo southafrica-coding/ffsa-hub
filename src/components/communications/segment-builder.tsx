@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Plus, Trash2, RefreshCw, ShieldCheck, AlertCircle, Users, Lock } from "lucide-react";
 import { SectionBar } from "@/components/ffsa";
 import {
   CONSENT_EXCLUSION_META,
   CONTACT_STATUSES,
+  buildSegmentPreviewRequest,
   MARKETING_STATUSES,
   fetchSegmentPreview,
   type CommsApiErrorKind,
@@ -129,25 +130,37 @@ export function SegmentBuilder({
   const [preview, setPreview] = useState<SegmentPreviewResponse | null>(null);
   const [error, setError] = useState<{ kind: CommsApiErrorKind; message: string } | null>(null);
   const [showAllReasons, setShowAllReasons] = useState(false);
+  /** Rules signature the current preview was counted for (S2: stale detection). */
+  const [previewKey, setPreviewKey] = useState<string | null>(null);
+  const requestSeq = useRef(0);
 
   const builtRules = useMemo(() => buildRulesPayload(rows), [rows]);
+  const rulesKey = useMemo(() => JSON.stringify({ op: matchOp, rules: builtRules }), [matchOp, builtRules]);
+  const stale = preview !== null && previewKey !== rulesKey;
 
   const runPreview = useCallback(async () => {
     if (builtRules.length === 0) {
       setPreview(null);
+      setPreviewKey(null);
       setError({ kind: "validation", message: "Complete at least one rule to preview your audience." });
       return;
     }
+    const seq = ++requestSeq.current;
     setLoading(true);
     setError(null);
-    const res = await fetchSegmentPreview({ op: matchOp, rules: builtRules, sampleSize: 10 }, fetcher);
+    const res = await fetchSegmentPreview(buildSegmentPreviewRequest(matchOp, builtRules, 10), fetcher);
+    if (seq !== requestSeq.current) return;
     setLoading(false);
     if (!res.ok) {
+      // S2: never leave old counts on screen under an error.
+      setPreview(null);
+      setPreviewKey(null);
       setError({ kind: res.kind, message: res.message });
       return;
     }
     setPreview(res.data);
-  }, [builtRules, matchOp, fetcher]);
+    setPreviewKey(rulesKey);
+  }, [builtRules, matchOp, rulesKey, fetcher]);
 
   // Run an initial preview when a valid default rule exists
   useEffect(() => {
@@ -439,7 +452,7 @@ export function SegmentBuilder({
         <section className="border border-ink bg-white lg:col-span-5" data-testid="segment-preview-panel">
           <SectionBar
             title="Consent-aware preview"
-            meta={loading ? "Updating…" : preview ? `${preview.count.toLocaleString()} will receive` : "Ready"}
+            meta={loading ? "Updating…" : stale ? "Out of date" : preview ? `${preview.count.toLocaleString()} will receive` : "Ready"}
           />
 
           <div className="space-y-5 p-4 sm:p-5">
@@ -469,8 +482,23 @@ export function SegmentBuilder({
               </div>
             )}
 
+            {preview && stale && (
+              <p
+                role="status"
+                className="border border-rule-strong bg-bone px-3.5 py-2.5 text-sm text-ink"
+                data-testid="segment-preview-stale"
+              >
+                Your rules changed. Tap <strong>Preview audience</strong> to update these counts.
+              </p>
+            )}
+
             {preview && (
-              <>
+              <div
+                className={stale ? "space-y-5 opacity-50" : "space-y-5"}
+                aria-busy={loading || undefined}
+                data-stale={stale ? "true" : undefined}
+                data-testid="segment-preview-body"
+              >
                 {/* 3-up KPI strip */}
                 <div className="grid grid-cols-3 border border-rule">
                   <div className="border-r border-rule p-3">
@@ -579,7 +607,7 @@ export function SegmentBuilder({
                     </ul>
                   )}
                 </div>
-              </>
+              </div>
             )}
           </div>
         </section>

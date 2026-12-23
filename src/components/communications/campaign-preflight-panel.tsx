@@ -122,10 +122,17 @@ export function CampaignPreflightPanel({
               </div>
               <div className="border border-rule bg-bone/50 px-3 py-2.5">
                 <div className="mono-label text-[color:var(--text-tertiary)]">Privacy tracking</div>
-                <div className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-ink" data-testid="preflight-tracking-off">
-                  <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
-                  Open &amp; click OFF
-                </div>
+                {result.tracking.confirmedOff ? (
+                  <div className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-ink" data-testid="preflight-tracking-off">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" />
+                    Open &amp; click OFF
+                  </div>
+                ) : (
+                  <div className="mt-0.5 flex items-center gap-1.5 text-sm font-medium text-amber-700" data-testid="preflight-tracking-unconfirmed">
+                    <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    Not confirmed
+                  </div>
+                )}
               </div>
             </div>
 

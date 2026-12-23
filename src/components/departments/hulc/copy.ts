@@ -475,6 +475,7 @@ export const INBOX = {
   waiting: "Waiting",
   over24h: "Over 24 hours",
   over48h: "Over 48h",
+  over48hTile: "Over 48 hours",
   whatsappQuick: "WhatsApp",
   suggested: "Suggested",
   assign: (name: string) => `Assign ${name}`,

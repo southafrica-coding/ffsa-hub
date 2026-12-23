@@ -48,8 +48,7 @@ describe("wave3-api PR #895 contract client", () => {
 
     const res = await fetchSegmentPreview(
       {
-        op: "and",
-        rules: [{ type: "has_label", label_id: "11111111-1111-1111-1111-111111111111" }],
+        rule: { op: "and", rules: [{ type: "has_label", label_id: "11111111-1111-1111-1111-111111111111" }] },
         sampleSize: 10,
       },
       fetcher
@@ -71,7 +70,7 @@ describe("wave3-api PR #895 contract client", () => {
     const forbiddenFetch = vi.fn().mockResolvedValue(
       new Response(JSON.stringify({ error: "RLS denied: contacts" }), { status: 403 })
     );
-    const r403 = await fetchSegmentPreview({ op: "and", rules: [{ type: "in_country", countries: ["South Africa"] }] }, forbiddenFetch);
+    const r403 = await fetchSegmentPreview({ rule: { op: "and", rules: [{ type: "in_country", countries: ["South Africa"] }] } }, forbiddenFetch);
     expect(r403.ok).toBe(false);
     if (!r403.ok) {
       expect(r403.kind).toBe("forbidden");
