@@ -313,12 +313,12 @@ describe("AddGuest", () => {
     });
   });
 
-  it("a number without the consent tick is not saved; the tick's wording is tagged as draft", () => {
+  it("a number without the consent tick is not saved; no draft badge shown", () => {
     const onSave = vi.fn();
     const host = guest({ onSave });
     setValue(host.querySelectorAll<HTMLInputElement>('input[type="text"]')[0]!, "Sipho");
     setValue(host.querySelector<HTMLInputElement>('input[type="tel"]')!, "082 555 0100");
-    expect(host.textContent).toContain(GUEST.consentDraftNote);
+    expect(host.textContent).not.toMatch(/Draft wording|Placeholder wording/i);
     submitForm(host);
     expect(onSave).not.toHaveBeenCalled();
     expect(host.querySelector('[data-testid="error-summary"]')!.textContent).toContain(hulcErrorMessage("missing_consent"));

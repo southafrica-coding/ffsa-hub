@@ -1040,3 +1040,25 @@ a.rowName {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* Wave 3: clickable tel: links & compact WhatsApp quick-action (44px+ tap targets) */
+.phoneLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.rowWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.rowWhatsapp {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 0 var(--space-3, 12px);
+}

@@ -34,9 +34,7 @@ export function AgreementScreen({ version, saving = false, errorCode, onAgree }:
     <main className={styles.screen} data-testid="agreement" data-version={version}>
       <div className={styles.stack}>
         <Masthead eyebrow={AGREEMENT.eyebrow} title={wording.title} />
-        <p className={styles.hint}>
-          <span className={styles.placeholderTag}>{AGREEMENT.draftNote}</span>
-        </p>
+        <p className={styles.muted}>{AGREEMENT.draftNote}</p>
         <ul className={styles.plainList}>
           {wording.lines.map((line) => (
             <li key={line}>{line}</li>

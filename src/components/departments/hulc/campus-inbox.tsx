@@ -14,7 +14,8 @@
  */
 import Link from "next/link";
 import { useId, useState, type FormEvent } from "react";
-import type { HulcInbox, HulcInboxPerson, HulcOwnerOption, HulcReconnectRequest } from "@/lib/hulc/contract";
+import type { HulcInboxPerson, HulcOwnerOption, HulcReconnectRequest } from "@/lib/hulc/contract";
+import { HULC_DEFAULT_OVERDUE_HOURS, isInboxOverdue48h, safeWhatsAppHref, type HulcInboxPersonWave4, type HulcInboxWave4 } from "./wave4-types";
 import { COMMON, INBOX, ROLE_LABEL } from "./copy";
 import { HULC_REASON_MAX, reasonFieldError, reasonServerCode } from "./connect-validate";
 import type { ErrorContext, HulcUiCode } from "./errors";
@@ -43,7 +44,7 @@ export type ConfirmReconnect = (request: HulcReconnectRequest, reason: string) =
 
 export interface CampusInboxProps {
   state: CampusInboxState;
-  inbox: HulcInbox | null;
+  inbox: HulcInboxWave4 | null;
   assigned?: AssignedBanner | null;
   /** The person whose assign is in flight: their buttons are disabled. */
   busyPersonId?: string | null;
@@ -218,9 +219,11 @@ export function CampusInbox({
   reconnectNotice,
 }: CampusInboxProps) {
   const [choosing, setChoosing] = useState<HulcInboxPerson | null>(null);
-  const people = inbox?.people ?? [];
+  const people: readonly HulcInboxPersonWave4[] = inbox?.people ?? [];
+  const overdueThreshold = inbox?.overdueAfterHours ?? HULC_DEFAULT_OVERDUE_HOURS;
   const assigner = inbox?.viewer.canAssignOthers === true;
-  const over24 = people.filter((p) => p.waitingHours >= 24).length;
+  // S5: same 48h threshold as the "Over 48h" pills and PR #895's isOverdue48h.
+  const over48 = people.filter((p) => isInboxOverdue48h(p, overdueThreshold)).length;
 
   return (
     <section className={styles.stack} aria-busy={state === "loading" || undefined} data-testid="campus-inbox">
@@ -233,7 +236,7 @@ export function CampusInbox({
       {inbox ? (
         <div className={cx(styles.tiles, styles.tilesTwo)}>
           <Tile value={people.length} label={INBOX.waiting} />
-          <Tile value={over24} label={INBOX.over24h} alert={over24 > 0} />
+          <Tile value={over48} label={INBOX.over48hTile} alert={over48 > 0} />
         </div>
       ) : null}
 
@@ -297,7 +300,12 @@ export function CampusInbox({
                       {INBOX.waited(person.waitingHours)}
                     </span>
                   </div>
-                  {person.isMinor ? <Pill>{COMMON.captainOnly}</Pill> : null}
+                  <span className={styles.pills}>
+                    {isInboxOverdue48h(person, overdueThreshold) ? (
+                      <Pill tone="overdue">{INBOX.over48h}</Pill>
+                    ) : null}
+                    {person.isMinor ? <Pill>{COMMON.captainOnly}</Pill> : null}
+                  </span>
                 </div>
 
                 {person.isMinor ? <p className={styles.hint}>{INBOX.under18Note}</p> : null}
@@ -326,11 +334,35 @@ export function CampusInbox({
                     <button type="button" className={styles.secondary} disabled={busy} onClick={() => setChoosing(person)}>
                       {INBOX.choose}
                     </button>
+                    {!person.isMinor && safeWhatsAppHref(person.whatsappTemplate?.url) ? (
+                      <a
+                        className={styles.secondary}
+                        href={safeWhatsAppHref(person.whatsappTemplate?.url) ?? undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="inbox-whatsapp"
+                      >
+                        {INBOX.whatsappQuick}
+                      </a>
+                    ) : null}
                   </div>
                 ) : canTake ? (
-                  <button type="button" className={styles.primary} disabled={busy} onClick={() => onAssign(person, "me")}>
-                    {INBOX.take(firstNameOf(person.displayName))}
-                  </button>
+                  <div className={styles.buttonRow}>
+                    <button type="button" className={styles.primary} disabled={busy} onClick={() => onAssign(person, "me")}>
+                      {INBOX.take(firstNameOf(person.displayName))}
+                    </button>
+                    {safeWhatsAppHref(person.whatsappTemplate?.url) ? (
+                      <a
+                        className={styles.secondary}
+                        href={safeWhatsAppHref(person.whatsappTemplate?.url) ?? undefined}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        data-testid="inbox-whatsapp"
+                      >
+                        {INBOX.whatsappQuick}
+                      </a>
+                    ) : null}
+                  </div>
                 ) : null}
               </article>
             );

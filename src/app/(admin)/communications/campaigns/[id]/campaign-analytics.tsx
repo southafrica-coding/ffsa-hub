@@ -15,16 +15,6 @@ export function CampaignAnalytics({ stats }: { stats: CampaignStats }) {
       sub: pct(stats.delivered, stats.sent),
     },
     {
-      label: "Opened",
-      value: stats.opened.toLocaleString(),
-      sub: pct(stats.opened, stats.delivered),
-    },
-    {
-      label: "Clicked",
-      value: stats.clicked.toLocaleString(),
-      sub: pct(stats.clicked, stats.delivered),
-    },
-    {
       label: "Bounced",
       value: stats.bounced.toLocaleString(),
       sub: pct(stats.bounced, stats.sent),
@@ -37,11 +27,9 @@ export function CampaignAnalytics({ stats }: { stats: CampaignStats }) {
   ];
 
   return (
-    <div className="border border-ink bg-white">
-      <SectionBar title="Email performance" meta="Live from webhook events" />
-      {/* Six cells, so the strip steps 2 → 3 → 6 rather than using KpiStrip's
-          four-up grid — the numerals stay legible on a phone. */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6">
+    <div className="border border-ink bg-white" data-testid="campaign-analytics">
+      <SectionBar title="Delivery summary" meta="Privacy-first webhook events" />
+      <div className="grid grid-cols-2 lg:grid-cols-4">
         {metrics.map((m) => (
           <div key={m.label} className="kpi border-b border-rule">
             <div className="mono-label mb-2.5">{m.label}</div>
@@ -55,7 +43,7 @@ export function CampaignAnalytics({ stats }: { stats: CampaignStats }) {
         ))}
       </div>
       <p className="px-5 py-3 text-[11px] text-[color:var(--text-tertiary)]">
-        Open and click rates update as Resend delivers webhook events.
+        Privacy-first delivery tracking: Resend open and click tracking stay off.
       </p>
     </div>
   );

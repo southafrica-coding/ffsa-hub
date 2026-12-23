@@ -170,10 +170,10 @@ describe("ConnectCard", () => {
     expect(host.textContent).toContain("Pick any.");
   });
 
-  it("uses the brief's consent wording, still tagged as draft", () => {
+  it("uses warm consent wording with no draft or placeholder badge on the public card", () => {
     const host = render(card());
     expect(host.textContent).toContain(CONNECT.consent);
-    expect(host.textContent).toContain(CONNECT.consentDraftNote);
+    expect(host.textContent).not.toMatch(/Draft wording|Placeholder wording|PROVISIONAL/i);
   });
 
   it("shows the prayer field only when Need prayer is ticked", () => {
