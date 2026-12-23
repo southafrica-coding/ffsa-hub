@@ -52,7 +52,7 @@ export function routeSegment(routeName: string): string {
 }
 
 // Hidden routes (no tab of their own, opened from Home) mark Home active.
-export const HOME_ROUTES: readonly string[] = ["bookings", "schools", "history", "okrs", "ministries", "staff-decisions"];
+export const HOME_ROUTES: readonly string[] = ["bookings", "schools", "history", "okrs", "ministries", "staff-decisions", "departments"];
 
 /** The tab a route belongs to: its own tab, Home for the hidden routes, else none. */
 export function tabForRoute(routeName: string, tabs: readonly TabDef[] = TABS): TabDef | undefined {

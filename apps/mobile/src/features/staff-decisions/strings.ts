@@ -6,7 +6,7 @@ export const strings = {
   common: {
     back: "Back",
     home: "Home",
-    generic: "Something went wrong. Pull down to try again.",
+    generic: "Couldn't load this. Pull down to try again.",
     network: "Couldn't reach FFSA Hub. Check your connection and pull down to try again.",
     forbidden: "Staff decisions are for the Leadership Team only.",
     notFound: "This school isn't a Leadership Track school, or it no longer exists.",

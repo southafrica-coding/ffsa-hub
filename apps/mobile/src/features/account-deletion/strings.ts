@@ -80,6 +80,6 @@ export const strings = {
     forbidden: (contact: string) => `Your account can't do this in the app. Please email ${contact}.`,
     tooMany: (contact: string) =>
       `You've tried this a few times already. Wait an hour and try again, or email ${contact}.`,
-    generic: (contact: string) => `Something went wrong. Try again, or email ${contact}.`,
+    generic: (contact: string) => `Couldn't complete that. Try again, or email ${contact}.`,
   } satisfies Record<ErrorKind, (contact: string) => string>,
 } as const;

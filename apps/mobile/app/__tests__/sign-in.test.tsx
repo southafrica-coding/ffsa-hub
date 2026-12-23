@@ -4,6 +4,7 @@ import { Linking } from "react-native";
 import { setSignOutReason } from "@/auth/sign-out-reason";
 import { GENERIC_SIGN_IN_ERROR } from "@/auth/sign-in-logic";
 import { supabase } from "@/lib/supabase";
+import * as LocalAuthentication from "expo-local-authentication";
 
 import SignInScreen from "../(auth)/sign-in";
 
@@ -94,6 +95,35 @@ describe("Sign-in screen", () => {
     setSignOutReason("unauthenticated");
     await render(<SignInScreen />);
     expect(screen.getByTestId("banner-session-ended")).toBeTruthy();
+  });
+
+  it("asks iOS AutoFill for the email address and password", async () => {
+    await render(<SignInScreen />);
+    expect(screen.getByLabelText("Email").props).toMatchObject({
+      textContentType: "emailAddress",
+      autoComplete: "email",
+      keyboardType: "email-address",
+    });
+    expect(screen.getByLabelText("Password").props).toMatchObject({
+      textContentType: "password",
+      autoComplete: "current-password",
+    });
+  });
+
+  it("hides the Face ID hint when biometrics are not enrolled", async () => {
+    await render(<SignInScreen />);
+    expect(screen.queryByTestId("face-id-copy")).toBeNull();
+  });
+
+  it("explains Face ID lock in plain words when biometrics are available", async () => {
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValue(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValue(true);
+    (LocalAuthentication.supportedAuthenticationTypesAsync as jest.Mock).mockResolvedValue([
+      LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION,
+    ]);
+    await render(<SignInScreen />);
+    expect(await screen.findByTestId("face-id-copy")).toHaveTextContent(/Face ID/);
+    expect(screen.getByTestId("face-id-copy")).toHaveTextContent(/Me › Settings/);
   });
 
   it("shows the password only on request", async () => {

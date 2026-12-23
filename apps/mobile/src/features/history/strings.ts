@@ -7,7 +7,7 @@ export const strings = {
     back: "Back",
     home: "Home",
     tryAgain: "Try again",
-    generic: "Something went wrong. Pull down to try again.",
+    generic: "Couldn't load this. Pull down to try again.",
     network: "Couldn't reach FFSA Hub. Check your connection and pull down to try again.",
     forbidden: "This isn't available on your account. If you think it should be, ask the office.",
     refreshFailed: (when: string) => `Couldn't refresh. Showing what was saved at ${when}.`,

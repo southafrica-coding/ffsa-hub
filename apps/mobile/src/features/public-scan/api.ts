@@ -138,7 +138,7 @@ export function createPublicFetch(deps: PublicFetchDeps): PublicFetch {
       const message =
         said.success && SERVER_WORDS.has(res.status)
           ? said.data.error
-          : `Something went wrong on the server (${res.status}). Try again.`;
+          : "Couldn't complete that. Try again.";
       throw new ApiError("http", message, res.status);
     }
 

@@ -2,7 +2,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import * as Brightness from "expo-brightness";
 import * as WebBrowser from "expo-web-browser";
-import { StyleSheet } from "react-native";
+import { Share, StyleSheet } from "react-native";
 
 import { ApiError } from "@/lib/api";
 import { apiFetch } from "@/lib/api-client";
@@ -192,5 +192,15 @@ describe("Ticket detail", () => {
     await render(<TicketDetailScreen ticketId="t-up" />);
     await fireEvent.press(await screen.findByRole("button", { name: "Try again" }));
     expect(await screen.findByTestId("ticket-code", { includeHiddenElements: true })).toBeTruthy();
+  });
+
+  it("shares the event without the ticket code", async () => {
+    const share = jest.spyOn(Share, "share").mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+    mockFetch.mockResolvedValue(makeTickets());
+    await render(<TicketDetailScreen ticketId="t-up" />);
+    await fireEvent.press(await screen.findByTestId("share-event"));
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({ title: "Send Night" }));
+    expect(JSON.stringify(share.mock.calls[0][0])).not.toContain("AbCdEfGhIjK");
+    share.mockRestore();
   });
 });

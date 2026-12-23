@@ -66,7 +66,7 @@ const FEED = {
 };
 
 const markReadCalls: unknown[] = [];
-function routes(feed: unknown) {
+function routes(feed: unknown, extra: Record<string, unknown> = {}) {
   return apiRoutes({
     "/api/me": makeMe(),
     "/api/notifications": feed,
@@ -74,6 +74,8 @@ function routes(feed: unknown) {
       markReadCalls.push(init?.body);
       return { ok: true };
     },
+    "/api/departments": [],
+    ...extra,
   });
 }
 
@@ -225,15 +227,24 @@ describe("Home", () => {
     expect(getTabBadge("home")).toBe(0);
   });
 
-  it("shortcuts go to Finance, Tickets, Bookings and Me", async () => {
+  it("shortcuts go to Finance, Tickets, Bookings, Departments and Me", async () => {
     mockFetch.mockImplementation(routes({ items: [] }));
     await renderHome();
     await fireEvent.press(await screen.findByRole("button", { name: "My Finance" }));
     await fireEvent.press(screen.getByRole("button", { name: "My Tickets" }));
     await fireEvent.press(screen.getByRole("button", { name: "Bookings" }));
+    await fireEvent.press(await screen.findByRole("button", { name: "Departments" }));
     await fireEvent.press(screen.getByRole("button", { name: "Me" }));
-    expect(mockRouter.navigate.mock.calls).toEqual([["/finance"], ["/tickets"], ["/bookings"], ["/me"]]);
+    expect(mockRouter.navigate.mock.calls).toEqual([["/finance"], ["/tickets"], ["/bookings"], ["/departments"], ["/me"]]);
     expect(screen.queryByRole("button", { name: "My Schools" })).toBeNull();
+  });
+
+  it("hides the Departments shortcut when /api/departments is not on this Hub", async () => {
+    mockFetch.mockImplementation(routes({ items: [] }, { "/api/departments": new ApiError("http", "missing", 404) }));
+    await renderHome();
+    expect(await screen.findByRole("button", { name: "My Finance" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Departments" })).toBeNull();
+    expect(screen.queryByTestId("shortcut-departments")).toBeNull();
   });
 
   it("My Schools shortcut: only when the schools gate says so, and it opens My Schools", async () => {

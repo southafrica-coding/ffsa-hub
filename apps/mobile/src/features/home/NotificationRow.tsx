@@ -33,6 +33,7 @@ const ICONS: Record<string, LucideIcon> = {
  * One feed item: icon tile (filled ink when unread), title (bold when
  * unread), what it's about, then when and the "Opens in browser" cue. Read
  * state is in the weight and the VoiceOver label, never colour alone.
+ * Sharing stays on detail screens so a Home row cannot leak personal details.
  */
 export function NotificationRow({
   item,

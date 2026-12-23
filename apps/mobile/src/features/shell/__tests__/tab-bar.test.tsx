@@ -26,7 +26,7 @@ const mockFetch = apiFetch as unknown as jest.Mock;
 const wrapper = ({ children }: { children: ReactNode }) => <MeProvider>{children}</MeProvider>;
 const flat = (style: unknown) => StyleSheet.flatten(style as never) ?? {};
 
-const ALL_ROUTES = ["index", "training", "finance", "prayer", "tickets", "me", "bookings", "schools", "history", "okrs", "ministries", "staff-decisions"];
+const ALL_ROUTES = ["index", "training", "finance", "prayer", "tickets", "me", "bookings", "schools", "history", "okrs", "ministries", "staff-decisions", "departments"];
 type Nested = { index: number; routes: readonly { name: string }[] };
 
 function barProps(focused: string, nested?: Nested, descriptors: Record<string, unknown> = {}) {

@@ -63,7 +63,7 @@ export const strings = {
     forbidden: "You don't have access to this student.",
     notFound: "That student isn't one you can see any more.",
     network: "You're offline. This will load when you're back.",
-    generic: "Something went wrong. Try again.",
+    generic: "Couldn't complete that. Try again.",
     retry: "Try again",
   },
   status: {

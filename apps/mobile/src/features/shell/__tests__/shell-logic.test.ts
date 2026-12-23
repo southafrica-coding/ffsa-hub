@@ -79,13 +79,15 @@ describe("tabs", () => {
   it.each([
     ["five tabs (everyone)", makeMe()],
     ["six tabs (Training staff)", makeMe({ training: { walkingWith: 1, programStaff: 0 } })],
-  ])("%s: every label fits a 360pt phone at the largest tab size, in the bold active weight", (_name, me) => {
+  ])("%s: every label fits a 360, 375 and 390pt phone at the largest tab size, in the bold active weight", (_name, me) => {
     const shown = visibleTabs(me);
-    const slot = 360 / shown.length - 4;
-    for (const t of shown) {
-      const widest = 11 * TAB_LABEL_MAX_SCALE; // 13pt
-      expect([t.label, textWidth(t.label, widest, ROBOTO_EXTRABOLD) <= slot]).toEqual([t.label, true]);
-      expect(textWidth(t.label, widest, ROBOTO_MEDIUM)).toBeLessThanOrEqual(slot);
+    for (const width of [360, 375, 390]) {
+      const slot = width / shown.length - 4;
+      for (const t of shown) {
+        const widest = 11 * TAB_LABEL_MAX_SCALE; // 13pt
+        expect([t.label, width, textWidth(t.label, widest, ROBOTO_EXTRABOLD) <= slot]).toEqual([t.label, width, true]);
+        expect(textWidth(t.label, widest, ROBOTO_MEDIUM)).toBeLessThanOrEqual(slot);
+      }
     }
   });
 
@@ -99,11 +101,11 @@ describe("tabs", () => {
     expect(tabForRoute("+not-found")).toBeUndefined();
   });
 
-  it("hidden routes (Bookings, Schools, History, OKRs, Ministries, Staff decisions) mark Home", () => {
-    for (const route of ["bookings", "schools", "history", "okrs", "ministries", "staff-decisions", "bookings/index"]) {
+  it("hidden routes (Bookings, Schools, History, OKRs, Ministries, Staff decisions, Departments) mark Home", () => {
+    for (const route of ["bookings", "schools", "history", "okrs", "ministries", "staff-decisions", "departments", "bookings/index"]) {
       expect([route, tabForRoute(route)?.id]).toEqual([route, "home"]);
     }
-    expect(HOME_ROUTES).toHaveLength(6);
+    expect(HOME_ROUTES).toHaveLength(7);
     // …but they are never a tab's own root.
     const home = TABS.find((t) => t.id === "home")!;
     expect(isTabRoot("bookings", home)).toBe(false);

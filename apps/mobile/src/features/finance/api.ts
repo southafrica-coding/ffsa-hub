@@ -97,7 +97,7 @@ export function userMessage(err: unknown): string {
     return err.message;
   }
   if (err instanceof Error && err.message) return err.message;
-  return "Something went wrong. Try again.";
+  return "Couldn't complete that. Try again.";
 }
 
 export function isForbidden(err: unknown) {

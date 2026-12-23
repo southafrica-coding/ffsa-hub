@@ -58,6 +58,8 @@ export const strings = {
     viewWaiver: "View signed waiver",
     viewWaiverHint: "Opens the signed waiver in a browser inside the app",
     waiverOpenFailed: "Couldn't open the waiver. Check your connection and try again.",
+    share: "Share event",
+    shareHint: "Opens the share sheet with the event name, time and place. The ticket code stays on this phone.",
   },
   checkIn: {
     context: "Events · Door",

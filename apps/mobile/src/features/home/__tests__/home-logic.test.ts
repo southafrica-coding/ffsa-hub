@@ -117,6 +117,12 @@ describe("resolveTarget", () => {
     expect(resolveTarget("/staff-decisions-old")).toEqual({ kind: "web", path: "/staff-decisions-old" });
   });
 
+  it("departments: the list, one department, and a sub-path open in the app", () => {
+    expect(resolveTarget("/departments")).toEqual({ kind: "app", path: "/departments" });
+    expect(resolveTarget("/departments/media")).toEqual({ kind: "app", path: "/departments/media" });
+    expect(resolveTarget("/departments/media/l10")).toEqual({ kind: "app", path: "/departments/media/l10" });
+  });
+
   it("the browser for everything else (today's feed items all go here)", () => {
     for (const href of ["/users?filter=pending", "/prayer-room?tab=practice", "/records-library/match-queue"]) {
       expect(resolveTarget(href)).toEqual({ kind: "web", path: href });

@@ -125,7 +125,7 @@ export function createBookingsFetch(deps: ApiDeps): BookingsFetch {
       const rec = asRecord(json);
       const said = typeof rec.error === "string" && rec.error.trim() ? rec.error.trim() : null;
       if (res.status < 500 && said) throw new ServerRefusal(said, res.status, rec);
-      throw new ApiError("http", `Something went wrong on the server (${res.status}). Try again.`, res.status);
+      throw new ApiError("http", "Couldn't complete that. Try again.", res.status);
     }
 
     if (!schema) return json as T;

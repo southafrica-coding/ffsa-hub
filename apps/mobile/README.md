@@ -12,7 +12,7 @@ It is an **independent app**: its own `package.json`, lockfile, `node_modules`, 
 - **Bottom tab bar**: Home · Finance · Prayer · Tickets · Me.
 - **Home**: the "needs you" feed (`GET /api/notifications`, the same items as the web dashboard), one yellow band when something is unread, grouped list (Needs you / Earlier), mark read, pull-to-refresh, offline copy, shortcuts (redesigned in R2: `LargeTitleScrollView`, the band and skeleton in `src/features/home/ui.tsx`, shortcuts as a kit `ListGroup`).
 - **Finance** (my finance, receipt capture, offline outbox), **Prayer** (week, set sheet, practice, my sets) and **Tickets** (my tickets, staff door check-in).
-- **Bookings** (spaces, vehicles, approvals, collect/return photos) and **My Schools** (enrolments, attendance, read-only): not tabs, opened from Home's shortcuts.
+- **Bookings** (spaces, vehicles, approvals, collect/return photos), **My Schools** (enrolments, attendance, read-only) and **Departments & Services** (`GET /api/departments`, `GET /api/services`): not tabs, opened from Home's shortcuts.
 - **Me**: name, email, roles; edit name and phone; notification settings; **Appearance** (Match phone / Light / Dark); **Documents** (household, driver's licence, passport photo, health insurance, and the staff CV for staff: `src/features/me/screens/`); a "More on the website" link and the privacy policy; app version; sign out (this phone only).
 - The design tokens and the component kit in `src/components` (redesign R1: `LargeTitle`, `NeedsYouBand`, `ListGroup`/`ListRow`, `SectionHeader`, `StatusChip`, `Button`, `Banner`, `TextField`, `SegmentedControl`, `Sheet`, `PhotoSlot`, `EmptyState`, `Skeleton`, `MoneyText`, `WebHint`, `Toggle`, plus `Text`, `Screen`, `Divider`). See `docs/redesign-kit.md`.
 - Final app icon and splash (Option 1, "Signature": black FF mark on `#FFB801`).
@@ -80,7 +80,7 @@ Anything `EXPO_PUBLIC_*` is baked into the app and readable by anyone who has it
 
 **Expo Go (quickest):** `npx expo start`, scan the QR code. Everything in the scaffold works in Expo Go.
 
-**Development build:** needed once the app uses native modules Expo Go doesn't include (camera, push and biometrics, coming later). A development build is made with EAS (`development` profile in `eas.json`) or locally with `npx expo run:ios` / `run:android` (Xcode / Android Studio required).
+**Development build:** needed for native modules Expo Go doesn't fully cover on every device (push notifications; camera, photo library and Face ID work in Expo Go for day-to-day checks). A development build is made with EAS (`development` profile in `eas.json`) or locally with `npx expo run:ios` / `run:android` (Xcode / Android Studio required).
 
 ## Commands
 
@@ -96,6 +96,8 @@ Anything `EXPO_PUBLIC_*` is baked into the app and readable by anyone who has it
 | `npx expo export --platform ios` | local bundle check (no EAS, no signing) |
 
 CI (`.github/workflows/mobile-ci.yml`) runs `types:check`, `typecheck`, `lint` and `test` on changes under `apps/mobile/`.
+
+TestFlight builds are a separate manual workflow (`.github/workflows/mobile-ios-testflight.yml`). Store listing copy lives in `docs/mobile-app-store-pack.md`. Neither is run from a pull request.
 
 ## How builds work (EAS, run by Jack)
 
@@ -121,6 +123,7 @@ app/                     routes (expo-router)
   (app)/tickets/         tickets, door check-in
   (app)/bookings/        bookings + hire requests (hidden route, Home shortcut)
   (app)/schools/         My Schools + attendance (hidden route, Home shortcut)
+  (app)/departments/     Departments & Services (hidden route, Home shortcut)
   (app)/me/              Me, edit profile, notification settings, appearance
 docs/                    planning docs and decisions
 src/
@@ -195,6 +198,7 @@ Built with the **Expo push service** (one server call reaches Apple APNs and Goo
 - Pages opened in the in-app browser don't share the app's sign-in, so the website may ask people to sign in there once.
 - Home's offline copy is per user and wiped on sign-out from Me. A forced sign-out (expired session) leaves it on the phone, keyed to that user only.
 - Deep links: `scheme: ffsahub` and `applinks:www.ffsahub.com` are declared, but the app doesn't handle any links yet. "Forgot password?" opens the website in the browser.
-- Push notifications are built (see "Push notifications" above) but stay off until Jack does the setup marked **needs Jack**. No biometrics yet.
+- Push notifications are built (see "Push notifications" above) but stay off until Jack does the setup marked **needs Jack**.
+- **Face ID lock** is built and off by default (Me › Settings). See `src/features/lock/README.md`.
 - The web is light-only, so pages opened in the in-app browser stay light in dark mode.
 - The app's tertiary grey is `#6B675D` (5.6:1 on white) since the redesign, so it is safe for body-size captions. (The web's `#7C786C` was 4.4:1.)

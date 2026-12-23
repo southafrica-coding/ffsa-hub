@@ -86,7 +86,7 @@ export function useFeed(userId: string | null) {
         setState({ ...INITIAL, status: "forbidden" });
         return;
       }
-      const message = err instanceof ApiError ? err.message : "Something went wrong. Try again.";
+      const message = err instanceof ApiError ? err.message : "Couldn't load this. Try again.";
       const offline = err instanceof ApiError && (err.kind === "network" || err.kind === "timeout");
       setState((s) =>
         s.items.length > 0 || s.status === "ready"

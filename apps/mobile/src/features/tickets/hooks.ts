@@ -102,7 +102,7 @@ export function useMyTickets(): MyTicketsState & { refreshing: boolean; refresh:
       setState((prev) =>
         prev.status === "ready"
           ? { ...prev, stale: true, refreshError: apiErr }
-          : { status: "error", message: apiErr?.message ?? "Something went wrong loading your tickets." },
+          : { status: "error", message: apiErr?.message ?? "Couldn't load your tickets. Try again." },
       );
     }
   }, []);

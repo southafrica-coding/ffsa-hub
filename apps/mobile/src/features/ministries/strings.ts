@@ -7,7 +7,7 @@ export const strings = {
     back: "Back",
     home: "Home",
     tryAgain: "Try again",
-    generic: "Something went wrong. Pull down to try again.",
+    generic: "Couldn't load this. Pull down to try again.",
     network: "Couldn't reach FFSA Hub. Check your connection and pull down to try again.",
     forbidden: "Ministries are for ministry leaders and leadership. Ask an admin if you need access.",
     notFound: "This ministry doesn't exist any more. It may have been deleted.",

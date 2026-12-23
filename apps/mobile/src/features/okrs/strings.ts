@@ -12,7 +12,7 @@ export const strings = {
     home: "Home",
     allGroups: "All groups",
     tryAgain: "Try again",
-    generic: "Something went wrong. Pull down to try again.",
+    generic: "Couldn't load this. Pull down to try again.",
     network: "Couldn't reach FFSA Hub. Check your connection and pull down to try again.",
     forbidden: "This isn't available on your account.",
     refreshFailed: (when: string) => `Couldn't refresh. Showing what was saved at ${when}.`,
@@ -27,7 +27,7 @@ export const strings = {
     stuck: "Stuck",
     complete: "Complete",
   } satisfies Record<OkrStatus, string>,
-  shortcut: { title: "OKRs", subtitle: "Every ministry's objectives for this cycle" },
+  shortcut: { title: "Team goals", subtitle: "Every ministry's objectives for this cycle" },
   cycle: {
     label: "Cycle",
     current: (name: string) => `${name} (current)`,

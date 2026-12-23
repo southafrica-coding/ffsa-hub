@@ -44,7 +44,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
         setState((prev) => ({
           status: prev.me ? "ready" : "error",
           me: prev.me,
-          error: err instanceof ApiError ? err.message : "Something went wrong loading your account.",
+          error: err instanceof ApiError ? err.message : "Couldn't load your account. Try again.",
         }));
       },
     );

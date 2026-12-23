@@ -192,7 +192,7 @@ Apple enrol https://developer.apple.com/programs/enroll/ · D-U-N-S https://deve
 - **Node 24** for apps/mobile (`.nvmrc`, `engines`); Node 25 is outside Expo SDK 58's supported range.
 - **Phase 1 slices (parallel draft PRs):** (1) shell + Home/notifications + Me/profile + docs, (2) My Finance + receipt capture (+ offline upload queue), (3) Tickets + staff check-in. Route-folder contract: Home `app/(app)/index.tsx`, Finance `app/(app)/finance/`, Tickets `app/(app)/tickets/`, Me `app/(app)/me/`.
 - **Not pre-approved:** any new database migration. Slices list migrations in their PR description; none are applied.
-- **CI:** the mobile workflow lives at apps/mobile/ci/mobile-ci.yml.txt because the GitHub token lacks `workflow` scope; move it to .github/workflows/mobile-ci.yml with a token that has that scope (or via the GitHub web UI).
+- **CI:** the mobile workflow lives at `.github/workflows/mobile-ci.yml`. It runs `types:check`, `typecheck`, `lint` and `test` on changes under `apps/mobile/`, `src/types/database.ts`, or the workflow file itself.
 
 ## Decisions (3 Nov 2026)
 

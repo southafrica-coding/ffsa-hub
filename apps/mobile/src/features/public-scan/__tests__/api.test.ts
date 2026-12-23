@@ -84,7 +84,7 @@ describe("createPublicFetch (no session)", () => {
 
   it("uses the app's words for a server failure, and never signs anyone out on 401/403", async () => {
     const boom = createPublicFetch({ baseUrl: BASE, fetchImpl: fakeFetch(() => json({ error: "stack trace…" }, 500)).impl });
-    await expect(boom("/x")).rejects.toMatchObject({ kind: "http", status: 500, message: "Something went wrong on the server (500). Try again." });
+    await expect(boom("/x")).rejects.toMatchObject({ kind: "http", status: 500, message: "Couldn't complete that. Try again." });
     const refused = createPublicFetch({ baseUrl: BASE, fetchImpl: fakeFetch(() => json({ error: "unauthenticated" }, 401)).impl });
     await expect(refused("/x")).rejects.toMatchObject({ kind: "http", status: 401 });
   });
@@ -179,8 +179,8 @@ describe("plain-English first-load errors", () => {
     expect(linkErrorMessage(new ApiError("network", "x"))).toMatch(/You're offline/);
     expect(linkErrorMessage(new ApiError("timeout", "x"))).toMatch(/You're offline/);
     expect(linkErrorMessage(new ApiError("http", "x", 429))).toMatch(/Wait a moment/);
-    expect(linkErrorMessage(new ApiError("http", "Something went wrong on the server (500). Try again.", 500))).toMatch(/\(500\)/);
-    expect(linkErrorMessage(new Error("?"))).toBe("Something went wrong. Try again.");
+    expect(linkErrorMessage(new ApiError("http", "Couldn't complete that. Try again.", 500))).toBe("Couldn't complete that. Try again.");
+    expect(linkErrorMessage(new Error("?"))).toBe("Couldn't complete that. Try again.");
   });
 
   it("names are trimmed and capped at 60", () => {

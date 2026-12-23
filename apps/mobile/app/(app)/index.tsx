@@ -1,5 +1,6 @@
 import { useRouter, type Href } from "expo-router";
 import {
+  Building2,
   CalendarDays,
   Check,
   CircleUser,
@@ -23,6 +24,7 @@ import { NotificationRow } from "@/features/home/NotificationRow";
 import { homeStrings as s } from "@/features/home/strings";
 import { HomeSkeleton, refreshHaptic } from "@/features/home/ui";
 import { useFeed } from "@/features/home/use-feed";
+import { useDepartmentsShortcut } from "@/features/departments/shortcut";
 import { useMinistriesShortcut } from "@/features/ministries/shortcut";
 import { strings as ministriesStrings } from "@/features/ministries/strings";
 import { strings as okrsStrings } from "@/features/okrs/strings";
@@ -50,6 +52,7 @@ export default function HomeScreen() {
   const feed = useFeed(session?.user?.id ?? null);
   const showSchools = useSchoolsShortcut();
   const showMinistries = useMinistriesShortcut();
+  const showDepartments = useDepartmentsShortcut();
   const showStaffDecisions = useStaffDecisionsAccess() === "allowed";
   const { needsYou, earlier } = groupFeed(feed.items);
   const now = feed.asOf;
@@ -188,6 +191,15 @@ export default function HomeScreen() {
           subtitle={s.shortcuts.bookings.subtitle}
           onPress={() => router.navigate("/bookings")}
         />
+        {showDepartments ? (
+          <ListRow
+            testID="shortcut-departments"
+            icon={Building2}
+            title={s.shortcuts.departments.title}
+            subtitle={s.shortcuts.departments.subtitle}
+            onPress={() => router.navigate("/departments")}
+          />
+        ) : null}
         {showSchools ? (
           <ListRow
             icon={GraduationCap}

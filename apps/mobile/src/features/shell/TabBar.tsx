@@ -99,6 +99,7 @@ function TabButton({
       style={({ pressed }) => ({
         flex: 1,
         minHeight: touch.minTarget,
+        minWidth: touch.floor,
         alignItems: "center",
         justifyContent: "center",
         paddingTop: 6,

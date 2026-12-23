@@ -120,7 +120,7 @@ export function verdictFromError(err: unknown, title: string = strings.result.ne
   return {
     kind: "needs_attention",
     title,
-    detail: err instanceof ApiError ? err.message : "Something went wrong. Try again, or find the guest by name.",
+    detail: err instanceof ApiError ? err.message : "Couldn't complete that. Try again, or find the guest by name.",
     style: "outline",
     icon: "alert",
     haptic: "error",

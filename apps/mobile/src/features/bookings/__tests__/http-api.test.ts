@@ -71,7 +71,8 @@ describe("bookingsFetch", () => {
     const e5 = await h.f("/api/x").catch((e: unknown) => e);
     expect(e5).toBeInstanceOf(ApiError);
     expect(e5).not.toBeInstanceOf(ServerRefusal);
-    expect((e5 as ApiError).message).toMatch(/\(500\)/);
+    expect((e5 as ApiError).message).toBe("Couldn't complete that. Try again.");
+    expect((e5 as ApiError).message).not.toMatch(/\d{3}/);
     const h2 = harness(() => new Response("", { status: 400 }));
     expect(await h2.f("/api/x").catch((e: unknown) => e)).not.toBeInstanceOf(ServerRefusal);
   });
@@ -207,7 +208,7 @@ describe("the bookings API contract (mocked fetch)", () => {
     expect(userMessage(new ApiError("forbidden", "x", 403))).toMatch(/isn't available on your account/);
     expect(userMessage(new ApiError("http", "x", 404))).toMatch(/couldn't be found/);
     expect(userMessage(new ApiError("unauthenticated", "x", 401))).toMatch(/signed out/);
-    expect(userMessage("??")).toBe("Something went wrong. Try again.");
+    expect(userMessage("??")).toBe("Couldn't complete that. Try again.");
     expect(isTransient(new ApiError("network", "x"))).toBe(true);
     expect(isTransient(new ApiError("http", "x", 503))).toBe(true);
     expect(isTransient(new ServerRefusal("bad", 400, {}))).toBe(false);

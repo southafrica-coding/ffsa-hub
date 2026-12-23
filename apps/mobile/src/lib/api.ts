@@ -35,6 +35,9 @@ export type AuthFailure = "unauthenticated" | "deactivated";
 
 export const DEACTIVATED_MESSAGE = "This account has been deactivated. Contact your administrator.";
 
+/** Shown for HTTP failures. Never includes a status code. */
+export const HTTP_ERROR_MESSAGE = "Couldn't complete that. Try again.";
+
 // ── Client ──────────────────────────────────────────────────────────────────
 
 export type ApiDeps = {
@@ -127,7 +130,7 @@ export function createApiFetch(deps: ApiDeps): ApiFetch {
       throw new ApiError("forbidden", "You don't have access to this.", 403);
     }
     if (!res.ok) {
-      throw new ApiError("http", `Something went wrong on the server (${res.status}). Try again.`, res.status);
+      throw new ApiError("http", HTTP_ERROR_MESSAGE, res.status);
     }
 
     const json = await readJson(res);

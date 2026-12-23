@@ -166,7 +166,7 @@ const hiddenUrls: [string, string][] = [
   ["/schools/abc", "Screen school"],
 ];
 
-describe("hidden routes (Bookings, Schools, History, OKRs, Ministries, Staff decisions)", () => {
+describe("hidden routes (Bookings, Schools, History, OKRs, Ministries, Staff decisions, Departments)", () => {
   const homeSelected = () =>
     expect(screen.getByRole("tab", { name: "Home" }).props.accessibilityState).toMatchObject({ selected: true });
 
