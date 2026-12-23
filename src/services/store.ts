@@ -677,7 +677,7 @@ export async function moveFulfilment(
 export type SettleOutcome =
   | { outcome: "settled"; order: StoreOrder; plan: SettlementPlan; stockShort: string[] }
   | { outcome: "already" }
-  | { outcome: "error"; error: string };
+  | { outcome: "error"; error: string; code?: string };
 
 /**
  * Flip an order to paid and apply what it buys. The status flip is guarded
@@ -691,21 +691,32 @@ export async function settleStoreOrder(
     providerPaymentId?: string | null;
     markedPaidBy?: string | null;
     planFor: (order: StoreOrder, items: StoreOrderItem[], products: StoreProduct[]) => SettlementPlan;
+    /**
+     * EFT auto-settle on proof upload (519): stamp eft_auto_settled_at in the
+     * SAME guarded update, and only for an EFT order that has its proof. The
+     * one conditional UPDATE is the row claim, so a double upload, a retry or
+     * a race with Mark paid settles once. Without migration 519 the column is
+     * missing, the update fails as a whole and nothing changes (code 42703 /
+     * PGRST204 comes back so the caller can keep today's pending behaviour).
+     */
+    eftAutoSettle?: boolean;
   }
 ): Promise<SettleOutcome> {
-  const { data: order, error } = await supabase
+  const now = new Date().toISOString();
+  let claim = supabase
     .from("store_orders")
     .update({
       status: "paid",
-      paid_at: new Date().toISOString(),
+      paid_at: now,
       provider_payment_id: input.providerPaymentId ?? null,
       marked_paid_by: input.markedPaidBy ?? null,
+      ...(input.eftAutoSettle ? { eft_auto_settled_at: now } : {}),
     })
     .eq("id", input.orderId)
-    .eq("status", "pending")
-    .select("*")
-    .maybeSingle();
-  if (error) return { outcome: "error", error: error.message };
+    .eq("status", "pending");
+  if (input.eftAutoSettle) claim = claim.eq("payment_method", "eft").not("eft_proof_path", "is", null).is("eft_auto_settled_at", null);
+  const { data: order, error } = await claim.select("*").maybeSingle();
+  if (error) return { outcome: "error", error: error.message, code: error.code };
   if (!order) return { outcome: "already" };
 
   const { data: items, error: itemsErr } = await getOrderItems(supabase, order.id);

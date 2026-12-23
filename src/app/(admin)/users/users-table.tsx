@@ -717,13 +717,13 @@ export function UsersTable({
             active={arrivalFilter === "only"}
             onClick={() => setArrivalFilter((v) => (v === "only" ? "all" : "only"))}
           >
-            Not arrived yet
+            Not enrolled yet
           </FilterChip>
           <FilterChip
             active={arrivalFilter === "hide"}
             onClick={() => setArrivalFilter((v) => (v === "hide" ? "all" : "hide"))}
           >
-            Hide not arrived
+            Hide not enrolled
           </FilterChip>
         </div>
 
@@ -849,9 +849,9 @@ export function UsersTable({
                             awaitingArrivalByUser[user.id].startsOn
                               ? `, which starts ${formatInviteDate(awaitingArrivalByUser[user.id].startsOn!)}`
                               : ""
-                          } — not marked arrived yet.`}
+                          } — not marked enrolled yet.`}
                         >
-                          Not arrived yet
+                          Not enrolled yet
                         </Badge>
                       )}
                       {/* "Invited" already implies no password, so only flag

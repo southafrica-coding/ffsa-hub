@@ -6,6 +6,7 @@ import { coverSrcsFor } from "@/lib/store/cover";
 import { checkCouponCode, couponGuessAllowed } from "@/lib/store/coupon-server";
 import { couponCodeField } from "@/lib/store/coupons";
 import { storeAdminClient } from "@/lib/store/db";
+import { isPrintedEditionSlug, preorderReadyLabel } from "@/lib/store/printed-edition";
 import type { StoreProduct, StoreVariant } from "@/lib/store/types";
 import { getProductsByIds, listVariants, readPublicShippingFeeCents } from "@/services/store";
 import { NO_STORE, readJson } from "../_shared";
@@ -48,7 +49,7 @@ export async function POST(request: Request) {
     const product = catalogue.products.find((p) => p.id === line.productId);
     const variant = catalogue.variants.find((v) => v.id === line.variantId);
     return one.ok
-      ? { ok: true, title: product!.title, kind: product!.kind, variant: variant?.label ?? null, quantity: one.cart.lines[0].quantity, unitCents: one.cart.lines[0].unitPriceCents, totalCents: one.cart.lines[0].lineTotalCents, ships: one.cart.lines[0].ships, productId: line.productId, cover: covers[product!.id] ?? null }
+      ? { ok: true, title: product!.title, kind: product!.kind, variant: variant?.label ?? null, quantity: one.cart.lines[0].quantity, unitCents: one.cart.lines[0].unitPriceCents, totalCents: one.cart.lines[0].lineTotalCents, ships: one.cart.lines[0].ships, preorder: product!.is_preorder ? { label: preorderReadyLabel(product!), printed: isPrintedEditionSlug(product!.slug) } : null, productId: line.productId, cover: covers[product!.id] ?? null }
       : { ok: false, title: product?.title ?? "Unavailable", error: one.error, productId: line.productId };
   });
 

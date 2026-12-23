@@ -108,8 +108,8 @@ describe("buildJourney", () => {
       "Check-in · okay",
       "Flagged · needs care",
       "Graded · BIB 101 · B+",
-      "Arrived",
       "Enrolled",
+      "Accepted",
     ]);
     expect(JSON.stringify(items)).not.toContain("PRIVATE-ISH TEXT");
     expect(items[0].detail).toBe("Met · Daniel");

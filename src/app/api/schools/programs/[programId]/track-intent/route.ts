@@ -46,6 +46,13 @@ async function authorise(programId: string) {
   return null;
 }
 
+// Who gets emailed comes from the same one-row-per-person list as the counts. If
+// people could not be matched across application and enrolment, that list can
+// hold someone twice, so nothing is previewed or sent until it can.
+const MATCHING_UNAVAILABLE = {
+  error: "Could not match applicants to their accounts just now, so the list could include someone twice. Try again shortly.",
+};
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ programId: string }> }
@@ -58,7 +65,8 @@ export async function GET(
   if (!mode) return NextResponse.json({ error: "mode must be send or remind" }, { status: 400 });
 
   const admin = createAdminClient() as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-  const { people } = await loadTrackPipeline(admin, programId);
+  const { people, countsUnavailable } = await loadTrackPipeline(admin, programId);
+  if (countsUnavailable) return NextResponse.json(MATCHING_UNAVAILABLE, { status: 503 });
   const recipients = pick(people, mode).map((p) => ({
     name: p.name,
     email: p.email,
@@ -80,7 +88,8 @@ export async function POST(
   if (!mode) return NextResponse.json({ error: "mode must be send or remind" }, { status: 400 });
 
   const admin = createAdminClient() as any; // eslint-disable-line @typescript-eslint/no-explicit-any
-  const { segments, people } = await loadTrackPipeline(admin, programId);
+  const { segments, people, countsUnavailable } = await loadTrackPipeline(admin, programId);
+  if (countsUnavailable) return NextResponse.json(MATCHING_UNAVAILABLE, { status: 503 });
   const { data: program } = await admin.from("programs").select("name").eq("id", programId).maybeSingle();
   const programName: string = program?.name ?? "the programme";
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://ffsahub.com";

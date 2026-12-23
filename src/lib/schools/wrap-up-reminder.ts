@@ -108,12 +108,12 @@ function endedOn(endDate: string): string {
 function arrivedLine(n: number, mode: "first" | "follow"): string {
   if (mode === "follow") {
     return n === 1
-      ? "1 student who arrived still needs an outcome recorded."
-      : `${n} students who arrived still need an outcome recorded.`;
+      ? "1 enrolled student still needs an outcome recorded."
+      : `${n} enrolled students still need an outcome recorded.`;
   }
   return n === 1
-    ? "1 student who arrived still doesn’t have an outcome recorded, so they don’t show as graduated."
-    : `${n} students who arrived still don’t have an outcome recorded, so none of them show as graduated.`;
+    ? "1 enrolled student still doesn’t have an outcome recorded, so they don’t show as graduated."
+    : `${n} enrolled students still don’t have an outcome recorded, so none of them show as graduated.`;
 }
 
 export function reminderText(

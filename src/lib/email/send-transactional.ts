@@ -18,6 +18,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed, markDropped } from "./ledger";
 import { getResend } from "@/lib/email/resend";
+import { isSandboxSkippedId } from "@/lib/email/send-mode";
 import { loadProgramEmailAttachments } from "./program-email-documents";
 
 export type SendTransactionalInput = {
@@ -155,6 +156,12 @@ export async function sendTransactional(
         : error.message ?? "Resend send failed";
     await markFailed(admin, ledgerId, message);
     return { ok: false, error: message, suppressed: false };
+  }
+  // Sandbox (previews, local, tests): nothing was sent. The ledger is the
+  // shared database, so record the truth — dropped — never "sent".
+  if (isSandboxSkippedId(data?.id)) {
+    await markDropped(admin, ledgerId, "sandbox: not sent outside production");
+    return { ok: true, id: null };
   }
   await markSent(admin, ledgerId, data?.id ?? null);
   return { ok: true, id: data?.id ?? null };

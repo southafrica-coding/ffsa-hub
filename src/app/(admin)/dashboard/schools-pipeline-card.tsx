@@ -1,14 +1,20 @@
 "use client";
 
 import Link from "next/link";
+import { STAGE_LABELS } from "@/lib/training/stage-counts";
 import { useSchoolsAnalytics, type ProgramAnalytics } from "./use-schools-analytics";
 import { WidgetShell } from "./widget-shell";
 
-// Where students fall out between applying and arriving.
+// Where people are between applying and enrolling.
 //
-// The funnel bars are scaled against APPLICATIONS for that program, so the
-// visual width is the real drop-off — not each stage normalised to full width,
-// which would make every school look identical.
+// Each person is in one stage only (lib/training/stage-counts), so the bars
+// are scaled against everyone at that school (the Total) and add up to it.
+// Not each stage normalised to full width, which would make every school look
+// identical.
+//
+// School names wrap instead of being cut short with an ellipsis, which made two
+// different "Fire & Fragrance …" schools look like one. On a phone the name takes its own line and the two
+// rates sit under it; from 480px they share the row, like the counts card.
 export function SchoolsPipelineCard() {
   const state = useSchoolsAnalytics();
 
@@ -16,8 +22,8 @@ export function SchoolsPipelineCard() {
   const { programs, totals } = state.data;
   if (programs.length === 0) return null;
 
-  // Nothing to show a funnel for until at least one application exists.
-  const withApplications = programs.filter((p) => p.applications > 0);
+  // Nothing to show a funnel for until at least one person is in the pipeline.
+  const withApplications = programs.filter((p) => p.stages.total > 0);
   if (withApplications.length === 0) return null;
 
   return (
@@ -38,9 +44,9 @@ export function SchoolsPipelineCard() {
             hint="of decided applications"
           />
           <RateCell
-            label="Accepted → arrived"
-            value={totals.arrivalRate}
-            hint="of accepted students"
+            label="Accepted → enrolled"
+            value={totals.enrollmentRate}
+            hint="of everyone accepted"
           />
         </div>
       )}
@@ -56,15 +62,16 @@ export function SchoolsPipelineCard() {
               borderBottom: "1px solid var(--surface-2)",
             }}
           >
-            <div className="flex items-baseline justify-between" style={{ gap: "1rem" }}>
+            <div
+              className="flex flex-col gap-x-4 gap-y-1 min-[480px]:flex-row min-[480px]:items-baseline min-[480px]:justify-between"
+            >
               <p
                 style={{
                   fontSize: "13px",
                   fontWeight: 500,
                   color: "var(--text-primary)",
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
+                  minWidth: 0,
+                  overflowWrap: "anywhere",
                 }}
               >
                 {p.name}
@@ -79,7 +86,7 @@ export function SchoolsPipelineCard() {
               >
                 {p.acceptanceRate === null ? "—" : `${p.acceptanceRate}% accepted`}
                 {" · "}
-                {p.arrivalRate === null ? "—" : `${p.arrivalRate}% arrived`}
+                {p.enrollmentRate === null ? "—" : `${p.enrollmentRate}% enrolled`}
               </p>
             </div>
 
@@ -92,13 +99,20 @@ export function SchoolsPipelineCard() {
 }
 
 function Funnel({ program: p }: { program: ProgramAnalytics }) {
+  const c = p.stages;
   const stages = [
-    { label: "Applied", value: p.applications, color: "var(--text-tertiary)" },
-    { label: "Accepted", value: p.accepted, color: "var(--ink)" },
-    { label: "Enrolled", value: p.enrolled, color: "hsl(160 50% 42%)" },
-    { label: "Arrived", value: p.arrived, color: "hsl(160 60% 55%)" },
+    { label: STAGE_LABELS.applied, value: c.applied, color: "var(--text-tertiary)" },
+    { label: STAGE_LABELS.accepted, value: c.accepted, color: "var(--ink)" },
+    { label: STAGE_LABELS.enrolled, value: c.enrolled, color: "hsl(160 50% 42%)" },
+    // The others only when someone is in them, so the bars add up to Total.
+    ...(
+      ["waitlisted", "declined", "withdrawn", "left", "other"] as const
+    )
+      .filter((key) => c[key] > 0)
+      .map((key) => ({ label: STAGE_LABELS[key], value: c[key], color: "var(--rule-strong, #bbb)" })),
+    { label: "Total", value: c.total, color: "transparent" },
   ];
-  const max = Math.max(p.applications, 1);
+  const max = Math.max(c.total, 1);
 
   return (
     <div style={{ marginTop: "0.6rem", display: "grid", gap: "4px" }}>
@@ -115,7 +129,7 @@ function Funnel({ program: p }: { program: ProgramAnalytics }) {
               fontWeight: 700,
               color: "var(--text-tertiary)",
               textTransform: "uppercase",
-              width: "52px",
+              width: "60px",
               flexShrink: 0,
             }}
           >

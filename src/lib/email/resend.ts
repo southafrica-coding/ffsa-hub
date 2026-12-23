@@ -1,4 +1,5 @@
 import { Resend } from "resend";
+import { getEmailSendMode, sandboxResendClient } from "@/lib/email/send-mode";
 
 // Shared, lazily-constructed Resend client.
 //
@@ -15,6 +16,12 @@ import { Resend } from "resend";
 // the one email that needed it, and it fails loudly, naming the variable.
 // Callers that would rather degrade than throw can check isEmailConfigured()
 // first.
+//
+// SEND MODE (stream 0B): outside production (VERCEL_ENV !== "production")
+// the client handed out is wrapped by sandboxResendClient, so emails.send and
+// batch.send only reach EMAIL_SANDBOX_ALLOWLIST (or EMAIL_SANDBOX_REDIRECT)
+// and are otherwise skipped. Previews share the prod database; this is what
+// stops them emailing real contacts. See ./send-mode.ts.
 
 let client: Resend | null = null;
 let cachedKey: string | null = null;
@@ -35,5 +42,5 @@ export function getResend(): Resend {
     client = new Resend(key);
     cachedKey = key;
   }
-  return client;
+  return getEmailSendMode() === "live" ? client : sandboxResendClient(client);
 }

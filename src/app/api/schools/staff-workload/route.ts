@@ -2,9 +2,12 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { manageablePrograms } from "@/lib/auth/check-schools-access";
+import { APPLIED_APPLICATION_STATUSES } from "@/lib/training/stage-counts";
 
-// Admin view: how many active applications + active enrollments each staff
-// member currently holds. Used to spot lopsided workloads.
+// Admin view: how many applied (undecided) applications + accepted or enrolled
+// students each staff member currently holds. Used to spot lopsided workloads.
+// Applied / accepted / enrolled mean what they mean everywhere else
+// (lib/training/stage-counts).
 export async function GET() {
   const supabase = await createClient();
   const {
@@ -46,12 +49,13 @@ export async function GET() {
     sb.from("application_responses")
       .select("assigned_staff_id, status, program_id")
       .not("assigned_staff_id", "is", null)
-      .in("status", ["submitted", "references_received", "interview_scheduled", "changes_requested", "resubmitted", "waitlisted"]),
+      .is("removed_at", null)
+      .in("status", [...APPLIED_APPLICATION_STATUSES]),
     sb.from("enrollments")
       .select("assigned_staff_id, status, program_id")
       .not("assigned_staff_id", "is", null)
       .is("removed_at", null)
-      .in("status", ["active", "waiting_for_arrival", "arrived", "on_hold"]),
+      .in("status", ["waiting_for_arrival", "arrived"]),
   ]);
   if (
     (appsResult as { error?: unknown }).error ||

@@ -23,6 +23,7 @@ import { buildStudentItems, type StudentAssignmentItem } from "@/lib/schools/lms
 import { getProgramClassroom } from "@/services/lms-content";
 import { isClassroomEnrollment, publishedOnly, type LmsCourseTree } from "@/lib/schools/lms-content";
 import { Masthead, KpiStrip, Kpi, StatusPill, type Tone } from "@/components/ffsa";
+import { enrollmentStatusDisplay } from "@/lib/schools/wrap-up";
 
 const ENROLLMENT_TONE: Record<string, Tone> = {
   arrived: "good",
@@ -163,7 +164,7 @@ export default async function EnrollmentDetailPage({
         actions={
           <>
             <StatusPill tone={ENROLLMENT_TONE[enrollment.status] ?? "quiet"}>
-              {enrollment.status.replace(/_/g, " ")}
+              {enrollmentStatusDisplay(enrollment.status)}
             </StatusPill>
             <TranscriptButton
               userId={enrollment.user_id}

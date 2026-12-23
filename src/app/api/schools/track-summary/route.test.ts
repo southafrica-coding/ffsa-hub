@@ -8,6 +8,7 @@ const state = {
   inFlight: 0,
   maxInFlight: 0,
   programFilter: null as string[] | null,
+  unavailable: new Set<string>(),
 };
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -31,8 +32,8 @@ vi.mock("@/lib/schools/track-pipeline", () => ({
     await new Promise((r) => setTimeout(r, 30 - state.programs.findIndex((p) => p.id === programId) * 5));
     state.inFlight--;
     return state.segmented.has(programId)
-      ? { segments: [{ id: `s-${programId}` }], people: [{ programId }] }
-      : { segments: [], people: [] };
+      ? { segments: [{ id: `s-${programId}` }], people: [{ programId }], countsUnavailable: state.unavailable.has(programId) }
+      : { segments: [], people: [], countsUnavailable: false };
   },
   summariseAcceptedTrack: (people: Array<{ programId: string }>) => ({ summaryFor: people[0].programId }),
 }));
@@ -52,6 +53,7 @@ beforeEach(() => {
   state.inFlight = 0;
   state.maxInFlight = 0;
   state.programFilter = null;
+  state.unavailable = new Set();
 });
 
 describe("GET /api/schools/track-summary", () => {
@@ -82,5 +84,12 @@ describe("GET /api/schools/track-summary", () => {
     state.user = { id: "u1" };
     state.scopes = { globalLevel: null, programLevels: {} };
     expect((await GET()).status).toBe(403);
+  });
+
+  it("fails closed with a 500 when people could not be matched, so the widget hides instead of showing counts that may double count", async () => {
+    state.unavailable = new Set(["p3"]);
+    const res = await GET();
+    expect(res.status).toBe(500);
+    expect((await res.json()).programs).toBeUndefined();
   });
 });
