@@ -3,9 +3,10 @@ import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { bad, fleetAuth } from "@/lib/fleet/api";
 import { insertFleetFile } from "@/services/fleet";
+import { FLEET_FILE_TYPES } from "@/lib/fleet/file-types";
 
 // Same types and size as the Fleet app (and the fleet-files bucket, migration 350).
-const ALLOWED = ["image/jpeg", "image/png", "image/webp", "image/gif", "image/heic", "image/heif", "application/pdf"];
+const ALLOWED = FLEET_FILE_TYPES;
 const MAX_BYTES = 20 * 1024 * 1024;
 const EXT: Record<string, string> = {
   "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif",

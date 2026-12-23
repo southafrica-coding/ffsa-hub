@@ -46,6 +46,7 @@ export async function GET(request: Request) {
     failed: number;
     done: boolean;
     rateLimited?: boolean;
+    dailyCapReached?: boolean;
   }> = [];
   // Each campaign run stops itself at ~40s. Don't start another campaign
   // once a run has eaten into the 60s limit — the next tick picks it up.
@@ -59,6 +60,7 @@ export async function GET(request: Request) {
       failed: r.failed,
       done: r.done,
       rateLimited: r.rateLimited,
+      dailyCapReached: r.dailyCapReached,
     });
     // Resend said "try later" — stop the whole run, resume next time.
     if (r.rateLimited) break;

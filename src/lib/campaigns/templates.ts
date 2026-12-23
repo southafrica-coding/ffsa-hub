@@ -10,7 +10,7 @@ export type CampaignTemplate = {
   id: string;
   name: string;
   tagline: string;
-  vibe: "story" | "update" | "announce" | "appeal" | "recap" | "invite";
+  vibe: "story" | "update" | "announce" | "appeal" | "recap" | "invite" | "letter";
   build(makeId: () => string): CampaignBody;
 };
 
@@ -292,10 +292,42 @@ const INVITATION: CampaignTemplate = {
 };
 
 // ────────────────────────────────────────────────────────────
+// 7. Plain — a personal letter
+// ────────────────────────────────────────────────────────────
+
+const PLAIN: CampaignTemplate = {
+  id: "plain",
+  name: "Plain",
+  tagline: "A personal letter. No banner, cards or buttons — one column, one image, a signature.",
+  vibe: "letter",
+  build: (id) => ({
+    version: 1,
+    design: {
+      layout: "plain",
+      showHeader: false,
+      contentWidthPx: 560,
+      borderWidth: 0,
+      borderRadiusPx: 0,
+      pageBgColor: "#ffffff",
+      contentBgColor: "#ffffff",
+      signature: { name: "", role: "" },
+    },
+    blocks: [
+      b(id, "text", { text: "Hi [First Name]," }),
+      b(id, "text", {
+        text:
+          'I wanted to write to you directly. One or two short paragraphs is enough. A link stays a link, like <a href="https://www.ffsahub.com">the Hub</a>.',
+      }),
+    ],
+  }),
+};
+
+// ────────────────────────────────────────────────────────────
 // Registry
 // ────────────────────────────────────────────────────────────
 
 export const CAMPAIGN_TEMPLATES: CampaignTemplate[] = [
+  PLAIN,
   LONG_READ,
   UPDATE,
   ANNOUNCEMENT,

@@ -13,6 +13,7 @@ import {
   type ShippingErrors,
   type ShippingFieldKey,
 } from "@/lib/store/shipping-client";
+import { PRINTED_COLLECT_PLACE } from "@/lib/store/printed-edition";
 import { inputClass } from "../_components/ui";
 
 /** The id the form focuses when a field has an error. */
@@ -100,6 +101,7 @@ export function DeliverySection({
   onPhone,
   errors,
   provinces = SA_PROVINCES,
+  printedBook = false,
 }: {
   feeCents: number;
   choice: FulfilmentChoice;
@@ -110,6 +112,8 @@ export function DeliverySection({
   onPhone: (v: string) => void;
   errors: ShippingErrors;
   provinces?: readonly string[];
+  /** The cart has the printed Year-End Review: collection is from our offices. Everything else keeps the "reception" wording. */
+  printedBook?: boolean;
 }) {
   const ship = choice === "delivery";
   const props = (k: ShippingFieldKey) => {
@@ -135,9 +139,9 @@ export function DeliverySection({
               value="collect"
               checked={!ship}
               onSelect={() => onChoice("collect")}
-              title="Collect at base"
+              title={printedBook ? "Collect" : "Collect at base"}
               price="Free"
-              hint="Collect from reception in Potchefstroom. We'll email you when it's ready."
+              hint={printedBook ? `Collect from ${PRINTED_COLLECT_PLACE}. We'll email you when it's ready.` : "Collect from reception in Potchefstroom. We'll email you when it's ready."}
             />
             <ChoiceCard
               value="delivery"

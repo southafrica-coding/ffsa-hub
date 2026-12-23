@@ -13,7 +13,7 @@
  * more than density, so do not shrink answers to fit more in.
  */
 
-import { useEffect, useState } from "react";
+import { Component, useEffect, useState, type ErrorInfo, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import {
   INTERVIEW_OUTCOME_LABEL,
@@ -21,6 +21,46 @@ import {
   type InterviewOutcome,
 } from "@/lib/schools/interview-outcomes";
 import { cn } from "@/lib/utils/cn";
+
+/**
+ * Keeps one part of the review screen from taking the rest down. A bad answer,
+ * reference or email row shows a line here; the interview notes box beside it
+ * stays mounted with whatever was typed.
+ */
+/** The digest Next puts on redirect(), notFound() and friends. */
+export function isNextControlFlowError(error: unknown): boolean {
+  const digest = (error as { digest?: unknown } | null)?.digest;
+  return typeof digest === "string" && digest.startsWith("NEXT_");
+}
+
+export class ReviewSectionBoundary extends Component<
+  { label: string; children: ReactNode },
+  { failed: boolean; error: unknown }
+> {
+  state: { failed: boolean; error: unknown } = { failed: false, error: null };
+
+  static getDerivedStateFromError(error: unknown) {
+    return { failed: true, error };
+  }
+
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    if (isNextControlFlowError(error)) return;
+    console.error(`[hub] applicant review: ${this.props.label} failed`, error, info.componentStack);
+  }
+
+  render() {
+    if (this.state.failed) {
+      // redirect() and notFound() are control flow, not failures: let them reach Next.
+      if (isNextControlFlowError(this.state.error)) throw this.state.error;
+      return (
+        <p role="alert" className="px-5 py-4 text-[13px] text-destructive">
+          Could not show {this.props.label}. Your interview notes are not affected.
+        </p>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export type ReviewAnswer = { question_id: string; question_label: string; answer: string };
 
@@ -99,6 +139,9 @@ export function ApplicantReview({
   onInterviewNotesChange,
   onInterviewOutcomeChange,
   onSaveInterview,
+  onInterviewBlur,
+  interviewBlocked = false,
+  interviewStatus,
   interviewSaving,
   interviewFeedback,
   acceptConsequence,
@@ -144,6 +187,12 @@ export function ApplicantReview({
   onInterviewNotesChange: (value: string) => void;
   onInterviewOutcomeChange: (value: InterviewOutcome) => void;
   onSaveInterview: () => void;
+  /** Leaving the notes box or the outcome select saves them. */
+  onInterviewBlur?: () => void;
+  /** True while the reviewer has to choose between the Hub copy and the device copy. */
+  interviewBlocked?: boolean;
+  /** Saving / saved / kept-on-this-device line and the restored-notes notice. */
+  interviewStatus?: React.ReactNode;
   interviewSaving: boolean;
   interviewFeedback: { tone: "ok" | "error"; text: string } | null;
   /** Mono sentence beside the decision buttons, stating what Accept does. */
@@ -202,7 +251,9 @@ export function ApplicantReview({
   const updated = new Set(updatedQuestionIds ?? []);
 
   return createPortal(
-    <div className="fixed inset-0 z-50 flex flex-col bg-white">
+    // data-pause-auto-refresh: the shell's 10-second refresh stays off while
+    // this screen is open. A refresh that fails reloads the page.
+    <div data-pause-auto-refresh="" className="fixed inset-0 z-50 flex flex-col bg-white">
       {/* ── Pipeline strip. Horizontal on a phone so the new send-back stages still fit. ── */}
       <div className="flex shrink-0 items-start gap-2 border-b border-ink bg-[var(--surface-hover)] px-3 py-3 md:px-6">
         <div className="flex min-w-0 flex-1 flex-nowrap gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden md:flex-wrap">
@@ -274,6 +325,7 @@ export function ApplicantReview({
                 <ChangeRequestHistoryList items={requestHistory} />
               </div>
             )}
+            <ReviewSectionBoundary label="the answers">
             {answers.length === 0 ? (
               <p className="mono-label py-10 text-center">No answers on this application</p>
             ) : (
@@ -305,6 +357,7 @@ export function ApplicantReview({
               );
               })
             )}
+            </ReviewSectionBoundary>
 
             {extras && (
               <div className="pb-6">
@@ -315,7 +368,9 @@ export function ApplicantReview({
                 <div className="section-bar -mx-6 mt-2 md:-mx-7">
                   <span className="section-bar-title">Chasing, history &amp; assignment</span>
                 </div>
-                <div className="mt-5">{extras}</div>
+                <div className="mt-5">
+                  <ReviewSectionBoundary label="this section">{extras}</ReviewSectionBoundary>
+                </div>
               </div>
             )}
           </div>
@@ -414,15 +469,16 @@ export function ApplicantReview({
                 "SAVE INTERVIEW NOTES",
                 interviewSaving,
                 onSaveInterview,
-                locked || interviewLoading || !interviewReady
+                locked || interviewLoading || !interviewReady || interviewBlocked
               )}
             </div>
             <label className="mb-3 block">
               <span className="mono-label mb-1.5 block">Interview outcome</span>
               <select
                 value={interviewOutcome}
-                disabled={interviewLoading || !interviewReady}
+                disabled={interviewLoading || !interviewReady || interviewBlocked}
                 onChange={(e) => onInterviewOutcomeChange(e.target.value as InterviewOutcome)}
+                onBlur={onInterviewBlur}
                 className="w-full border border-ink bg-white px-2 py-2 text-[14px] text-ink focus:outline-none disabled:opacity-50"
               >
                 {INTERVIEW_OUTCOMES.map((value) => (
@@ -435,8 +491,9 @@ export function ApplicantReview({
             <textarea
               value={interviewNotes}
               onChange={(e) => onInterviewNotesChange(e.target.value)}
-              rows={4}
-              disabled={interviewLoading || !interviewReady}
+              onBlur={onInterviewBlur}
+              rows={6}
+              disabled={interviewLoading || !interviewReady || interviewBlocked}
               placeholder="What you heard in the interview…"
               aria-label="Your interview notes"
               className="w-full resize-y border-0 border-l-[3px] border-ink bg-transparent pl-3 text-[14px] leading-[1.5] text-ink placeholder:text-[color:var(--text-tertiary)] focus:outline-none disabled:opacity-50"
@@ -453,6 +510,7 @@ export function ApplicantReview({
                 {interviewFeedback.text}
               </p>
             )}
+            {interviewStatus}
           </div>
 
           {requestHistory && requestHistory.length > 0 && (

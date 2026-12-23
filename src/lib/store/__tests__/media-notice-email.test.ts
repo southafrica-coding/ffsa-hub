@@ -56,7 +56,8 @@ describe("mediaNoticeEmail (Shopify-style)", () => {
   });
 
   it("lists lines with qty, unit price and line total in order", () => {
-    expect(t).toMatch(/Item Qty Price Total Year-End Review 1 R 350 R 350 Tee & Co \(M\) 2 R 125 R 250 /);
+    // Phone layout: the item with "qty × unit price" under it, the line total on the right.
+    expect(t).toMatch(/Year-End Review 1 × R 350 R 350 Tee & Co \(M\) 2 × R 125 R 250 /);
   });
 
   it("totals: subtotal, delivery, discount with coupon code, total", () => {
@@ -96,6 +97,6 @@ describe("mediaNoticeEmail (Shopify-style)", () => {
 
   it("body structure snapshot", () => {
     const start = t.indexOf("• Store");
-    expect(t.slice(start, t.indexOf("Open the order") + "Open the order".length).trim()).toMatchInlineSnapshot(`"• Store · Order ST-7K3Q9P Thandi <b>Example</b> paid for order ST-7K3Q9P Customer Thandi <b>Example</b> Paid 27 Nov 2026, 16:40 Paid by Card (PayFast) thandi@example.org · +27 82 000 0000 Item Qty Price Total Year-End Review 1 R 350 R 350 Tee & Co (M) 2 R 125 R 250 Subtotal R 600 Delivery R 95 Discount (YEAREND10) − R 60 Total R 635 Fulfilment Delivery Deliver to Thandi <b>Example</b> 1 Test St Unit <2> Potchefstroom 2531 North West Open the order"`);
+    expect(t.slice(start, t.indexOf("Open the order") + "Open the order".length).trim()).toMatchInlineSnapshot(`"• Store · Order ST-7K3Q9P Thandi <b>Example</b> paid for order ST-7K3Q9P Customer Thandi <b>Example</b> Paid 27 Nov 2026, 16:40 Paid by Card (PayFast) thandi@example.org · +27 82 000 0000 Year-End Review 1 × R 350 R 350 Tee & Co (M) 2 × R 125 R 250 Subtotal R 600 Delivery R 95 Discount (YEAREND10) − R 60 Total R 635 Fulfilment Delivery Deliver to Thandi <b>Example</b> 1 Test St Unit <2> Potchefstroom 2531 North West Open the order"`);
   });
 });

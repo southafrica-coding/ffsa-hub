@@ -41,6 +41,15 @@ export async function GET() {
   const pipelines = await Promise.all(
     scoped.map((program) => loadTrackPipeline(admin, program.id))
   );
+  // Same fail-closed rule as dashboard-analytics: if people could not be matched
+  // across application and enrolment, say so rather than return counts that may
+  // count someone twice. The widget hides itself on any non-OK answer.
+  if (pipelines.some((p) => p.countsUnavailable)) {
+    return NextResponse.json(
+      { error: "Could not match applicants to their accounts. Try again shortly." },
+      { status: 500 }
+    );
+  }
   const out = scoped.flatMap((program, i) => {
     const { segments, people } = pipelines[i];
     if (segments.length === 0) return [];

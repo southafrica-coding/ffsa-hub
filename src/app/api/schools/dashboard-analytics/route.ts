@@ -1,67 +1,34 @@
 import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
+import { createAdminClient } from "@/lib/supabase/admin";
 import { getSchoolsCountScopes } from "@/lib/auth/schools-count-scopes";
 import {
   getApplicationStatusRows,
   getEnrollmentStatusRows,
   getScopedPrograms,
+  withEnrollmentUserEmails,
   type ApplicationRow,
   type EnrollmentRow,
 } from "@/services/schools-analytics";
+import {
+  acceptanceRate,
+  addStageCounts,
+  countStagesByProgram,
+  enrollmentRate,
+} from "@/lib/training/stage-counts";
 
 // Serves BOTH dashboard schools widgets (counts + pipeline) from one
 // aggregation pass, so the two never double-query the same tables.
+//
+// Every number here comes from lib/training/stage-counts: each person is in
+// exactly one stage (applied, accepted, enrolled, ...), so the stages add up to
+// the total and "enrolled" can never be bigger than the people who got in.
 //
 // This is the server-side half of the two-layer permission model: whatever a
 // user's saved layout claims, they get data for exactly the programs
 // `getSchoolsCountScopes` grants them, at the detail level it grants.
 
-// Enrolment lifecycle (migration 032). "Enrolled" means on the roster now or
-// finished — students who left are not enrolled, but they DID arrive.
-const ENROLLED_STATUSES = ["waiting_for_arrival", "arrived", "graduated"];
-const ARRIVED_STATUSES = ["arrived", "graduated"];
-
-// Applications still moving through the pipeline — no decision taken yet.
-const IN_FLIGHT_STATUSES = [
-  "submitted",
-  "waiting_for_references",
-  "references_received",
-  "interview_scheduled",
-  "changes_requested",
-  "resubmitted",
-];
-
 type ProgramRow = { id: string; name: string; code: string };
-
-function emptyTally() {
-  return {
-    applications: 0,
-    accepted: 0,
-    rejected: 0,
-    waitlisted: 0,
-    cancelled: 0,
-    inFlight: 0,
-    enrolled: 0,
-    arrived: 0,
-    byStatus: {} as Record<string, number>,
-  };
-}
-
-type Tally = ReturnType<typeof emptyTally>;
-
-// accepted / (accepted + rejected) — decided applications only. Dividing by
-// total would drag the rate down every time a new intake opens and the pile
-// of undecided applications grows, which reads as "we got pickier" when
-// nothing changed.
-function acceptanceRate(t: Tally): number | null {
-  const decided = t.accepted + t.rejected;
-  return decided > 0 ? Math.round((t.accepted / decided) * 100) : null;
-}
-
-// arrived / accepted — how many accepted students actually turned up.
-function arrivalRate(t: Tally): number | null {
-  return t.accepted > 0 ? Math.round((t.arrived / t.accepted) * 100) : null;
-}
 
 export async function GET() {
   const supabase = await createClient();
@@ -113,31 +80,34 @@ export async function GET() {
     return NextResponse.json({ error: enrolResult.error.message }, { status: 500 });
   }
 
-  const tallies = new Map<string, Tally>(
-    programIds.map((id) => [id, emptyTally()])
+  // Tie a public application (email, no user id) to the enrolled person's
+  // account, so one person is never counted as both accepted and enrolled.
+  const enrolments = await withEnrollmentUserEmails(
+    createAdminClient,
+    enrolResult.data as EnrollmentRow[],
+    appsResult.data as ApplicationRow[]
   );
-
-  for (const row of appsResult.data as ApplicationRow[]) {
-    const t = tallies.get(row.program_id);
-    if (!t) continue;
-    t.applications++;
-    t.byStatus[row.status] = (t.byStatus[row.status] ?? 0) + 1;
-    if (row.status === "accepted") t.accepted++;
-    else if (row.status === "rejected") t.rejected++;
-    else if (row.status === "waitlisted") t.waitlisted++;
-    else if (row.status === "cancelled") t.cancelled++;
-    if (IN_FLIGHT_STATUSES.includes(row.status)) t.inFlight++;
+  if (enrolments.error) {
+    return NextResponse.json({ error: enrolments.error.message }, { status: 500 });
   }
 
-  for (const row of enrolResult.data as EnrollmentRow[]) {
-    const t = tallies.get(row.program_id);
-    if (!t) continue;
-    if (ENROLLED_STATUSES.includes(row.status)) t.enrolled++;
-    if (ARRIVED_STATUSES.includes(row.status)) t.arrived++;
+  const stagesByProgram = countStagesByProgram(
+    appsResult.data as ApplicationRow[],
+    enrolments.data,
+    programIds
+  );
+
+  // The raw application status breakdown (management view only).
+  const byStatus = new Map<string, Record<string, number>>(
+    programIds.map((id) => [id, {}])
+  );
+  for (const row of appsResult.data as ApplicationRow[]) {
+    const counts = byStatus.get(row.program_id);
+    if (counts) counts[row.status] = (counts[row.status] ?? 0) + 1;
   }
 
   const payload = programRows.map((program) => {
-    const t = tallies.get(program.id) ?? emptyTally();
+    const stages = stagesByProgram.get(program.id)!;
     // "view"-level grants see headcounts only; the per-status breakdown is a
     // management view, so it is omitted from the payload entirely rather than
     // hidden in the UI.
@@ -146,42 +116,26 @@ export async function GET() {
       id: program.id,
       name: program.name,
       code: program.code,
-      applications: t.applications,
-      accepted: t.accepted,
-      enrolled: t.enrolled,
-      arrived: t.arrived,
-      inFlight: t.inFlight,
-      acceptanceRate: acceptanceRate(t),
-      arrivalRate: arrivalRate(t),
-      byStatus: level === "manage" ? t.byStatus : null,
+      stages,
+      acceptanceRate: acceptanceRate(stages),
+      enrollmentRate: enrollmentRate(stages),
+      byStatus: level === "manage" ? (byStatus.get(program.id) ?? {}) : null,
     };
   });
 
   // Aggregate strip, for viewers who can see every program. Rates are
   // recomputed from summed counts — averaging per-program percentages would
   // weight a 3-applicant school the same as a 300-applicant one.
-  const combined = emptyTally();
-  for (const t of tallies.values()) {
-    combined.applications += t.applications;
-    combined.accepted += t.accepted;
-    combined.rejected += t.rejected;
-    combined.inFlight += t.inFlight;
-    combined.enrolled += t.enrolled;
-    combined.arrived += t.arrived;
-  }
+  const combined = addStageCounts(stagesByProgram.values());
 
   return NextResponse.json({
     programs: payload,
     totals:
       globalLevel !== null
         ? {
-            applications: combined.applications,
-            accepted: combined.accepted,
-            enrolled: combined.enrolled,
-            arrived: combined.arrived,
-            inFlight: combined.inFlight,
+            stages: combined,
             acceptanceRate: acceptanceRate(combined),
-            arrivalRate: arrivalRate(combined),
+            enrollmentRate: enrollmentRate(combined),
           }
         : null,
     canSeeAll: globalLevel !== null,

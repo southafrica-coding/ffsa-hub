@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("next/navigation", () => ({ notFound: () => { throw new Error("NEXT_NOT_FOUND"); } }));
 vi.mock("@/components/missio/sunday-feedback/open-form", () => ({
@@ -8,7 +8,20 @@ vi.mock("@/components/missio/sunday-feedback/open-form", () => ({
 
 import Page from "./page";
 
-afterEach(() => vi.unstubAllEnvs());
+// Freeze the clock on Wednesday 2 Dec 2026 12:00 SAST, inside the open window
+// for Sunday 2026-11-29 (Sunday 00:00 SAST to the next Saturday 23:59:59 SAST).
+// Without this the hard-coded Sunday expired on 6 Dec 2026 and the page showed
+// the closed state instead of the form.
+const NOW = new Date("2026-12-02T12:00:00+02:00");
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
 const search = (sunday?: string | string[], team?: string | string[]) => Promise.resolve({ sunday, team });
 
 describe("/missio/sunday-feedback/open page", () => {

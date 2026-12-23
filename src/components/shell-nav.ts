@@ -148,6 +148,7 @@ export function buildShellNav(
     // docs/operations-plan.md: moves under Departments once Operations is set
     // up there as a department; until then it's a work tool.
     "operations",
+    "building-access",
     "org-chart",
     "staff-decisions",
     "records-library",

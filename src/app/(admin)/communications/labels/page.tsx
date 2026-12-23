@@ -1,6 +1,8 @@
+import Link from "next/link";
 import { redirect } from "next/navigation";
 import { createClient } from "@/lib/supabase/server";
 import { requireModuleAccess } from "@/lib/require-permission";
+import { canManageComms } from "@/lib/api-auth";
 import { getLabels } from "@/services/labels";
 import { Masthead } from "@/components/ffsa";
 import { LabelsManager, type LabelRow } from "./labels-manager";
@@ -14,6 +16,13 @@ export default async function LabelsPage() {
   } = await supabase.auth.getUser();
   if (!user) redirect("/login");
   await requireModuleAccess(supabase, user.id, "communications");
+
+  // Same gate as the label write routes (PATCH/DELETE /api/labels/[id], and
+  // POST /api/labels once draft #520 lands): comms_admin, admin, super_admin,
+  // or the communications.manage_labels grant.
+  const canManageLabels = await canManageComms(supabase, user.id, [
+    "communications.manage_labels",
+  ]);
 
   // All labels (active + hidden), plus a per-label contact count in one round
   // trip — reduce the join table's label_id column in JS (same technique as
@@ -36,12 +45,26 @@ export default async function LabelsPage() {
 
       <div className="px-5 py-6 md:px-8 md:py-7">
         <p className="mb-5 max-w-2xl text-[13px] text-[color:var(--text-secondary)]">
-          Labels are your contact lists — a contact with label X receives
-          campaigns sent to label X. Rename or recolour them, hide the ones you
-          no longer use, or delete them permanently.
+          A label tags contacts. An email sent to a label goes to everyone who
+          has it. Saved groups of people are contact lists, on{" "}
+          <Link href="/contacts/lists" className="underline">
+            Contacts
+          </Link>
+          .
+          {canManageLabels && (
+            <>
+              {" "}
+              Rename or recolour a label, hide one you no longer use, or
+              delete it permanently.
+            </>
+          )}
         </p>
 
-        <LabelsManager initialLabels={labels} counts={counts} />
+        <LabelsManager
+          initialLabels={labels}
+          counts={counts}
+          canManage={canManageLabels}
+        />
       </div>
     </div>
   );

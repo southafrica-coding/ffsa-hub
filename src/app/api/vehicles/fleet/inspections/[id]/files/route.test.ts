@@ -19,7 +19,7 @@ vi.mock("@/services/fleet", () => ({
     data:
       id === fid(9)
         ? null
-        : { id, content_type: id === fid(1) ? "image/jpeg" : "application/pdf", name: "Invoice.pdf", owner_type: id === fid(7) ? "visit" : "inspection", owner_id: id === fid(8) ? "00000000-0000-0000-0000-0000000000b2" : I },
+        : { id, content_type: id === fid(1) ? "image/jpeg" : id === fid(6) ? "text/html" : "application/pdf", name: "Invoice.pdf", owner_type: id === fid(7) ? "visit" : "inspection", owner_id: id === fid(8) ? "00000000-0000-0000-0000-0000000000b2" : I },
     error: null,
   }),
   updateFleetInspectionFiles: vi.fn(async (_s: unknown, _id: string, f: unknown) => (updates.push(f), { data: { id: I }, error: null })),
@@ -46,6 +46,7 @@ describe("POST …/inspections/[id]/files", () => {
     // Only files uploaded for this inspection (Jack's review of #794).
     expect((await post({ files: [fid(7)] })).status).toBe(400); // a workshop visit's file
     expect((await post({ files: [fid(8)] })).status).toBe(400); // another inspection's file
+    expect((await post({ files: [fid(6)] })).status).toBe(415); // not a photo or PDF, checked again on append
     row = null;
     expect((await post({ files: [fid(1)] })).status).toBe(404);
     canManage = false;

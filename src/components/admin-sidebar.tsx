@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
+import { guardSignOut } from "@/lib/schools/interview-signout-guard";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Building2, ChevronDown, LogOut, Menu, PanelLeft, RefreshCw, Search } from "lucide-react";
@@ -9,6 +10,7 @@ import { Sheet, SheetContent, SheetTitle, SheetTrigger } from "@/components/ui/s
 import { ThemeQuickSwitch } from "@/components/theme-switch";
 import { OrgSwitcherMount } from "@/components/missio/org-switcher-mount";
 import { Logo } from "@/components/ffsa/logo";
+import { StoreNavEntry } from "@/components/store-nav-entry";
 import { buildShellNav, flattenShellNav, type ShellLink, type ShellNav } from "@/components/shell-nav";
 
 interface AdminSidebarProps {
@@ -30,8 +32,8 @@ interface AdminSidebarProps {
 
 function SignOutForm({ className, children }: { className?: string; children: React.ReactNode }) {
   return (
-    <form action="/auth/sign-out" method="post">
-      <button type="submit" className={className}>
+    <form action="/auth/sign-out" method="post" onSubmit={guardSignOut}>
+      <button type="submit" title="Sign out" className={className}>
         {children}
       </button>
     </form>
@@ -254,6 +256,7 @@ function SidebarBody({
           <>
             {nav.home ? <NavLink item={nav.home} pathname={pathname} collapsed={collapsed} onNavigate={onNavigate} /> : null}
             {nav.inbox ? <NavLink item={nav.inbox} pathname={pathname} collapsed={collapsed} onNavigate={onNavigate} /> : null}
+            {!collapsed ? <StoreNavEntry pathname={pathname} onNavClick={onNavigate} /> : null}
             <Group id="services" label="Services" items={nav.services} pathname={pathname} collapsed={collapsed} open={groupsOpen.services !== false} onToggle={() => toggleGroup("services")} onNavigate={onNavigate} />
             <Group id="departments" label="My departments" items={nav.departments} pathname={pathname} collapsed={collapsed} open={groupsOpen.departments !== false} onToggle={() => toggleGroup("departments")} onNavigate={onNavigate} />
             <Group id="work" label="Work tools" items={nav.work} pathname={pathname} collapsed={collapsed} open={groupsOpen.work !== false} onToggle={() => toggleGroup("work")} onNavigate={onNavigate} />

@@ -442,6 +442,10 @@
     [
       "2026-12-01",
       "Add photos or documents to an inspection after it’s saved, from the inspection’s page. The vehicle report now lists results logged on single points too."
+    ],
+    [
+      "2026-12-02",
+      "Adding files to a saved inspection checks again that each is a photo or a PDF, and the “added” date reads properly in dark mode."
     ]
   ]
 }
