@@ -1,0 +1,84 @@
+import { NextResponse } from "next/server";
+import { badRequest, notFound, readJson, serverError } from "@/lib/departments/http";
+import { isOpened, openDepartment } from "@/lib/departments/internal/open";
+import {
+  RECEIPT_COLUMNS,
+  UUID_RE,
+  isMissingTableError,
+  mapReceiptRowToDto,
+  maybeCreateXeroReceiptDraft,
+  type DepartmentReceiptRow,
+  type DepartmentReceiptStatus,
+} from "../../_lib";
+
+export const dynamic = "force-dynamic";
+
+/** PATCH { decision: "approve" | "reject", note?, syncToXero? } — department leaders/admins only. */
+export async function PATCH(request: Request, { params }: { params: Promise<{ slug: string; id: string }> }) {
+  const { slug, id } = await params;
+  const opened = await openDepartment(slug, "budget");
+  if (!isOpened(opened)) return opened.response;
+  if (!opened.access.canEditBudget) {
+    return NextResponse.json({ error: "Only department leaders can approve or reject receipts" }, { status: 403 });
+  }
+  if (!UUID_RE.test(id)) return notFound("Receipt not found");
+
+  const parsed = await readJson(request);
+  if (!parsed.ok || !parsed.value || typeof parsed.value !== "object") return badRequest("Invalid JSON body");
+  const body = parsed.value as Record<string, unknown>;
+  const decision = body.decision;
+  if (decision !== "approve" && decision !== "reject") return badRequest('decision must be "approve" or "reject"');
+  const note = typeof body.note === "string" ? body.note.trim() || null : null;
+  if (note && note.length > 500) return badRequest("note must be 500 characters or fewer");
+  const syncToXero = body.syncToXero === true || body.sync_to_xero === true;
+
+  const { data: existing, error: loadErr } = await opened.admin
+    .from("department_receipts").select(RECEIPT_COLUMNS).eq("id", id).eq("department_id", opened.department.id).maybeSingle();
+  if (loadErr) return isMissingTableError(loadErr) ? NextResponse.json({ error: "Department receipts are not set up yet" }, { status: 503 }) : serverError(loadErr);
+  if (!existing) return notFound("Receipt not found");
+
+  const receiptRow = existing as DepartmentReceiptRow;
+  if (receiptRow.status !== "submitted") {
+    return NextResponse.json({ error: `Receipt has already been ${receiptRow.status}` }, { status: 409 });
+  }
+
+  // Claim the decision first (status guard) so two reviewers cannot both decide.
+  const claimedStatus: DepartmentReceiptStatus = decision === "approve" ? "approved" : "rejected";
+  const { data: claimed, error: claimErr } = await opened.admin
+    .from("department_receipts")
+    .update({ status: claimedStatus })
+    .eq("id", id)
+    .eq("department_id", opened.department.id)
+    .eq("status", "submitted")
+    .select(RECEIPT_COLUMNS);
+  if (claimErr) return serverError(claimErr);
+  let updated = ((claimed ?? []) as DepartmentReceiptRow[])[0];
+  if (!updated) return NextResponse.json({ error: "Receipt was just decided by someone else" }, { status: 409 });
+
+  const xero =
+    decision === "approve"
+      ? await maybeCreateXeroReceiptDraft({
+          receipt: receiptRow,
+          departmentSlug: opened.department.slug,
+          departmentName: opened.department.name,
+          syncToXero,
+          note,
+        })
+      : { attempted: false, synced: false, skipped: "rejected", xeroRef: null };
+
+  if (xero.synced && xero.xeroRef) {
+    const { data: synced } = await opened.admin
+      .from("department_receipts")
+      .update({ status: "synced_xero", xero_ref: xero.xeroRef })
+      .eq("id", id)
+      .select(RECEIPT_COLUMNS)
+      .single();
+    if (synced) updated = synced as DepartmentReceiptRow;
+  }
+
+  return NextResponse.json({
+    receipt: mapReceiptRowToDto(updated),
+    decision: { action: decision, decidedBy: opened.userId, decidedAt: new Date().toISOString(), note },
+    xero,
+  });
+}
