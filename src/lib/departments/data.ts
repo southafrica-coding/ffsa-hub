@@ -6,7 +6,8 @@ import type {
   ServiceDepartmentRole,
 } from "@/lib/departments/ui-contract";
 
-export const STAFF_LANGUAGE = "FFSA staff with ministries under them";
+/** Page eyebrow for staff. Plain, warm copy with no internal labels. */
+export const STAFF_LANGUAGE = "Your departments, teams and services";
 
 export type DepartmentTab = "overview" | "people" | "okrs" | "rocks" | "services" | "budget";
 

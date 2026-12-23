@@ -24,6 +24,44 @@ export type GraderAuthOk = {
   canGrade: boolean;
 };
 
+/**
+ * True when the caller may grade every school through Training access.
+ * Asks 540's lms_training_can_manage() (Training department member or
+ * cross-department lms.manage, scope-aware, active account). If 540 is not
+ * applied yet, falls back to an active staff_ministry_members row in the
+ * active Training department for an active account. Any error is false.
+ */
+export async function trainingCanManageLms(supabase: Supabase, userId: string): Promise<boolean> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db = supabase as any;
+  try {
+    const rpc = await db.rpc("lms_training_can_manage");
+    if (!rpc.error) return rpc.data === true;
+  } catch {
+    // fall through to the direct membership check
+  }
+  try {
+    const { data: me } = await db.from("users").select("is_active").eq("id", userId).maybeSingle();
+    if (me && me.is_active === false) return false;
+    const { data: ministry } = await db
+      .from("staff_ministries")
+      .select("id, is_active")
+      .eq("slug", "training")
+      .maybeSingle();
+    if (!ministry?.id || ministry.is_active === false) return false;
+    const { data: member } = await db
+      .from("staff_ministry_members")
+      .select("staff_ministry_id")
+      .eq("user_id", userId)
+      .eq("staff_ministry_id", ministry.id)
+      .eq("status", "active")
+      .maybeSingle();
+    return !!member;
+  } catch {
+    return false;
+  }
+}
+
 export async function authorizeAssignments(
   programId: string,
   need: "edit" | "grade"
@@ -35,7 +73,13 @@ export async function authorizeAssignments(
   if (!user) return { response: json({ error: "Not authenticated" }, 401) };
   const viewer = await resolveProgramViewer(supabase, user.id, programId);
   const canEdit = viewer.canManage;
-  const canGrade = viewer.canManage || viewer.isStaff;
+  let canGrade = viewer.canManage || viewer.isStaff;
+  // Training department members (and cross-department lms.manage holders)
+  // grade every school, matching 540's lms_can_grade_program. Only the
+  // "grade" need is widened; "edit" stays with school editors.
+  if (need === "grade" && !canGrade) {
+    canGrade = await trainingCanManageLms(supabase, user.id);
+  }
   if (need === "edit" ? !canEdit : !canGrade) {
     return { response: json({ error: "Not authorized" }, 403) };
   }

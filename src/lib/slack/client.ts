@@ -56,13 +56,14 @@ async function callSlack<T = Record<string, unknown>>(
   body: Record<string, unknown>,
   // Which of the Hub's Slack apps speaks (lib/slack/bots). Everything
   // defaults to the original FFSA Hub Activity bot.
-  bot: SlackBotId = "hub"
+  bot: SlackBotId = "hub",
+  signal?: AbortSignal
 ): Promise<SlackResponse<T>> {
   const token = botToken(bot);
   if (!token) {
     throw new Error(`Slack bot token for "${bot}" not configured`);
   }
-  return callSlackWith<T>(token, method, body);
+  return callSlackWith<T>(token, method, body, signal);
 }
 
 // Same transport with an explicit token — a person's own user token
@@ -70,7 +71,8 @@ async function callSlack<T = Record<string, unknown>>(
 async function callSlackWith<T = Record<string, unknown>>(
   token: string,
   method: string,
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  signal?: AbortSignal
 ): Promise<SlackResponse<T>> {
 
   const useForm = FORM_ENCODED_METHODS.has(method);
@@ -97,6 +99,7 @@ async function callSlackWith<T = Record<string, unknown>>(
       "Content-Type": contentType,
     },
     body: payload,
+    signal,
   });
 
   // Slack always returns JSON — even errors are HTTP 200 with ok:false.
@@ -122,6 +125,8 @@ export function postMessage(args: {
   unfurl_links?: boolean;
   thread_ts?: string;
   bot?: SlackBotId;
+  /** Optional abort signal, e.g. AbortSignal.timeout(ms), so a hung Slack call cannot stall the caller. */
+  signal?: AbortSignal;
 }) {
   return callSlack<{ ts?: string; channel?: string }>("chat.postMessage", {
     channel: args.channel,
@@ -133,7 +138,7 @@ export function postMessage(args: {
     // Disable link unfurling by default — our messages already
     // include explicit buttons, unfurled previews are visual noise.
     unfurl_links: args.unfurl_links ?? false,
-  }, args.bot);
+  }, args.bot, args.signal);
 }
 
 // ────────────────────────────────────────────────────────────

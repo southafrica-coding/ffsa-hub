@@ -106,7 +106,7 @@ describe("department visibility", () => {
     expect((await getRocks(new Request("http://localhost/x"), slug("media"))).status).toBe(404);
     expect((await getBudget(new Request("http://localhost/x"), slug("media"))).status).toBe(200);
 
-    const list = await listDepartments();
+    const list = await listDepartments(new Request("http://localhost/api/departments"));
     const media = (await list.json()).find((row: { slug: string }) => row.slug === "media");
     expect(media.budgetOnly).toBe(true);
     expect(media.memberCount).toBeNull();
@@ -187,7 +187,7 @@ describe("department visibility", () => {
   it("returns 403 when the account is inactive or a membership lookup fails", async () => {
     const call = () =>
       Promise.all([
-        listDepartments(),
+        listDepartments(new Request("http://localhost/api/departments")),
         getHome(new Request("http://localhost/x"), slug("media")),
         getOverview(new Request("http://localhost/x"), slug("media")),
         getPeople(new Request("http://localhost/x"), slug("media")),
@@ -216,7 +216,7 @@ describe("department visibility", () => {
         patchRock(write("PATCH"), rockParams),
         postBudget(write("POST"), slug("media")),
         patchBudget(write("PATCH"), slug("media")),
-        getServices(),
+        getServices(new Request("http://localhost/api/services")),
         getService(new Request("http://localhost/x"), serviceKey("gear_hire")),
         getMeHome(),
       ]);
@@ -237,7 +237,7 @@ describe("department visibility", () => {
 
     h.world = makeDepartmentWorld();
     h.world.errors = { service_owners: true };
-    expect((await getServices()).status).toBe(403);
+    expect((await getServices(new Request("http://localhost/api/services"))).status).toBe(403);
     expect((await getMeHome()).status).toBe(403);
     expect((await getService(new Request("http://localhost/x"), serviceKey("gear_hire"))).status).toBe(403);
   });
@@ -263,7 +263,7 @@ describe("department visibility", () => {
 
   it("returns a bare services array whose gear_hire audience follows the open_to_all row", async () => {
     h.userId = OUTSIDER;
-    const response = await getServices();
+    const response = await getServices(new Request("http://localhost/api/services"));
     expect(response.status).toBe(200);
     const body = await response.json();
     expect(Array.isArray(body)).toBe(true);
