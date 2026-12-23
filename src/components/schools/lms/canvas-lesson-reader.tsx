@@ -56,7 +56,7 @@ export function CanvasLessonReader({
   const safeExternalUrl = safeHref(lesson.link_url);
 
   return (
-    <div className="ffsa-screen flex min-h-screen flex-col overflow-x-hidden pb-24">
+    <div className="ffsa-screen flex min-h-screen flex-col overflow-x-hidden">
       {/* Back bar */}
       <div className="border-b border-rule bg-bone px-5 py-2 md:px-8">
         <Link
@@ -212,7 +212,7 @@ export function CanvasLessonReader({
       {/* Sticky thumb-friendly Previous / Next lesson navigation */}
       <nav
         aria-label="Lesson navigation"
-        className="fixed bottom-0 left-0 right-0 z-20 border-t border-ink bg-white px-4 py-2.5 md:px-8"
+        className="sticky bottom-0 z-20 mt-auto border-t border-ink bg-white px-4 py-2.5 md:px-8"
       >
         <div className="mx-auto flex max-w-3xl items-center justify-between gap-2">
           {nav.prev ? (
