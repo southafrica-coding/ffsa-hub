@@ -23,6 +23,8 @@ import { canRateAttendee, type RatingRights } from "./ratings";
 import type { IssuePatch, L10Issue, L10Rock, L10Team, L10TeamDetail, L10Todo } from "./types";
 import { rockTag, Trend } from "./team-view";
 import { AutoRecapCard, Avatar, Checkbox, Empty } from "./ui";
+import { MeetingCascadingComposer } from "./cascading-section";
+import type { L10V2Api } from "./v2-api";
 import styles from "./l10.module.css";
 
 export interface MeetingActions {
@@ -56,6 +58,9 @@ export interface MeetingCtx {
   now: number;
   busy: ReadonlySet<string>;
   actions: MeetingActions;
+  teamId?: string;
+  viewerId?: string | null;
+  v2Api?: L10V2Api;
 }
 
 function Intro({ children }: { children: string }) {
@@ -620,6 +625,18 @@ export function ConcludeBody({ ctx }: { ctx: MeetingCtx }) {
         <span className={styles.mono}>Average{rated > 0 ? ` · ${rated} rated` : ""}</span>
         <span className={styles.sumNum}>{formatAverage(average)}</span>
       </div>
+
+      {ctx.v2Api && ctx.teamId ? (
+        <MeetingCascadingComposer
+          teamId={ctx.teamId}
+          meetingId={ctx.meetingId}
+          v2Api={ctx.v2Api}
+          viewerId={ctx.viewerId ?? ""}
+          canEdit={ctx.detail.access?.canEdit ?? true}
+          canManage={ctx.detail.access?.canManage ?? false}
+          timezone={ctx.zone}
+        />
+      ) : null}
 
       <button type="button" className={`${styles.btnYellow} ${styles.btnBlock} mt-4 min-h-[52px]`} onClick={ctx.actions.requestEnd}>
         End meeting & send follow-ups

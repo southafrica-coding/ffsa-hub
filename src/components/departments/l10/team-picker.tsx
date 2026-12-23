@@ -4,9 +4,13 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createL10Api, l10Pages, L10_MEETING_ALREADY_OPEN, type FailureKind } from "./api";
+import { createL10V2Api } from "./v2-api";
+import type { CascadingMessageView } from "./v2-types";
+import { IncomingCascadingList } from "./cascading-section";
+import v2 from "./l10-v2.module.css";
 import { formatDay, formatHm, runningMeetingOf, nextMeetingStart, teamStats, type TeamStats } from "./derive";
 import type { L10Meeting, L10Team } from "./types";
-import { BackLink, Masthead, Notice, failureCopy, useNow } from "./ui";
+import { BackLink, Masthead, Notice, SectionBar, failureCopy, useNow } from "./ui";
 import styles from "./l10.module.css";
 
 /** A team whose meeting starts within this many minutes gets the live bar. */
@@ -22,6 +26,7 @@ type Load = { state: "loading" } | { state: "failed"; kind: FailureKind } | { st
 
 export function TeamPicker({ slug, departmentName }: { slug: string; departmentName: string }) {
   const api = useMemo(() => createL10Api(slug), [slug]);
+  const v2Api = useMemo(() => createL10V2Api(slug), [slug]);
   const pages = l10Pages(slug);
   const router = useRouter();
   const now = useNow(30_000);
@@ -30,11 +35,13 @@ export function TeamPicker({ slug, departmentName }: { slug: string; departmentN
   const [startError, setStartError] = useState<FailureKind | null>(null);
   const [startErrorCode, setStartErrorCode] = useState<string | null>(null);
   const [joinOpen, setJoinOpen] = useState<{ teamId: string; meetingId: string } | null>(null);
+  const [incomingMessages, setIncomingMessages] = useState<CascadingMessageView[]>([]);
 
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const list = await api.listTeams();
+      const [list, incoming] = await Promise.all([api.listTeams(), v2Api.listDepartmentCascadingMessages({ limit: 5 })]);
+      if (!cancelled && incoming.ok) setIncomingMessages(incoming.data.cascading_messages);
       if (cancelled) return;
       if (!list.ok) return setLoad({ state: "failed", kind: list.kind });
       const teams = list.data.teams.filter((team) => team.is_active).sort((a, b) => a.sort_order - b.sort_order);
@@ -54,7 +61,7 @@ export function TeamPicker({ slug, departmentName }: { slug: string; departmentN
     return () => {
       cancelled = true;
     };
-  }, [api]);
+  }, [api, v2Api]);
 
   // One yellow bar per screen: a live meeting first, else the soonest start.
   const highlighted = useMemo(() => {
@@ -114,6 +121,10 @@ export function TeamPicker({ slug, departmentName }: { slug: string; departmentN
         }
       />
 
+      <p className={v2.helper}>
+        Weekly L10 check-ins — track quarterly goals (Rocks), weekly numbers (Scorecard), 7-day to-dos, and issues to solve.
+      </p>
+
       {startError ? <Notice>{failureCopy(startError, startErrorCode)}</Notice> : null}
       {joinOpen ? (
         <p className={styles.joinOpen}>
@@ -144,6 +155,19 @@ export function TeamPicker({ slug, departmentName }: { slug: string; departmentN
             />
           ))}
         </ul>
+      ) : null}
+
+      {incomingMessages.length > 0 ? (
+        <section className="mt-6" aria-label="Updates from other teams">
+          <SectionBar title="Updates from other teams" meta={`${incomingMessages.length}`} />
+          <p className={v2.helper}>
+            Recent cascading messages shared with {departmentName} or base-wide from other teams&apos; L10 meetings.
+          </p>
+          <IncomingCascadingList
+            messages={incomingMessages}
+            timezone={load.state === "ready" ? (load.cards[0]?.team.meeting_timezone ?? "Africa/Johannesburg") : "Africa/Johannesburg"}
+          />
+        </section>
       ) : null}
     </div>
   );

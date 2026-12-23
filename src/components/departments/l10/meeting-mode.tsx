@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { createL10Api, l10Pages, type FailureKind } from "./api";
+import { createL10V2Api } from "./v2-api";
 import { displayName, formatHm, issueFor, membersAsPeople, nextL10Date, rankChanges } from "./derive";
 import { buildConfirmSummary, buildEndMeetingPayload, readEndResponse, recapChannelLabel, type Person, type SentView } from "./followup";
 import { ConfirmDialog, QuickAddSheet, type QuickKind, type QuickValues, type SubmitOutcome } from "./meeting-sheets";
@@ -84,6 +85,7 @@ export function MeetingMode({
   viewerId: string | null;
 }) {
   const api = useMemo(() => createL10Api(slug), [slug]);
+  const v2Api = useMemo(() => createL10V2Api(slug), [slug]);
   const pages = l10Pages(slug);
   const now = useNow(500);
   const [load, setLoad] = useState<Load>({ state: "loading" });
@@ -448,6 +450,9 @@ export function MeetingMode({
     now,
     busy,
     actions,
+    teamId,
+    viewerId,
+    v2Api,
   };
   const Body = BODIES[segment];
   const info = SEGMENT_INFO[segment];

@@ -1,0 +1,570 @@
+/* L10 v2 Cockpit & Pillar Panels — uses FFSAHUB L10 tokens only.
+   Phone-first (390px zero-overflow, >= 44px tap targets) and crisp on desktop. */
+
+.helper {
+  margin: 6px 0 14px;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.softNotice {
+  margin: 12px 0;
+  padding: 10px 12px;
+  border-left: 3px solid var(--yellow);
+  background: var(--surface-2);
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--text-primary);
+}
+
+/* ── 5-pillar tab bar ─────────────────────────────────────────── */
+
+.tabBar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin: 16px 0 18px;
+}
+
+@media (min-width: 560px) {
+  .tabBar {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.tab {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-height: 48px;
+  padding: 8px 10px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.tab:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+.tabActive {
+  composes: tab;
+  background: var(--ink-bg);
+  border-color: var(--ink-bg);
+  color: #fff;
+  box-shadow: inset 0 -3px 0 var(--yellow);
+}
+
+.tabLabel {
+  font-family: var(--f-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+
+.tabCount {
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  opacity: 0.78;
+}
+
+/* Last tab spans full width on 2-col mobile grid so there's no orphan gap */
+.tabSpanMobile {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 560px) {
+  .tabSpanMobile {
+    grid-column: auto;
+  }
+}
+
+/* ── Summary KPI strip ────────────────────────────────────────── */
+
+.summaryStrip {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 18px;
+}
+
+@media (min-width: 560px) {
+  .summaryStrip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.kpiCell {
+  padding: 10px 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  min-width: 0;
+}
+
+.kpiNum {
+  font-family: var(--f-cond);
+  font-weight: 900;
+  font-size: 28px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiLabel {
+  margin-top: 4px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+/* ── Filter pills & inline forms ──────────────────────────────── */
+
+.filterBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+.pillGroup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-family: var(--f-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.pill:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+.pillActive {
+  composes: pill;
+  background: var(--ink-bg);
+  border-color: var(--ink-bg);
+  color: #fff;
+}
+
+.inlineForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  margin: 12px 0;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-2);
+}
+
+.formRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.field {
+  flex: 1 1 160px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: 15px;
+}
+
+.field:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+
+.textarea {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  color: var(--text-primary);
+  font-size: 15px;
+  resize: vertical;
+}
+
+.textarea:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 1px;
+}
+
+.select {
+  composes: field;
+}
+
+/* ── Rock cards & milestones ──────────────────────────────────── */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panelCard {
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-1);
+  padding: 14px;
+  min-width: 0;
+}
+
+.panelCardOff {
+  composes: panelCard;
+  box-shadow: inset 3px 0 0 var(--l10-red);
+}
+
+.cardHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.cardTitle {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.cardMeta {
+  margin-top: 3px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+.progressRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.progressTrack {
+  height: 5px;
+  margin-top: 5px;
+  background: var(--rule);
+}
+
+.progressFill {
+  height: 100%;
+  background: var(--ink);
+  transition: width 0.25s ease;
+}
+
+.milestoneList {
+  margin: 10px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--rule);
+  list-style: none;
+}
+
+.milestoneRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.milestoneRow:last-child {
+  border-bottom: 0;
+}
+
+.milestoneDone {
+  color: var(--text-quiet);
+  text-decoration: line-through;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--rule-strong);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: var(--f-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.iconBtn:hover {
+  border-color: var(--l10-red);
+  color: var(--l10-red);
+}
+
+.iconBtn:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+/* ── Scorecard 13-week sparkline & history strip ──────────────── */
+
+.scoreTop {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.scoreStatRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 14px;
+  margin-top: 8px;
+  font-family: var(--f-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.sparkWrap {
+  margin-top: 10px;
+  padding: 8px 0 4px;
+  border-top: 1px solid var(--rule);
+}
+
+.weekDots {
+  display: grid;
+  grid-template-columns: repeat(13, minmax(0, 1fr));
+  gap: 3px;
+  margin-top: 6px;
+}
+
+.weekDotsCompact {
+  display: grid;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.weekCell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.weekBar {
+  width: 100%;
+  height: 10px;
+  border: 1px solid var(--rule-strong);
+  background: var(--surface-2);
+}
+
+.weekBarOn {
+  composes: weekBar;
+  background: var(--green);
+  border-color: var(--green);
+}
+
+.weekBarOff {
+  composes: weekBar;
+  background: var(--l10-red);
+  border-color: var(--l10-red);
+}
+
+.weekBarNeutral {
+  composes: weekBar;
+  background: var(--ink);
+  border-color: var(--ink);
+}
+
+.weekScroll {
+  margin-top: 10px;
+  overflow-x: auto;
+  border-top: 1px solid var(--rule);
+  padding-top: 8px;
+}
+
+.weekTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--f-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.weekTable th,
+.weekTable td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--rule);
+  text-align: left;
+  white-space: nowrap;
+}
+
+.weekTable th {
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-tertiary);
+}
+
+/* ── Meeting history & cascading messages ─────────────────────── */
+
+.historyMetrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--rule);
+  font-family: var(--f-mono);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.ratingBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--ink);
+  font-family: var(--f-cond);
+  font-weight: 900;
+  font-size: 18px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ratingLow {
+  composes: ratingBadge;
+  border-color: var(--l10-red);
+  color: var(--l10-red);
+}
+
+.cascadeMessage {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.badgeYellow {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 6px;
+  background: var(--yellow);
+  color: #0a0a0a;
+  font-family: var(--f-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* ── Loading skeleton ─────────────────────────────────────────── */
+
+.skeletonCard {
+  border: 1px solid var(--rule);
+  background: var(--surface-1);
+  padding: 14px;
+}
+
+.skeletonBar {
+  height: 14px;
+  background: var(--surface-2);
+  margin-bottom: 8px;
+}
+
+.skeletonBarShort {
+  composes: skeletonBar;
+  width: 55%;
+  margin-bottom: 0;
+}
+
+/* ── Action row helpers ───────────────────────────────────────── */
+
+.actionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.detailsSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  padding: 0 2px;
+  cursor: pointer;
+  font-family: var(--f-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.detailsSummary:focus-visible {
+  outline: 2px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+/* Desktop container expansion for L10 v2 cockpit */
+.pageWide {
+  padding: 16px 16px 40px;
+  max-width: 920px;
+  min-width: 0;
+}
