@@ -222,8 +222,12 @@
   outline-offset: 1px;
 }
 
+/* flex: none so a select placed directly in the column .inlineForm keeps a 44px height
+   (field's flex-basis 160px would otherwise become its height). */
 .select {
   composes: field;
+  flex: none;
+  min-height: 44px;
 }
 
 /* ── Rock cards & milestones ──────────────────────────────────── */
