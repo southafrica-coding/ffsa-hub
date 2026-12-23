@@ -5,8 +5,11 @@
 -- Safe to re-run (idempotent). Drops all objects introduced by 542.
 -- ============================================================
 
+DROP VIEW IF EXISTS public.lms_quiz_answers_view;
+DROP FUNCTION IF EXISTS public.lms_quiz_answer_results(uuid);
 DROP FUNCTION IF EXISTS public.lms_auto_grade_quiz_attempt(uuid);
 
+DROP TABLE IF EXISTS public._lms_autograde_tx;
 DROP TABLE IF EXISTS public.lms_quiz_answers;
 DROP TABLE IF EXISTS public.lms_quiz_attempts;
 DROP TABLE IF EXISTS public.lms_quiz_question_keys;

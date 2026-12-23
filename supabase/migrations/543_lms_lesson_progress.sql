@@ -11,15 +11,18 @@
 --
 -- Key security invariants:
 --   1. Students read/insert/update ONLY their own enrollment's progress
---      for published lessons inside published modules & courses.
+--      for published lessons inside published modules & courses, and
+--      ONLY while their account is active (lms_caller_is_active()).
 --      Students NEVER see other students' progress rows.
 --   2. Program staff & Training department staff/viewers
 --      (lms_can_view_program) can read progress across their authorized
 --      courses.
---   3. BEFORE INSERT/UPDATE integrity trigger verifies enrollment_id
---      belongs to student_user_id, lesson_id belongs to course_id, and
---      enrollment.program_id = course.program_id, and keeps started_at /
---      completed_at / progress_pct consistent with status.
+--   3. SECURITY DEFINER BEFORE INSERT/UPDATE integrity trigger verifies
+--      enrollment_id belongs to student_user_id, lesson_id belongs to
+--      course_id, enrollment.program_id = course.program_id, pins
+--      started_at / completed_at to server now() for students (never
+--      forged/backdated), and keeps internal context helper revoked
+--      from authenticated.
 --   4. Read-only RPC lms_course_progress_rows(p_course_id) +
 --      security_invoker view lms_course_progress_summary follow Wave A's
 --      541 pattern so Training/program staff are not blocked by
@@ -104,24 +107,26 @@ STABLE
 SECURITY DEFINER
 SET search_path = ''
 AS $$
-  SELECT EXISTS (
-    SELECT 1
-      FROM public.lms_lessons l
-      JOIN public.lms_modules m ON m.id = l.module_id
-      JOIN public.lms_courses c ON c.id = m.course_id
-      JOIN public.enrollments e ON e.id = p_enrollment_id
-     WHERE l.id = p_lesson_id
-       AND c.id = p_course_id
-       AND l.published = true
-       AND m.published = true
-       AND c.published = true
-       AND e.program_id = c.program_id
-       AND e.user_id = (SELECT auth.uid())
-       AND e.removed_at IS NULL
-       AND e.status NOT IN ('dismissed', 'decided_to_leave')
-  );
+  SELECT public.lms_caller_is_active()
+     AND EXISTS (
+       SELECT 1
+         FROM public.lms_lessons l
+         JOIN public.lms_modules m ON m.id = l.module_id
+         JOIN public.lms_courses c ON c.id = m.course_id
+         JOIN public.enrollments e ON e.id = p_enrollment_id
+        WHERE l.id = p_lesson_id
+          AND c.id = p_course_id
+          AND l.published = true
+          AND m.published = true
+          AND c.published = true
+          AND e.program_id = c.program_id
+          AND e.user_id = (SELECT auth.uid())
+          AND e.removed_at IS NULL
+          AND e.status NOT IN ('dismissed', 'decided_to_leave')
+     );
 $$;
 
+-- Internal context helper (EXECUTE revoked from PUBLIC, anon, AND authenticated!)
 CREATE OR REPLACE FUNCTION public.lms_lesson_progress_context(
   p_enrollment_id uuid,
   p_lesson_id     uuid,
@@ -157,24 +162,26 @@ $$;
 
 REVOKE ALL ON FUNCTION public.lms_course_staff_can_view(uuid) FROM PUBLIC, anon;
 REVOKE ALL ON FUNCTION public.lms_lesson_published_for_enrollment(uuid, uuid, uuid) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.lms_lesson_progress_context(uuid, uuid, uuid) FROM PUBLIC, anon;
-
 GRANT EXECUTE ON FUNCTION public.lms_course_staff_can_view(uuid) TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.lms_lesson_published_for_enrollment(uuid, uuid, uuid) TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.lms_lesson_progress_context(uuid, uuid, uuid) TO authenticated, service_role;
+
+REVOKE ALL ON FUNCTION public.lms_lesson_progress_context(uuid, uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lms_lesson_progress_context(uuid, uuid, uuid) TO service_role;
 
 -- ------------------------------------------------------------
--- 5. Integrity trigger
+-- 5. Integrity trigger (SECURITY DEFINER)
 -- ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.lms_lesson_progress_guard()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_ctx record;
-  v_uid uuid;
+  v_ctx        record;
+  v_uid        uuid;
+  v_role       text;
+  v_privileged boolean;
 BEGIN
   SELECT * INTO v_ctx
     FROM public.lms_lesson_progress_context(NEW.enrollment_id, NEW.lesson_id, NEW.course_id);
@@ -192,9 +199,18 @@ BEGIN
     RAISE EXCEPTION 'enrollment program does not match course program' USING ERRCODE = '23514';
   END IF;
 
-  IF current_user NOT IN ('postgres', 'supabase_admin', 'service_role') THEN
+  v_role := COALESCE(NULLIF(current_setting('role', true), ''), 'none');
+  v_privileged := (
+    v_role IN ('service_role', 'postgres', 'supabase_admin')
+    OR (v_role = 'none' AND session_user IN ('postgres', 'supabase_admin'))
+  );
+
+  IF NOT v_privileged THEN
     v_uid := (SELECT auth.uid());
-    IF v_uid IS NULL OR NEW.student_user_id <> v_uid THEN
+    IF v_uid IS NULL OR NOT public.lms_caller_is_active() THEN
+      RAISE EXCEPTION 'active authentication required' USING ERRCODE = '42501';
+    END IF;
+    IF NEW.student_user_id <> v_uid THEN
       RAISE EXCEPTION 'student_user_id must match authenticated user' USING ERRCODE = '42501';
     END IF;
     IF NOT v_ctx.enrollment_active THEN
@@ -213,26 +229,49 @@ BEGIN
     END IF;
   END IF;
 
-  -- Keep status, progress_pct, started_at, completed_at consistent
+  -- Keep status, progress_pct, started_at, completed_at consistent.
+  -- For non-privileged callers (students), always pin timestamps to server now()
+  -- so started_at / completed_at cannot be forged or backdated.
   IF NEW.status = 'completed' THEN
     NEW.progress_pct := 100;
-    IF TG_OP = 'UPDATE' THEN
-      NEW.started_at   := COALESCE(OLD.started_at, NEW.started_at, now());
-      NEW.completed_at := COALESCE(OLD.completed_at, NEW.completed_at, now());
+    IF NOT v_privileged THEN
+      IF TG_OP = 'UPDATE' THEN
+        NEW.started_at   := COALESCE(OLD.started_at, now());
+        NEW.completed_at := COALESCE(OLD.completed_at, now());
+      ELSE
+        NEW.started_at   := now();
+        NEW.completed_at := now();
+      END IF;
     ELSE
-      NEW.started_at   := COALESCE(NEW.started_at, now());
-      NEW.completed_at := COALESCE(NEW.completed_at, now());
+      IF TG_OP = 'UPDATE' THEN
+        NEW.started_at   := COALESCE(OLD.started_at, NEW.started_at, now());
+        NEW.completed_at := COALESCE(OLD.completed_at, NEW.completed_at, now());
+      ELSE
+        NEW.started_at   := COALESCE(NEW.started_at, now());
+        NEW.completed_at := COALESCE(NEW.completed_at, now());
+      END IF;
     END IF;
   ELSIF NEW.status = 'in_progress' THEN
-    IF TG_OP = 'UPDATE' THEN
-      NEW.started_at := COALESCE(OLD.started_at, NEW.started_at, now());
+    IF NOT v_privileged THEN
+      IF TG_OP = 'UPDATE' THEN
+        NEW.started_at := COALESCE(OLD.started_at, now());
+      ELSE
+        NEW.started_at := now();
+      END IF;
     ELSE
-      NEW.started_at := COALESCE(NEW.started_at, now());
+      IF TG_OP = 'UPDATE' THEN
+        NEW.started_at := COALESCE(OLD.started_at, NEW.started_at, now());
+      ELSE
+        NEW.started_at := COALESCE(NEW.started_at, now());
+      END IF;
     END IF;
     NEW.completed_at := NULL;
   ELSE
     -- not_started
     NEW.progress_pct := 0;
+    IF NOT v_privileged THEN
+      NEW.started_at := CASE WHEN TG_OP = 'UPDATE' THEN OLD.started_at ELSE NULL END;
+    END IF;
     NEW.completed_at := NULL;
   END IF;
 
@@ -267,7 +306,8 @@ DROP POLICY IF EXISTS "LMS lesson progress: student insert own published" ON pub
 CREATE POLICY "LMS lesson progress: student insert own published"
   ON public.lms_lesson_progress FOR INSERT TO authenticated
   WITH CHECK (
-    student_user_id = (select auth.uid())
+    public.lms_caller_is_active()
+    AND student_user_id = (select auth.uid())
     AND public.lms_lesson_published_for_enrollment(lesson_id, course_id, enrollment_id)
   );
 
@@ -275,11 +315,13 @@ DROP POLICY IF EXISTS "LMS lesson progress: student update own published" ON pub
 CREATE POLICY "LMS lesson progress: student update own published"
   ON public.lms_lesson_progress FOR UPDATE TO authenticated
   USING (
-    student_user_id = (select auth.uid())
+    public.lms_caller_is_active()
+    AND student_user_id = (select auth.uid())
     AND public.lms_enrollment_is_mine(enrollment_id)
   )
   WITH CHECK (
-    student_user_id = (select auth.uid())
+    public.lms_caller_is_active()
+    AND student_user_id = (select auth.uid())
     AND public.lms_lesson_published_for_enrollment(lesson_id, course_id, enrollment_id)
   );
 

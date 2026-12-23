@@ -8,9 +8,10 @@
 --   1. Minimal parent schema & Wave A helper stubs
 --   2. Apply 542 -> 543 -> 544 + idempotent re-apply
 --   3. 542 positive & negative security / anti-cheat / anti-forgery /
---      auto-grading / RLS / anon tests
---   4. 543 lesson progress integrity, RLS isolation, RPC & view tests
---   5. 544 attachment CHECK constraints, integrity & RLS tests
+--      M1 show_answers_after_submit / M2 auto-grade clobber / S1 helper
+--      revocation / S4 inactive / S5 due_at+time_limit+timestamps / S6 lock
+--   4. 543 lesson progress integrity, S4 inactive, S5 timestamps, RLS & RPC
+--   5. 544 attachment S2 bucket/path, S3 embed_url, S7 immutable parent, RLS
 --   6. Rollback 544 -> 543 -> 542 + clean-drop verification
 --   7. Clean re-apply 542 -> 543 -> 544
 -- ============================================================
@@ -100,7 +101,6 @@ CREATE TABLE IF NOT EXISTS public.lms_lessons (
   published boolean NOT NULL DEFAULT false
 );
 
--- Role assignment table for stubbing Wave A / 305 / 310 helpers
 CREATE TABLE IF NOT EXISTS public._test_acl (
   user_id    uuid NOT NULL,
   program_id uuid,
@@ -130,22 +130,22 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
   );
 $$;
 
+-- Deliberately matches 305 lms_can_read_published (does NOT check is_active)
+-- so S4 tests prove 542/543/544 enforce lms_caller_is_active() themselves.
 CREATE OR REPLACE FUNCTION public.lms_can_read_published(target_program_id uuid)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = '' AS $$
-  SELECT public.lms_caller_is_active() AND (
-    EXISTS (
-      SELECT 1 FROM public.enrollments e
-       WHERE e.program_id = target_program_id
-         AND e.user_id = auth.uid()
-         AND e.removed_at IS NULL
-         AND e.status NOT IN ('dismissed', 'decided_to_leave')
-    )
-    OR EXISTS (
-      SELECT 1 FROM public._test_acl a
-       WHERE a.user_id = auth.uid()
-         AND (a.program_id = target_program_id OR a.program_id IS NULL)
-         AND a.cap IN ('manage', 'grade', 'view', 'training_manage', 'training_view')
-    )
+  SELECT EXISTS (
+    SELECT 1 FROM public.enrollments e
+     WHERE e.program_id = target_program_id
+       AND e.user_id = auth.uid()
+       AND e.removed_at IS NULL
+       AND e.status NOT IN ('dismissed', 'decided_to_leave')
+  )
+  OR EXISTS (
+    SELECT 1 FROM public._test_acl a
+     WHERE a.user_id = auth.uid()
+       AND (a.program_id = target_program_id OR a.program_id IS NULL)
+       AND a.cap IN ('manage', 'grade', 'view', 'training_manage', 'training_view')
   );
 $$;
 
@@ -325,6 +325,7 @@ DECLARE
   e_stu_a    constant uuid := '30000000-0000-0000-0000-000000000001';
   e_stu_b    constant uuid := '30000000-0000-0000-0000-000000000002';
   e_stu_b_c2 constant uuid := '30000000-0000-0000-0000-000000000003';
+  e_inactive constant uuid := '30000000-0000-0000-0000-000000000004';
   e_grader   constant uuid := '30000000-0000-0000-0000-000000000005';
 
   c1         constant uuid := '40000000-0000-0000-0000-000000000001';
@@ -339,6 +340,8 @@ DECLARE
   v_quiz_pub   uuid;
   v_quiz_draft uuid;
   v_quiz_obj   uuid;
+  v_quiz_past  uuid;
+  v_quiz_timed uuid;
   v_q_mc       uuid;
   v_q_ms       uuid;
   v_q_tf       uuid;
@@ -346,10 +349,11 @@ DECLARE
   v_q_obj_mc   uuid;
   v_att_a1     uuid;
   v_att_obj    uuid;
+  v_att_timed  uuid;
   v_att_grader uuid;
   v_ans_mc     uuid;
+  v_ans_tf     uuid;
   v_ans_sa     uuid;
-  v_att_id     uuid;
   v_attach_vid uuid;
   v_attach_fil uuid;
   v_attach_drf uuid;
@@ -358,20 +362,38 @@ DECLARE
   v_rec        record;
   v_threw      boolean;
   v_created_by uuid;
+  v_bool       boolean;
 BEGIN
   -- ==========================================================
-  -- A. Anon privilege checks (zero access on all Wave B objects)
+  -- A. Privilege checks: anon zero access + S1 internal helpers
   -- ==========================================================
   CALL public._assert('anon_no_select_lms_quizzes', NOT has_table_privilege('anon', 'public.lms_quizzes', 'SELECT'));
   CALL public._assert('anon_no_select_lms_quiz_questions', NOT has_table_privilege('anon', 'public.lms_quiz_questions', 'SELECT'));
   CALL public._assert('anon_no_select_lms_quiz_question_keys', NOT has_table_privilege('anon', 'public.lms_quiz_question_keys', 'SELECT'));
   CALL public._assert('anon_no_select_lms_quiz_attempts', NOT has_table_privilege('anon', 'public.lms_quiz_attempts', 'SELECT'));
   CALL public._assert('anon_no_select_lms_quiz_answers', NOT has_table_privilege('anon', 'public.lms_quiz_answers', 'SELECT'));
+  CALL public._assert('anon_no_select_lms_quiz_answers_view', NOT has_table_privilege('anon', 'public.lms_quiz_answers_view', 'SELECT'));
   CALL public._assert('anon_no_select_lms_lesson_progress', NOT has_table_privilege('anon', 'public.lms_lesson_progress', 'SELECT'));
   CALL public._assert('anon_no_select_lms_course_progress_summary', NOT has_table_privilege('anon', 'public.lms_course_progress_summary', 'SELECT'));
   CALL public._assert('anon_no_select_lms_lesson_attachments', NOT has_table_privilege('anon', 'public.lms_lesson_attachments', 'SELECT'));
+  CALL public._assert('anon_no_select_autograde_tx', NOT has_table_privilege('anon', 'public._lms_autograde_tx', 'SELECT'));
+  CALL public._assert('auth_no_insert_autograde_tx', NOT has_table_privilege('authenticated', 'public._lms_autograde_tx', 'INSERT'));
   CALL public._assert('anon_no_exec_autograde', NOT has_function_privilege('anon', 'public.lms_auto_grade_quiz_attempt(uuid)', 'EXECUTE'));
+  CALL public._assert('anon_no_exec_answer_results', NOT has_function_privilege('anon', 'public.lms_quiz_answer_results(uuid)', 'EXECUTE'));
   CALL public._assert('anon_no_exec_progress_rows', NOT has_function_privilege('anon', 'public.lms_course_progress_rows(uuid)', 'EXECUTE'));
+
+  -- S1: internal SECURITY DEFINER context helpers MUST NOT be executable by authenticated
+  CALL public._assert('S1_auth_no_exec_quiz_attempt_context', NOT has_function_privilege('authenticated', 'public.lms_quiz_attempt_context(uuid, uuid)', 'EXECUTE'));
+  CALL public._assert('S1_auth_no_exec_quiz_answer_context', NOT has_function_privilege('authenticated', 'public.lms_quiz_answer_context(uuid, uuid)', 'EXECUTE'));
+  CALL public._assert('S1_auth_no_exec_quiz_validate_module_lesson', NOT has_function_privilege('authenticated', 'public.lms_quiz_validate_module_lesson(uuid, uuid, uuid)', 'EXECUTE'));
+  CALL public._assert('S1_auth_no_exec_quiz_program_id', NOT has_function_privilege('authenticated', 'public.lms_quiz_program_id(uuid)', 'EXECUTE'));
+  CALL public._assert('S1_auth_no_exec_lesson_progress_context', NOT has_function_privilege('authenticated', 'public.lms_lesson_progress_context(uuid, uuid, uuid)', 'EXECUTE'));
+  CALL public._assert('S1_auth_no_exec_lesson_belongs_to_course', NOT has_function_privilege('authenticated', 'public.lms_lesson_belongs_to_course(uuid, uuid)', 'EXECUTE'));
+
+  -- M1: direct column SELECT on grading columns of lms_quiz_answers revoked from authenticated
+  CALL public._assert('M1_auth_no_col_select_is_correct', NOT has_column_privilege('authenticated', 'public.lms_quiz_answers', 'is_correct', 'SELECT'));
+  CALL public._assert('M1_auth_no_col_select_points_awarded', NOT has_column_privilege('authenticated', 'public.lms_quiz_answers', 'points_awarded', 'SELECT'));
+  CALL public._assert('M1_auth_no_col_select_feedback', NOT has_column_privilege('authenticated', 'public.lms_quiz_answers', 'feedback', 'SELECT'));
 
   -- ==========================================================
   -- B. 542: Quizzes, Questions & Staff-Only Answer Keys
@@ -379,21 +401,30 @@ BEGIN
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claim.sub', u_mgr::text, true);
 
-  -- B1: Manager creates published quiz with created_by autofilled
-  INSERT INTO public.lms_quizzes (course_id, module_id, lesson_id, title, status, max_attempts, passing_score_pct)
-  VALUES (c1, m1, l1, 'Week 1 Quiz', 'published', 1, 70)
+  -- B1: Published quiz with show_answers_after_submit = false (default)
+  INSERT INTO public.lms_quizzes (course_id, module_id, lesson_id, title, status, max_attempts, passing_score_pct, show_answers_after_submit)
+  VALUES (c1, m1, l1, 'Week 1 Quiz', 'published', 1, 70, false)
   RETURNING id, created_by INTO v_quiz_pub, v_created_by;
   CALL public._assert('542_quiz_created_by_autofill', v_created_by = u_mgr);
 
-  -- B2: Manager creates draft quiz
+  -- B2: Draft quiz
   INSERT INTO public.lms_quizzes (course_id, title, status)
   VALUES (c1, 'Draft Quiz', 'draft')
   RETURNING id INTO v_quiz_draft;
 
-  -- B3: Manager creates objective-only quiz for full auto-grade test
-  INSERT INTO public.lms_quizzes (course_id, title, status, max_attempts, passing_score_pct)
-  VALUES (c1, 'Objective Quiz', 'published', 2, 50)
+  -- B3: Objective-only quiz with show_answers_after_submit = true
+  INSERT INTO public.lms_quizzes (course_id, title, status, max_attempts, passing_score_pct, show_answers_after_submit)
+  VALUES (c1, 'Objective Quiz', 'published', 2, 50, true)
   RETURNING id INTO v_quiz_obj;
+
+  -- B3b: Past-due quiz & timed quiz for S5 tests
+  INSERT INTO public.lms_quizzes (course_id, title, status, due_at)
+  VALUES (c1, 'Past Due Quiz', 'published', now() - interval '2 days')
+  RETURNING id INTO v_quiz_past;
+
+  INSERT INTO public.lms_quizzes (course_id, title, status, time_limit_minutes)
+  VALUES (c1, 'Timed Quiz', 'published', 15)
+  RETURNING id INTO v_quiz_timed;
 
   -- B4: Forging created_by on quiz INSERT must fail
   v_threw := false;
@@ -468,12 +499,11 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
 
   SELECT count(*) INTO v_cnt FROM public.lms_quizzes;
-  CALL public._assert('542_student_sees_only_published_quizzes', v_cnt = 2, format('got %s', v_cnt));
+  CALL public._assert('542_student_sees_only_published_quizzes', v_cnt = 4, format('got %s', v_cnt));
 
   SELECT count(*) INTO v_cnt FROM public.lms_quiz_questions WHERE quiz_id = v_quiz_pub;
   CALL public._assert('542_student_sees_published_quiz_questions', v_cnt = 4);
 
-  -- CRITICAL: Student NEVER sees lms_quiz_question_keys
   SELECT count(*) INTO v_cnt FROM public.lms_quiz_question_keys;
   CALL public._assert('542_student_cannot_read_answer_keys', v_cnt = 0, format('leaked %s keys', v_cnt));
 
@@ -487,13 +517,13 @@ BEGIN
   SELECT count(*) INTO v_cnt FROM public.lms_quiz_question_keys;
   CALL public._assert('542_grader_can_read_answer_keys', v_cnt = 4);
 
-  -- Training viewer CANNOT read answer keys (viewer is not grader/manager)
+  -- Training viewer CANNOT read answer keys
   PERFORM set_config('request.jwt.claim.sub', u_viewer::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_quiz_question_keys;
   CALL public._assert('542_viewer_cannot_read_answer_keys', v_cnt = 0);
 
   -- ==========================================================
-  -- C. 542: Attempts, Answers, Anti-Cheat & Auto-Grading
+  -- C. 542: Attempts, Answers, Anti-Cheat, M1, M2, S4, S5, S6
   -- ==========================================================
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
 
@@ -506,6 +536,16 @@ BEGIN
     v_threw := true;
   END;
   CALL public._assert('542_student_blocked_from_draft_quiz_attempt', v_threw);
+
+  -- S5: Student cannot start attempt after quiz due_at
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id)
+    VALUES (v_quiz_past, e_stu_a, u_stu_a);
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S5_542_past_due_quiz_attempt_blocked', v_threw);
 
   -- C2: Student cannot forge score/status on INSERT
   v_threw := false;
@@ -527,13 +567,14 @@ BEGIN
   END;
   CALL public._assert('542_student_cannot_use_other_enrollment', v_threw);
 
-  -- C4: Student creates valid attempt #1 on v_quiz_pub
-  INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id, attempt_no)
-  VALUES (v_quiz_pub, e_stu_a, u_stu_a, 1)
+  -- S5: Student attempting to forge started_at = '2030-01-01' gets pinned to server now()
+  INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id, attempt_no, started_at)
+  VALUES (v_quiz_pub, e_stu_a, u_stu_a, 1, '2030-01-01 00:00:00+00'::timestamptz)
   RETURNING id INTO v_att_a1;
-  CALL public._assert('542_student_creates_valid_attempt', v_att_a1 IS NOT NULL);
+  SELECT * INTO v_rec FROM public.lms_quiz_attempts WHERE id = v_att_a1;
+  CALL public._assert('S5_542_student_started_at_pinned_to_now', abs(extract(epoch FROM (now() - v_rec.started_at))) < 10, v_rec.started_at::text);
 
-  -- C5: Second attempt blocked by max_attempts = 1
+  -- C5 / S6: Second attempt blocked by max_attempts = 1 (serialized via advisory xact lock)
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id, attempt_no)
@@ -563,13 +604,13 @@ BEGIN
   END;
   CALL public._assert('542_student_cannot_forge_answer_points_on_insert', v_threw);
 
-  -- C8: Student inserts valid answers (note multi_select in reverse order!)
+  -- C8: Student inserts valid answers (multi_select in reverse order)
   INSERT INTO public.lms_quiz_answers (attempt_id, question_id, answer_json)
   VALUES (v_att_a1, v_q_mc, '"Pretoria"'::jsonb) RETURNING id INTO v_ans_mc;
   INSERT INTO public.lms_quiz_answers (attempt_id, question_id, answer_json)
   VALUES (v_att_a1, v_q_ms, '["Mark","Matthew"]'::jsonb);
   INSERT INTO public.lms_quiz_answers (attempt_id, question_id, answer_json)
-  VALUES (v_att_a1, v_q_tf, 'false'::jsonb);
+  VALUES (v_att_a1, v_q_tf, 'false'::jsonb) RETURNING id INTO v_ans_tf;
   INSERT INTO public.lms_quiz_answers (attempt_id, question_id, answer_json)
   VALUES (v_att_a1, v_q_sa, '"Unmerited favor"'::jsonb) RETURNING id INTO v_ans_sa;
 
@@ -593,21 +634,21 @@ BEGIN
   END;
   CALL public._assert('542_student_cannot_forge_score_on_submit', v_threw);
 
-  -- C11: Student submits attempt cleanly (submitted_at autofilled)
+  -- C11 / S5: Student submits attempt (backdated submitted_at pinned to server now())
   UPDATE public.lms_quiz_attempts
-     SET status = 'submitted'
+     SET status = 'submitted', submitted_at = '2020-01-01 00:00:00+00'::timestamptz
    WHERE id = v_att_a1;
   SELECT * INTO v_rec FROM public.lms_quiz_attempts WHERE id = v_att_a1;
-  CALL public._assert('542_student_submit_sets_timestamp', v_rec.status = 'submitted' AND v_rec.submitted_at IS NOT NULL);
+  CALL public._assert('S5_542_student_submitted_at_pinned_to_now', v_rec.status = 'submitted' AND abs(extract(epoch FROM (now() - v_rec.submitted_at))) < 10);
 
-  -- C12: Student cannot edit answer after submit (0 rows via RLS)
+  -- C12: Student cannot edit answer after submit
   UPDATE public.lms_quiz_answers
      SET answer_json = '"Hacked"'::jsonb
    WHERE id = v_ans_mc;
   GET DIAGNOSTICS v_cnt = ROW_COUNT;
   CALL public._assert('542_student_cannot_edit_answer_after_submit', v_cnt = 0);
 
-  -- C13: Student cannot revert attempt status after submit (0 rows via RLS)
+  -- C13: Student cannot revert attempt status after submit
   UPDATE public.lms_quiz_attempts
      SET status = 'in_progress', submitted_at = NULL
    WHERE id = v_att_a1;
@@ -631,7 +672,7 @@ BEGIN
   END;
   CALL public._assert('542_student_b_cannot_autograde_student_a', v_threw);
 
-  -- C16: Student A calls auto-grade on mixed quiz (3 objective + 1 short_answer)
+  -- C16: Student A calls auto-grade ONCE on mixed quiz (show_answers_after_submit = false)
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
   v_res := public.lms_auto_grade_quiz_attempt(v_att_a1);
   CALL public._assert(
@@ -645,7 +686,36 @@ BEGIN
     v_res::text
   );
 
-  -- C17: Full auto-grade on objective-only quiz transitions to graded + passed = true
+  -- M1 REGRESSION: Direct SELECT on lms_quiz_answers.is_correct MUST fail with 42501
+  v_threw := false;
+  BEGIN
+    EXECUTE 'SELECT is_correct FROM public.lms_quiz_answers LIMIT 1' INTO v_bool;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('M1_direct_select_is_correct_denied', v_threw);
+
+  -- M1 REGRESSION: lms_quiz_answers_view hides is_correct/points_awarded/feedback when show_answers_after_submit = false
+  SELECT * INTO v_rec FROM public.lms_quiz_answers_view WHERE id = v_ans_mc;
+  CALL public._assert(
+    'M1_view_hides_grading_cols_when_show_answers_false',
+    v_rec.id = v_ans_mc
+    AND v_rec.answer_json = '"Pretoria"'::jsonb
+    AND v_rec.is_correct IS NULL
+    AND v_rec.points_awarded IS NULL
+    AND v_rec.feedback IS NULL
+  );
+
+  -- M2 REGRESSION: Student CANNOT re-run auto-grade a second time after objective answers were already graded
+  v_threw := false;
+  BEGIN
+    PERFORM public.lms_auto_grade_quiz_attempt(v_att_a1);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('M2_student_cannot_rerun_autograde', v_threw);
+
+  -- C17 + M1 positive: Objective-only quiz with show_answers_after_submit = true reveals grading cols in view
   INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id)
   VALUES (v_quiz_obj, e_stu_a, u_stu_a) RETURNING id INTO v_att_obj;
   INSERT INTO public.lms_quiz_answers (attempt_id, question_id, answer_json)
@@ -659,8 +729,39 @@ BEGIN
     AND (v_res->>'passed')::boolean = true,
     v_res::text
   );
+  SELECT * INTO v_rec FROM public.lms_quiz_answer_results(v_att_obj) LIMIT 1;
+  CALL public._assert(
+    'M1_view_shows_grading_cols_when_show_answers_true',
+    v_rec.is_correct = true AND v_rec.points_awarded = 5
+  );
 
-  -- C18: Grader grades short_answer — cannot mutate student's answer_json
+  -- S5: time_limit_minutes enforcement on submit
+  INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id)
+  VALUES (v_quiz_timed, e_stu_a, u_stu_a) RETURNING id INTO v_att_timed;
+  RESET ROLE;
+  UPDATE public.lms_quiz_attempts SET started_at = now() - interval '30 minutes' WHERE id = v_att_timed;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
+  v_threw := false;
+  BEGIN
+    UPDATE public.lms_quiz_attempts SET status = 'submitted' WHERE id = v_att_timed;
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S5_542_time_limit_exceeded_blocks_submit', v_threw);
+
+  -- S4: Deactivated student cannot start a quiz attempt
+  PERFORM set_config('request.jwt.claim.sub', u_inactive::text, true);
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id)
+    VALUES (v_quiz_obj, e_inactive, u_inactive);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S4_542_inactive_student_blocked_from_attempt', v_threw);
+
+  -- C18..C22 + M2 appeal regression: Grader grades short_answer & accepts TF appeal
   PERFORM set_config('request.jwt.claim.sub', u_grader::text, true);
   v_threw := false;
   BEGIN
@@ -672,7 +773,6 @@ BEGIN
   END;
   CALL public._assert('542_grader_cannot_mutate_student_answer_json', v_threw);
 
-  -- C19: Non-admin grader cannot forge graded_by
   v_threw := false;
   BEGIN
     UPDATE public.lms_quiz_answers
@@ -683,14 +783,18 @@ BEGIN
   END;
   CALL public._assert('542_grader_cannot_forge_graded_by', v_threw);
 
-  -- C20: Grader grades short_answer cleanly (graded_by pinned to u_grader)
+  -- Grader grades SA and accepts appeal on TF
   UPDATE public.lms_quiz_answers
      SET points_awarded = 2, is_correct = true, feedback = 'Well said'
    WHERE id = v_ans_sa;
-  SELECT * INTO v_rec FROM public.lms_quiz_answers WHERE id = v_ans_sa;
-  CALL public._assert('542_grader_grades_sa_pins_graded_by', v_rec.graded_by = u_grader AND v_rec.graded_at IS NOT NULL);
+  UPDATE public.lms_quiz_answers
+     SET points_awarded = 2, is_correct = true, feedback = 'Accepted on appeal'
+   WHERE id = v_ans_tf;
 
-  -- C21: Grader finalizes attempt (cannot revert to in_progress)
+  -- Grader reads grading cols cleanly via lms_quiz_answers_view even when show_answers_after_submit = false
+  SELECT * INTO v_rec FROM public.lms_quiz_answers_view WHERE id = v_ans_sa;
+  CALL public._assert('M1_grader_sees_grading_cols_in_view', v_rec.graded_by = u_grader AND v_rec.points_awarded = 2 AND v_rec.feedback = 'Well said');
+
   v_threw := false;
   BEGIN
     UPDATE public.lms_quiz_attempts
@@ -702,12 +806,31 @@ BEGIN
   CALL public._assert('542_grader_cannot_revert_submitted_attempt', v_threw);
 
   UPDATE public.lms_quiz_attempts
-     SET status = 'graded', score_points = 8, max_points = 10, percentage = 80, passed = true
+     SET status = 'graded', score_points = 10, max_points = 10, percentage = 100, passed = true
    WHERE id = v_att_a1;
   SELECT * INTO v_rec FROM public.lms_quiz_attempts WHERE id = v_att_a1;
   CALL public._assert('542_grader_finalizes_attempt_pins_graded_by', v_rec.status = 'graded' AND v_rec.graded_by = u_grader);
 
-  -- C22: Non-admin grader cannot grade their OWN quiz attempt
+  -- M2 REGRESSION: Student CANNOT undo grader's appeal by calling lms_auto_grade_quiz_attempt
+  PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
+  v_threw := false;
+  BEGIN
+    PERFORM public.lms_auto_grade_quiz_attempt(v_att_a1);
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('M2_student_cannot_undo_grader_appeal', v_threw);
+
+  -- M2 REGRESSION: Even if grader re-runs auto-grade, manually graded appeal on TF is preserved (10/10)
+  PERFORM set_config('request.jwt.claim.sub', u_grader::text, true);
+  v_res := public.lms_auto_grade_quiz_attempt(v_att_a1);
+  CALL public._assert(
+    'M2_grader_rerun_preserves_manual_appeal',
+    (v_res->>'status') = 'graded' AND (v_res->>'score_points')::numeric = 10,
+    v_res::text
+  );
+
+  -- Non-admin grader cannot grade their OWN quiz attempt
   INSERT INTO public.lms_quiz_attempts (quiz_id, enrollment_id, student_user_id)
   VALUES (v_quiz_obj, e_grader, u_grader) RETURNING id INTO v_att_grader;
   UPDATE public.lms_quiz_attempts SET status = 'submitted' WHERE id = v_att_grader;
@@ -722,24 +845,36 @@ BEGIN
   CALL public._assert('542_grader_cannot_self_grade', v_threw);
 
   -- ==========================================================
-  -- D. 543: Lesson Progress Tracking, Integrity, RLS & Summary
+  -- D. 543: Lesson Progress Tracking, Integrity, S4, S5, RLS
   -- ==========================================================
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
 
-  -- D1: Student inserts in_progress on published Lesson 1 (started_at autofilled)
-  INSERT INTO public.lms_lesson_progress (enrollment_id, lesson_id, course_id, student_user_id, status, progress_pct, last_position_seconds)
-  VALUES (e_stu_a, l1, c1, u_stu_a, 'in_progress', 40, 120);
+  -- D1 / S5: Student forging started_at = '1999-01-01' gets pinned to server now()
+  INSERT INTO public.lms_lesson_progress (enrollment_id, lesson_id, course_id, student_user_id, status, progress_pct, last_position_seconds, started_at)
+  VALUES (e_stu_a, l1, c1, u_stu_a, 'in_progress', 40, 120, '1999-01-01 00:00:00+00'::timestamptz);
   SELECT * INTO v_rec FROM public.lms_lesson_progress WHERE enrollment_id = e_stu_a AND lesson_id = l1;
-  CALL public._assert('543_student_progress_autofills_started_at', v_rec.started_at IS NOT NULL AND v_rec.completed_at IS NULL);
+  CALL public._assert('S5_543_student_started_at_pinned_to_now', abs(extract(epoch FROM (now() - v_rec.started_at))) < 10 AND v_rec.completed_at IS NULL);
 
-  -- D2: Student marks Lesson 1 completed (progress_pct -> 100, completed_at set)
+  -- D2 / S5: Student marking completed with forged completed_at = '1999-01-01' gets pinned to server now()
   UPDATE public.lms_lesson_progress
-     SET status = 'completed', last_position_seconds = 300
+     SET status = 'completed', last_position_seconds = 300, completed_at = '1999-01-01 00:00:00+00'::timestamptz
    WHERE enrollment_id = e_stu_a AND lesson_id = l1;
   SELECT * INTO v_rec FROM public.lms_lesson_progress WHERE enrollment_id = e_stu_a AND lesson_id = l1;
-  CALL public._assert('543_completed_sets_pct_100_and_completed_at', v_rec.progress_pct = 100 AND v_rec.completed_at IS NOT NULL);
+  CALL public._assert('S5_543_completed_at_pinned_to_now_and_pct_100', v_rec.progress_pct = 100 AND abs(extract(epoch FROM (now() - v_rec.completed_at))) < 10);
+
+  -- S4 REGRESSION: Deactivated enrolled student CANNOT insert lesson progress
+  PERFORM set_config('request.jwt.claim.sub', u_inactive::text, true);
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_progress (enrollment_id, lesson_id, course_id, student_user_id, status)
+    VALUES (e_inactive, l1, c1, u_inactive, 'completed');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S4_543_inactive_student_blocked_from_progress_insert', v_threw);
 
   -- D3: Student cannot insert progress on draft lesson
+  PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_progress (enrollment_id, lesson_id, course_id, student_user_id, status)
@@ -759,12 +894,12 @@ BEGIN
   END;
   CALL public._assert('543_lesson_course_mismatch_blocked', v_threw);
 
-  -- D5: Student B cannot see Student A's progress (RLS isolation!)
+  -- D5: Student B cannot see Student A's progress
   PERFORM set_config('request.jwt.claim.sub', u_stu_b::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_lesson_progress WHERE student_user_id = u_stu_a;
   CALL public._assert('543_student_b_cannot_see_student_a_progress', v_cnt = 0);
 
-  -- D6: Student B cannot insert progress using Course 2 enrollment for Course 1 lesson
+  -- D6: Enrollment program mismatch blocked
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_progress (enrollment_id, lesson_id, course_id, student_user_id, status)
@@ -774,7 +909,7 @@ BEGIN
   END;
   CALL public._assert('543_enrollment_program_mismatch_blocked', v_threw);
 
-  -- D7: Student A sees only own row in lms_course_progress_summary (1/2 lessons = 50%)
+  -- D7..D10: Course progress summary RPC & view
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_course_progress_summary;
   CALL public._assert('543_student_summary_only_own_row', v_cnt = 1);
@@ -785,36 +920,31 @@ BEGIN
     AND v_rec.total_lessons = 2
     AND v_rec.completed_lessons = 1
     AND v_rec.not_started_lessons = 1
-    AND v_rec.completion_pct = 50.00,
-    format('total=%s comp=%s pct=%s', v_rec.total_lessons, v_rec.completed_lessons, v_rec.completion_pct)
+    AND v_rec.completion_pct = 50.00
   );
 
-  -- D8: Training viewer sees all active students in Course 1 via RPC & view
   PERFORM set_config('request.jwt.claim.sub', u_viewer::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_course_progress_rows(c1);
-  CALL public._assert('543_training_viewer_sees_all_active_students', v_cnt >= 3, format('got %s', v_cnt));
-
-  -- D9: Training viewer can also SELECT lms_lesson_progress directly
+  CALL public._assert('543_training_viewer_sees_all_active_students', v_cnt >= 3);
   SELECT count(*) INTO v_cnt FROM public.lms_lesson_progress WHERE course_id = c1;
   CALL public._assert('543_training_viewer_reads_progress_table', v_cnt = 1);
 
-  -- D10: Inactive user sees 0 rows in summary RPC
   PERFORM set_config('request.jwt.claim.sub', u_inactive::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_course_progress_summary;
   CALL public._assert('543_inactive_user_sees_zero_summary_rows', v_cnt = 0);
 
   -- ==========================================================
-  -- E. 544: Lesson Embedded Video & File Attachments
+  -- E. 544: Lesson Embedded Video & File Attachments (S2, S3, S7)
   -- ==========================================================
   PERFORM set_config('request.jwt.claim.sub', u_mgr::text, true);
 
-  -- E1: Valid video_embed attachment (created_by autofilled)
+  -- E1: Valid video_embed attachment
   INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url, duration_seconds, caption)
   VALUES (l1, c1, 'video_embed', 'Intro Video', 'youtube', 'https://www.youtube.com/embed/abc123', 420, 'Watch before class')
   RETURNING id, created_by INTO v_attach_vid, v_created_by;
   CALL public._assert('544_video_embed_created_by_autofill', v_created_by = u_mgr);
 
-  -- E2: Valid file attachment
+  -- E2: Valid file attachment in allowlisted bucket
   INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, storage_bucket, storage_path, file_name, mime_type, file_size_bytes)
   VALUES (l1, c1, 'file', 'Study Guide PDF', 'lms-materials', 'c1/l1/guide.pdf', 'guide.pdf', 'application/pdf', 204800)
   RETURNING id INTO v_attach_fil;
@@ -825,7 +955,68 @@ BEGIN
   VALUES (l3_draft, c1, 'video_embed', 'Draft Video', 'vimeo', 'https://player.vimeo.com/video/999')
   RETURNING id INTO v_attach_drf;
 
-  -- E4: Non-https embed_url rejected by CHECK
+  -- S2 REGRESSION: Non-allowlisted bucket ('receipts') rejected
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, storage_bucket, storage_path, file_name, file_size_bytes)
+    VALUES (l1, c1, 'file', 'Wrong Bucket', 'receipts', 'c1/l1/payroll.pdf', 'payroll.pdf', 1024);
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S2_544_non_allowlisted_bucket_rejected', v_threw);
+
+  -- S2 REGRESSION: Path traversal ('../../secrets/payroll.pdf') rejected
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, storage_bucket, storage_path, file_name, file_size_bytes)
+    VALUES (l1, c1, 'file', 'Traversal', 'lms-materials', '../../secrets/payroll.pdf', 'payroll.pdf', 1024);
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S2_544_path_traversal_rejected', v_threw);
+
+  -- S2 REGRESSION: Leading slash path rejected
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, storage_bucket, storage_path, file_name, file_size_bytes)
+    VALUES (l1, c1, 'file', 'Leading Slash', 'lms-materials', '/etc/passwd', 'passwd', 1024);
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S2_544_leading_slash_path_rejected', v_threw);
+
+  -- S3 REGRESSION: XSS/quote injection in embed_url rejected
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url)
+    VALUES (l1, c1, 'video_embed', 'XSS Probe', 'custom', 'https://evil.example/x" onload="alert(1)');
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S3_544_embed_url_xss_quotes_rejected', v_threw);
+
+  -- S3 REGRESSION: Provider/host mismatch (youtube with evil.example) rejected
+  v_threw := false;
+  BEGIN
+    INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url)
+    VALUES (l1, c1, 'video_embed', 'Host Mismatch', 'youtube', 'https://evil.example/embed/abc');
+  EXCEPTION WHEN check_violation THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S3_544_provider_host_mismatch_rejected', v_threw);
+
+  -- S7 REGRESSION: Re-parenting attachment lesson_id on UPDATE rejected
+  v_threw := false;
+  BEGIN
+    UPDATE public.lms_lesson_attachments
+       SET lesson_id = l2
+     WHERE id = v_attach_vid;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_threw := true;
+  END;
+  CALL public._assert('S7_544_reparent_lesson_id_rejected', v_threw);
+
+  -- E4..E8: Other CHECK & trigger invariants
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url)
@@ -835,7 +1026,6 @@ BEGIN
   END;
   CALL public._assert('544_non_https_embed_url_rejected', v_threw);
 
-  -- E5: Mixed video + file columns rejected by CHECK
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url, file_name)
@@ -845,7 +1035,6 @@ BEGIN
   END;
   CALL public._assert('544_mixed_video_and_file_cols_rejected', v_threw);
 
-  -- E6: File with size 0 rejected by CHECK
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, storage_bucket, storage_path, file_name, file_size_bytes)
@@ -855,7 +1044,6 @@ BEGIN
   END;
   CALL public._assert('544_zero_byte_file_rejected', v_threw);
 
-  -- E7: Cross-course lesson_id/course_id mismatch rejected by trigger
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url)
@@ -865,7 +1053,6 @@ BEGIN
   END;
   CALL public._assert('544_lesson_course_mismatch_rejected', v_threw);
 
-  -- E8: Forging created_by rejected by trigger
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url, created_by)
@@ -875,12 +1062,11 @@ BEGIN
   END;
   CALL public._assert('544_created_by_forgery_rejected', v_threw);
 
-  -- E9: Student sees ONLY published lesson attachments (2, not the draft lesson's)
+  -- E9..E12: Visibility checks
   PERFORM set_config('request.jwt.claim.sub', u_stu_a::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_lesson_attachments;
-  CALL public._assert('544_student_sees_only_published_attachments', v_cnt = 2, format('got %s', v_cnt));
+  CALL public._assert('544_student_sees_only_published_attachments', v_cnt = 2);
 
-  -- E10: Student cannot insert attachment
   v_threw := false;
   BEGIN
     INSERT INTO public.lms_lesson_attachments (lesson_id, course_id, kind, title, provider, embed_url)
@@ -890,15 +1076,13 @@ BEGIN
   END;
   CALL public._assert('544_student_cannot_insert_attachment', v_threw);
 
-  -- E11: Outsider sees 0 attachments
   PERFORM set_config('request.jwt.claim.sub', u_outsider::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_lesson_attachments;
   CALL public._assert('544_outsider_sees_zero_attachments', v_cnt = 0);
 
-  -- E12: Training viewer sees all 3 attachments (including draft lesson's)
   PERFORM set_config('request.jwt.claim.sub', u_viewer::text, true);
   SELECT count(*) INTO v_cnt FROM public.lms_lesson_attachments;
-  CALL public._assert('544_training_viewer_sees_all_attachments', v_cnt = 3, format('got %s', v_cnt));
+  CALL public._assert('544_training_viewer_sees_all_attachments', v_cnt = 3);
 
   RESET ROLE;
 END $$;
@@ -906,6 +1090,11 @@ END $$;
 -- ------------------------------------------------------------
 -- 5. Rollback 544 -> 543 -> 542 and verify clean removal
 -- ------------------------------------------------------------
+\i supabase/rollbacks/544_lms_lesson_media_attachments.sql
+\i supabase/rollbacks/543_lms_lesson_progress.sql
+\i supabase/rollbacks/542_lms_quizzes_questions_attempts.sql
+
+-- Idempotent re-rollback
 \i supabase/rollbacks/544_lms_lesson_media_attachments.sql
 \i supabase/rollbacks/543_lms_lesson_progress.sql
 \i supabase/rollbacks/542_lms_quizzes_questions_attempts.sql
@@ -920,7 +1109,8 @@ BEGIN
    WHERE n.nspname = 'public'
      AND c.relname IN (
        'lms_quizzes', 'lms_quiz_questions', 'lms_quiz_question_keys',
-       'lms_quiz_attempts', 'lms_quiz_answers',
+       'lms_quiz_attempts', 'lms_quiz_answers', 'lms_quiz_answers_view',
+       '_lms_autograde_tx',
        'lms_lesson_progress', 'lms_course_progress_summary',
        'lms_lesson_attachments'
      );
@@ -931,8 +1121,11 @@ BEGIN
     JOIN pg_namespace n ON n.oid = p.pronamespace
    WHERE n.nspname = 'public'
      AND p.proname IN (
-       'lms_auto_grade_quiz_attempt', 'lms_quiz_program_id', 'lms_quiz_can_manage',
-       'lms_quiz_can_grade', 'lms_course_staff_can_view_quiz', 'lms_quiz_target_published_for_student', 'lms_quiz_staff_can_view', 'lms_quiz_is_published_for_student',
+       'lms_auto_grade_quiz_attempt', 'lms_quiz_answer_results',
+       'lms_quiz_program_id', 'lms_quiz_can_manage',
+       'lms_quiz_can_grade', 'lms_course_staff_can_view_quiz',
+       'lms_quiz_target_published_for_student',
+       'lms_quiz_staff_can_view', 'lms_quiz_is_published_for_student',
        'lms_quiz_question_can_manage', 'lms_quiz_question_can_grade',
        'lms_quiz_validate_module_lesson', 'lms_quiz_attempt_context', 'lms_quiz_answer_context',
        'lms_quizzes_guard', 'lms_quiz_questions_guard', 'lms_quiz_question_keys_guard',
@@ -961,11 +1154,12 @@ BEGIN
    WHERE n.nspname = 'public'
      AND c.relname IN (
        'lms_quizzes', 'lms_quiz_questions', 'lms_quiz_question_keys',
-       'lms_quiz_attempts', 'lms_quiz_answers',
+       'lms_quiz_attempts', 'lms_quiz_answers', 'lms_quiz_answers_view',
+       '_lms_autograde_tx',
        'lms_lesson_progress', 'lms_course_progress_summary',
        'lms_lesson_attachments'
      );
-  CALL public._assert('reapply_after_rollback_all_8_relations_present', v_reapplied = 8, format('got %s', v_reapplied));
+  CALL public._assert('reapply_after_rollback_all_10_relations_present', v_reapplied = 10, format('got %s', v_reapplied));
 END $$;
 
 -- Summary

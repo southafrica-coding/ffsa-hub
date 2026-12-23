@@ -9,15 +9,21 @@
 -- (lms_can_manage_course, lms_can_view_course, lms_can_view_program).
 --
 -- Key invariants:
---   1. Strict kind CHECK constraint:
+--   1. Strict payload CHECK constraint:
 --      - kind = 'video_embed': provider IN ('youtube','vimeo','loom',
---        'cloudflare_stream','custom'), embed_url ~ '^https://', all
---        file columns NULL.
---      - kind = 'file': storage_bucket, storage_path, file_name
---        non-blank, file_size_bytes > 0, all video embed columns NULL.
---   2. BEFORE INSERT/UPDATE trigger verifies lesson_id belongs to
---      course_id and enforces created_by = auth.uid() on INSERT
---      (autofilled if NULL; immutable on UPDATE for non-service-role).
+--        'cloudflare_stream','custom'), sanitized https://<host>... URL
+--        (no quotes, angle brackets, whitespace, backslashes, or control
+--        chars) matching provider host rules, all file columns NULL.
+--      - kind = 'file': storage_bucket in strict LMS allowlist
+--        ('lms-materials','lms-lesson-files','lms-attachments'),
+--        clean relative storage_path (no leading /, .., //, backslashes,
+--        whitespace, or control chars), non-blank file_name,
+--        file_size_bytes > 0, all video embed columns NULL.
+--   2. SECURITY DEFINER BEFORE INSERT/UPDATE trigger verifies lesson_id
+--      belongs to course_id, enforces created_by = auth.uid() on INSERT
+--      (autofilled if NULL; immutable on UPDATE), and makes lesson_id
+--      and course_id immutable on UPDATE (no re-parenting). Internal
+--      lms_lesson_belongs_to_course helper is revoked from authenticated.
 --   3. RLS: lms_can_manage_course full CRUD; staff with
 --      lms_can_view_program read all; enrolled students read ONLY
 --      attachments on published lessons inside published modules and
@@ -57,7 +63,16 @@ CREATE TABLE IF NOT EXISTS public.lms_lesson_attachments (
       kind = 'video_embed'
       AND provider IS NOT NULL
       AND embed_url IS NOT NULL
-      AND embed_url ~ '^https://'
+      -- Sanitized https://<host>[:port][/path] with no whitespace, quotes,
+      -- angle brackets, backslashes, or control characters
+      AND embed_url ~ '^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[^\s"''<>\\[:cntrl:]]*)?$'
+      AND (
+        (provider = 'youtube'              AND embed_url ~* '^https://(www\.|m\.)?(youtube\.com|youtu\.be|youtube-nocookie\.com)/')
+        OR (provider = 'vimeo'             AND embed_url ~* '^https://(player\.)?vimeo\.com/')
+        OR (provider = 'loom'              AND embed_url ~* '^https://(www\.)?loom\.com/')
+        OR (provider = 'cloudflare_stream' AND embed_url ~* '^https://([A-Za-z0-9-]+\.)?(cloudflarestream\.com|videodelivery\.net)/')
+        OR (provider = 'custom')
+      )
       AND storage_bucket IS NULL
       AND storage_path IS NULL
       AND file_name IS NULL
@@ -66,8 +81,12 @@ CREATE TABLE IF NOT EXISTS public.lms_lesson_attachments (
     )
     OR (
       kind = 'file'
-      AND storage_bucket IS NOT NULL AND length(btrim(storage_bucket)) > 0
-      AND storage_path IS NOT NULL AND length(btrim(storage_path)) > 0
+      AND storage_bucket IN ('lms-materials', 'lms-lesson-files', 'lms-attachments')
+      AND storage_path IS NOT NULL
+      AND storage_path ~ '^[A-Za-z0-9][A-Za-z0-9._/-]*$'
+      AND storage_path !~ '\.\.'
+      AND storage_path !~ '//'
+      AND storage_path !~ '^/'
       AND file_name IS NOT NULL AND length(btrim(file_name)) > 0
       AND file_size_bytes IS NOT NULL AND file_size_bytes > 0
       AND provider IS NULL
@@ -99,6 +118,7 @@ CREATE TRIGGER set_updated_at BEFORE UPDATE ON public.lms_lesson_attachments
 -- ------------------------------------------------------------
 -- 4. Helpers (SECURITY DEFINER, search_path = '')
 -- ------------------------------------------------------------
+-- Internal helper (EXECUTE revoked from PUBLIC, anon, AND authenticated!)
 CREATE OR REPLACE FUNCTION public.lms_lesson_belongs_to_course(
   p_lesson_id uuid,
   p_course_id uuid
@@ -138,7 +158,8 @@ AS $$
        AND (
          public.lms_can_view_program(c.program_id)
          OR (
-           l.published = true
+           public.lms_caller_is_active()
+           AND l.published = true
            AND m.published = true
            AND c.published = true
            AND public.lms_can_view_course(c.id)
@@ -147,29 +168,32 @@ AS $$
   );
 $$;
 
-REVOKE ALL ON FUNCTION public.lms_lesson_belongs_to_course(uuid, uuid) FROM PUBLIC, anon;
-REVOKE ALL ON FUNCTION public.lms_lesson_attachment_readable(uuid, uuid) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.lms_lesson_belongs_to_course(uuid, uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lms_lesson_belongs_to_course(uuid, uuid) TO service_role;
 
-GRANT EXECUTE ON FUNCTION public.lms_lesson_belongs_to_course(uuid, uuid) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.lms_lesson_attachment_readable(uuid, uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.lms_lesson_attachment_readable(uuid, uuid) TO authenticated, service_role;
 
 -- ------------------------------------------------------------
--- 5. Integrity & creator guard trigger
+-- 5. Integrity & creator guard trigger (SECURITY DEFINER)
 -- ------------------------------------------------------------
 CREATE OR REPLACE FUNCTION public.lms_lesson_attachments_guard()
 RETURNS trigger
 LANGUAGE plpgsql
-SECURITY INVOKER
+SECURITY DEFINER
 SET search_path = ''
 AS $$
 DECLARE
-  v_uid uuid;
+  v_uid  uuid;
+  v_role text;
 BEGIN
   IF NOT public.lms_lesson_belongs_to_course(NEW.lesson_id, NEW.course_id) THEN
     RAISE EXCEPTION 'lesson_id does not belong to course_id' USING ERRCODE = '23514';
   END IF;
 
-  IF current_user IN ('postgres', 'supabase_admin', 'service_role') THEN
+  v_role := COALESCE(NULLIF(current_setting('role', true), ''), 'none');
+  IF v_role IN ('service_role', 'postgres', 'supabase_admin')
+     OR (v_role = 'none' AND session_user IN ('postgres', 'supabase_admin')) THEN
     RETURN NEW;
   END IF;
 
@@ -184,6 +208,10 @@ BEGIN
       RAISE EXCEPTION 'created_by must match authenticated user' USING ERRCODE = '42501';
     END IF;
   ELSIF TG_OP = 'UPDATE' THEN
+    IF NEW.lesson_id IS DISTINCT FROM OLD.lesson_id
+       OR NEW.course_id IS DISTINCT FROM OLD.course_id THEN
+      RAISE EXCEPTION 'lesson_id and course_id are immutable on an existing attachment' USING ERRCODE = '42501';
+    END IF;
     IF NEW.created_by IS DISTINCT FROM OLD.created_by THEN
       RAISE EXCEPTION 'created_by is immutable' USING ERRCODE = '42501';
     END IF;
@@ -230,4 +258,4 @@ CREATE POLICY "LMS lesson attachments: managers delete"
   USING (public.lms_can_manage_course(course_id));
 
 COMMENT ON TABLE public.lms_lesson_attachments IS
-  '544: Embedded videos (YouTube/Vimeo/Loom/Cloudflare Stream/custom HTTPS) and downloadable file attachments per lms_lessons row.';
+  '544: Embedded videos (YouTube/Vimeo/Loom/Cloudflare Stream/custom sanitized HTTPS) and allowlisted downloadable file attachments per lms_lessons row.';
