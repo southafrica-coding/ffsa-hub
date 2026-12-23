@@ -387,3 +387,366 @@ describe("Training LMS Wave B UI components", () => {
     expect(view2.textContent).toContain("My progress is not active yet");
   });
 });
+
+// ───────────── PR #908 v2 review fixes (M2, M3, S1–S5) ─────────────
+
+const flush = async () => {
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20));
+  });
+};
+
+function buttonsByText(view: HTMLElement, text: string) {
+  return Array.from(view.querySelectorAll("button")).filter((b) => b.textContent?.trim() === text);
+}
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+}
+
+const v2Quiz: Quiz = {
+  id: "qz1",
+  courseId: "c1",
+  moduleId: null,
+  lessonId: null,
+  title: "Week 1 Check-in",
+  instructions: null,
+  status: "published",
+  timeLimitMinutes: 10,
+  maxAttempts: 2,
+  passingScorePct: 70,
+  shuffleQuestions: false,
+  showAnswersAfterSubmit: false,
+  dueAt: null,
+  createdBy: null,
+  createdAt: "2026-12-01T00:00:00Z",
+  updatedAt: "2026-12-01T00:00:00Z",
+};
+
+function v2Attempt(status: QuizAttempt["status"], startedAt = "2026-12-20T08:00:00Z"): QuizAttempt {
+  return {
+    id: "att1",
+    quizId: "qz1",
+    enrollmentId: "enr1",
+    studentUserId: "u1",
+    attemptNo: 1,
+    status,
+    startedAt,
+    submittedAt: status === "in_progress" ? null : "2026-12-20T08:05:00Z",
+    scorePoints: status === "in_progress" ? null : 2,
+    maxPoints: 7,
+    percentage: null,
+    passed: null,
+    gradedBy: null,
+    gradedAt: null,
+    createdAt: startedAt,
+    updatedAt: startedAt,
+    student: { id: "u1", firstName: "Amina", lastName: "Nkosi", preferredName: null, displayName: "Amina Nkosi", email: null },
+  };
+}
+
+const v2StudentQuestions: StudentQuizQuestion[] = [
+  {
+    id: "q1",
+    quizId: "qz1",
+    questionType: "multiple_choice",
+    prompt: "Which practice opens each morning?",
+    optionsJson: ["Intercession", "Administration"],
+    points: 2,
+    sortOrder: 0,
+    createdBy: null,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  },
+  {
+    id: "q2",
+    quizId: "qz1",
+    questionType: "short_answer",
+    prompt: "Describe scripture singing.",
+    optionsJson: null,
+    points: 5,
+    sortOrder: 1,
+    createdBy: null,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+  },
+];
+
+const v2MyProgress: MyProgressSummary = {
+  summary: { totalCourses: 1, completedCourses: 0, totalLessons: 4, completedLessons: 2, overallCompletionPct: 50 },
+  courses: [
+    {
+      programId: "p1",
+      programName: "DTS",
+      courseId: "c1",
+      courseTitle: "Foundations",
+      enrollmentId: "enr1",
+      studentUserId: "u1",
+      firstName: "Sipho",
+      lastName: "Dlamini",
+      preferredName: null,
+      displayName: "Sipho Dlamini",
+      email: null,
+      enrollmentStatus: "active",
+      viewerRole: "student",
+      totalLessons: 4,
+      completedLessons: 2,
+      inProgressLessons: 1,
+      notStartedLessons: 1,
+      completionPct: 50,
+      lastActivityAt: "2026-12-20T08:00:00Z",
+    },
+  ],
+};
+
+describe("PR #908 v2 review fixes", () => {
+  it("M2: hides the manual file-attachment form and offers video + external link with a coming-next note", () => {
+    const view = renderNode(
+      <CourseBuilder slug="training" courseId="c1" initialModules={sampleModules} />
+    );
+    const attachBtn = Array.from(view.querySelectorAll("button")).find((b) =>
+      b.textContent?.includes("Attachments (0)")
+    );
+    act(() => attachBtn?.click());
+    expect(view.textContent).toContain("Video embed");
+    expect(buttonsByText(view, "External link").length).toBe(1);
+    expect(view.textContent).not.toContain("Storage file attachment");
+    expect(view.querySelector('input[placeholder*="Storage path"]')).toBeNull();
+    expect(view.textContent).toContain("Direct file uploads are coming next");
+  });
+
+  it("M3: staff screens cross-link Builder, Quizzes and Progress, and back link avoids the #898-only /lms route", () => {
+    const view = renderNode(
+      <CourseBuilder slug="training" courseId="c1" initialModules={sampleModules} />
+    );
+    const hrefs = Array.from(view.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(hrefs).toContain("/departments/training/lms/courses/c1/builder");
+    expect(hrefs).toContain("/departments/training/lms/courses/c1/quizzes");
+    expect(hrefs).toContain("/departments/training/lms/courses/c1/progress");
+    expect(hrefs).not.toContain("/departments/training/lms");
+  });
+
+  it("M3: student quiz runner links to My progress, and My progress links to the student's published quiz", async () => {
+    const runner = renderNode(
+      <StudentQuizRunner
+        enrollmentId="enr1"
+        quizId="qz1"
+        initialQuiz={{ ...v2Quiz, timeLimitMinutes: null }}
+        initialQuestions={v2StudentQuestions}
+        initialAttempts={[]}
+        initialActiveAttempt={null}
+      />
+    );
+    const runnerHrefs = Array.from(runner.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(runnerHrefs).toContain("/my-schools/enr1/progress");
+
+    act(() => root?.unmount());
+    host?.remove();
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url.includes("/quizzes")) return jsonResponse({ courseId: "c1", quizzes: [v2Quiz] });
+        return jsonResponse({ courseId: "c1", modules: sampleModules });
+      })
+    );
+    const progress = renderNode(<StudentMyProgress enrollmentId="enr1" initialProgress={v2MyProgress} />);
+    await flush();
+    const progressHrefs = Array.from(progress.querySelectorAll("a")).map((a) => a.getAttribute("href"));
+    expect(progressHrefs).toContain("/my-schools/enr1/quizzes/qz1");
+  });
+
+  it("S1: deleting a module needs a second confirming tap", async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse({ deleted: true, id: "m1" }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const view = renderNode(
+      <CourseBuilder slug="training" courseId="c1" initialModules={sampleModules} />
+    );
+    const trash = view.querySelector<HTMLButtonElement>('button[aria-label="Delete Week 1 · Prayer Foundations"]');
+    expect(trash).toBeTruthy();
+    act(() => trash?.click());
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(buttonsByText(view, "Confirm delete").length).toBe(1);
+    act(() => buttonsByText(view, "Cancel")[0]?.click());
+    expect(buttonsByText(view, "Confirm delete").length).toBe(0);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    act(() => view.querySelector<HTMLButtonElement>('button[aria-label="Delete Week 1 · Prayer Foundations"]')?.click());
+    act(() => buttonsByText(view, "Confirm delete")[0]?.click());
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/lms/modules/m1",
+      expect.objectContaining({ method: "DELETE" })
+    );
+  });
+
+  it("S2: My progress loads the first course's modules on mount without a double toggle", async () => {
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.includes("/quizzes")) return jsonResponse({ courseId: "c1", quizzes: [] });
+      return jsonResponse({ courseId: "c1", modules: sampleModules });
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const view = renderNode(<StudentMyProgress enrollmentId="enr1" initialProgress={v2MyProgress} />);
+    await flush();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/lms/courses/c1/modules",
+      expect.objectContaining({ method: "GET" })
+    );
+    expect(view.textContent).toContain("Week 1 · Prayer Foundations");
+    expect(view.textContent).not.toContain("Module details will appear here");
+  });
+
+  it("S3: an expired timed attempt shows Time expired, locks answering, and auto-submits", async () => {
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith("/submit")) {
+        return jsonResponse({
+          attempt: v2Attempt("submitted"),
+          autoGrade: { attemptId: "att1", status: "submitted", scorePoints: 2, maxPoints: 7, percentage: 28, passed: false, autoGradedCount: 1, pendingManualCount: 1 },
+          answers: [],
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const started = new Date(Date.now() - 11 * 60_000).toISOString();
+    const attempt = v2Attempt("in_progress", started);
+    const view = renderNode(
+      <StudentQuizRunner
+        enrollmentId="enr1"
+        quizId="qz1"
+        initialQuiz={v2Quiz}
+        initialQuestions={v2StudentQuestions}
+        initialAttempts={[attempt]}
+        initialActiveAttempt={attempt}
+      />
+    );
+    await flush();
+    expect(view.textContent).toContain("Time expired");
+    expect(view.textContent).toContain("submitted automatically");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "/api/lms/quizzes/qz1/attempts/att1/submit",
+      expect.objectContaining({ method: "POST" })
+    );
+  });
+
+  it("S3: maps the raw data-constraint message to plain English", async () => {
+    const { formatFriendlyWaveBError } = await import("@/lib/schools/lms-wave-b-client");
+    const err = formatFriendlyWaveBError(400, "invalid_request", "Request violated a data constraint.");
+    expect(err.message).not.toContain("data constraint");
+    expect(err.message).toContain("time limit");
+  });
+
+  it("S4: hidden answers label auto-graded questions Recorded, short answers Pending review, and humanize statuses", () => {
+    const attempt = v2Attempt("submitted");
+    const view = renderNode(
+      <StudentQuizRunner
+        enrollmentId="enr1"
+        quizId="qz1"
+        initialQuiz={v2Quiz}
+        initialQuestions={v2StudentQuestions}
+        initialAttempts={[attempt, { ...v2Attempt("graded"), id: "att0", attemptNo: 1 }]}
+        initialAttemptDetail={{
+          attempt,
+          answers: [
+            { id: "a1", attemptId: "att1", questionId: "q1", answerJson: "Intercession", isCorrect: null, pointsAwarded: null, feedback: null, gradedBy: null, gradedAt: null, createdAt: "", updatedAt: "" },
+            { id: "a2", attemptId: "att1", questionId: "q2", answerJson: "It unites us.", isCorrect: null, pointsAwarded: null, feedback: null, gradedBy: null, gradedAt: null, createdAt: "", updatedAt: "" },
+          ],
+        }}
+      />
+    );
+    const text = view.textContent ?? "";
+    expect(text).toContain("Recorded");
+    expect(text).toContain("Pending review");
+    expect(text).toContain("Submitted");
+    expect(text).toContain("Graded");
+    expect(text).not.toContain("in_progress");
+    expect(text).not.toMatch(/\bsubmitted\b/);
+  });
+
+  it("S5: staff grader lists a short-answer question the student left blank", () => {
+    const staffQuestions: StaffQuizQuestion[] = v2StudentQuestions.map((q) => ({ ...q, answerKey: null }));
+    const attempt = v2Attempt("submitted");
+    const view = renderNode(
+      <StaffQuizDetail
+        slug="training"
+        courseId="c1"
+        quizId="qz1"
+        initialQuiz={v2Quiz}
+        initialQuestions={staffQuestions}
+        initialAttempts={[attempt]}
+        initialAttemptDetail={{
+          attempt,
+          answers: [
+            { id: "a1", attemptId: "att1", questionId: "q1", answerJson: "Intercession", isCorrect: true, pointsAwarded: 2, feedback: null, gradedBy: null, gradedAt: null, createdAt: "", updatedAt: "" },
+          ],
+        }}
+        initialTab="grading"
+      />
+    );
+    expect(view.textContent).toContain("Describe scripture singing.");
+    expect(view.textContent).toContain("No answer submitted (blank)");
+    expect(view.textContent).toContain("Needs grading");
+  });
+
+  it("S6: no screen wrapper uses overflow-x-hidden", async () => {
+    const fs = await import("node:fs");
+    const path = await import("node:path");
+    const dir = path.resolve(__dirname);
+    for (const f of fs.readdirSync(dir).filter((n) => n.endsWith(".tsx") && !n.endsWith(".test.tsx"))) {
+      expect(fs.readFileSync(path.join(dir, f), "utf8"), f).not.toContain("overflow-x-hidden");
+    }
+  });
+});
+
+describe("S3 timer lock before auto-submit resolves", () => {
+  it("locks the answer fieldset while the expired attempt is still in progress", async () => {
+    let resolveSubmit: ((r: Response) => void) | null = null;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.endsWith("/submit")) {
+          return new Promise<Response>((resolve) => {
+            resolveSubmit = resolve;
+          });
+        }
+        return Promise.resolve(jsonResponse({}));
+      })
+    );
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - 11 * 60_000).toISOString());
+    const view = renderNode(
+      <StudentQuizRunner
+        enrollmentId="enr1"
+        quizId="qz1"
+        initialQuiz={v2Quiz}
+        initialQuestions={v2StudentQuestions}
+        initialAttempts={[attempt]}
+        initialActiveAttempt={attempt}
+      />
+    );
+    await flush();
+    expect(view.textContent).toContain("Time expired");
+    expect(view.querySelector("fieldset")?.disabled).toBe(true);
+    const submitBtn = buttonsByText(view, "Submit quiz")[0];
+    expect(submitBtn?.disabled).toBe(true);
+    await act(async () => {
+      resolveSubmit?.(jsonResponse({ error: "invalid_request" }, 400));
+      await new Promise((r) => setTimeout(r, 20));
+    });
+  });
+
+  it("shows a running countdown for a timed attempt that has not expired", () => {
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - 60_000).toISOString());
+    const view = renderNode(
+      <StudentQuizRunner
+        enrollmentId="enr1"
+        quizId="qz1"
+        initialQuiz={v2Quiz}
+        initialQuestions={v2StudentQuestions}
+        initialAttempts={[attempt]}
+        initialActiveAttempt={attempt}
+      />
+    );
+    expect(view.textContent).toContain("Time remaining");
+    expect(view.querySelector("fieldset")?.disabled).toBe(false);
+  });
+});

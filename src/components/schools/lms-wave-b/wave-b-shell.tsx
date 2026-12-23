@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { ArrowLeft, AlertTriangle, RefreshCw } from "lucide-react";
+import { useState } from "react";
+import { ArrowLeft, AlertTriangle, RefreshCw, Trash2 } from "lucide-react";
 import { Masthead } from "@/components/ffsa";
 
 export type CourseWaveBTab = "builder" | "quizzes" | "progress";
@@ -32,11 +33,11 @@ export function CourseWaveBHeader({
     <>
       <div className="border-b border-rule bg-bone px-5 py-2 md:px-8">
         <Link
-          href={`/departments/${encodeURIComponent(slug)}/lms`}
+          href={`/departments/${encodeURIComponent(slug)}`}
           className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)] hover:text-ink"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
-          Training Classroom
+          Training Department
         </Link>
       </div>
       <Masthead context={context} title={title} actions={actions} />
@@ -146,5 +147,119 @@ export function WaveBLoadingSkeleton({ label = "Loading classroom..." }: { label
       </div>
       <div className="h-44 animate-pulse border border-rule bg-bone" />
     </div>
+  );
+}
+
+/** Human-readable attempt status labels (never raw "in_progress" / "submitted"). */
+export function attemptStatusLabel(status: "in_progress" | "submitted" | "graded"): string {
+  if (status === "in_progress") return "In progress";
+  if (status === "submitted") return "Submitted";
+  return "Graded";
+}
+
+/**
+ * Two-tap inline delete: the first tap reveals "Confirm delete" + "Cancel"
+ * (both >= 44px) so a stray tap never removes a module, lesson, attachment,
+ * quiz, or question.
+ */
+export function ConfirmDeleteButton({
+  label,
+  onConfirm,
+  disabled = false,
+  warning,
+}: {
+  /** Accessible name for the trash button, e.g. "Delete Week 1". */
+  label: string;
+  onConfirm: () => void | Promise<void>;
+  disabled?: boolean;
+  /** Optional short note shown beside the confirmation, e.g. "This also removes its lessons." */
+  warning?: string;
+}) {
+  const [confirming, setConfirming] = useState(false);
+  if (!confirming) {
+    return (
+      <button
+        type="button"
+        onClick={() => setConfirming(true)}
+        disabled={disabled}
+        aria-label={label}
+        className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive hover:border-destructive disabled:opacity-50"
+      >
+        <Trash2 className="h-4 w-4" aria-hidden />
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label={`${label} confirmation`} className="flex flex-wrap items-center gap-1.5">
+      {warning ? (
+        <span className="text-xs text-[color:var(--text-secondary)]">{warning}</span>
+      ) : null}
+      <button
+        type="button"
+        onClick={() => {
+          setConfirming(false);
+          void onConfirm();
+        }}
+        disabled={disabled}
+        className="inline-flex min-h-11 items-center border border-destructive bg-destructive px-3 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-white disabled:opacity-50"
+      >
+        Confirm delete
+      </button>
+      <button
+        type="button"
+        onClick={() => setConfirming(false)}
+        className="inline-flex min-h-11 items-center border border-rule bg-white px-3 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink hover:border-ink"
+      >
+        Cancel
+      </button>
+    </div>
+  );
+}
+
+/** Student cross-navigation between My progress and the quiz runner (>= 44px targets). */
+export function StudentWaveBNav({
+  enrollmentId,
+  active,
+  quizId,
+}: {
+  enrollmentId: string;
+  active: "progress" | "quiz";
+  /** When on My progress, the quiz to jump back to (if known). */
+  quizId?: string | null;
+}) {
+  const base = `/my-schools/${encodeURIComponent(enrollmentId)}`;
+  const items: Array<{ key: "progress" | "quiz"; label: string; href: string }> = [
+    { key: "progress", label: "My progress", href: `${base}/progress` },
+  ];
+  if (active === "quiz" || quizId) {
+    items.push({
+      key: "quiz",
+      label: "Quiz",
+      href: quizId ? `${base}/quizzes/${encodeURIComponent(quizId)}` : "#",
+    });
+  }
+  return (
+    <nav
+      aria-label="My classroom navigation"
+      className="flex flex-wrap items-end gap-1 border-b border-ink bg-white px-5 pt-3 md:px-8"
+    >
+      {items.map((item) => {
+        const isCurrent = item.key === active;
+        return (
+          <Link
+            key={item.key}
+            href={item.href}
+            aria-current={isCurrent ? "page" : undefined}
+            className={
+              isCurrent
+                ? "inline-flex min-h-11 items-center bg-ink px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-white"
+                : "inline-flex min-h-11 items-center border border-b-0 border-rule bg-bone px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)] hover:text-ink"
+            }
+          >
+            {item.label}
+          </Link>
+        );
+      })}
+    </nav>
   );
 }

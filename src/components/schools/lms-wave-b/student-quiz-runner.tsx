@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowLeft, CheckCircle2, Clock, Save, Send } from "lucide-react";
 import { Kpi, KpiStrip, Masthead, StatusPill } from "@/components/ffsa";
@@ -8,6 +8,8 @@ import {
   WaveBErrorNotice,
   WaveBLoadingSkeleton,
   WaveBUnavailableBanner,
+  StudentWaveBNav,
+  attemptStatusLabel,
 } from "./wave-b-shell";
 import {
   getQuizAttemptDetailApi,
@@ -32,6 +34,7 @@ export function StudentQuizRunner({
   initialAttempts,
   initialActiveAttempt,
   initialAnswers,
+  initialAttemptDetail,
 }: {
   enrollmentId: string;
   quizId: string;
@@ -41,14 +44,18 @@ export function StudentQuizRunner({
   initialAttempts?: QuizAttempt[];
   initialActiveAttempt?: QuizAttempt | null;
   initialAnswers?: QuizAnswer[];
+  /** Results view for a finished attempt (used by previews/tests). */
+  initialAttemptDetail?: { attempt: QuizAttempt; answers: QuizAnswer[] } | null;
 }) {
   const [quiz, setQuiz] = useState<Quiz | null>(initialQuiz ?? null);
   const [questions, setQuestions] = useState<StudentQuizQuestion[]>(initialQuestions ?? []);
   const [attempts, setAttempts] = useState<QuizAttempt[]>(initialAttempts ?? []);
   const [activeAttempt, setActiveAttempt] = useState<QuizAttempt | null>(
-    initialActiveAttempt ?? null
+    initialAttemptDetail?.attempt ?? initialActiveAttempt ?? null
   );
-  const [submittedAnswers, setSubmittedAnswers] = useState<QuizAnswer[]>(initialAnswers ?? []);
+  const [submittedAnswers, setSubmittedAnswers] = useState<QuizAnswer[]>(
+    initialAttemptDetail?.answers ?? initialAnswers ?? []
+  );
   const [autoGrade, setAutoGrade] = useState<AutoGradeSummary | null>(null);
 
   // Local student answer map keyed by questionId
@@ -65,6 +72,9 @@ export function StudentQuizRunner({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const [timeExpired, setTimeExpired] = useState(false);
+  const autoSubmitForRef = useRef<string | null>(null);
 
   const loadQuiz = useCallback(async () => {
     setLoading(true);
@@ -147,7 +157,7 @@ export function StudentQuizRunner({
     setSavedNotice(`Progress saved (${res.data.saved.length} answers).`);
   }
 
-  async function handleSubmitQuiz() {
+  async function handleSubmitQuiz(auto = false) {
     if (!activeAttempt || activeAttempt.status !== "in_progress") return;
     setBusy(true);
     setErrorMsg(null);
@@ -159,7 +169,21 @@ export function StudentQuizRunner({
     );
     setBusy(false);
     if (!res.ok) {
-      setErrorMsg(res.error.message);
+      if (auto) {
+        // The server rejected the late submit (time limit passed). Show the
+        // saved answers as recorded instead of leaving the student stuck.
+        const det = await getQuizAttemptDetailApi(quizId, activeAttempt.id);
+        if (det.ok && det.data?.attempt && det.data.attempt.status !== "in_progress") {
+          setActiveAttempt(det.data.attempt);
+          setSubmittedAnswers(det.data.answers);
+          return;
+        }
+      }
+      setErrorMsg(
+        auto
+          ? "Time is up for this quiz. Your saved answers were recorded, but we couldn't submit automatically. Tap Submit quiz to try again."
+          : res.error.message
+      );
       return;
     }
     setActiveAttempt(res.data.attempt);
@@ -168,7 +192,7 @@ export function StudentQuizRunner({
     setAttempts((prev) =>
       prev.map((a) => (a.id === res.data.attempt.id ? res.data.attempt : a))
     );
-    setSavedNotice("Quiz submitted.");
+    setSavedNotice(auto ? "Time expired. Your quiz was submitted automatically." : "Quiz submitted.");
   }
 
   function toggleMultiSelect(questionId: string, option: string) {
@@ -182,6 +206,33 @@ export function StudentQuizRunner({
     });
   }
 
+  const timeLimitMinutes = quiz?.timeLimitMinutes ?? null;
+  const deadlineMs =
+    activeAttempt?.status === "in_progress" && timeLimitMinutes
+      ? Date.parse(activeAttempt.startedAt) + timeLimitMinutes * 60_000
+      : null;
+  const remainingMs = deadlineMs !== null ? Math.max(0, deadlineMs - nowMs) : null;
+  const timerExpired = deadlineMs !== null && remainingMs === 0;
+
+  useEffect(() => {
+    if (deadlineMs === null) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [deadlineMs]);
+
+  const submitRef = useRef<(auto: boolean) => Promise<void>>(async () => {});
+  submitRef.current = handleSubmitQuiz;
+
+  useEffect(() => {
+    if (!timerExpired || !activeAttempt || activeAttempt.status !== "in_progress") return;
+    if (autoSubmitForRef.current === activeAttempt.id) return;
+    autoSubmitForRef.current = activeAttempt.id;
+    setTimeExpired(true);
+    void submitRef.current(true);
+  }, [timerExpired, activeAttempt]);
+
+  const answersLocked = timeExpired || timerExpired;
+
   const canStartNew =
     !activeAttempt ||
     (activeAttempt.status !== "in_progress" &&
@@ -190,7 +241,7 @@ export function StudentQuizRunner({
         attempts.length < quiz.maxAttempts));
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <div className="border-b border-rule bg-bone px-5 py-2 md:px-8">
         <Link
           href={`/my-schools/${encodeURIComponent(enrollmentId)}`}
@@ -201,6 +252,7 @@ export function StudentQuizRunner({
         </Link>
       </div>
       <Masthead context={`${programLabel} · Quiz`} title={quiz?.title ?? "Quiz"} />
+      <StudentWaveBNav enrollmentId={enrollmentId} active="quiz" quizId={quizId} />
 
       {unavailable ? (
         <WaveBUnavailableBanner featureName="Quizzes" onRetry={loadQuiz} />
@@ -248,6 +300,32 @@ export function StudentQuizRunner({
           {/* Active in-progress quiz runner */}
           {activeAttempt?.status === "in_progress" ? (
             <section className="mx-5 mt-6 space-y-4 md:mx-8" aria-label="Quiz questions">
+              {remainingMs !== null ? (
+                <div
+                  role="timer"
+                  aria-live={remainingMs <= 60_000 ? "assertive" : "off"}
+                  className={
+                    remainingMs <= 60_000
+                      ? "flex flex-wrap items-center justify-between gap-2 border border-ink bg-yellow px-4 py-3 text-sm font-semibold text-ink"
+                      : "flex flex-wrap items-center justify-between gap-2 border border-rule bg-bone px-4 py-3 text-sm text-ink"
+                  }
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Clock className="h-4 w-4" aria-hidden />
+                    {remainingMs === 0 ? "Time expired" : "Time remaining"}
+                  </span>
+                  <span className="font-mono text-base font-bold tabular-nums">
+                    {formatCountdown(remainingMs)}
+                  </span>
+                </div>
+              ) : null}
+              {timeExpired ? (
+                <div role="status" className="border border-ink bg-bone px-4 py-3 text-sm text-ink">
+                  Time expired. Your answers are being submitted automatically and can no longer be
+                  changed.
+                </div>
+              ) : null}
+              <fieldset disabled={answersLocked} className="space-y-4 disabled:opacity-70">
               {questions.map((q, idx) => {
                 const currentVal = answersMap[q.id];
                 const options = Array.isArray(q.optionsJson) ? q.optionsJson.map(String) : [];
@@ -352,11 +430,12 @@ export function StudentQuizRunner({
                 );
               })}
 
+              </fieldset>
               <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between border border-ink bg-bone p-4">
                 <button
                   type="button"
                   onClick={handleSaveProgress}
-                  disabled={busy}
+                  disabled={busy || answersLocked}
                   className="inline-flex min-h-11 items-center justify-center gap-2 border border-ink bg-white px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2 disabled:opacity-50"
                 >
                   <Save className="h-3.5 w-3.5" aria-hidden />
@@ -364,8 +443,8 @@ export function StudentQuizRunner({
                 </button>
                 <button
                   type="button"
-                  onClick={handleSubmitQuiz}
-                  disabled={busy}
+                  onClick={() => void handleSubmitQuiz(false)}
+                  disabled={busy || answersLocked}
                   className="inline-flex min-h-11 items-center justify-center gap-2 border border-ink bg-ink px-5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-white hover:bg-[var(--ink-bg-hover)] disabled:opacity-50"
                 >
                   <Send className="h-3.5 w-3.5" aria-hidden />
@@ -451,7 +530,10 @@ export function StudentQuizRunner({
                               <span className="font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink">
                                 {ans.pointsAwarded !== null
                                   ? `${ans.pointsAwarded} / ${q?.points ?? 1} pts`
-                                  : "Pending review"}
+                                  : quiz?.showAnswersAfterSubmit === false &&
+                                      q?.questionType !== "short_answer"
+                                    ? "Recorded"
+                                    : "Pending review"}
                               </span>
                             </div>
                             {ans.feedback ? (
@@ -514,7 +596,7 @@ export function StudentQuizRunner({
                                   : "quiet"
                             }
                           >
-                            {att.status}
+                            {attemptStatusLabel(att.status)}
                           </StatusPill>
                         </div>
                         <span className="font-mono text-xs font-bold text-ink">
@@ -531,4 +613,11 @@ export function StudentQuizRunner({
       )}
     </div>
   );
+}
+
+function formatCountdown(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
 }

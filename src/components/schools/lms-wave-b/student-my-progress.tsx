@@ -8,11 +8,14 @@ import {
   WaveBErrorNotice,
   WaveBLoadingSkeleton,
   WaveBUnavailableBanner,
+  StudentWaveBNav,
 } from "./wave-b-shell";
 import {
   getMyProgressApi,
   listCourseModulesApi,
+  listCourseQuizzesApi,
   type CourseModule,
+  type Quiz,
   type MyProgressSummary,
 } from "@/lib/schools/lms-wave-b-client";
 
@@ -31,6 +34,7 @@ export function StudentMyProgress({
   const [modulesByCourse, setModulesByCourse] = useState<Record<string, CourseModule[]>>(
     initialCourseModules ?? {}
   );
+  const [quizzesByCourse, setQuizzesByCourse] = useState<Record<string, Quiz[]>>({});
   const [expandedCourseId, setExpandedCourseId] = useState<string | null>(
     initialProgress?.courses[0]?.courseId ?? null
   );
@@ -51,6 +55,10 @@ export function StudentMyProgress({
       return;
     }
     setProgress(res.data);
+    const firstCourseId = res.data.courses[0]?.courseId ?? null;
+    if (firstCourseId) {
+      setExpandedCourseId(firstCourseId);
+    }
     setLoading(false);
   }, []);
 
@@ -58,23 +66,38 @@ export function StudentMyProgress({
     if (initialProgress === undefined) void loadMyProgress();
   }, [initialProgress, loadMyProgress]);
 
+  const loadCourseDetails = useCallback(async (courseId: string) => {
+    setLoadingCourseId(courseId);
+    const [modRes, quizRes] = await Promise.all([
+      listCourseModulesApi(courseId),
+      listCourseQuizzesApi(courseId, { status: "published" }),
+    ]);
+    setLoadingCourseId(null);
+    if (modRes.ok) {
+      setModulesByCourse((prev) => ({ ...prev, [courseId]: modRes.data.modules }));
+    }
+    if (quizRes.ok) {
+      setQuizzesByCourse((prev) => ({ ...prev, [courseId]: quizRes.data.quizzes }));
+    }
+  }, []);
+
+  // S2: when a course is expanded by default on mount or after load, fetch its modules immediately.
+  useEffect(() => {
+    if (!expandedCourseId) return;
+    if (modulesByCourse[expandedCourseId]) return;
+    void loadCourseDetails(expandedCourseId);
+  }, [expandedCourseId, modulesByCourse, loadCourseDetails]);
+
   async function toggleCourse(courseId: string) {
     if (expandedCourseId === courseId) {
       setExpandedCourseId(null);
       return;
     }
     setExpandedCourseId(courseId);
-    if (modulesByCourse[courseId]) return;
-    setLoadingCourseId(courseId);
-    const res = await listCourseModulesApi(courseId);
-    setLoadingCourseId(null);
-    if (res.ok) {
-      setModulesByCourse((prev) => ({ ...prev, [courseId]: res.data.modules }));
-    }
   }
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <div className="border-b border-rule bg-bone px-5 py-2 md:px-8">
         <Link
           href={`/my-schools/${encodeURIComponent(enrollmentId)}`}
@@ -85,6 +108,13 @@ export function StudentMyProgress({
         </Link>
       </div>
       <Masthead context={`${programLabel} · Classroom`} title="My progress" />
+      <StudentWaveBNav
+        enrollmentId={enrollmentId}
+        active="progress"
+        quizId={
+          expandedCourseId ? quizzesByCourse[expandedCourseId]?.[0]?.id ?? null : null
+        }
+      />
 
       {unavailable ? (
         <WaveBUnavailableBanner featureName="My progress" onRetry={loadMyProgress} />
@@ -186,6 +216,25 @@ export function StudentMyProgress({
                             Module details will appear here as lessons are published.
                           </p>
                         ) : (
+                          <div className="space-y-4">
+                          {(quizzesByCourse[course.courseId]?.length ?? 0) > 0 ? (
+                            <div className="space-y-2">
+                              <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+                                Quizzes
+                              </p>
+                              <div className="flex flex-wrap gap-2">
+                                {quizzesByCourse[course.courseId].map((qz) => (
+                                  <Link
+                                    key={qz.id}
+                                    href={`/my-schools/${encodeURIComponent(enrollmentId)}/quizzes/${encodeURIComponent(qz.id)}`}
+                                    className="inline-flex min-h-11 items-center border border-ink bg-white px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink hover:bg-bone-2"
+                                  >
+                                    Open quiz: {qz.title}
+                                  </Link>
+                                ))}
+                              </div>
+                            </div>
+                          ) : null}
                           <ul className="space-y-2.5">
                             {mods.map((mod, idx) => {
                               const locked = !mod.unlockState.unlocked;
@@ -265,6 +314,7 @@ export function StudentMyProgress({
                               );
                             })}
                           </ul>
+                          </div>
                         )}
                       </div>
                     ) : null}

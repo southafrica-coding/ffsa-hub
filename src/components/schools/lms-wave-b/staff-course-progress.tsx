@@ -103,7 +103,7 @@ export function StaffCourseProgress({
   }, [enriched, search, trackFilter]);
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <CourseWaveBHeader
         slug={slug}
         courseId={courseId}

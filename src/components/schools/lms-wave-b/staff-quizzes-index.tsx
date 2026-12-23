@@ -2,13 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, ClipboardCheck, Plus, Trash2 } from "lucide-react";
+import { ArrowRight, ClipboardCheck, Plus } from "lucide-react";
 import { Kpi, KpiStrip, StatusPill } from "@/components/ffsa";
 import {
   CourseWaveBHeader,
   WaveBErrorNotice,
   WaveBLoadingSkeleton,
   WaveBUnavailableBanner,
+  ConfirmDeleteButton,
 } from "./wave-b-shell";
 import {
   createCourseQuizApi,
@@ -119,7 +120,7 @@ export function StaffQuizzesIndex({
   const draftCount = quizzes.filter((q) => q.status === "draft").length;
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <CourseWaveBHeader
         slug={slug}
         courseId={courseId}
@@ -345,15 +346,11 @@ export function StaffQuizzesIndex({
                       Open builder &amp; grader
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden />
                     </Link>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(quiz)}
+                    <ConfirmDeleteButton
+                      label={`Delete ${quiz.title}`}
                       disabled={busy}
-                      aria-label={`Delete ${quiz.title}`}
-                      className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive hover:border-destructive"
-                    >
-                      <Trash2 className="h-4 w-4" aria-hidden />
-                    </button>
+                      onConfirm={() => handleDelete(quiz)}
+                    />
                   </div>
                 </article>
               ))

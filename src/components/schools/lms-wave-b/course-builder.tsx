@@ -5,13 +5,13 @@ import {
   ArrowDown,
   ArrowUp,
   BookOpen,
+  ExternalLink,
   FileText,
   Film,
   Link2,
   Lock,
   Paperclip,
   Plus,
-  Trash2,
 } from "lucide-react";
 import { Kpi, KpiStrip, StatusPill } from "@/components/ffsa";
 import {
@@ -19,6 +19,7 @@ import {
   WaveBErrorNotice,
   WaveBLoadingSkeleton,
   WaveBUnavailableBanner,
+  ConfirmDeleteButton,
 } from "./wave-b-shell";
 import {
   createCourseModuleApi,
@@ -35,18 +36,11 @@ import {
   updateModuleLessonApi,
   validateLessonLinkUrl,
   validateVideoEmbedUrl,
-  type AllowedAttachmentBucket,
   type CourseModule,
   type LessonAttachment,
   type LessonContentType,
   type ModuleLesson,
 } from "@/lib/schools/lms-wave-b-client";
-
-const BUCKET_OPTIONS: Array<{ value: AllowedAttachmentBucket; label: string }> = [
-  { value: "lms-materials", label: "Course materials (lms-materials)" },
-  { value: "lms-lesson-files", label: "Lesson files (lms-lesson-files)" },
-  { value: "lms-attachments", label: "General attachments (lms-attachments)" },
-];
 
 function swapIds(ids: string[], index: number, delta: -1 | 1): string[] | null {
   const target = index + delta;
@@ -103,15 +97,11 @@ export function CourseBuilder({
 
   // Attachments panel per lesson
   const [openAttachLessonId, setOpenAttachLessonId] = useState<string | null>(null);
-  const [attachMode, setAttachMode] = useState<"video_embed" | "file">("video_embed");
+  const [attachMode, setAttachMode] = useState<"video_embed" | "link">("video_embed");
+  const [linkUrl, setLinkUrl] = useState("");
   const [attachTitle, setAttachTitle] = useState("");
   const [videoUrl, setVideoUrl] = useState("");
   const [videoCaption, setVideoCaption] = useState("");
-  const [fileBucket, setFileBucket] = useState<AllowedAttachmentBucket>("lms-materials");
-  const [filePath, setFilePath] = useState("");
-  const [fileName, setFileName] = useState("");
-  const [fileSize, setFileSize] = useState("102400");
-  const [fileMime, setFileMime] = useState("application/pdf");
   const [attachError, setAttachError] = useState<string | null>(null);
 
   const loadModules = useCallback(async () => {
@@ -454,31 +444,33 @@ export function CourseBuilder({
       return;
     }
 
-    // File attachment
-    const cleanPath = filePath.trim();
-    const cleanName = fileName.trim();
-    const parsedSize = Number(fileSize);
-    if (!cleanPath || cleanPath.startsWith("/") || cleanPath.includes("..")) {
-      setAttachError("Enter a relative storage path (for example: week-1/handout.pdf).");
+    // External link attachment (#906 stores links as kind "video_embed")
+    const linkCheck = validateLessonLinkUrl(linkUrl);
+    if (!linkCheck.ok) {
+      setAttachError(linkCheck.error);
       return;
     }
-    if (!cleanName) {
-      setAttachError("Enter a file name (for example: handout.pdf).");
-      return;
+    let host = "";
+    try {
+      host = new URL(linkCheck.url).hostname.replace(/^www\./, "").toLowerCase();
+    } catch {
+      host = "";
     }
-    if (!Number.isInteger(parsedSize) || parsedSize <= 0) {
-      setAttachError("File size must be a positive whole number of bytes.");
-      return;
-    }
+    const provider: "youtube" | "vimeo" | "loom" | "custom" =
+      host === "youtube.com" || host === "youtu.be" || host.endsWith(".youtube.com")
+        ? "youtube"
+        : host === "vimeo.com" || host.endsWith(".vimeo.com")
+          ? "vimeo"
+          : host === "loom.com" || host.endsWith(".loom.com")
+            ? "loom"
+            : "custom";
     setBusyId(`attach-${lesson.id}`);
     const res = await createLessonAttachmentApi(lesson.id, {
-      kind: "file",
+      kind: "video_embed",
       title,
-      storageBucket: fileBucket,
-      storagePath: cleanPath,
-      fileName: cleanName,
-      fileSizeBytes: parsedSize,
-      mimeType: fileMime.trim() || null,
+      provider,
+      embedUrl: linkCheck.url,
+      caption: videoCaption.trim() || null,
     });
     setBusyId(null);
     if (!res.ok) {
@@ -487,9 +479,9 @@ export function CourseBuilder({
     }
     appendAttachment(modId, lesson.id, res.data);
     setAttachTitle("");
-    setFilePath("");
-    setFileName("");
-    setNotice(`Attached file "${res.data.title}".`);
+    setLinkUrl("");
+    setVideoCaption("");
+    setNotice(`Attached link "${res.data.title}".`);
   }
 
   function appendAttachment(modId: string, lessonId: string, item: LessonAttachment) {
@@ -577,7 +569,7 @@ export function CourseBuilder({
   }
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <CourseWaveBHeader
         slug={slug}
         courseId={courseId}
@@ -786,15 +778,12 @@ export function CourseBuilder({
                         >
                           Rename
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteModule(mod)}
+                        <ConfirmDeleteButton
+                          label={`Delete ${mod.title}`}
+                          warning={mod.lessons.length > 0 ? "This also removes its lessons." : undefined}
                           disabled={busyId === mod.id}
-                          aria-label={`Delete ${mod.title}`}
-                          className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive hover:border-destructive"
-                        >
-                          <Trash2 className="h-4 w-4" aria-hidden />
-                        </button>
+                          onConfirm={() => handleDeleteModule(mod)}
+                        />
                       </div>
                     </div>
 
@@ -959,14 +948,11 @@ export function CourseBuilder({
                                     >
                                       Edit
                                     </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleDeleteLesson(mod.id, lesson)}
-                                      aria-label={`Delete ${lesson.title}`}
-                                      className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive hover:border-destructive"
-                                    >
-                                      <Trash2 className="h-4 w-4" aria-hidden />
-                                    </button>
+                                    <ConfirmDeleteButton
+                                      label={`Delete ${lesson.title}`}
+                                      disabled={busyId === lesson.id}
+                                      onConfirm={() => handleDeleteLesson(mod.id, lesson)}
+                                    />
                                   </div>
                                 </div>
                               )}
@@ -990,7 +976,17 @@ export function CourseBuilder({
                                         >
                                           <div className="min-w-0">
                                             <div className="flex items-center gap-2">
-                                              {att.kind === "video_embed" ? (
+                                              {att.kind === "file" ? (
+                                                <Paperclip
+                                                  className="h-4 w-4 shrink-0 text-[color:var(--text-secondary)]"
+                                                  aria-hidden
+                                                />
+                                              ) : att.provider === "custom" ? (
+                                                <ExternalLink
+                                                  className="h-4 w-4 shrink-0 text-[color:var(--text-secondary)]"
+                                                  aria-hidden
+                                                />
+                                              ) : att.kind === "video_embed" ? (
                                                 <Film
                                                   className="h-4 w-4 shrink-0 text-[color:var(--text-secondary)]"
                                                   aria-hidden
@@ -1034,16 +1030,13 @@ export function CourseBuilder({
                                             >
                                               <ArrowDown className="h-4 w-4" aria-hidden />
                                             </button>
-                                            <button
-                                              type="button"
-                                              onClick={() =>
+                                            <ConfirmDeleteButton
+                                              label={`Remove attachment ${att.title}`}
+                                              disabled={busyId === att.id}
+                                              onConfirm={() =>
                                                 handleDeleteAttachment(mod.id, lesson.id, att.id)
                                               }
-                                              aria-label={`Remove attachment ${att.title}`}
-                                              className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive"
-                                            >
-                                              <Trash2 className="h-4 w-4" aria-hidden />
-                                            </button>
+                                            />
                                           </div>
                                         </li>
                                       ))}
@@ -1062,6 +1055,7 @@ export function CourseBuilder({
                                           setAttachMode("video_embed");
                                           setAttachError(null);
                                         }}
+                                        aria-pressed={attachMode === "video_embed"}
                                         className={
                                           attachMode === "video_embed"
                                             ? "inline-flex min-h-11 items-center border border-ink bg-ink px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-white"
@@ -1073,18 +1067,23 @@ export function CourseBuilder({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          setAttachMode("file");
+                                          setAttachMode("link");
                                           setAttachError(null);
                                         }}
+                                        aria-pressed={attachMode === "link"}
                                         className={
-                                          attachMode === "file"
+                                          attachMode === "link"
                                             ? "inline-flex min-h-11 items-center border border-ink bg-ink px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-white"
                                             : "inline-flex min-h-11 items-center border border-rule bg-white px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink"
                                         }
                                       >
-                                        Storage file attachment
+                                        External link
                                       </button>
                                     </div>
+                                    <p className="text-xs text-[color:var(--text-secondary)]">
+                                      Direct file uploads are coming next. For now, share files as an
+                                      external link.
+                                    </p>
 
                                     {attachError ? (
                                       <p role="alert" className="text-sm text-destructive">
@@ -1119,52 +1118,21 @@ export function CourseBuilder({
                                       </div>
                                     ) : (
                                       <div className="grid gap-3 sm:grid-cols-2">
-                                        <select
-                                          value={fileBucket}
-                                          onChange={(e) =>
-                                            setFileBucket(
-                                              e.target.value as AllowedAttachmentBucket
-                                            )
-                                          }
-                                          className="min-h-11 w-full border border-rule bg-white px-3 py-2 text-sm text-ink"
-                                        >
-                                          {BUCKET_OPTIONS.map((b) => (
-                                            <option key={b.value} value={b.value}>
-                                              {b.label}
-                                            </option>
-                                          ))}
-                                        </select>
                                         <input
-                                          type="text"
-                                          value={filePath}
-                                          onChange={(e) => setFilePath(e.target.value)}
-                                          placeholder="Storage path (e.g. week-1/notes.pdf)"
+                                          type="url"
+                                          value={linkUrl}
+                                          onChange={(e) => setLinkUrl(e.target.value)}
+                                          placeholder="https://example.org/handout"
+                                          aria-label="External link URL"
                                           className="min-h-11 w-full border border-rule bg-white px-3 py-2 text-sm text-ink"
                                         />
                                         <input
                                           type="text"
-                                          value={fileName}
-                                          onChange={(e) => setFileName(e.target.value)}
-                                          placeholder="File name (e.g. notes.pdf)"
+                                          value={videoCaption}
+                                          onChange={(e) => setVideoCaption(e.target.value)}
+                                          placeholder="Optional short caption"
                                           className="min-h-11 w-full border border-rule bg-white px-3 py-2 text-sm text-ink"
                                         />
-                                        <div className="grid grid-cols-2 gap-2">
-                                          <input
-                                            type="number"
-                                            min={1}
-                                            value={fileSize}
-                                            onChange={(e) => setFileSize(e.target.value)}
-                                            placeholder="Bytes"
-                                            className="min-h-11 w-full border border-rule bg-white px-3 py-2 text-sm text-ink"
-                                          />
-                                          <input
-                                            type="text"
-                                            value={fileMime}
-                                            onChange={(e) => setFileMime(e.target.value)}
-                                            placeholder="MIME type"
-                                            className="min-h-11 w-full border border-rule bg-white px-3 py-2 text-sm text-ink"
-                                          />
-                                        </div>
                                       </div>
                                     )}
 

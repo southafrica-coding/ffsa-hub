@@ -296,6 +296,19 @@ export function formatFriendlyWaveBError(
       isUnavailable: false,
     };
   }
+  if (
+    (status === 400 || code === "bad_request" || code === "invalid_request") &&
+    serverMessage &&
+    /data constraint/i.test(serverMessage)
+  ) {
+    return {
+      status,
+      code: code ?? "invalid_request",
+      message:
+        "This couldn't be saved. If a quiz time limit or due date has passed, the attempt can no longer be changed.",
+      isUnavailable: false,
+    };
+  }
   if (status === 400 || code === "bad_request" || code === "invalid_request") {
     return {
       status,
@@ -561,7 +574,8 @@ export function deleteModuleLessonApi(lessonId: string, fetchFn?: FetchLike) {
 export type CreateVideoAttachmentPayload = {
   kind: "video_embed";
   title: string;
-  provider: "youtube" | "vimeo" | "loom";
+  /** "custom" is used for https external links (any host) per #906 VIDEO_HOST_CHECKS. */
+  provider: "youtube" | "vimeo" | "loom" | "custom";
   embedUrl: string;
   durationSeconds?: number | null;
   caption?: string | null;

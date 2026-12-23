@@ -2,13 +2,15 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, Plus, ShieldCheck, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CheckCircle2, Plus, ShieldCheck } from "lucide-react";
 import { Kpi, KpiStrip, StatusPill } from "@/components/ffsa";
 import {
   CourseWaveBHeader,
   WaveBErrorNotice,
   WaveBLoadingSkeleton,
   WaveBUnavailableBanner,
+  ConfirmDeleteButton,
+  attemptStatusLabel,
 } from "./wave-b-shell";
 import {
   createQuizQuestionApi,
@@ -56,6 +58,7 @@ export function StaffQuizDetail({
   initialQuiz,
   initialQuestions,
   initialAttempts,
+  initialAttemptDetail,
   initialTab = "questions",
 }: {
   slug: string;
@@ -64,6 +67,7 @@ export function StaffQuizDetail({
   initialQuiz?: Quiz;
   initialQuestions?: StaffQuizQuestion[];
   initialAttempts?: QuizAttempt[];
+  initialAttemptDetail?: { attempt: QuizAttempt; answers: QuizAnswer[] } | null;
   initialTab?: "questions" | "grading";
 }) {
   const [tab, setTab] = useState<"questions" | "grading">(initialTab);
@@ -104,7 +108,7 @@ export function StaffQuizDetail({
   const [attemptDetail, setAttemptDetail] = useState<{
     attempt: QuizAttempt;
     answers: QuizAnswer[];
-  } | null>(null);
+  } | null>(initialAttemptDetail ?? null);
   const [gradeDrafts, setGradeDrafts] = useState<
     Record<string, { pointsAwarded: string; feedback: string }>
   >({});
@@ -319,16 +323,41 @@ export function StaffQuizDetail({
     setQuestions(next.map((q, i) => ({ ...q, sortOrder: i })));
   }
 
+  // S5: include every answered question PLUS every short-answer question (even when left blank).
+  const graderRows = attemptDetail
+    ? (() => {
+        const answerByQ = new Map(attemptDetail.answers.map((a) => [a.questionId, a]));
+        const seen = new Set<string>();
+        const rows: Array<{ questionId: string; question: StaffQuizQuestion | undefined; answer: QuizAnswer | null }> = [];
+        for (const q of questions) {
+          const ans = answerByQ.get(q.id) ?? null;
+          if (ans || q.questionType === "short_answer") {
+            rows.push({ questionId: q.id, question: q, answer: ans });
+            seen.add(q.id);
+          }
+        }
+        for (const ans of attemptDetail.answers) {
+          if (!seen.has(ans.questionId)) {
+            rows.push({ questionId: ans.questionId, question: undefined, answer: ans });
+          }
+        }
+        return rows;
+      })()
+    : [];
+
   async function handleGradeSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!attemptDetail) return;
-    const grades = attemptDetail.answers.map((ans) => {
-      const draft = gradeDrafts[ans.questionId];
-      const q = questions.find((item) => item.id === ans.questionId);
-      const maxPts = q?.points ?? 1;
-      const awarded = Math.max(0, Math.min(maxPts, Number(draft?.pointsAwarded ?? 0) || 0));
+    const grades = graderRows.map(({ questionId, question, answer }) => {
+      const draft = gradeDrafts[questionId];
+      const maxPts = question?.points ?? 1;
+      const fallbackPts = answer?.pointsAwarded ?? 0;
+      const awarded = Math.max(
+        0,
+        Math.min(maxPts, Number(draft?.pointsAwarded ?? fallbackPts) || 0)
+      );
       return {
-        questionId: ans.questionId,
+        questionId,
         pointsAwarded: awarded,
         isCorrect: awarded >= maxPts,
         feedback: draft?.feedback?.trim() || null,
@@ -358,7 +387,7 @@ export function StaffQuizDetail({
   const pendingCount = attempts.filter((a) => a.status === "submitted").length;
 
   return (
-    <div className="ffsa-screen overflow-x-hidden">
+    <div className="ffsa-screen">
       <CourseWaveBHeader
         slug={slug}
         courseId={courseId}
@@ -703,14 +732,11 @@ export function StaffQuizDetail({
                           >
                             Edit
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteQuestion(q.id)}
-                            aria-label={`Delete question ${idx + 1}`}
-                            className="inline-flex min-h-11 min-w-11 items-center justify-center border border-rule bg-white text-destructive"
-                          >
-                            <Trash2 className="h-4 w-4" aria-hidden />
-                          </button>
+                          <ConfirmDeleteButton
+                            label={`Delete question ${idx + 1}`}
+                            disabled={busy}
+                            onConfirm={() => handleDeleteQuestion(q.id)}
+                          />
                         </div>
                       </div>
                     </article>
@@ -766,7 +792,7 @@ export function StaffQuizDetail({
                                   : "quiet"
                             }
                           >
-                            {att.status === "submitted" ? "Needs grading" : att.status}
+                            {att.status === "submitted" ? "Needs grading" : attemptStatusLabel(att.status)}
                           </StatusPill>
                         </div>
                         <p className="mt-1 font-mono text-[10px] uppercase tracking-[0.12em] text-[color:var(--text-secondary)]">
@@ -811,19 +837,18 @@ export function StaffQuizDetail({
                       <StatusPill
                         tone={attemptDetail.attempt.status === "graded" ? "good" : "warn"}
                       >
-                        {attemptDetail.attempt.status}
+                        {attemptStatusLabel(attemptDetail.attempt.status)}
                       </StatusPill>
                     </div>
 
-                    {attemptDetail.answers.map((ans) => {
-                      const q = questions.find((item) => item.id === ans.questionId);
+                    {graderRows.map(({ questionId, question: q, answer: ans }) => {
                       const maxPts = q?.points ?? 1;
-                      const draft = gradeDrafts[ans.questionId] ?? {
-                        pointsAwarded: String(ans.pointsAwarded ?? 0),
-                        feedback: ans.feedback ?? "",
+                      const draft = gradeDrafts[questionId] ?? {
+                        pointsAwarded: String(ans?.pointsAwarded ?? 0),
+                        feedback: ans?.feedback ?? "",
                       };
                       return (
-                        <div key={ans.id} className="space-y-2 border border-rule bg-bone p-3.5">
+                        <div key={ans?.id ?? `blank-${questionId}`} className="space-y-2 border border-rule bg-bone p-3.5">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="text-sm font-semibold text-ink">
                               {q?.prompt ?? "Question"}
@@ -836,7 +861,7 @@ export function StaffQuizDetail({
                             <strong className="font-mono text-[10px] uppercase tracking-[0.1em] text-[color:var(--text-secondary)]">
                               Student answer:{" "}
                             </strong>
-                            {formatAnswerDisplay(ans.answerJson)}
+                            {ans ? formatAnswerDisplay(ans.answerJson) : "No answer submitted (blank)"}
                           </p>
                           <div className="grid gap-3 sm:grid-cols-3">
                             <div>
@@ -852,7 +877,7 @@ export function StaffQuizDetail({
                                 onChange={(e) =>
                                   setGradeDrafts((prev) => ({
                                     ...prev,
-                                    [ans.questionId]: {
+                                    [questionId]: {
                                       ...draft,
                                       pointsAwarded: e.target.value,
                                     },
@@ -871,7 +896,7 @@ export function StaffQuizDetail({
                                 onChange={(e) =>
                                   setGradeDrafts((prev) => ({
                                     ...prev,
-                                    [ans.questionId]: {
+                                    [questionId]: {
                                       ...draft,
                                       feedback: e.target.value,
                                     },
