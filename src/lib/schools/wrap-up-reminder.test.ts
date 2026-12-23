@@ -98,7 +98,7 @@ describe("reminder copy", () => {
     );
     const text = reminderText(payload);
     expect(text).toContain("ended on 20 Nov 2026");
-    expect(text).toContain("47 students who arrived still don’t");
+    expect(text).toContain("47 enrolled students still don’t");
     expect(text).toContain("https://www.ffsahub.com/schools/track?wrapup=1");
     expect(text).not.toContain("Reminder:");
   });
@@ -109,7 +109,7 @@ describe("reminder copy", () => {
     );
     const text = reminderText({ ...payload, kind: "follow_up" });
     expect(text).toContain("Reminder: Leadership Track Q4/2026 still hasn’t been wrapped up");
-    expect(text).toContain("47 students who arrived still need an outcome recorded");
+    expect(text).toContain("47 enrolled students still need an outcome recorded");
     expect(text).toContain("https://www.ffsahub.com/schools/track?wrapup=1");
   });
 

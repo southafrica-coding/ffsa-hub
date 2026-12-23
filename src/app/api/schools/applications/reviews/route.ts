@@ -36,6 +36,14 @@ import { preserveInterviewWrite } from "@/lib/schools/interview-review-form";
 
 const NOTES_MAX = 8000;
 
+/** Same moment, whatever the timestamp format (Postgres +00:00 vs ISO Z). */
+function sameInstant(a: string | null, b: string | null): boolean {
+  if (a === null || b === null) return a === b;
+  const x = Date.parse(a);
+  const y = Date.parse(b);
+  return Number.isFinite(x) && Number.isFinite(y) && x === y;
+}
+
 export async function GET(request: Request) {
   const supabase = await createClient();
   const {
@@ -137,6 +145,14 @@ export async function PUT(request: Request) {
     clear_outcome?: boolean;
     /** True only when the reviewer cleared a note that was on screen. */
     clear_notes?: boolean;
+    /**
+     * The `updated_at` of this author's row when the form last loaded or saved
+     * it, or null when there was no row. Autosave sends it so a stale copy (an
+     * old phone draft, a second tab) cannot overwrite newer notes: a mismatch
+     * is a 409 with the current row. Omitted by older clients, which keep the
+     * last-write-wins behaviour.
+     */
+    expected_updated_at?: string | null;
   };
   if (!body.response_id) {
     return NextResponse.json({ error: "response_id is required" }, { status: 400 });
@@ -186,11 +202,30 @@ export async function PUT(request: Request) {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: existing, error: existingError } = await (admin as any)
     .from("application_staff_reviews")
-    .select("notes, interview_outcome")
+    .select("id, application_response_id, program_id, author_id, notes, interview_outcome, updated_at")
     .eq("application_response_id", body.response_id)
     .eq("author_id", user.id)
     .maybeSingle();
   if (existingError) return NextResponse.json({ error: existingError.message }, { status: 500 });
+
+  // Stale-write guard. `undefined` = an older client, no guard. Anything else
+  // must name the row version the writer last saw (null = "no row yet").
+  if (body.expected_updated_at !== undefined) {
+    const expected = body.expected_updated_at;
+    if (expected !== null && typeof expected !== "string") {
+      return NextResponse.json({ error: "expected_updated_at must be a timestamp or null" }, { status: 400 });
+    }
+    if (!sameInstant(expected, existing?.updated_at ?? null)) {
+      return NextResponse.json(
+        {
+          error: "These notes changed on the Hub since you opened them.",
+          code: "stale_review",
+          current: existing ?? null,
+        },
+        { status: 409 }
+      );
+    }
+  }
 
   const write = preserveInterviewWrite({
     existing: existing ?? null,

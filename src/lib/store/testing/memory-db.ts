@@ -19,6 +19,8 @@ export function createMemoryDb(
     unique?: Record<string, string[][]>;
     /** Tables that aren't there (PostgREST PGRST205), e.g. an unapplied migration. */
     missingTables?: string[];
+    /** Columns that aren't there yet (Postgres 42703), e.g. an unapplied migration. */
+    missingColumns?: Record<string, string[]>;
     /** Row triggers, run after each matching row is written (see storeTriggers). */
     triggers?: {
       afterUpdate?: Record<string, (before: Row, after: Row, db: Record<string, Row[]>) => void>;
@@ -45,6 +47,7 @@ export function createMemoryDb(
     let payload: Row | Row[] | null = null;
     let upsertOn: string[] | null = null;
     const filters: Filter[] = [];
+    const touched: string[] = [];
     let single: "one" | "maybe" | null = null;
     let returning = false;
     let order: { col: string; asc: boolean } | null = null;
@@ -53,22 +56,29 @@ export function createMemoryDb(
     let count = false;
 
     const b = {
-      select(_cols?: string, o?: { head?: boolean; count?: string }) {
+      select(cols?: string, o?: { head?: boolean; count?: string }) {
         if (action !== "select") returning = true;
+        if (cols && cols !== "*" && !cols.includes("(")) touched.push(...cols.split(",").map((c) => c.trim()));
         head = !!o?.head;
         count = !!o?.count;
         return b;
       },
       insert(rows: Row | Row[]) { action = "insert"; payload = rows; return b; },
-      update(patch: Row) { action = "update"; payload = patch; return b; },
+      update(patch: Row) { action = "update"; payload = patch; touched.push(...Object.keys(patch)); return b; },
       delete() { action = "delete"; return b; },
       upsert(rows: Row | Row[], o?: { onConflict?: string }) { action = "upsert"; payload = rows; upsertOn = o?.onConflict?.split(",") ?? ["id"]; return b; },
-      eq(c: string, v: unknown) { filters.push((r) => r[c] === v); return b; },
+      eq(c: string, v: unknown) { touched.push(c); filters.push((r) => r[c] === v); return b; },
       neq(c: string, v: unknown) { filters.push((r) => r[c] !== v); return b; },
       in(c: string, v: unknown[]) { filters.push((r) => v.includes(r[c])); return b; },
       lt(c: string, v: number) { filters.push((r) => ((r[c] as number) ?? 0) < v); return b; },
       gt(c: string, v: number) { filters.push((r) => ((r[c] as number) ?? 0) > v); return b; },
-      is(c: string, v: unknown) { filters.push((r) => (r[c] ?? null) === v); return b; },
+      is(c: string, v: unknown) { touched.push(c); filters.push((r) => (r[c] ?? null) === v); return b; },
+      not(c: string, op: string, v: unknown) {
+        touched.push(c);
+        if (op !== "is") throw new Error(`memory-db: not(${op}) isn't supported`);
+        filters.push((r) => (r[c] ?? null) !== v);
+        return b;
+      },
       or(expr: string) { filters.push(parseOr(expr)); return b; },
       order(col: string, o?: { ascending?: boolean }) { order ??= { col, asc: o?.ascending !== false }; return b; },
       limit(n: number) { limit = n; return b; },
@@ -92,6 +102,8 @@ export function createMemoryDb(
       if (opts.missingTables?.includes(table)) {
         return { data: null, error: { code: "PGRST205", message: `Could not find the table 'public.${table}' in the schema cache` } };
       }
+      const gone = touched.find((c) => opts.missingColumns?.[table]?.includes(c));
+      if (gone) return { data: null, error: { code: "42703", message: `column ${table}.${gone} does not exist` } };
       const match = (r: Row) => filters.every((f) => f(r));
       let out: Row[] = [];
       if (action === "select") {

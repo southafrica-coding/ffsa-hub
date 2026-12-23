@@ -21,6 +21,19 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getLabels, getLabelContacts } from "@/services/labels";
 import { getEvents } from "@/services/events";
 import { getPrograms } from "@/services/schools";
+import {
+  getApplicationStatusRows,
+  getEnrollmentStatusRows,
+  getScopedPrograms,
+  withEnrollmentUserEmails,
+} from "@/services/schools-analytics";
+import {
+  STAGE_KEYS,
+  applicationStage,
+  emptyStageCounts,
+  resolveStagePeople,
+  type StageKey,
+} from "@/lib/training/stage-counts";
 import { BASE_CURRENCY } from "@/lib/currencies";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -304,17 +317,29 @@ export async function checkinCount(
   return result;
 }
 
+// People stages for "how many applied / accepted / enrolled". These are the
+// same stages and numbers the dashboard shows (lib/training/stage-counts): each
+// person is in exactly one stage, so they add up to the total. Old application
+// status names ("submitted", "rejected", "cancelled", ...) are still accepted
+// and mapped to the stage they belong to.
 export const APPLICATION_STATUSES = [
-  "submitted",
-  "references_received",
-  "interview_scheduled",
-  "changes_requested",
-  "resubmitted",
+  "applied",
   "accepted",
-  "rejected",
+  "enrolled",
   "waitlisted",
-  "cancelled",
+  "declined",
+  "withdrawn",
+  "left",
 ] as const;
+
+const STAGE_NOTE =
+  "Counts people, each in one stage only, the same numbers as the dashboard: applied = submitted with no decision yet; accepted = accepted and not enrolled yet; enrolled = arrived; declined, withdrawn, waitlisted and left are separate. total = the sum of all stages.";
+
+function stageFromInput(status: string): StageKey | null {
+  if ((STAGE_KEYS as readonly string[]).includes(status)) return status as StageKey;
+  const mapped = applicationStage(status);
+  return mapped === "other" ? null : mapped;
+}
 
 export async function applicationStats(input: {
   program?: string;
@@ -326,52 +351,66 @@ export async function applicationStats(input: {
   db?: AdminClient
 ) {
   const admin = db ?? createAdminClient();
-  let programId: string | null = null;
-  let programName = "all programs";
+  let programIds: string[];
+  let programName = "all active programs";
   if (input.program) {
     const r = await resolveProgram(admin, input.program);
     if (r.kind !== "ok") return unresolved(r, "program");
-    programId = r.id;
+    programIds = [r.id];
     programName = r.name;
+  } else {
+    const { data, error } = await getScopedPrograms(admin, null);
+    if (error) return { error: error.message };
+    programIds = ((data ?? []) as Array<{ id: string }>).map((p) => p.id);
+  }
+
+  const wantedStage = input.status ? stageFromInput(input.status) : null;
+  if (input.status && !wantedStage) {
+    return { error: `Unknown status "${input.status}". Use one of: ${APPLICATION_STATUSES.join(", ")}.` };
   }
 
   const window = resolvePeriod(input.period);
 
-  if (input.status) {
-    let q = admin
-      .from("application_responses")
-      .select("id", { count: "exact", head: true })
-      .eq("status", input.status);
-    if (programId) q = q.eq("program_id", programId);
-    if (window.start) q = q.gte("submitted_at", window.start.toISOString());
-    if (window.end) q = q.lt("submitted_at", window.end.toISOString());
-    const { count, error } = await q;
-    if (error) return { error: error.message };
+  const [apps, enrols] = await Promise.all([
+    getApplicationStatusRows(admin, programIds),
+    getEnrollmentStatusRows(admin, programIds),
+  ]);
+  if (apps.error) return { error: apps.error.message };
+  if (enrols.error) return { error: enrols.error.message };
+  // The email lookup always uses the service-role client: users rows are not
+  // readable by a program leader, and only matching (never emails) comes out.
+  const withEmails = await withEnrollmentUserEmails(createAdminClient, enrols.data, apps.data);
+  if (withEmails.error) return { error: withEmails.error.message };
+
+  let people = Array.from(resolveStagePeople(apps.data, withEmails.data, programIds).values()).flat();
+  // A period narrows to people who submitted an application in it; their
+  // stage is still where they are now.
+  if (window.start || window.end) {
+    const inWindow = (iso: string | null | undefined) => {
+      if (!iso) return false;
+      const t = new Date(iso).getTime();
+      return (!window.start || t >= window.start.getTime()) && (!window.end || t < window.end.getTime());
+    };
+    people = people.filter((p) => p.applications.some((a) => inWindow(a.submitted_at)));
+  }
+
+  const stages = emptyStageCounts();
+  for (const person of people) {
+    stages[person.stage]++;
+    stages.total++;
+  }
+
+  if (wantedStage) {
     return {
       program: programName,
-      status: input.status,
       period: window.label,
-      count: count ?? 0,
+      stage: wantedStage,
+      count: stages[wantedStage],
+      total: stages.total,
+      note: STAGE_NOTE,
     };
   }
-
-  // No status → bucket counts by status.
-  let q = admin.from("application_responses").select("status").limit(5000);
-  if (programId) q = q.eq("program_id", programId);
-  if (window.start) q = q.gte("submitted_at", window.start.toISOString());
-  if (window.end) q = q.lt("submitted_at", window.end.toISOString());
-  const { data, error } = await q;
-  if (error) return { error: error.message };
-
-  const byStatus: Record<string, number> = {};
-  for (const s of APPLICATION_STATUSES) byStatus[s] = 0;
-  let total = 0;
-  for (const row of (data ?? []) as Array<{ status: string }>) {
-    if (row.status in byStatus) byStatus[row.status] += 1;
-    else byStatus[row.status] = (byStatus[row.status] ?? 0) + 1;
-    total += 1;
-  }
-  return { program: programName, period: window.label, total, by_status: byStatus };
+  return { program: programName, period: window.label, total: stages.total, stages, note: STAGE_NOTE };
 }
 
 // ────────────────────────────────────────────────────────────
@@ -469,7 +508,7 @@ export const CURATED_TOOLS: Anthropic.Tool[] = [
   {
     name: "application_stats",
     description:
-      "Count school/program applications, optionally for one program, one status, and/or a period. Without a status it returns a breakdown by status.",
+      "Count people at schools/programs by stage (applied, accepted, enrolled, waitlisted, declined, withdrawn, left), optionally for one program, one stage, and/or a period (people who applied in that period). Each person is counted in one stage only, so the stages add up to the total; accepted means accepted and not enrolled yet. Without a stage it returns all stages.",
     input_schema: {
       type: "object",
       properties: {
@@ -480,7 +519,7 @@ export const CURATED_TOOLS: Anthropic.Tool[] = [
         status: {
           type: "string",
           enum: [...APPLICATION_STATUSES],
-          description: "Filter to one application status.",
+          description: "Filter to one stage. Old application statuses (submitted, rejected, cancelled, ...) are mapped to their stage.",
         },
         period: PERIOD_SCHEMA,
       },

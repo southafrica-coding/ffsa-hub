@@ -9,7 +9,9 @@ import { canActOnOrder } from "@/lib/store/signing";
 import { eftDetails } from "@/lib/store/emails";
 import { formatZar } from "@/lib/store/money";
 import type { StoreOrder } from "@/lib/store/types";
-import { getOrder } from "@/services/store";
+import { PRINTED_OPENS_LINE } from "@/lib/store/printed-edition";
+import { orderHasPrintedBook } from "@/lib/store/printed-order";
+import { getOrder, getOrderItems } from "@/services/store";
 import { EftProofForm, PendingRefresh } from "./thanks-client";
 
 export const metadata: Metadata = shareMetadata(
@@ -36,6 +38,9 @@ export default async function ThanksPage({ searchParams }: { searchParams: Promi
 
   const paid = order.status === "paid";
   const pendingEft = order.status === "pending" && order.payment_method === "eft";
+  // The printed Year-End Review: say when shipping and collection open (paid orders only).
+  const admin = storeAdminClient();
+  const printedBook = paid && (await orderHasPrintedBook(admin, (await getOrderItems(admin, order.id)).data ?? []));
   const pendingCard = order.status === "pending" && (order.payment_method === "payfast" || order.payment_method === "stripe");
 
   return (
@@ -56,6 +61,9 @@ export default async function ThanksPage({ searchParams }: { searchParams: Promi
                 Paid {formatZar(order.total_cents)}, with {formatZar(order.discount_cents)} off from your code.
               </p>
             )
+          )}
+          {printedBook && (
+            <p data-printed-opens="" className="border-l-[3px] border-yellow bg-bone px-4 py-3 text-[15px] font-bold leading-snug text-ink">{PRINTED_OPENS_LINE}</p>
           )}
           <p className="text-[15px] leading-relaxed text-[color:var(--text-secondary)]">
             We&apos;ve emailed a receipt to {order.buyer_email}. Anything you read is in My Library; sign in with that email.

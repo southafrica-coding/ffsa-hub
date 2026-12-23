@@ -179,12 +179,12 @@ export function buildJourney(input: {
   names: Map<string, NameRow>;
 }): JourneyItem[] {
   const items: JourneyItem[] = [];
-  if (input.enrolledAt) items.push({ at: input.enrolledAt, kind: "enrolled", title: "Enrolled", detail: null });
+  if (input.enrolledAt) items.push({ at: input.enrolledAt, kind: "enrolled", title: "Accepted", detail: null });
   for (const a of input.arrivals) {
     items.push({
       at: a.marked_at,
       kind: a.status === "arrived" ? "arrived" : "no_show",
-      title: a.status === "arrived" ? "Arrived" : "Didn't arrive",
+      title: a.status === "arrived" ? "Enrolled" : "Didn't enrol",
       detail: a.course,
     });
   }

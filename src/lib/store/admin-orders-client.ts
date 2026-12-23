@@ -65,7 +65,8 @@ export type AdminOrderFulfilment = { status: FulfilmentStatus; method: Fulfilmen
 export type AdminOrderListItem = Pick<
   StoreOrder,
   "id" | "reference" | "buyer_name" | "buyer_email" | "created_at" | "paid_at" | "status" | "payment_method" | "total_cents"
-> & {
+> &
+  Partial<Pick<StoreOrder, "eft_proof_path" | "eft_auto_settled_at" | "eft_verified_at" | "eft_revoked_at" | "marked_paid_by">> & {
   store_order_items: AdminOrderItem[];
   store_fulfilments: AdminOrderFulfilment[] | AdminOrderFulfilment | null;
 };

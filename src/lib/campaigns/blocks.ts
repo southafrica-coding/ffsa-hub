@@ -15,6 +15,10 @@ import {
   type SocialLink,
   type BrandKitRow,
 } from "@/services/brand";
+import {
+  renderPlainLetterHtml,
+  renderPlainLetterText,
+} from "@/lib/campaigns/plain-letter";
 
 // ────────────────────────────────────────────────────────────
 // Block type union
@@ -57,7 +61,8 @@ export type BlockFontWeight = 400 | 500 | 600 | 700 | 800;
 // ────────────────────────────────────────────────────────────
 // Font catalog — the single source of truth for the composer's
 // font menu and for resolving a family key to an email-safe stack.
-// `google` (when present) is the Google Fonts family to load.
+// `google` marks a webfont. Campaign HTML does not load it: the sent mail
+// uses the system stack instead. The key stays so older drafts still resolve.
 // ────────────────────────────────────────────────────────────
 
 export type FontGroup = "brand" | "sans" | "serif" | "mono";
@@ -99,21 +104,6 @@ export const FONT_CATALOG: FontCatalogEntry[] = [
 const FONT_BY_KEY = new Map<string, FontCatalogEntry>(
   FONT_CATALOG.map((f) => [f.key, f])
 );
-
-/**
- * Single <link> href that loads every Google webfont in the catalog — used by
- * the composer so the live preview matches whatever font the user picks. All
- * families are known-valid, so the css2 request never 400s.
- */
-export function editorWebFontsHref(): string {
-  const families = FONT_CATALOG.filter((f) => f.google)
-    .map(
-      (f) =>
-        `family=${encodeURIComponent(f.google as string)}:ital,wght@0,400;0,600;0,700;1,400`
-    )
-    .join("&");
-  return `https://fonts.googleapis.com/css2?${families}&display=swap`;
-}
 
 export type BlockPadding = {
   top?: number;
@@ -287,6 +277,13 @@ export type EmailDesign = {
   showHeader?: boolean;
   /** Where the brand logo sits in the header band. Defaults to centre. */
   logoAlign?: LogoAlign;
+  /**
+   * "plain" is a personal letter: no banner, card or buttons.
+   * Absent means the editorial layout.
+   */
+  layout?: "plain";
+  /** Name and role printed under a plain letter. */
+  signature?: { name?: string; role?: string };
 };
 
 export type LogoAlign = "left" | "center" | "right";
@@ -465,25 +462,21 @@ function styleParagraphs(
 // Typography / color helpers
 // ────────────────────────────────────────────────────────────
 
-function googleFontHref(brand: EffectiveBrand, body?: CampaignBody): string {
-  const fonts = new Set<string>();
-  if (brand.display_font) fonts.add(brand.display_font);
-  if (brand.body_font) fonts.add(brand.body_font);
-  if (body) namedGoogleFonts(body).forEach((f) => fonts.add(f));
-  if (fonts.size === 0) return "";
-  const families = Array.from(fonts)
-    .map(
-      (f) => `family=${encodeURIComponent(f)}:ital,wght@0,400;0,500;0,600;0,700;0,800;1,400;1,600`
-    )
-    .join("&");
-  return `https://fonts.googleapis.com/css2?${families}&display=swap`;
-}
+/** System stacks only. Campaign HTML does not request a webfont. */
+const SYSTEM_SANS =
+  "-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif";
+const SYSTEM_SERIF =
+  "Georgia, 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Times New Roman', Times, serif";
+
+const LEGACY_SERIF = new Set(["merriweather", "playfair", "lora"]);
 
 function displayStack(brand: EffectiveBrand): string {
-  return `'${brand.display_font}', Georgia, 'Times New Roman', serif`;
+  void brand;
+  return SYSTEM_SERIF;
 }
 function bodyStack(brand: EffectiveBrand): string {
-  return `'${brand.body_font}', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', Arial, sans-serif`;
+  void brand;
+  return SYSTEM_SANS;
 }
 
 /** Lightly lighten a hex color toward white. Used for muted surfaces. */
@@ -511,28 +504,12 @@ function familyStack(
   if (!family || family === "body") return bodyStack(brand);
   if (family === "display") return displayStack(brand);
   const entry = FONT_BY_KEY.get(family);
-  return entry?.stack || bodyStack(brand);
-}
-
-/** Google Fonts families referenced by named-font picks anywhere in a body. */
-function namedGoogleFonts(body: CampaignBody): Set<string> {
-  const names = new Set<string>();
-  const add = (family?: BlockFontFamily) => {
-    if (!family) return;
-    const g = FONT_BY_KEY.get(family)?.google;
-    if (g) names.add(g);
-  };
-  add(body.design?.text?.fontFamily);
-  add(body.design?.heading?.fontFamily);
-  const walk = (blocks: CampaignBlock[]) => {
-    for (const b of blocks) {
-      const bs = (b as { blockStyle?: BlockStyle }).blockStyle;
-      add(bs?.font?.family);
-      if (b.type === "section") b.columns.forEach((c) => walk(c.blocks));
-    }
-  };
-  walk(body.blocks);
-  return names;
+  if (!entry || entry.google || LEGACY_SERIF.has(family)) {
+    return entry?.group === "serif" || LEGACY_SERIF.has(family)
+      ? displayStack(brand)
+      : bodyStack(brand);
+  }
+  return entry.stack || bodyStack(brand);
 }
 
 /**
@@ -735,7 +712,7 @@ function imageHtml(
   // inside a section column.
   if (block.fullBleed && !ctx.nested) {
     // Visually break out of the standard 56px card padding.
-    return `<tr><td style="${td}"><div style="margin:0 -56px;">${img}</div>${caption ? `<div style="padding:0 56px;">${caption}</div>` : ""}</td></tr>`;
+    return `<tr><td style="${td}"><div class="ff-bleed" style="margin:0;">${img}</div>${caption ? `<div style="padding:0 56px;">${caption}</div>` : ""}</td></tr>`;
   }
   return `<tr><td style="${td}">${img}${caption}</td></tr>`;
 }
@@ -998,6 +975,9 @@ export function renderCampaignHtml(
   body: CampaignBody,
   opts: RenderOpts = {}
 ): string {
+  if (body.design?.layout === "plain") {
+    return renderPlainLetterHtml(body, opts);
+  }
   const baseBrand: EffectiveBrand =
     opts.brand &&
     "primary_color" in opts.brand &&
@@ -1007,7 +987,6 @@ export function renderCampaignHtml(
   // Per-email design overrides layered over the Brand Kit.
   const brand: Theme = resolveTheme(baseBrand, body.design);
 
-  const fontHref = googleFontHref(brand, body);
   const testNoticeRow = opts.testNotice
     ? `<tr><td style="background:${softenHex(brand.accent_color, 0.85)};border:1px dashed ${brand.accent_color};border-radius:3px;padding:10px 14px;margin-bottom:18px;">
 <div style="font-family:${bodyStack(brand)};font-size:11px;font-weight:700;letter-spacing:0.18em;text-transform:uppercase;color:${brand.accent_color};">Preview</div>
@@ -1034,7 +1013,6 @@ export function renderCampaignHtml(
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
 <meta http-equiv="X-UA-Compatible" content="IE=edge"/>
 <!--[if mso]><noscript><xml><o:OfficeDocumentSettings><o:PixelsPerInch>96</o:PixelsPerInch></o:OfficeDocumentSettings></xml></noscript><![endif]-->
-${fontHref ? `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="${fontHref}" rel="stylesheet">` : ""}
 <title>${escapeHtml(brand.org_name)}</title>
 <style>
   /* Stack multi-column layouts (columns / image-text) on phones. */
@@ -1043,6 +1021,13 @@ ${fontHref ? `<link rel="preconnect" href="https://fonts.googleapis.com"><link r
     .ff-gap{display:none!important;width:0!important;height:8px!important;}
     .ff-container{width:100%!important;}
     .ff-pad{padding-left:24px!important;padding-right:24px!important;}
+  }
+  /* Full-bleed images only break out of the card padding on wide screens.
+     On phones the padding is 24px, so a fixed -56px margin pushed the image
+     32px past each edge and clipped it. Default (and any client that ignores
+     media queries) keeps the image inside the card. */
+  @media only screen and (min-width:601px){
+    .ff-bleed{margin-left:-56px!important;margin-right:-56px!important;}
   }
   a{text-decoration:none;}
 </style>
@@ -1097,6 +1082,9 @@ export function renderCampaignText(
   body: CampaignBody,
   opts: { brand?: EffectiveBrand | BrandKitRow | null; testNotice?: string } = {}
 ): string {
+  if (body.design?.layout === "plain") {
+    return renderPlainLetterText(body, opts);
+  }
   const brand: EffectiveBrand =
     opts.brand &&
     "primary_color" in opts.brand &&

@@ -182,7 +182,7 @@ export function SlackLinksTable({
               {skipRows.length > 0 &&
                 `, ${skipRows.length} ${
                   skipRows.length === 1 ? "is a student" : "are students"
-                } who haven't arrived yet (skip for now)`}
+                } who aren't enrolled yet (skip for now)`}
               .
             </p>
           )}
@@ -227,7 +227,7 @@ export function SlackLinksTable({
         {(
           [
             ["needs", `Needs connecting (${needsRows.length})`],
-            ["skip", `Not arrived yet — skip for now (${skipRows.length})`],
+            ["skip", `Not enrolled yet — skip for now (${skipRows.length})`],
             ["linked", `Linked (${linkedCount})`],
             ["all", `Everyone (${rows.length})`],
           ] as Array<[View, string]>
@@ -274,9 +274,9 @@ export function SlackLinksTable({
                     {!row.isStaff && row.awaitingArrival && (
                       <span
                         className="text-xs text-muted-foreground"
-                        title={`Accepted to ${row.awaitingArrival.school} — not marked arrived yet.`}
+                        title={`Accepted to ${row.awaitingArrival.school} — not marked enrolled yet.`}
                       >
-                        Not arrived yet
+                        Not enrolled yet
                         {row.awaitingArrival.startsOn &&
                           ` · starts ${formatInviteDate(row.awaitingArrival.startsOn)}`}
                       </span>

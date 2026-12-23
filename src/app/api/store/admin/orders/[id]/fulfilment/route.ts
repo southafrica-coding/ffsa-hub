@@ -2,9 +2,10 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { fulfilmentEmail, sendStoreEmail } from "@/lib/store/emails";
 import { appUrl } from "@/lib/store/flags";
+import { orderHasPrintedBook } from "@/lib/store/printed-order";
 import { canMoveFulfilment } from "@/lib/store/settle";
 import type { FulfilmentStatus } from "@/lib/store/types";
-import { getFulfilment, getOrder, moveFulfilment } from "@/services/store";
+import { getFulfilment, getOrder, getOrderItems, moveFulfilment } from "@/services/store";
 import { readJson } from "../../../../_shared";
 import { requireStoreStaff } from "../../../_guard";
 
@@ -38,7 +39,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   if (!data) return NextResponse.json({ error: "Someone moved this order just now. Refresh." }, { status: 409 });
 
-  const mail = fulfilmentEmail(order, to, data.tracking, `${appUrl()}/store/orders`);
+  const { data: items } = await getOrderItems(guard.supabase, id);
+  const printedBook = await orderHasPrintedBook(guard.supabase, items ?? []);
+  const mail = fulfilmentEmail(order, to, data.tracking, `${appUrl()}/store/orders`, { printedBook });
   await sendStoreEmail({ to: order.buyer_email, ...mail, category: "store_fulfilment", sourceId: order.id });
   return NextResponse.json({ success: true, fulfilment: data });
 }

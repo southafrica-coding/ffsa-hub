@@ -139,7 +139,7 @@ export default async function InspectionPage({ params }: { params: Promise<{ id:
                 <a href={fileUrl(f.id)} target="_blank" rel="noopener noreferrer" className="break-all text-[14px] underline">
                   {(f.type || "").startsWith("image/") ? `Photo: ${f.name || "image"}` : f.name || "Document"}
                 </a>
-                {f.added && <span className="ml-2 text-[13px] text-[#55524A]">added {fmtDate(f.added)}</span>}
+                {f.added && <span className="ml-2 text-[13px] text-[color:var(--text-muted)]">added {fmtDate(f.added)}</span>}
               </li>
             ))}
           </ul>
@@ -208,7 +208,7 @@ export default async function InspectionPage({ params }: { params: Promise<{ id:
             <span className="section-bar-title">Add photos or documents</span>
           </div>
           <div className="space-y-2 px-5 py-4 md:px-8">
-            <p className="text-[14px] text-[#55524A]">A receipt, a report or a photo that came later. Photos go with the other photos, PDFs with the documents. Nothing already here changes.</p>
+            <p className="text-[14px] text-[color:var(--text-muted)]">A receipt, a report or a photo that came later. Photos go with the other photos, PDFs with the documents. Nothing already here changes.</p>
             <AddInspectionFiles inspectionId={id} />
           </div>
         </section>
