@@ -79,6 +79,10 @@ export async function PATCH(request: Request, { params }: Ctx) {
     isAssignedEvaluator(supabase, user.id, id),
   ]);
 
+  if (existing.applicant_id === user.id) {
+    return NextResponse.json({ error: "You cannot evaluate or decide your own application" }, { status: 403 });
+  }
+
   const currentStage = mapRawStatusToStage(existing.status);
   if (!currentStage) return NextResponse.json({ error: "This application was withdrawn" }, { status: 409 });
 

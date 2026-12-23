@@ -100,7 +100,7 @@ export async function handleSlotClaimRequest(request: Request, burnId: string, s
   const { data: burn, error: burnErr } = await auth.ctx.admin.from("prayer_burns").select("id, status").eq("id", burnId).maybeSingle();
   if (burnErr) return dbError(burnErr, "Could not load prayer burn");
   if (!burn) return NextResponse.json({ error: "Prayer burn not found" }, { status: 404 });
-  if (!auth.ctx.isManager && burn.status !== "open" && burn.status !== "active") {
+  if (!auth.ctx.isManager && burn.status !== "open" && burn.status !== "live") {
     return NextResponse.json({ error: "Slots cannot be changed while this prayer burn is not open" }, { status: 409 });
   }
 

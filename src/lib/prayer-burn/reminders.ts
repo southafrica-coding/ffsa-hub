@@ -2,9 +2,10 @@
 //
 // The cron wiring (vercel.json) is deliberately NOT part of this change; a
 // scheduled route can call sendBurnSlotReminders() later. Safe when Slack is
-// not configured, and claims each (slot, recipient) in prayer_burn_reminders
-// before sending so repeated runs never double-DM. If that ledger table is
-// missing, nothing is sent (fail closed).
+// not configured. Each slot is claimed atomically through
+// prayer_burn_slots.reminder_sent_at (migration 536) before any message for that
+// slot is sent, so repeated or concurrent runs never double-send. If the claim
+// fails, nothing is sent for that slot (fail closed).
 
 import * as slack from "@/lib/slack/client";
 import type { PrayerBurnRow, PrayerBurnSlotRow } from "./types";
@@ -14,7 +15,6 @@ type AdminClient = any;
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL ?? "https://www.ffsahub.com";
 const SAST_TZ = "Africa/Johannesburg";
-export const REMINDER_LEDGER_TABLE = "prayer_burn_reminders";
 
 export function escapeSlackMrkdwn(input: string): string {
   return input.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
@@ -81,9 +81,10 @@ export async function findUpcomingBurnSlotsForReminder(
   const { data, error } = await admin
     .from("prayer_burn_slots")
     .select("id, burn_id, starts_at, ends_at, worship_leader_id, intercessor_id, notes, burn:prayer_burns!inner(id, title, status)")
+    .is("reminder_sent_at", null)
     .gte("starts_at", fromIso)
     .lte("starts_at", toIso)
-    .in("prayer_burns.status", ["open", "active"])
+    .in("prayer_burns.status", ["open", "live"])
     .order("starts_at", { ascending: true });
   if (error || !Array.isArray(data)) return [];
 
@@ -131,16 +132,27 @@ export interface BurnReminderSlackDeps {
   postMessage: typeof slack.postMessage;
 }
 
-/** Claims a reminder in the ledger. "claimed" = send; "duplicate" = already sent; "unavailable" = ledger error. */
-export async function claimReminder(
+/**
+ * Atomically claims a slot's reminder: UPDATE prayer_burn_slots SET reminder_sent_at = now
+ * WHERE id = slot AND reminder_sent_at IS NULL. "claimed" = this run owns the slot;
+ * "duplicate" = another run already claimed it; "unavailable" = the update failed.
+ */
+export async function claimSlotReminder(
   admin: AdminClient,
-  key: { slot_id: string; recipient_key: string; slot_starts_at: string }
+  slotId: string,
+  now: Date = new Date()
 ): Promise<"claimed" | "duplicate" | "unavailable"> {
-  const { error } = await admin.from(REMINDER_LEDGER_TABLE).insert(key);
-  if (!error) return "claimed";
-  if ((error as { code?: string }).code === "23505") return "duplicate";
-  console.error("[prayer-burn/reminders] ledger claim failed", error);
-  return "unavailable";
+  const { data, error } = await admin
+    .from("prayer_burn_slots")
+    .update({ reminder_sent_at: now.toISOString() })
+    .eq("id", slotId)
+    .is("reminder_sent_at", null)
+    .select("id");
+  if (error) {
+    console.error("[prayer-burn/reminders] slot claim failed", error);
+    return "unavailable";
+  }
+  return Array.isArray(data) && data.length > 0 ? "claimed" : "duplicate";
 }
 
 function displayName(u: { preferred_name?: string | null; first_name?: string | null; last_name?: string | null }): string | null {
@@ -189,17 +201,16 @@ export async function sendBurnSlotReminders(
 
   const results: BurnReminderDeliveryResult[] = [];
   let sent = 0;
-  let ledgerDown = false;
-
-  const claim = async (slotId: string, recipientKey: string, startsAt: string, target: string) => {
-    const c = await claimReminder(admin, { slot_id: slotId, recipient_key: recipientKey, slot_starts_at: startsAt });
-    if (c === "claimed") return true;
-    if (c === "unavailable") ledgerDown = true;
-    results.push({ slotId, target, ok: c === "duplicate", skipped: c === "duplicate" ? "already_sent" : "ledger_unavailable" });
-    return false;
-  };
+  let claimFailed = false;
 
   for (const item of upcoming) {
+    const claim = await claimSlotReminder(admin, item.slot.id, options?.now ?? new Date());
+    if (claim !== "claimed") {
+      if (claim === "unavailable") claimFailed = true;
+      results.push({ slotId: item.slot.id, target: item.slot.id, ok: claim === "duplicate", skipped: claim === "duplicate" ? "already_sent" : "claim_failed" });
+      continue;
+    }
+
     const wl = item.slot.worship_leader_id ? userMap.get(item.slot.worship_leader_id) : undefined;
     const ic = item.slot.intercessor_id ? userMap.get(item.slot.intercessor_id) : undefined;
     const targets: Array<{ userId: string; role: "worship_leader" | "intercessor" }> = [];
@@ -212,7 +223,6 @@ export async function sendBurnSlotReminders(
       const info = userMap.get(t.userId);
       if (!info?.active) { results.push({ slotId: item.slot.id, target: t.userId, ok: false, skipped: "inactive" }); continue; }
       if (!info.email) { results.push({ slotId: item.slot.id, target: t.userId, ok: false, skipped: "no_email" }); continue; }
-      if (!(await claim(item.slot.id, `dm:${t.userId}`, item.slot.starts_at, t.userId))) continue;
       try {
         const lookup = await slackClient.lookupUserByEmail(info.email);
         const slackUserId = (lookup as { user?: { id?: string } }).user?.id;
@@ -235,7 +245,6 @@ export async function sendBurnSlotReminders(
 
     const channelId = options?.channelId ?? env.SLACK_PRAYER_ROOM_CHANNEL_ID;
     if (options?.notifyChannel && channelId) {
-      if (!(await claim(item.slot.id, `ch:${channelId}`, item.slot.starts_at, channelId))) continue;
       try {
         const msg = formatBurnSlotReminder({
           burnId: item.burn.id, burnTitle: item.burn.title, startsAt: item.slot.starts_at, endsAt: item.slot.ends_at,
@@ -250,5 +259,5 @@ export async function sendBurnSlotReminders(
     }
   }
 
-  return { ok: !ledgerDown, ...(ledgerDown ? { skipped: "ledger_unavailable" } : {}), attempted: results.length, sent, results };
+  return { ok: !claimFailed, ...(claimFailed ? { skipped: "claim_failed" } : {}), attempted: results.length, sent, results };
 }

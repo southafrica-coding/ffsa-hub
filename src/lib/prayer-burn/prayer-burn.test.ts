@@ -23,6 +23,11 @@ describe("prayer-burn slot generation", () => {
     expect(res.ok && res.windows.at(-1)?.ends_at).toBe("2026-12-26T20:30:00.000Z");
   });
 
+  it("rejects slotMinutes that are not multiples of 15 (536 CHECK)", () => {
+    expect(generateBurnSlotWindows("2026-12-26T18:00:00.000Z", "2026-12-26T21:00:00.000Z", 20).ok).toBe(false);
+    expect(generateBurnSlotWindows("2026-12-26T18:00:00.000Z", "2026-12-26T21:00:00.000Z", 45).ok).toBe(true);
+  });
+
   it("rejects bad ranges, bad slotMinutes and too many slots", () => {
     expect(generateBurnSlotWindows("2026-12-26T21:00:00.000Z", "2026-12-26T18:00:00.000Z", 60).ok).toBe(false);
     expect(generateBurnSlotWindows("2026-12-26T18:00:00.000Z", "2026-12-26T21:00:00.000Z", 5).ok).toBe(false);
@@ -35,8 +40,8 @@ describe("prayer-burn slot claim conflict checks", () => {
   const openSlot = { worship_leader_id: null, intercessor_id: null, notes: null };
 
   it("lets a member claim and release their own seat", () => {
-    expect(resolveSlotClaimTransition(openSlot, "u1", false, { role: "worship_leader", action: "claim", notes: "Acoustic" }))
-      .toEqual({ ok: true, update: { worship_leader_id: "u1", notes: "Acoustic" } });
+    expect(resolveSlotClaimTransition(openSlot, "u1", false, { role: "worship_leader", action: "claim" }))
+      .toEqual({ ok: true, update: { worship_leader_id: "u1" } });
     expect(resolveSlotClaimTransition({ ...openSlot, worship_leader_id: "u1" }, "u1", false, { role: "worship_leader", action: "release" }))
       .toEqual({ ok: true, update: { worship_leader_id: null } });
   });
@@ -69,6 +74,13 @@ describe("prayer-burn slot claim conflict checks", () => {
     expect(resolveSlotClaimTransition(openSlot, "u1", false, { notes: "x".repeat(501) }).ok).toBe(false);
   });
 
+  it("lets only coordinators edit slot notes", () => {
+    const member = resolveSlotClaimTransition(openSlot, "u1", false, { notes: "hi" });
+    expect(member.ok).toBe(false);
+    if (!member.ok) expect(member.status).toBe(403);
+    expect(resolveSlotClaimTransition(openSlot, "admin", true, { notes: "hi" })).toEqual({ ok: true, update: { notes: "hi" } });
+  });
+
   it("summarizes fill counts", () => {
     expect(summarizeBurnSlots([
       { id: "s1", burn_id: "b1", starts_at: "", ends_at: "", worship_leader_id: "u1", intercessor_id: "u2", notes: null },
@@ -77,38 +89,38 @@ describe("prayer-burn slot claim conflict checks", () => {
   });
 });
 
-type LedgerResult = { error: { code?: string } | null };
-
-function fakeAdmin(opts: { ledger?: (key: Record<string, string>) => LedgerResult; inactive?: string[] } = {}) {
-  const ledger: Record<string, string>[] = [];
+function fakeAdmin(opts: { claimError?: boolean; alreadySent?: boolean; inactive?: string[] } = {}) {
+  const state = { reminderSentAt: opts.alreadySent ? "2026-12-26T17:00:00.000Z" : (null as string | null), claims: 0 };
   const admin = {
-    ledger,
+    state,
     from: (table: string) => {
       if (table === "prayer_burn_slots") {
         const chain = {
-          select: () => chain, gte: () => chain, lte: () => chain, in: () => chain,
+          select: () => chain, is: () => chain, gte: () => chain, lte: () => chain, in: () => chain,
           order: async () => ({
-            data: [{
+            data: state.reminderSentAt ? [] : [{
               id: "slot-1", burn_id: "burn-1", starts_at: "2026-12-26T19:00:00.000Z", ends_at: "2026-12-26T20:00:00.000Z",
               worship_leader_id: "user-w", intercessor_id: "user-i", notes: "Acoustic set",
-              burn: { id: "burn-1", title: "New Year Burn", status: "open" },
+              burn: { id: "burn-1", title: "New Year Burn", status: "live" },
             }],
             error: null,
           }),
-        };
-        return chain;
-      }
-      if (table === "prayer_burn_reminders") {
-        return {
-          insert: async (key: Record<string, string>) => {
-            if (opts.ledger) return opts.ledger(key);
-            if (ledger.some((k) => k.slot_id === key.slot_id && k.recipient_key === key.recipient_key && k.slot_starts_at === key.slot_starts_at)) {
-              return { error: { code: "23505" } };
-            }
-            ledger.push(key);
-            return { error: null };
+          update: (patch: { reminder_sent_at: string }) => {
+            const u = {
+              eq: () => u,
+              is: () => u,
+              select: async () => {
+                if (opts.claimError) return { data: null, error: { code: "42703" } };
+                state.claims += 1;
+                if (state.reminderSentAt) return { data: [], error: null };
+                state.reminderSentAt = patch.reminder_sent_at;
+                return { data: [{ id: "slot-1" }], error: null };
+              },
+            };
+            return u;
           },
         };
+        return chain;
       }
       return {
         select: () => ({
@@ -151,24 +163,45 @@ describe("prayer-burn 1-hour Slack reminders", () => {
     expect(await sendBurnSlotReminders({}, { env: {} })).toEqual({ ok: false, skipped: "not_configured", attempted: 0, sent: 0, results: [] });
   });
 
-  it("DMs both seats once and is idempotent across runs via the ledger", async () => {
+  it("DMs both seats once and is idempotent across runs via reminder_sent_at", async () => {
     const admin = fakeAdmin();
     const deps = fakeSlack();
     const run = () => sendBurnSlotReminders(admin, { now: new Date("2026-12-26T18:00:00.000Z"), env: { SLACK_BOT_TOKEN: "x" }, slackDeps: deps });
     const first = await run();
     expect(first.sent).toBe(2);
+    expect(admin.state.reminderSentAt).toBe("2026-12-26T18:00:00.000Z");
     const second = await run();
     expect(second.sent).toBe(0);
-    expect(second.results.every((r) => r.skipped === "already_sent")).toBe(true);
     expect(deps.postMessage).toHaveBeenCalledTimes(2);
   });
 
-  it("sends nothing when the reminder ledger is unavailable", async () => {
-    const admin = fakeAdmin({ ledger: () => ({ error: { code: "42P01" } }) });
+  it("does not send when another run already claimed the slot", async () => {
+    const admin = fakeAdmin();
+    admin.state.reminderSentAt = null;
+    const deps = fakeSlack();
+    // Simulate a concurrent claim landing between the read and this run's claim.
+    const original = admin.from;
+    admin.from = ((table: string) => {
+      const t = original(table) as Record<string, unknown>;
+      if (table === "prayer_burn_slots") {
+        const chain = t as { order: () => Promise<{ data: unknown[]; error: null }> };
+        const order = chain.order;
+        chain.order = async () => { const res = await order(); admin.state.reminderSentAt = "2026-12-26T17:59:00.000Z"; return res; };
+      }
+      return t;
+    }) as typeof admin.from;
+    const res = await sendBurnSlotReminders(admin, { env: { SLACK_BOT_TOKEN: "x" }, slackDeps: deps });
+    expect(res.sent).toBe(0);
+    expect(res.results.some((r) => r.skipped === "already_sent")).toBe(true);
+    expect(deps.postMessage).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing when the slot claim fails", async () => {
+    const admin = fakeAdmin({ claimError: true });
     const deps = fakeSlack();
     const res = await sendBurnSlotReminders(admin, { env: { SLACK_BOT_TOKEN: "x" }, slackDeps: deps });
     expect(res.sent).toBe(0);
-    expect(res.skipped).toBe("ledger_unavailable");
+    expect(res.skipped).toBe("claim_failed");
     expect(deps.postMessage).not.toHaveBeenCalled();
   });
 

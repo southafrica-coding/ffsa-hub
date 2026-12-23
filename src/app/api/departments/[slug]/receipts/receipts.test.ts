@@ -22,6 +22,9 @@ describe("department receipts validation", () => {
     expect(isSafeStoragePath("/leading/slash.jpg")).toBe(false);
     expect(isSafeStoragePath("https://evil.example/x.jpg")).toBe(false);
     expect(isSafeStoragePath("receipts/dept/2026/ok_1.png")).toBe(true);
+    const b = { amountCents: 100, merchant: "Shop", receiptDate: "2026-12-23", storagePath: "receipts/a.jpg" };
+    expect(validateCreateReceiptPayload({ ...b, category: "c".repeat(64) }).ok).toBe(true);
+    expect(validateCreateReceiptPayload({ ...b, category: "c".repeat(65) }).ok).toBe(false);
   });
 
   it("summarizes by status", () => {

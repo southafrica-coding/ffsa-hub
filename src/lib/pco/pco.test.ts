@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildPcoBasicAuth, clearPcoScheduleCache, fetchFfsaPcoSchedule, SlidingWindowLimiter } from "./index";
+import { buildPcoBasicAuth, clearPcoScheduleCache, fetchFfsaPcoSchedule, PcoReadOnlyClient, SlidingWindowLimiter } from "./index";
 
 const env = {
   PCO_APP_ID: "app-id",
@@ -29,6 +29,13 @@ describe("shared read-only PCO adapter", () => {
     expect(limiter.tryTake()).toBe(false);
     now += 10_001;
     expect(limiter.tryTake()).toBe(true);
+  });
+
+  it("refuses to send credentials to another origin", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    const client = new PcoReadOnlyClient({ authHeader: "Basic x", fetchImpl: fetchMock as unknown as typeof fetch });
+    await expect(client.getList("https://evil.example/services/v2/service_types")).rejects.toThrow(/different origin/);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("returns not_configured without credentials", async () => {

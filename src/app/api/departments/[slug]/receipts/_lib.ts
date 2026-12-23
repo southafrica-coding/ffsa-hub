@@ -17,6 +17,10 @@ export interface DepartmentReceiptRow {
   category: string;
   status: DepartmentReceiptStatus;
   xero_ref: string | null;
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  decision_note?: string | null;
+  xero_synced_at?: string | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -33,6 +37,10 @@ export interface DepartmentReceiptDto {
   category: string;
   status: DepartmentReceiptStatus;
   xeroRef: string | null;
+  reviewedBy: string | null;
+  reviewedAt: string | null;
+  decisionNote: string | null;
+  xeroSyncedAt: string | null;
   createdAt: string | null;
 }
 
@@ -45,7 +53,7 @@ export interface CreateReceiptInput {
 }
 
 export const RECEIPT_COLUMNS =
-  "id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, category, status, xero_ref, created_at";
+  "id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, category, status, xero_ref, reviewed_by, reviewed_at, decision_note, xero_synced_at, created_at";
 export const MAX_RECEIPT_AMOUNT_CENTS = 100_000_000; // R1,000,000.00
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -82,7 +90,7 @@ export function validateCreateReceiptPayload(raw: unknown): { ok: true; data: Cr
   const storagePath = String(body.storagePath ?? body.storage_path ?? "").trim();
   if (!isSafeStoragePath(storagePath)) return { ok: false, error: "storagePath must be a valid relative storage object path" };
   const category = typeof body.category === "string" ? body.category.trim() : "";
-  if (!category || category.length > 80) return { ok: false, error: "category is required and must be 80 characters or fewer" };
+  if (!category || category.length > 64) return { ok: false, error: "category is required and must be 64 characters or fewer" };
 
   return { ok: true, data: { amountCents, merchant, receiptDate, storagePath, category } };
 }
@@ -100,6 +108,10 @@ export function mapReceiptRowToDto(row: DepartmentReceiptRow, userNames?: Readon
     category: row.category,
     status: row.status,
     xeroRef: row.xero_ref ?? null,
+    reviewedBy: row.reviewed_by ?? null,
+    reviewedAt: row.reviewed_at ?? null,
+    decisionNote: row.decision_note ?? null,
+    xeroSyncedAt: row.xero_synced_at ?? null,
     createdAt: row.created_at ?? null,
   };
 }

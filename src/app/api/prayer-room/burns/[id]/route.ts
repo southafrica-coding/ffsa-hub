@@ -73,8 +73,8 @@ export async function PATCH(request: Request, { params }: Ctx) {
   const nextStartsAt = hasStart ? String(body.startsAt ?? body.starts_at ?? "").trim() : String(existing.starts_at);
   const nextEndsAt = hasEnd ? String(body.endsAt ?? body.ends_at ?? "").trim() : String(existing.ends_at);
   const nextSlotMinutes = hasSlotMinutes ? Number(body.slotMinutes ?? body.slot_minutes) : Number(existing.slot_minutes);
-  if (hasSlotMinutes && (!Number.isInteger(nextSlotMinutes) || nextSlotMinutes < MIN_SLOT_MINUTES || nextSlotMinutes > MAX_SLOT_MINUTES)) {
-    return NextResponse.json({ error: `slotMinutes must be an integer between ${MIN_SLOT_MINUTES} and ${MAX_SLOT_MINUTES}` }, { status: 400 });
+  if (hasSlotMinutes && (!Number.isInteger(nextSlotMinutes) || nextSlotMinutes < MIN_SLOT_MINUTES || nextSlotMinutes > MAX_SLOT_MINUTES || nextSlotMinutes % 15 !== 0)) {
+    return NextResponse.json({ error: `slotMinutes must be a multiple of 15 between ${MIN_SLOT_MINUTES} and ${MAX_SLOT_MINUTES}` }, { status: 400 });
   }
 
   let rebuild: { starts_at: string; ends_at: string }[] | null = null;

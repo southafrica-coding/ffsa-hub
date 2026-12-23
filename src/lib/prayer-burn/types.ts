@@ -3,7 +3,7 @@
 //   prayer_burns(id, title, starts_at, ends_at, slot_minutes, status)
 //   prayer_burn_slots(id, burn_id, starts_at, ends_at, worship_leader_id, intercessor_id, notes)
 
-export const PRAYER_BURN_STATUSES = ["draft", "open", "active", "completed", "cancelled"] as const;
+export const PRAYER_BURN_STATUSES = ["draft", "open", "live", "completed", "cancelled"] as const;
 export type PrayerBurnStatus = (typeof PRAYER_BURN_STATUSES)[number];
 
 export interface PrayerBurnRow {
@@ -103,8 +103,8 @@ export function generateBurnSlotWindows(
     return { ok: false, error: "startsAt and endsAt must be valid ISO timestamps" };
   }
   if (endMs <= startMs) return { ok: false, error: "endsAt must be after startsAt" };
-  if (!Number.isInteger(slotMinutes) || slotMinutes < MIN_SLOT_MINUTES || slotMinutes > MAX_SLOT_MINUTES) {
-    return { ok: false, error: `slotMinutes must be an integer between ${MIN_SLOT_MINUTES} and ${MAX_SLOT_MINUTES}` };
+  if (!Number.isInteger(slotMinutes) || slotMinutes < MIN_SLOT_MINUTES || slotMinutes > MAX_SLOT_MINUTES || slotMinutes % 15 !== 0) {
+    return { ok: false, error: `slotMinutes must be a multiple of 15 between ${MIN_SLOT_MINUTES} and ${MAX_SLOT_MINUTES}` };
   }
   const stepMs = slotMinutes * 60 * 1000;
   const count = Math.ceil((endMs - startMs) / stepMs);
@@ -124,7 +124,7 @@ export function generateBurnSlotWindows(
 /**
  * Decides what a claim/release request may change on a slot.
  * Rules: a member may claim an empty seat for themselves, release their own seat,
- * and edit notes. Overwriting someone else's seat is 409 for members. Assigning
+ * Coordinators may also edit notes. Overwriting someone else's seat is 409 for members. Assigning
  * or releasing another person requires a manager.
  */
 export function resolveSlotClaimTransition(
@@ -183,6 +183,9 @@ export function resolveSlotClaimTransition(
   }
 
   if (patch.notes !== undefined) {
+    if (!isManager) {
+      return { ok: false, status: 403, error: "Only prayer room coordinators can edit watch slot notes" };
+    }
     if (patch.notes !== null && typeof patch.notes !== "string") {
       return { ok: false, status: 400, error: "notes must be a string or null" };
     }

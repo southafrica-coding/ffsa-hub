@@ -38,15 +38,22 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
   if (!existing) return notFound("Receipt not found");
 
   const receiptRow = existing as DepartmentReceiptRow;
+  // Mirrors 537 department_receipts_review_guard(): a submitter cannot review
+  // their own receipt. The service-role client bypasses that trigger, so check here.
+  if (receiptRow.submitted_by === opened.userId) {
+    return NextResponse.json({ error: "You cannot approve or reject a receipt you submitted" }, { status: 403 });
+  }
+
   if (receiptRow.status !== "submitted") {
     return NextResponse.json({ error: `Receipt has already been ${receiptRow.status}` }, { status: 409 });
   }
 
   // Claim the decision first (status guard) so two reviewers cannot both decide.
   const claimedStatus: DepartmentReceiptStatus = decision === "approve" ? "approved" : "rejected";
+  const decidedAt = new Date().toISOString();
   const { data: claimed, error: claimErr } = await opened.admin
     .from("department_receipts")
-    .update({ status: claimedStatus })
+    .update({ status: claimedStatus, reviewed_by: opened.userId, reviewed_at: decidedAt, decision_note: note })
     .eq("id", id)
     .eq("department_id", opened.department.id)
     .eq("status", "submitted")
@@ -69,7 +76,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
   if (xero.synced && xero.xeroRef) {
     const { data: synced } = await opened.admin
       .from("department_receipts")
-      .update({ status: "synced_xero", xero_ref: xero.xeroRef })
+      .update({ status: "synced_xero", xero_ref: xero.xeroRef, xero_synced_at: new Date().toISOString() })
       .eq("id", id)
       .select(RECEIPT_COLUMNS)
       .single();
@@ -78,7 +85,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
 
   return NextResponse.json({
     receipt: mapReceiptRowToDto(updated),
-    decision: { action: decision, decidedBy: opened.userId, decidedAt: new Date().toISOString(), note },
+    decision: { action: decision, decidedBy: opened.userId, decidedAt, note },
     xero,
   });
 }

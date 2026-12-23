@@ -63,7 +63,7 @@ export async function GET(request: Request, { params }: Ctx) {
   const names = await loadSubmitterNames(opened.admin, rows.map((r) => r.submitted_by));
   return NextResponse.json({
     department: { id: opened.department.id, slug: opened.department.slug, name: opened.department.name },
-    canReview: canReviewAll,
+    canReview: opened.access.canEditBudget,
     receipts: rows.map((r) => mapReceiptRowToDto(r, names)),
     summary: summarizeReceipts(rows),
   });

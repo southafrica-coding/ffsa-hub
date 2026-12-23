@@ -31,7 +31,7 @@ export async function GET(request: Request) {
     }
     query = query.eq("status", statusParam);
   } else if (!auth.ctx.isManager) {
-    query = query.in("status", ["open", "active", "completed"]);
+    query = query.in("status", ["open", "live", "completed"]);
   }
   if (upcomingOnly) query = query.gte("ends_at", new Date().toISOString());
 
@@ -88,6 +88,7 @@ export async function POST(request: Request) {
       ends_at: new Date(endsAt).toISOString(),
       slot_minutes: slotMinutes,
       status,
+      created_by: auth.ctx.userId,
     })
     .select(BURN_COLUMNS)
     .single();

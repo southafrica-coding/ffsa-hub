@@ -68,7 +68,16 @@ export class PcoReadOnlyClient {
 
   async getList(path: string, params?: Record<string, string | number | undefined>): Promise<PcoJsonApiListResponse> {
     if (!this.limiter.tryTake()) throw new PcoReadError("Planning Center local rate limit reached", 429);
-    const url = new URL(path.startsWith("http") ? path : `${PCO_SERVICES_BASE}${path.startsWith("/") ? "" : "/"}${path}`);
+    let url: URL;
+    try {
+      url = new URL(path.startsWith("http") ? path : `${PCO_SERVICES_BASE}${path.startsWith("/") ? "" : "/"}${path}`);
+    } catch {
+      throw new PcoReadError("Invalid Planning Center request path");
+    }
+    // Never send the Basic auth credentials to any origin other than Planning Center.
+    if (url.origin !== new URL(PCO_SERVICES_BASE).origin) {
+      throw new PcoReadError("Refusing to send Planning Center credentials to a different origin");
+    }
     if (params) for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, String(v));
 
     let response: Response;

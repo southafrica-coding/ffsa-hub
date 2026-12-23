@@ -43,12 +43,12 @@ describe("department receipts API routes", () => {
     expect(body.summary.totalAmountCents).toBe(5500);
   });
 
-  it("lets budget viewers see all receipts", async () => {
+  it("lets budget viewers see all receipts, but canReview is true only for reviewers", async () => {
     const eqCalls: Array<[string, unknown]> = [];
     const chain = listChain(eqCalls);
     mockOpenDepartment.mockResolvedValue(opened({ canSeeDepartmentDetail: true, canSeeBudget: true, canEditBudget: false }, { from: (t: string) => (t === "users" ? usersTable : chain) }, "fin-1"));
     const res = await listReceipts(new Request("http://localhost/x"), { params: Promise.resolve({ slug: "prayer-worship" }) });
-    expect((await res.json()).canReview).toBe(true);
+    expect((await res.json()).canReview).toBe(false);
     expect(eqCalls.some(([c]) => c === "submitted_by")).toBe(false);
   });
 
@@ -80,22 +80,35 @@ describe("department receipts API routes", () => {
     expect(res.status).toBe(503);
   });
 
-  function decisionAdmin(claimed: unknown[]) {
+  function decisionAdmin(claimed: unknown[], updates: Array<Record<string, unknown>> = [], existing: Record<string, unknown> = row) {
     return {
       from: () => ({
-        select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: row, error: null }) }) }) }),
-        update: () => ({ eq: () => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: claimed, error: null }) }) }) }) }),
+        select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: existing, error: null }) }) }) }),
+        update: (patch: Record<string, unknown>) => { updates.push(patch); return { eq: () => ({ eq: () => ({ eq: () => ({ select: async () => ({ data: claimed, error: null }) }) }) }) }; },
       }),
     };
   }
 
-  it("approves without touching Xero by default", async () => {
-    mockOpenDepartment.mockResolvedValue(opened({ canSeeBudget: true, canEditBudget: true }, decisionAdmin([{ ...row, status: "approved" }]), "leader-1"));
+  it("approves without touching Xero by default and stores the review audit columns", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    mockOpenDepartment.mockResolvedValue(opened({ canSeeBudget: true, canEditBudget: true }, decisionAdmin([{ ...row, status: "approved" }], updates), "leader-1"));
     const res = await decideReceipt(new Request("http://localhost/x", { method: "PATCH", body: JSON.stringify({ decision: "approve", note: "ok", syncToXero: true }) }), { params: Promise.resolve({ slug: "prayer-worship", id: RID }) });
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.receipt.status).toBe("approved");
     expect(body.xero.attempted).toBe(false);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]).toMatchObject({ status: "approved", reviewed_by: "leader-1", decision_note: "ok" });
+    expect(typeof updates[0].reviewed_at).toBe("string");
+    expect(body.decision.decidedAt).toBe(updates[0].reviewed_at);
+  });
+
+  it("rejects self-approval with 403 and writes nothing", async () => {
+    const updates: Array<Record<string, unknown>> = [];
+    mockOpenDepartment.mockResolvedValue(opened({ canSeeBudget: true, canEditBudget: true }, decisionAdmin([{ ...row, status: "approved" }], updates, { ...row, submitted_by: "leader-1" }), "leader-1"));
+    const res = await decideReceipt(new Request("http://localhost/x", { method: "PATCH", body: JSON.stringify({ decision: "approve" }) }), { params: Promise.resolve({ slug: "prayer-worship", id: RID }) });
+    expect(res.status).toBe(403);
+    expect(updates).toHaveLength(0);
   });
 
   it("returns 409 when another reviewer already decided", async () => {
