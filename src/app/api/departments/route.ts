@@ -13,7 +13,7 @@ import { createClient } from "@/lib/supabase/server";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(request?: Request) {
+export async function GET(request: Request) {
   const supabase = await createClient();
   const result = await loadDepartmentsIndexForViewer(supabase);
   if (result.kind !== "ok" || !wantsViewerContext(request)) return viewerResponse(result);

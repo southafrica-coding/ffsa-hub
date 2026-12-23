@@ -4,8 +4,10 @@ import "server-only";
 // Tech/Production help.
 //
 // Channel: DEPARTMENT_TECH_NEEDS_SLACK_CHANNEL_ID when set, otherwise the
-// Slack channel saved on the active "production" L10 team (Prayer &
-// Worship's Production team). With neither, or without SLACK_BOT_TOKEN,
+// Slack channel saved on Prayer & Worship's active "production" L10 team
+// (l10_teams.slug is unique only per department, so the lookup is pinned to
+// the prayer_and_worship department and ordered by id). The Slack POST is
+// aborted after SLACK_POST_TIMEOUT_MS. With neither, or without SLACK_BOT_TOKEN,
 // the alert is skipped. Every failure is caught and logged: the alert
 // never changes the result of the write that triggered it.
 
@@ -19,6 +21,8 @@ type Client = any;
 
 export const TECH_NEEDS_CHANNEL_ENV = "DEPARTMENT_TECH_NEEDS_SLACK_CHANNEL_ID";
 export const PRODUCTION_TEAM_SLUG = "production";
+export const PRODUCTION_DEPARTMENT_SLUG = "prayer_and_worship";
+export const SLACK_POST_TIMEOUT_MS = 5000;
 
 export type TechNeedsAlertResult =
   | { outcome: "sent"; channel: string }
@@ -40,7 +44,7 @@ export interface TechNeedsAlertInput {
   path?: string | null;
 }
 
-type Post = (args: { channel: string; text: string; unfurl_links?: boolean }) => Promise<unknown>;
+type Post = (args: { channel: string; text: string; unfurl_links?: boolean; signal?: AbortSignal }) => Promise<unknown>;
 
 export interface TechNeedsAlertDeps {
   admin?: Client;
@@ -80,11 +84,21 @@ export async function resolveTechNeedsChannel(admin: Client | undefined, env: No
   if (fromEnv) return fromEnv;
   if (!admin) return null;
   try {
+    const dept = await admin
+      .from("staff_ministries")
+      .select("id")
+      .eq("slug", PRODUCTION_DEPARTMENT_SLUG)
+      .order("id", { ascending: true })
+      .limit(1);
+    const departmentId = Array.isArray(dept.data) ? (dept.data[0] as { id?: unknown } | undefined)?.id : undefined;
+    if (dept.error || typeof departmentId !== "string") return null;
     const { data, error } = await admin
       .from("l10_teams")
-      .select("slack_channel_id, is_active")
+      .select("id, slack_channel_id, is_active")
+      .eq("department_id", departmentId)
       .eq("slug", PRODUCTION_TEAM_SLUG)
       .eq("is_active", true)
+      .order("id", { ascending: true })
       .limit(5);
     if (error || !Array.isArray(data)) return null;
     const found = (data as { slack_channel_id: string | null }[]).find(
@@ -109,7 +123,12 @@ export async function sendTechNeedsAlert(
     const channel = await resolveTechNeedsChannel(deps.admin, env);
     if (!channel) return { outcome: "skipped", reason: "no_channel" };
     const post: Post = deps.post ?? ((args) => postMessage(args));
-    const result = await post({ channel, text: buildTechNeedsMessage(input, env), unfurl_links: false });
+    const result = await post({
+      channel,
+      text: buildTechNeedsMessage(input, env),
+      unfurl_links: false,
+      signal: AbortSignal.timeout(SLACK_POST_TIMEOUT_MS),
+    });
     if (result && typeof result === "object" && (result as { ok?: boolean }).ok === false) {
       const error = String((result as { error?: unknown }).error ?? "slack_error");
       log("[departments] tech needs Slack alert failed", error);

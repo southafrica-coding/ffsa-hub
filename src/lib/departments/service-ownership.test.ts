@@ -31,6 +31,12 @@ describe("every Hub service is owned by a department", () => {
     }
   });
 
+  it("flags a service that only has manage rows, matching migration 539", () => {
+    const grants = [{ service_key: "managed", staff_ministry_id: "m-media", capability: "manage" as const }];
+    expect(unownedServiceKeys([{ service_key: "managed" }], grants, ministries)).toEqual(["managed"]);
+    expect(serviceOwnership([{ service_key: "managed" }], grants, ministries)[0].ownerDepartments).toEqual(["media"]);
+  });
+
   it("flags a service that only has use rows", () => {
     const grants = [
       { service_key: "orphan", staff_ministry_id: null, capability: "use" as const },

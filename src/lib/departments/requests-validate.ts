@@ -209,6 +209,8 @@ export function parseListQuery(params: URLSearchParams): Parsed<ListQuery> {
  * notes yet) parses to { items: [], notes: null }, which would read back as
  * "no needs", so the stored object carries needed: true.
  */
-export function storeTechNeeds(needs: TechNeeds | null): unknown {
-  return needs ? { items: needs.items, notes: needs.notes, needed: true } : null;
+export function storeTechNeeds(needs: TechNeeds | null): Record<string, unknown> {
+  // department_requests.tech_needs_json is jsonb NOT NULL DEFAULT '{}'
+  // (migration 534), so "no tech needs" is stored as {} rather than SQL NULL.
+  return needs ? { items: needs.items, notes: needs.notes, needed: true } : {};
 }

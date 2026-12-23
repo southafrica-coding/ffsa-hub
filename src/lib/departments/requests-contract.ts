@@ -1,5 +1,5 @@
 /**
- * Department Service Desk (migration 522, Hub Data, in parallel).
+ * Department Service Desk (migration 534, Hub Data, in parallel).
  *
  * Row and JSON types for public.department_requests. The table is not in
  * the generated database types yet, so these hand-written types are the
@@ -103,8 +103,12 @@ export interface MyRequestItem {
   /** True while the request is waiting on someone. */
   open: boolean;
   department: { slug: string; name: string } | null;
+  /** Alias of department.name for the #897 services portal (snake_case reader). */
+  department_name: string | null;
   kind: string;
   createdAt: string | null;
+  /** Alias of createdAt for the #897 services portal (snake_case reader). */
+  created_at: string | null;
   updatedAt: string | null;
   href: string;
 }

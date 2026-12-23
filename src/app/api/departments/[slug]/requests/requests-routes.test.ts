@@ -11,6 +11,7 @@ const INACTIVE = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 const R1 = "a1111111-1111-4111-8111-111111111111";
 const R2 = "a2222222-2222-4222-8222-222222222222";
 const R3 = "a3333333-3333-4333-8333-333333333333";
+const PW = "22222222-2222-4222-8222-222222222222";
 
 type Kind = "leader" | "member" | "outsider" | "inactive" | "anon";
 
@@ -81,6 +82,7 @@ function seed(): DeskDb {
     staff_ministries: [
       { id: MEDIA, slug: "media", name: "Media" },
       { id: OPS, slug: "operations", name: "Operations" },
+      { id: PW, slug: "prayer_and_worship", name: "Prayer & Worship" },
     ],
     staff_ministry_members: [
       { id: "m1", staff_ministry_id: MEDIA, user_id: LEADER, member_role: "leader", status: "active" },
@@ -103,7 +105,11 @@ function seed(): DeskDb {
     venue_bookings: [
       { id: "b1", title: "Team meeting", status: "approved", booking_date: "2026-12-30", requested_by: MEMBER, created_at: "2026-12-17T08:00:00Z", updated_at: "2026-12-23T08:00:00Z" },
     ],
-    l10_teams: [{ id: "team-prod", slug: "production", department_id: MEDIA, is_active: true, slack_channel_id: "C_PROD" }],
+    l10_teams: [
+      // Another department's "production" team must not receive the alert (S4).
+      { id: "team-media-prod", slug: "production", department_id: MEDIA, is_active: true, slack_channel_id: "C_MEDIA_PROD" },
+      { id: "team-prod", slug: "production", department_id: PW, is_active: true, slack_channel_id: "C_PROD" },
+    ],
   });
   const members = () => db.tables.staff_ministry_members ?? [];
   db.rpc.dept_is_ministry_member = (args, uid) =>
@@ -123,7 +129,7 @@ const json = (method: string, body: unknown) =>
 const as = (id: string | null) => {
   h.userId = id;
 };
-type Listed = { id: string };
+type Listed = { id: string; department_name?: string | null };
 
 beforeEach(() => {
   h.db = seed();
@@ -270,6 +276,29 @@ describe("POST /api/departments/[slug]/requests", () => {
     expect(h.posts).toHaveLength(0);
   });
 
+  it("stores {} (not null) when a request has no tech needs, for the NOT NULL column in migration 534", async () => {
+    const res = await POST(json("POST", { title: "No tech needed" }), slug("media"));
+    expect(res.status).toBe(201);
+    const rows = db().tables.department_requests ?? [];
+    const made = rows.find((r) => r.title === "No tech needed");
+    expect(made?.tech_needs_json).toEqual({});
+    expect(typeof made?.tech_needs_json).toBe("object");
+    expect(made?.tech_needs_json).not.toBeNull();
+    expect((await res.json()).request.techNeeds).toBeNull();
+
+    const res2 = await POST(json("POST", { title: "Empty list", techNeeds: [] }), slug("media"));
+    expect(res2.status).toBe(201);
+    expect((db().tables.department_requests ?? []).find((r) => r.title === "Empty list")?.tech_needs_json).toEqual({});
+  });
+
+  it("stores {} when tech needs are cleared on PATCH", async () => {
+    as(LEADER);
+    const res = await PATCH(json("PATCH", { techNeeds: null }), rid("media", R2));
+    expect(res.status).toBe(200);
+    expect((db().tables.department_requests ?? []).find((r) => r.id === R2)?.tech_needs_json).toEqual({});
+    expect((await res.json()).request.techNeeds).toBeNull();
+  });
+
   it("answers 503 on create when the table is not there yet", async () => {
     db().missing.add("department_requests");
     expect((await POST(json("POST", { title: "x" }), slug("media"))).status).toBe(503);
@@ -346,6 +375,17 @@ describe("GET /api/services/my-requests", () => {
     expect(body.counts).toEqual({ total: 4, open: 2 });
     expect(body.unavailableSources).toEqual([]);
     expect(body.requests.find((r: Listed) => r.id === R3).department).toEqual({ slug: "operations", name: "Operations" });
+  });
+
+  it("also returns the snake_case aliases the #897 services portal reads", async () => {
+    const body = await (await MY()).json();
+    const keys = body.requests.map((r: { key: string }) => r.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const r of body.requests as { createdAt: string | null; created_at: string | null; department: { name: string } | null; department_name: string | null }[]) {
+      expect(r.created_at).toBe(r.createdAt);
+      expect(r.department_name).toBe(r.department?.name ?? null);
+    }
+    expect(body.requests.find((r: Listed) => r.id === R3).department_name).toBe("Operations");
   });
 
   it("still lists leave and bookings before department_requests exists", async () => {

@@ -22,11 +22,38 @@ describe("tech needs Slack alert", () => {
   });
 
   it("prefers the env channel, then the Production team channel", async () => {
-    const db = createDeskDb({ l10_teams: [{ id: "t", slug: "production", is_active: true, slack_channel_id: "C_PROD" }] });
+    const db = createDeskDb({
+      staff_ministries: [
+        { id: "pw", slug: "prayer_and_worship", name: "Prayer & Worship" },
+        { id: "media", slug: "media", name: "Media" },
+      ],
+      l10_teams: [
+        { id: "a", slug: "production", department_id: "media", is_active: true, slack_channel_id: "C_MEDIA_PROD" },
+        { id: "t", slug: "production", department_id: "pw", is_active: true, slack_channel_id: "C_PROD" },
+      ],
+    });
     expect(await resolveTechNeedsChannel(db.client(null), withChannel)).toBe("C");
     expect(await resolveTechNeedsChannel(db.client(null), {} as NodeJS.ProcessEnv)).toBe("C_PROD");
     db.tables.l10_teams = [];
     expect(await resolveTechNeedsChannel(db.client(null), {} as NodeJS.ProcessEnv)).toBeNull();
+  });
+
+  it("ignores a production team outside Prayer & Worship", async () => {
+    const db = createDeskDb({
+      staff_ministries: [{ id: "media", slug: "media", name: "Media" }],
+      l10_teams: [{ id: "a", slug: "production", department_id: "media", is_active: true, slack_channel_id: "C_MEDIA_PROD" }],
+    });
+    expect(await resolveTechNeedsChannel(db.client(null), {} as NodeJS.ProcessEnv)).toBeNull();
+  });
+
+  it("passes an abort timeout signal to the Slack post", async () => {
+    let seen: AbortSignal | undefined;
+    const result = await sendTechNeedsAlert(
+      { source: "department_request", id: "r", title: "T", techNeeds: needs },
+      { env: withChannel, post: async (args) => { seen = args.signal; return { ok: true }; } }
+    );
+    expect(result).toEqual({ outcome: "sent", channel: "C" });
+    expect(seen).toBeInstanceOf(AbortSignal);
   });
 
   it("skips without tech needs, token or channel", async () => {

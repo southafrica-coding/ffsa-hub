@@ -11,7 +11,7 @@ import "server-only";
 //   - viewerContext: home departments, job metadata, resolved capabilities.
 //
 // Every extra read is best effort. A missing table (for example
-// department_requests before migration 522 is applied) or a failed read
+// department_requests before migration 534 is applied) or a failed read
 // gives an empty list or a 0, and never turns the home into an error.
 
 import { personName } from "../names";

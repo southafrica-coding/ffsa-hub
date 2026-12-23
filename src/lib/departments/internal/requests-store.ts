@@ -1,6 +1,6 @@
 import "server-only";
 
-// Reads and writes for public.department_requests (migration 522).
+// Reads and writes for public.department_requests (migration 534).
 // Service-role client, after the route has checked the caller. The table is
 // not in the generated types yet, so rows are cast to DepartmentRequestRow.
 

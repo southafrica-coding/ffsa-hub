@@ -2,7 +2,7 @@ import "server-only";
 
 // Department Service Desk API handlers.
 //
-// Who can do what (migration 522 RLS is expected to mirror this: requester
+// Who can do what (migration 534 RLS is expected to mirror this: requester
 // sees own, department members and leaders see the department queue):
 //   - Queue viewers: detail viewers of the department (members, leaders,
 //     Leadership Team, admins).
@@ -404,8 +404,10 @@ export async function myRequests(): Promise<NextResponse> {
         statusLabel: DESK_LABEL[row.status] ?? row.status,
         open: row.status === "triage" || row.status === "in_progress",
         department: d,
+        department_name: d?.name ?? null,
         kind: row.kind,
         createdAt: row.created_at,
+        created_at: row.created_at,
         updatedAt: row.updated_at,
         href: d ? `/departments/${d.slug}` : "/services",
       };
@@ -424,8 +426,10 @@ export async function myRequests(): Promise<NextResponse> {
         statusLabel: LEAVE_LABEL[status] ?? status,
         open: status === "pending",
         department: d,
+        department_name: d?.name ?? null,
         kind: "leave",
         createdAt: str(row.created_at),
+        created_at: str(row.created_at),
         updatedAt: str(row.updated_at),
         href: d ? `/departments/${d.slug}/people-manager` : "/services",
       };
@@ -441,8 +445,10 @@ export async function myRequests(): Promise<NextResponse> {
         statusLabel: BOOKING_LABEL[status] ?? status,
         open: status === "pending",
         department: null,
+        department_name: null,
         kind: "space_booking",
         createdAt: str(row.created_at),
+        created_at: str(row.created_at),
         updatedAt: str(row.updated_at),
         href: "/bookings",
       };
