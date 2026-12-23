@@ -246,7 +246,7 @@ export function AddGuest({
                   onChange={(e) => update({ consent: e.target.checked })}
                 />
                 <span className={styles.checkText}>
-                  {GUEST.consent} <span className={styles.placeholderTag}>{GUEST.consentDraftNote}</span>
+                  {GUEST.consent}
                 </span>
               </label>
               <FieldError id={`${ids.consent}-error`} code={shown.consent} />

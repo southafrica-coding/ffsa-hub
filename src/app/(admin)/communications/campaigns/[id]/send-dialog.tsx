@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Check, AlertTriangle, Clock, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { CampaignPreflightPanel } from "@/components/communications/campaign-preflight-panel";
+import type { PreflightResult } from "@/lib/comms/wave3-api";
 import {
   Dialog,
   DialogContent,
@@ -25,7 +27,6 @@ type Stats = {
   total: number;
   sent: number;
   delivered: number;
-  opened: number;
   bounced: number;
   status: string;
 };
@@ -62,6 +63,7 @@ export function SendDialog({
   onClose: () => void;
 }) {
   const [stats, setStats] = useState<Stats | null>(null);
+  const [preflight, setPreflight] = useState<PreflightResult | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Poll delivery counters once the send finishes. Resend's delivery
@@ -138,16 +140,22 @@ export function SendDialog({
                 value={`${audienceCount} contact${audienceCount === 1 ? "" : "s"}`}
               />
             </dl>
+            <CampaignPreflightPanel
+              campaignId={campaignId}
+              compact
+              onResult={setPreflight}
+            />
             <p className="text-xs text-muted-foreground">
               This sends immediately and can’t be undone. Anyone unsubscribed,
-              suppressed, or with an undeliverable address is already left out
-              of this number.
+              suppressed, or without email consent is automatically left out.
             </p>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={onClose}>
                 Cancel
               </Button>
-              <Button onClick={onConfirm}>Send now</Button>
+              <Button onClick={onConfirm} disabled={preflight !== null && !preflight.canSend}>
+                Send now
+              </Button>
             </div>
           </div>
         )}
@@ -235,9 +243,9 @@ export function SendDialog({
               )}
               {stats ? (
                 <div className="grid grid-cols-3 gap-2 text-center">
+                  <Stat label="Sent" value={stats.sent} />
                   <Stat label="Delivered" value={stats.delivered} tone="good" />
                   <Stat label="Bounced" value={stats.bounced} tone="bad" />
-                  <Stat label="Opened" value={stats.opened} />
                 </div>
               ) : (
                 <p className="text-xs text-muted-foreground">Checking…</p>

@@ -307,7 +307,6 @@ export function ConnectCard({
                   <span className={styles.checkText}>
                     {CONNECT.guardianAware}
                     <span className={styles.optional}>({COMMON.optional})</span>{" "}
-                    <span className={styles.placeholderTag}>{CONNECT.guardianAwareDraftNote}</span>
                   </span>
                 </label>
               </div>
@@ -325,7 +324,7 @@ export function ConnectCard({
                 onChange={(e) => update({ consent: e.target.checked })}
               />
               <span className={styles.checkText}>
-                {CONNECT.consent} <span className={styles.placeholderTag}>{CONNECT.consentDraftNote}</span>
+                {CONNECT.consent}
               </span>
             </label>
             <FieldError id={`${ids.consent}-error`} code={shown.consent} />

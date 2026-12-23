@@ -10,6 +10,7 @@
  */
 import Link from "next/link";
 import { HULC_CORE_TEAM_CAP, type HulcMyPerson } from "@/lib/hulc/contract";
+import { isMyPersonOverdue48h, type HulcMyPersonWave4 } from "./wave4-types";
 import { COMMON, CORE, SIDE_STATE_LABEL, STAGE_LABEL } from "./copy";
 import { dayAndTime } from "./format";
 import { personHref } from "./hrefs";
@@ -39,7 +40,7 @@ export function isActive(person: Pick<HulcMyPerson, "stage" | "sideState">): boo
 const DUE_ORDER: Record<DueKind, number> = { overdue: 0, today: 1, later: 2, none: 3 };
 
 /** Overdue first, then today, then later (soonest first), then no next step (newest owner first). */
-export function sortMyPeople(people: readonly HulcMyPerson[], now: number = Date.now()): HulcMyPerson[] {
+export function sortMyPeople<T extends HulcMyPerson>(people: readonly T[], now: number = Date.now()): T[] {
   return [...people].sort((a, b) => {
     const order = DUE_ORDER[dueKind(a, now)] - DUE_ORDER[dueKind(b, now)];
     if (order !== 0) return order;
@@ -50,7 +51,7 @@ export function sortMyPeople(people: readonly HulcMyPerson[], now: number = Date
 
 export interface CoreHomeProps {
   state: CoreHomeState;
-  people: readonly HulcMyPerson[];
+  people: readonly HulcMyPersonWave4[];
   /** Core team only (not a captain anywhere): show N of HULC_CORE_TEAM_CAP and the capacity panel. */
   capped: boolean;
   errorCode?: unknown;
@@ -105,10 +106,12 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
         <ul className={styles.list}>
           {sorted.map((person) => {
             const due = dueKind(person, now);
+            const overdue48 = isMyPersonOverdue48h(person);
+            const showOverdueStyle = due === "overdue" || overdue48;
             return (
-              <li key={person.id}>
+              <li key={person.id} className={styles.rowWrap}>
                 <Link
-                  className={cx(styles.row, due === "overdue" && styles.rowOverdue, due === "today" && styles.rowToday)}
+                  className={cx(styles.row, showOverdueStyle && styles.rowOverdue, !showOverdueStyle && due === "today" && styles.rowToday)}
                   href={personHref(person.id)}
                   data-person={person.id}
                 >
@@ -117,6 +120,7 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
                     <span className={styles.rowMeta}>{person.nextStep ?? CORE.noNextStep}</span>
                     <span className={styles.pills}>
                       <Pill tone="muted">{STAGE_LABEL[person.stage]}</Pill>
+                      {overdue48 ? <Pill tone="overdue">{CORE.overdue48h}</Pill> : null}
                       {person.isMinor ? <Pill>{COMMON.under18}</Pill> : null}
                       {person.sideState === "opted_out" ? <Pill tone="missing">{COMMON.optedOut}</Pill> : null}
                       {person.sideState && person.sideState !== "opted_out" ? (
@@ -132,6 +136,18 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
                     </span>
                   ) : null}
                 </Link>
+                {!person.isMinor && person.sideState !== "opted_out" && person.whatsappTemplate?.url ? (
+                  <a
+                    className={cx(styles.secondary, styles.rowWhatsapp)}
+                    href={person.whatsappTemplate.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    data-testid="my-people-whatsapp"
+                    aria-label={`${CORE.whatsappQuick} ${person.displayName}`}
+                  >
+                    {CORE.whatsappQuick}
+                  </a>
+                ) : null}
               </li>
             );
           })}

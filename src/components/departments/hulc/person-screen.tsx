@@ -41,6 +41,7 @@ import {
 import type { HulcUiCode } from "./errors";
 import { dayAndTime, fromSastInput, shortDay, toSastInput } from "./format";
 import { ErrorBanner, FieldError, Masthead, Pill, Sheet, TextField, cx } from "./parts";
+import { telHref } from "./wave4-types";
 import styles from "./hulc.module.css";
 import { formatPhone, waLink } from "./whatsapp";
 
@@ -287,7 +288,18 @@ export function PersonScreen({
             {contact.whatsapp ? (
               <>
                 <span className={styles.label}>{PERSON.number}</span>
-                <span className={styles.number}>{formatPhone(contact.whatsapp)}</span>
+                {telHref(contact.whatsapp) ? (
+                  <a
+                    className={cx(styles.number, styles.phoneLink)}
+                    href={telHref(contact.whatsapp)!}
+                    aria-label={PERSON.callNumber(formatPhone(contact.whatsapp))}
+                    data-testid="contact-phone-link"
+                  >
+                    {formatPhone(contact.whatsapp)}
+                  </a>
+                ) : (
+                  <span className={styles.number}>{formatPhone(contact.whatsapp)}</span>
+                )}
               </>
             ) : null}
             {contact.email ? (
@@ -313,7 +325,20 @@ export function PersonScreen({
               {contact.guardianRelationship ? ` · ${RELATIONSHIP_LABEL[contact.guardianRelationship]}` : ""}
             </span>
             {contact.guardianName ? <strong>{contact.guardianName}</strong> : null}
-            {contact.guardianWhatsapp ? <span className={styles.number}>{formatPhone(contact.guardianWhatsapp)}</span> : null}
+            {contact.guardianWhatsapp ? (
+              telHref(contact.guardianWhatsapp) ? (
+                <a
+                  className={cx(styles.number, styles.phoneLink)}
+                  href={telHref(contact.guardianWhatsapp)!}
+                  aria-label={PERSON.callNumber(formatPhone(contact.guardianWhatsapp))}
+                  data-testid="guardian-phone-link"
+                >
+                  {formatPhone(contact.guardianWhatsapp)}
+                </a>
+              ) : (
+                <span className={styles.number}>{formatPhone(contact.guardianWhatsapp)}</span>
+              )
+            ) : null}
             {waLink(contact.guardianWhatsapp) ? (
               <a
                 className={cx(styles.secondary, styles.small)}
@@ -386,7 +411,7 @@ export function PersonScreen({
           <div className={styles.stack}>
             <p className={styles.muted}>{PERSON.whatsappSheetBody}</p>
             {WHATSAPP_FIRST_MESSAGE.status === PLACEHOLDER ? (
-              <span className={styles.placeholderTag} data-testid="placeholder-label">
+              <span className={styles.hint} data-testid="placeholder-label">
                 {PERSON.placeholderLabel}
               </span>
             ) : null}

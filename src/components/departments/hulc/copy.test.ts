@@ -44,7 +44,8 @@ describe("copy", () => {
   it("the agreement wording is a single PLACEHOLDER (provisional), not keyed by a hardcoded version", () => {
     expect(COPY.AGREEMENT_WORDING.status).toBe(COPY.PLACEHOLDER);
     expect(COPY.AGREEMENT_WORDING.lines.length).toBeGreaterThan(0);
-    expect(COPY.AGREEMENT.draftNote).toMatch(/PROVISIONAL/);
+    expect(COPY.AGREEMENT.draftNote).not.toMatch(/PROVISIONAL|Draft wording/i);
+    expect(COPY.AGREEMENT.draftNote).toBe("Volunteer privacy commitment");
     expect(JSON.stringify(COPY.AGREEMENT_WORDING)).not.toContain("2026-12-draft-1");
   });
 

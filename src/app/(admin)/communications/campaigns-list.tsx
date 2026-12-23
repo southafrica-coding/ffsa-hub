@@ -388,10 +388,10 @@ export function CampaignsList({
                     </div>
                     <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[12px]">
                       <span className={`tabular ${quiet}`}>
-                        Opened {pct(s?.opened ?? 0, delivered)}
+                        Delivered {pct(delivered, s?.sent ?? 0)}
                       </span>
                       <span className={`tabular ${quiet}`}>
-                        Clicked {pct(s?.clicked ?? 0, delivered)}
+                        Bounced {pct(s?.bounced ?? 0, s?.sent ?? 0)}
                       </span>
                       <span className="tabular text-[color:var(--text-tertiary)]">
                         {campaignWhen(c)}
@@ -408,9 +408,9 @@ export function CampaignsList({
                   <TableHead>Email</TableHead>
                   <TableHead>Audience</TableHead>
                   <TableHead>Status</TableHead>
-                  {/* Percentages of DELIVERED, same base as the detail page. */}
-                  <TableHead className="text-right">Opened</TableHead>
-                  <TableHead className="text-right">Clicked</TableHead>
+                  {/* Privacy-first delivery metrics (open & click tracking stay off). */}
+                  <TableHead className="text-right">Delivered</TableHead>
+                  <TableHead className="text-right">Bounced</TableHead>
                   <TableHead>When</TableHead>
                   <TableHead className="w-10 text-right"></TableHead>
                 </TableRow>
@@ -450,16 +450,16 @@ export function CampaignsList({
                             : "text-[color:var(--text-tertiary)]"
                         }`}
                       >
-                        {pct(s?.opened ?? 0, delivered)}
+                        {pct(delivered, s?.sent ?? 0)}
                       </TableCell>
                       <TableCell
                         className={`tabular text-right text-sm ${
-                          delivered > 0
+                          (s?.sent ?? 0) > 0
                             ? ""
                             : "text-[color:var(--text-tertiary)]"
                         }`}
                       >
-                        {pct(s?.clicked ?? 0, delivered)}
+                        {pct(s?.bounced ?? 0, s?.sent ?? 0)}
                       </TableCell>
                       <TableCell className="tabular text-xs text-[color:var(--text-tertiary)]">
                         {campaignWhen(c)}

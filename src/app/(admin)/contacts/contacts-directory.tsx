@@ -196,6 +196,10 @@ export function ContactsDirectory({
     return `/communications/campaigns/new${qs ? `?${qs}` : ""}`;
   })();
 
+  const segmentHref = labelFilter
+    ? `/communications/segments?label=${encodeURIComponent(labelFilter)}`
+    : "/communications/segments";
+
   const totalPages = Math.ceil(totalCount / pageSize);
   const shown = Math.min(currentPage * pageSize, totalCount);
   const activeLabel = labels.find((l) => l.id === labelFilter);
@@ -360,18 +364,18 @@ export function ContactsDirectory({
                 type="button"
                 onClick={() => setParam("status", s)}
                 data-active={statusFilter === s ? "true" : undefined}
-                className="font-mono text-[9px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-quiet)] data-[active=true]:text-ink data-[active=true]:underline data-[active=true]:underline-offset-4"
+                className="inline-flex min-h-[44px] items-center px-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-quiet)] data-[active=true]:text-ink data-[active=true]:underline data-[active=true]:underline-offset-4"
               >
                 {s}
               </button>
             ))}
           </div>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={sort}
               onChange={(e) => setParam("sort", e.target.value === "newest" ? null : e.target.value)}
               aria-label="Sort contacts"
-              className="h-[31px] border border-rule-strong bg-transparent px-3 font-mono text-[9px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-secondary)]"
+              className="min-h-[44px] border border-rule-strong bg-transparent px-3 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-[color:var(--text-secondary)]"
             >
               {(Object.keys(SORT_LABELS) as ContactSort[]).map((k) => (
                 <option key={k} value={k}>
@@ -380,8 +384,14 @@ export function ContactsDirectory({
               ))}
             </select>
             <Link
+              href={segmentHref}
+              className="inline-flex min-h-[44px] items-center border border-rule-strong bg-white px-3 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-ink hover:border-ink"
+            >
+              Preview segment
+            </Link>
+            <Link
               href={audienceHref}
-              className="border border-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.1em] text-ink hover:bg-ink hover:text-white"
+              className="inline-flex min-h-[44px] items-center border border-ink px-3 font-mono text-[10px] font-bold uppercase tracking-[0.1em] text-ink hover:bg-ink hover:text-white"
             >
               Mail these {totalCount.toLocaleString("en-ZA").replace(/,/g, " ")} →
             </Link>
@@ -402,8 +412,93 @@ export function ContactsDirectory({
           </div>
         )}
 
-        {/* ── the whole directory as a real table ── */}
-        <div className="min-w-0 overflow-x-auto">
+        {/* ── role visibility reminder ── */}
+        <div className="border-y border-rule bg-bone/60 px-5 py-2.5 text-xs text-[color:var(--text-secondary)] md:px-7">
+          Contacts CRM is visible only to Point leaders and Comms or CRM admins.
+        </div>
+
+        {/* ── mobile contact cards (< md): zero horizontal overflow, 44px+ tap targets ── */}
+        <div className="divide-y divide-rule md:hidden" data-testid="contacts-mobile-list">
+          {contacts.length === 0 && (
+            <div className="px-5 py-10 text-center font-mono text-[10px] uppercase tracking-[0.14em] text-[color:var(--text-tertiary)]">
+              {searchQuery ? "Nobody matches that" : "No contacts yet"}
+            </div>
+          )}
+          {contacts.map((c) => {
+            const name = displayName(c);
+            const heard = heardLabel(c.last_interaction_at);
+            const consent = CONSENT[c.marketing_status ?? "subscribed"] ?? CONSENT.subscribed;
+            const rowLabels = (c.contact_labels ?? [])
+              .map((cl) => cl.labels)
+              .filter((l): l is NonNullable<typeof l> => Boolean(l));
+            const phoneDigits = c.phone ? c.phone.replace(/[^0-9+]/g, "") : "";
+            return (
+              <article key={c.id} className="space-y-2.5 px-5 py-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 flex-1">
+                    <Link
+                      href={`/contacts/${c.id}`}
+                      className="inline-flex min-h-[44px] items-center text-[15px] font-bold text-ink hover:underline"
+                    >
+                      <span className="truncate">{name}</span>
+                    </Link>
+                    <div className="space-y-0.5 text-xs text-[color:var(--text-secondary)]">
+                      {c.email && <div className="truncate">{c.email}</div>}
+                      {c.phone && phoneDigits.length >= 7 ? (
+                        <a
+                          href={`tel:${phoneDigits}`}
+                          className="inline-flex min-h-[44px] items-center underline underline-offset-2 text-ink"
+                        >
+                          {c.phone}
+                        </a>
+                      ) : c.phone ? (
+                        <div>{c.phone}</div>
+                      ) : null}
+                      {!c.email && !c.phone && (
+                        <div className="text-[color:var(--text-tertiary)]">No contact details yet</div>
+                      )}
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 border px-2 py-1 font-mono text-[9px] font-bold uppercase tracking-[0.1em] ${consent.cls}`}
+                  >
+                    {consent.text}
+                  </span>
+                </div>
+
+                {rowLabels.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {rowLabels.slice(0, 3).map((l) => {
+                      const colors = getLabelColors({ color: l.color });
+                      return (
+                        <span
+                          key={l.id}
+                          className="inline-flex items-center gap-1.5 border border-rule px-2 py-1 text-[11px] text-[color:var(--text-secondary)]"
+                        >
+                          <span className="h-2 w-2 shrink-0" style={{ background: colors.bg }} aria-hidden />
+                          {l.name}
+                        </span>
+                      );
+                    })}
+                    {rowLabels.length > 3 && (
+                      <span className="self-center font-mono text-[10px] text-[color:var(--text-quiet)]">
+                        +{rowLabels.length - 3}
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex items-center justify-between text-[11px] text-[color:var(--text-tertiary)]">
+                  <span className="truncate">{c.source ?? "Direct"}</span>
+                  <span className="shrink-0 font-mono uppercase">{heard.text}</span>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+
+        {/* ── desktop directory table (md+) ── */}
+        <div className="hidden min-w-0 overflow-x-auto md:block">
           <div className="min-w-[860px]">
             <div className="grid grid-cols-[34px_1fr_210px_168px_128px_108px] items-center bg-ink px-5 py-[9px] md:px-7">
               <span>
@@ -415,7 +510,7 @@ export function ContactsDirectory({
                   className="align-middle accent-yellow"
                 />
               </span>
-              {["Name", "How she arrived", "Labels", "May we mail her", "Last heard"].map((h, i) => (
+              {["Name", "How they arrived", "Labels", "Email consent", "Last heard"].map((h, i) => (
                 <span
                   key={h}
                   className={`font-mono text-[8.5px] font-bold uppercase tracking-[0.16em] ${
@@ -443,7 +538,7 @@ export function ContactsDirectory({
               const emails = c.emailCount ?? (c.email ? 1 : 0);
               const phones = c.phoneCount ?? (c.phone ? 1 : 0);
               const reach = [
-                c.email ?? c.phone ?? "No way to reach her",
+                c.email ?? c.phone ?? "No contact details yet",
                 emails + phones > 1
                   ? `${emails} email${emails === 1 ? "" : "s"}, ${phones} phone${phones === 1 ? "" : "s"} on file`
                   : null,
