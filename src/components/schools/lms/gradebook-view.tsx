@@ -43,6 +43,7 @@ function CellBadge({ cell, maxPoints }: { cell: GradebookCell; maxPoints: number
   }
   if (cell.status === "late") return <StatusPill tone="bad">Late · Grade</StatusPill>;
   if (cell.status === "submitted") return <StatusPill tone="warn">To grade</StatusPill>;
+  if (cell.status === "not_due") return <span className="text-xs text-[color:var(--text-secondary)]">Not due</span>;
   return <span className="text-xs text-[color:var(--text-secondary)]">Missing</span>;
 }
 
@@ -53,6 +54,7 @@ export function GradebookView({
   assignments,
   rows,
   summary,
+  loadError = null,
 }: {
   slug: string;
   program: { id: string; name: string; code: string };
@@ -60,6 +62,7 @@ export function GradebookView({
   assignments: GradebookAssignment[];
   rows: GradebookStudentRow[];
   summary: GradebookSummary;
+  loadError?: string | null;
 }) {
   const router = useRouter();
   const paths = trainingLmsPaths(slug);
@@ -85,6 +88,15 @@ export function GradebookView({
         title={program.name}
         needsGradingCount={summary.totalNeedsGrading}
       />
+
+      {loadError ? (
+        <div
+          role="alert"
+          className="border-b border-destructive bg-white px-5 py-3 text-sm text-destructive md:px-8"
+        >
+          {loadError}
+        </div>
+      ) : null}
 
       <KpiStrip>
         <Kpi
@@ -208,7 +220,7 @@ export function GradebookView({
                   <ul className="divide-y divide-rule">
                     {assignments.map((asg) => {
                       const cell = row.cells[asg.id];
-                      const canOpenGrader = Boolean(cell && cell.status !== "missing");
+                      const canOpenGrader = Boolean(cell && cell.status !== "missing" && cell.status !== "not_due");
                       return (
                         <li
                           key={asg.id}
@@ -236,7 +248,7 @@ export function GradebookView({
                             </button>
                           ) : (
                             <span className="shrink-0 text-xs text-[color:var(--text-secondary)]">
-                              Missing
+                              {cell?.status === "not_due" ? "Not due" : "Missing"}
                             </span>
                           )}
                         </li>
@@ -293,7 +305,7 @@ export function GradebookView({
                       </td>
                       {assignments.map((asg) => {
                         const cell = row.cells[asg.id];
-                        const canGrade = Boolean(cell && cell.status !== "missing");
+                        const canGrade = Boolean(cell && cell.status !== "missing" && cell.status !== "not_due");
                         return (
                           <td
                             key={asg.id}
@@ -315,7 +327,7 @@ export function GradebookView({
                               </button>
                             ) : (
                               <span className="px-2 text-xs text-[color:var(--text-secondary)]">
-                                Missing
+                                {cell?.status === "not_due" ? "Not due" : "Missing"}
                               </span>
                             )}
                           </td>

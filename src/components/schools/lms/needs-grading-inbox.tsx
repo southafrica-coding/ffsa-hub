@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
@@ -21,6 +21,7 @@ import { TrainingLmsHeader } from "./training-lms-nav";
 import {
   formatDue,
   formatPoints,
+  validatePoints,
   type AttemptWithDetail,
 } from "@/lib/schools/lms-assignments";
 import {
@@ -47,21 +48,48 @@ const FILTER_OPTIONS: Array<{ key: GradingQueueFilter; label: string }> = [
   { key: "draft", label: "Held drafts" },
 ];
 
-async function lmsFetch(url: string, method = "GET", body?: unknown) {
+async function lmsFetch(
+  url: string,
+  method = "GET",
+  body?: unknown,
+  signal?: AbortSignal
+) {
   try {
     const res = await fetch(url, {
       method,
+      signal,
       headers: body === undefined ? undefined : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
     const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const code = typeof data.error === "string" ? data.error : res.status;
-      return { ok: false as const, code, message: friendlyLmsError(code), data };
+      const serverMsg =
+        typeof data.message === "string"
+          ? data.message
+          : typeof data.error === "string"
+            ? data.error
+            : null;
+      return {
+        ok: false as const,
+        aborted: false as const,
+        code,
+        message: friendlyLmsError(code, serverMsg),
+        data,
+      };
     }
-    return { ok: true as const, data };
-  } catch {
-    return { ok: false as const, code: "network", message: friendlyLmsError("service_unavailable"), data: {} };
+    return { ok: true as const, aborted: false as const, data };
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      return { ok: false as const, aborted: true as const, code: "aborted", message: "", data: {} };
+    }
+    return {
+      ok: false as const,
+      aborted: false as const,
+      code: "network",
+      message: friendlyLmsError("service_unavailable"),
+      data: {},
+    };
   }
 }
 
@@ -80,13 +108,13 @@ export function NeedsGradingInbox({
 }) {
   const router = useRouter();
   const [queue, setQueue] = useState<GradingQueueItem[]>(initialQueue);
+  const [releasedIds, setReleasedIds] = useState<Record<string, boolean>>({});
   const [programFilter, setProgramFilter] = useState<string>(initialProgramId || "all");
   const [statusFilter, setStatusFilter] = useState<GradingQueueFilter>("all");
   const [search, setSearch] = useState("");
   const [activeId, setActiveId] = useState<string | null>(
     initialSubmissionId ?? initialQueue[0]?.submissionId ?? null
   );
-  // On narrow screens (<1024px), start on the queue list unless a specific submission was linked.
   const [mobileView, setMobileView] = useState<"list" | "grader">(
     initialSubmissionId ? "grader" : "list"
   );
@@ -100,6 +128,10 @@ export function NeedsGradingInbox({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedNotice, setSavedNotice] = useState<string | null>(null);
+
+  // S3: request sequence token + AbortController prevent stale out-of-order responses.
+  const requestSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const filtered = useMemo(
     () =>
@@ -122,14 +154,23 @@ export function NeedsGradingInbox({
   );
 
   const loadStudentHistory = useCallback(async (item: GradingQueueItem) => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
+
     setLoadingHistory(true);
     setError(null);
-    setSavedNotice(null);
+    // S2: do NOT clear savedNotice here so release/save toasts survive reload & advance.
     setHistory(null);
     setSelectedAttemptId(null);
 
     const url = `/api/schools/programs/${encodeURIComponent(item.programId)}/lms/assignments/${encodeURIComponent(item.assignmentId)}/students/${encodeURIComponent(item.enrollmentId)}`;
-    const r = await lmsFetch(url);
+    const r = await lmsFetch(url, "GET", undefined, controller.signal);
+
+    // Ignore aborted or superseded responses (S3).
+    if (r.aborted || seq !== requestSeqRef.current) return;
+
     setLoadingHistory(false);
     if (!r.ok) {
       setError(r.message);
@@ -142,11 +183,15 @@ export function NeedsGradingInbox({
 
   useEffect(() => {
     if (!activeItem) {
+      abortRef.current?.abort();
       setHistory(null);
       setSelectedAttemptId(null);
       return;
     }
     void loadStudentHistory(activeItem);
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [activeItem, loadStudentHistory]);
 
   const selectedAttempt = useMemo(
@@ -164,11 +209,12 @@ export function NeedsGradingInbox({
 
   const goToItem = useCallback((item: GradingQueueItem | null) => {
     if (!item) return;
+    setSavedNotice(null);
+    setError(null);
     setActiveId(item.submissionId);
     setMobileView("grader");
   }, []);
 
-  // Keyboard shortcuts on desktop: Alt+Left / Alt+Right for fast Next/Previous student.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
       if (!e.altKey) return;
@@ -197,6 +243,14 @@ export function NeedsGradingInbox({
 
   async function handleSave(mode: "draft" | "release" | "release_next") {
     if (!activeItem || !selectedAttempt || !isCurrentAttempt) return;
+
+    // S4: validate points client-side before sending so type="button" clicks show clear errors.
+    const checked = validatePoints(points, activeItem.maxPoints);
+    if (!checked.ok) {
+      setError(checked.error);
+      return;
+    }
+
     setSaving(true);
     setError(null);
     setSavedNotice(null);
@@ -204,7 +258,7 @@ export function NeedsGradingInbox({
     const release = mode === "release" || mode === "release_next";
     const url = `/api/schools/programs/${encodeURIComponent(activeItem.programId)}/lms/submissions/${encodeURIComponent(selectedAttempt.id)}/grade`;
     const r = await lmsFetch(url, "PUT", {
-      points,
+      points: checked.value,
       feedback,
       release,
       expected_updated_at: selectedAttempt.grade?.updated_at ?? null,
@@ -219,23 +273,24 @@ export function NeedsGradingInbox({
       return;
     }
 
-    if (release) {
+    if (mode === "release_next") {
+      // Advance to the next student and keep the confirmation toast visible (S1, S2).
       const nextCandidate = nav.next ?? nav.prev ?? null;
-      setQueue((prev) => prev.filter((item) => item.submissionId !== activeItem.submissionId));
       setSavedNotice(`Released grade for ${activeItem.studentName}.`);
-      if (mode === "release_next" && nextCandidate) {
-        setActiveId(nextCandidate.submissionId);
-      } else if (nextCandidate) {
-        setActiveId(nextCandidate.submissionId);
-      } else {
-        setActiveId(null);
-      }
+      setQueue((prev) => prev.filter((item) => item.submissionId !== activeItem.submissionId));
+      setActiveId(nextCandidate ? nextCandidate.submissionId : null);
+      router.refresh();
+    } else if (mode === "release") {
+      // S1: "Release only" stays on the current student and reloads their released grade.
+      setReleasedIds((prev) => ({ ...prev, [activeItem.submissionId]: true }));
+      setSavedNotice(`Released grade for ${activeItem.studentName}.`);
+      await loadStudentHistory(activeItem);
       router.refresh();
     } else {
       setQueue((prev) =>
         prev.map((item) =>
           item.submissionId === activeItem.submissionId
-            ? { ...item, queueStatus: "draft_grade", draftPoints: Number(points) }
+            ? { ...item, queueStatus: "draft_grade", draftPoints: checked.value }
             : item
         )
       );
@@ -244,6 +299,8 @@ export function NeedsGradingInbox({
     }
   }
 
+  const remainingCount = queue.filter((i) => !releasedIds[i.submissionId]).length;
+
   return (
     <div className="ffsa-screen overflow-x-hidden">
       <TrainingLmsHeader
@@ -251,7 +308,7 @@ export function NeedsGradingInbox({
         active="grading"
         context="Training · Cross-school grading"
         title="Needs grading"
-        needsGradingCount={queue.length}
+        needsGradingCount={remainingCount}
       />
 
       {/* Filter bar */}
@@ -344,7 +401,7 @@ export function NeedsGradingInbox({
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-[360px_1fr]">
-          {/* Queue list pane (hidden on mobile when grader view is active) */}
+          {/* Queue list pane */}
           <aside
             aria-label="Submissions waiting to be graded"
             className={
@@ -359,6 +416,7 @@ export function NeedsGradingInbox({
             <ul className="divide-y divide-rule">
               {filtered.map((item) => {
                 const selected = item.submissionId === activeItem?.submissionId;
+                const isReleased = Boolean(releasedIds[item.submissionId]);
                 return (
                   <li key={item.submissionId}>
                     <button
@@ -382,7 +440,9 @@ export function NeedsGradingInbox({
                         {item.assignmentTitle}
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                        {item.queueStatus === "resubmitted" ? (
+                        {isReleased ? (
+                          <StatusPill tone="good">Released</StatusPill>
+                        ) : item.queueStatus === "resubmitted" ? (
                           <StatusPill tone="warn">Resubmitted · #{item.attemptNo}</StatusPill>
                         ) : item.queueStatus === "draft_grade" ? (
                           <StatusPill tone="quiet">
@@ -412,7 +472,6 @@ export function NeedsGradingInbox({
           >
             {activeItem ? (
               <div className="flex min-w-0 flex-col">
-                {/* Sticky Next / Previous student bar */}
                 <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-ink bg-white px-4 py-2.5 md:px-6">
                   <div className="flex items-center gap-2">
                     <button
@@ -452,7 +511,6 @@ export function NeedsGradingInbox({
                   </div>
                 </div>
 
-                {/* Active student & assignment header */}
                 <div className="border-b border-rule px-5 py-4 md:px-6">
                   <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
                     {activeItem.programCode} · {activeItem.programName}
@@ -464,7 +522,9 @@ export function NeedsGradingInbox({
                     {activeItem.assignmentTitle} · out of {activeItem.maxPoints} points
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-2">
-                    {activeItem.queueStatus === "resubmitted" ? (
+                    {releasedIds[activeItem.submissionId] ? (
+                      <StatusPill tone="good">Released</StatusPill>
+                    ) : activeItem.queueStatus === "resubmitted" ? (
                       <StatusPill tone="warn">Resubmitted (Attempt {activeItem.attemptNo})</StatusPill>
                     ) : null}
                     {activeItem.isLate ? <StatusPill tone="bad">Late submission</StatusPill> : null}
@@ -502,7 +562,6 @@ export function NeedsGradingInbox({
                     </div>
                   ) : history ? (
                     <>
-                      {/* Resubmission history timeline */}
                       <div className="border border-rule bg-bone p-3.5">
                         <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
                           <History className="h-3.5 w-3.5" aria-hidden />
@@ -551,7 +610,6 @@ export function NeedsGradingInbox({
                         </div>
                       </div>
 
-                      {/* Selected attempt content */}
                       {selectedAttempt ? (
                         <div className="space-y-4">
                           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[color:var(--text-secondary)]">
@@ -567,7 +625,6 @@ export function NeedsGradingInbox({
                             onDownload={(fileId) => void downloadFile(fileId)}
                           />
 
-                          {/* Grading form (editable on current attempt, read-only summary on earlier attempts) */}
                           {isCurrentAttempt ? (
                             <form
                               className="space-y-4 border-t border-ink pt-4"
@@ -628,7 +685,11 @@ export function NeedsGradingInbox({
                                     void handleSave(nav.hasNext ? "release_next" : "release")
                                   }
                                 >
-                                  {saving ? "Saving…" : nav.hasNext ? "Release & next student" : "Release to student"}
+                                  {saving
+                                    ? "Saving…"
+                                    : nav.hasNext
+                                      ? "Release & next student"
+                                      : "Release to student"}
                                 </Button>
                                 {nav.hasNext ? (
                                   <Button

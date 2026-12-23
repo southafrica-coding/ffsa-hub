@@ -40,11 +40,18 @@ function makeQueueItem(overrides: Partial<GradingQueueItem> = {}): GradingQueueI
 
 describe("lms-wave-a", () => {
   describe("friendlyLmsError", () => {
-    it("maps known codes and HTTP statuses without exposing raw server strings", () => {
+    it("maps known codes, preserves points validation messages, and hides raw server errors", () => {
       expect(friendlyLmsError("grade_changed")).toContain("Someone else updated");
       expect(friendlyLmsError("own_work")).toContain("cannot grade your own");
       expect(friendlyLmsError(403)).toContain("do not have access");
       expect(friendlyLmsError(503)).toContain("temporarily unavailable");
+      // S4: preserve safe points validation messages
+      expect(friendlyLmsError(400, "Points cannot be more than 20")).toBe(
+        "Points cannot be more than 20"
+      );
+      expect(friendlyLmsError("Points cannot be negative")).toBe("Points cannot be negative");
+      expect(friendlyLmsError("Points must be a number")).toBe("Points must be a number");
+      // Never leak raw database / stack errors
       expect(friendlyLmsError("postgres: relation xyz does not exist")).toBe(
         "Something went wrong. Please try again."
       );
@@ -95,10 +102,12 @@ describe("lms-wave-a", () => {
     });
   });
 
-  describe("gradebook aggregation and filtering", () => {
+  describe("gradebook aggregation and filtering (S5 & S7)", () => {
+    const now = new Date("2026-12-23T12:00:00Z");
     const assignments: GradebookAssignment[] = [
-      { id: "a1", title: "Week 1 Essay", maxPoints: 20, dueAt: null, courseTitle: "Foundations" },
-      { id: "a2", title: "Week 2 Audio", maxPoints: 30, dueAt: null, courseTitle: "Foundations" },
+      { id: "a1", title: "Week 1 Essay", maxPoints: 20, dueAt: "2026-12-18T18:00:00Z", courseTitle: "Foundations" },
+      { id: "a2", title: "Week 2 Audio", maxPoints: 30, dueAt: "2026-12-20T18:00:00Z", courseTitle: "Foundations" },
+      { id: "a3", title: "Future Reflection", maxPoints: 10, dueAt: "2026-12-30T18:00:00Z", courseTitle: "Foundations" },
     ];
     const students = [
       { enrollmentId: "e2", name: "Zanele Dlamini" },
@@ -107,30 +116,38 @@ describe("lms-wave-a", () => {
     const cells: GradebookCell[] = [
       { assignmentId: "a1", enrollmentId: "e1", status: "released", points: 18, releasedAt: "2026-12-20T00:00:00Z", attemptNo: 1, isLate: false, submissionId: "s1" },
       { assignmentId: "a2", enrollmentId: "e1", status: "late", points: null, releasedAt: null, attemptNo: 1, isLate: true, submissionId: "s2" },
-      { assignmentId: "a1", enrollmentId: "e2", status: "released", points: 15, releasedAt: "2026-12-20T00:00:00Z", attemptNo: 1, isLate: false, submissionId: "s3" },
+      { assignmentId: "a1", enrollmentId: "e2", status: "graded", points: 15, releasedAt: null, attemptNo: 1, isLate: false, submissionId: "s3" },
     ];
 
-    it("builds sorted student rows with percentages and missing/late/needs-grading counts", () => {
-      const { rows, summary } = buildGradebook(students, assignments, cells);
+    it("does not count future not-yet-due assignments as missing and tracks held drafts separately", () => {
+      const { rows, summary } = buildGradebook(students, assignments, cells, now);
       expect(rows.map((r) => r.studentName)).toEqual(["Caleb van Wyk", "Zanele Dlamini"]);
+
+      // Caleb: a1 released, a2 late (needs grading), a3 not due yet (not missing!)
       expect(rows[0].earnedPoints).toBe(18);
       expect(rows[0].possiblePoints).toBe(20);
       expect(rows[0].percent).toBe(90);
       expect(rows[0].needsGradingCount).toBe(1);
       expect(rows[0].lateCount).toBe(1);
       expect(rows[0].missingCount).toBe(0);
+      expect(rows[0].cells["a3"].status).toBe("not_due");
 
+      // Zanele: a1 held draft, a2 past due (missing), a3 future (not_due)
       expect(rows[1].percent).toBe(75);
       expect(rows[1].missingCount).toBe(1);
+      expect(rows[1].heldDraftCount).toBe(1);
+      expect(rows[1].needsGradingCount).toBe(0);
+      expect(rows[1].cells["a3"].status).toBe("not_due");
 
       expect(summary.averagePercent).toBe(82.5);
       expect(summary.totalMissing).toBe(1);
       expect(summary.totalLate).toBe(1);
       expect(summary.totalNeedsGrading).toBe(1);
+      expect(summary.totalHeldDrafts).toBe(1);
     });
 
     it("filters gradebook rows by status and search", () => {
-      const { rows } = buildGradebook(students, assignments, cells);
+      const { rows } = buildGradebook(students, assignments, cells, now);
       expect(filterGradebookRows(rows, { filter: "missing" }).map((r) => r.enrollmentId)).toEqual(["e2"]);
       expect(filterGradebookRows(rows, { filter: "late" }).map((r) => r.enrollmentId)).toEqual(["e1"]);
       expect(filterGradebookRows(rows, { search: "caleb" }).map((r) => r.enrollmentId)).toEqual(["e1"]);
@@ -190,14 +207,14 @@ describe("lms-wave-a", () => {
           {
             id: "m1", course_id: "c1", title: "Module 1: Heart of Worship", sort_order: 0, published: true, created_at: "", updated_at: "",
             lessons: [
-              { id: "l1", module_id: "m1", title: "Lesson 1.1", content_type: "rich_text", body: "<p>Hello</p>", link_url: null, sort_order: 0, published: true, created_at: "", updated_at: "" },
+              { id: "l1", module_id: "m1", title: "Lesson 1.1", content_type: "rich_text", body: "Hello", link_url: null, sort_order: 0, published: true, created_at: "", updated_at: "" },
               { id: "l2", module_id: "m1", title: "Lesson 1.2", content_type: "link", body: null, link_url: "https://example.com", sort_order: 1, published: true, created_at: "", updated_at: "" },
             ],
           },
           {
             id: "m2", course_id: "c1", title: "Module 2: Leading Together", sort_order: 1, published: true, created_at: "", updated_at: "",
             lessons: [
-              { id: "l3", module_id: "m2", title: "Lesson 2.1", content_type: "rich_text", body: "<p>Team</p>", link_url: null, sort_order: 0, published: true, created_at: "", updated_at: "" },
+              { id: "l3", module_id: "m2", title: "Lesson 2.1", content_type: "rich_text", body: "Team", link_url: null, sort_order: 0, published: true, created_at: "", updated_at: "" },
             ],
           },
         ],

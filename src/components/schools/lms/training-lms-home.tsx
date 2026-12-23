@@ -29,6 +29,15 @@ export function TrainingLmsHome({
         }
       />
 
+      {overview.loadError ? (
+        <div
+          role="alert"
+          className="border-b border-destructive bg-white px-5 py-3 text-sm text-destructive md:px-8"
+        >
+          {overview.loadError}
+        </div>
+      ) : null}
+
       {overview.totals.needsGrading > 0 ? (
         <NeedsYou
           action={
@@ -93,11 +102,16 @@ export function TrainingLmsHome({
                         {school.programName}
                       </h2>
                     </div>
-                    {school.needsGradingCount > 0 ? (
-                      <StatusPill tone="warn">{school.needsGradingCount} to grade</StatusPill>
-                    ) : (
-                      <StatusPill tone="good">Caught up</StatusPill>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {school.needsGradingCount > 0 ? (
+                        <StatusPill tone="warn">{school.needsGradingCount} to grade</StatusPill>
+                      ) : (
+                        <StatusPill tone="good">Caught up</StatusPill>
+                      )}
+                      {school.heldDraftCount > 0 ? (
+                        <StatusPill tone="quiet">{school.heldDraftCount} held</StatusPill>
+                      ) : null}
+                    </div>
                   </div>
 
                   <dl className="mt-3 grid grid-cols-3 gap-2 border-y border-rule py-2.5 text-left">

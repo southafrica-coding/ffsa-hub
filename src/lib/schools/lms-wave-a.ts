@@ -2,9 +2,10 @@
 // Safe to import in client components, server components, and unit tests.
 
 import type { LmsCourseTree, LmsLesson } from "@/lib/schools/lms-content";
-import type {
-  GradingStatus,
-  StudentAssignmentItem,
+import {
+  isPastDue,
+  type GradingStatus,
+  type StudentAssignmentItem,
 } from "@/lib/schools/lms-assignments";
 
 // ── Friendly error mapping (never expose raw server errors) ──
@@ -21,7 +22,30 @@ const ERROR_MESSAGES: Readonly<Record<string, string>> = {
   service_unavailable: "Classroom grading is temporarily unavailable. Please try again in a moment.",
 };
 
-export function friendlyLmsError(codeOrStatus?: string | number | null): string {
+// Safe user-facing validation messages returned by validateGradeInput / validatePoints.
+const SAFE_VALIDATION_PATTERNS: readonly RegExp[] = [
+  /^Points must be a number$/i,
+  /^Points cannot be negative$/i,
+  /^Points cannot be more than \d+(?:\.\d+)?$/i,
+  /^Feedback must be text$/i,
+  /^Feedback must be \d+ characters or fewer$/i,
+];
+
+export function friendlyLmsError(
+  codeOrStatus?: string | number | null,
+  serverMessage?: string | null
+): string {
+  const candidates = [codeOrStatus, serverMessage];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string") {
+      const trimmed = candidate.trim();
+      const key = trimmed.toLowerCase();
+      if (key in ERROR_MESSAGES) return ERROR_MESSAGES[key];
+      if (SAFE_VALIDATION_PATTERNS.some((re) => re.test(trimmed))) {
+        return trimmed;
+      }
+    }
+  }
   if (typeof codeOrStatus === "number") {
     if (codeOrStatus === 401) return ERROR_MESSAGES.unauthorized;
     if (codeOrStatus === 403) return ERROR_MESSAGES.forbidden;
@@ -29,10 +53,6 @@ export function friendlyLmsError(codeOrStatus?: string | number | null): string 
     if (codeOrStatus === 409) return ERROR_MESSAGES.grade_changed;
     if (codeOrStatus === 503) return ERROR_MESSAGES.service_unavailable;
     return "Something went wrong. Please try again.";
-  }
-  if (typeof codeOrStatus === "string") {
-    const key = codeOrStatus.trim().toLowerCase();
-    if (key in ERROR_MESSAGES) return ERROR_MESSAGES[key];
   }
   return "Something went wrong. Please try again.";
 }
@@ -157,10 +177,12 @@ export interface GradebookStudent {
   name: string;
 }
 
+export type GradebookCellStatus = GradingStatus | "not_due";
+
 export interface GradebookCell {
   assignmentId: string;
   enrollmentId: string;
-  status: GradingStatus;
+  status: GradebookCellStatus;
   points: number | null;
   releasedAt: string | null;
   attemptNo: number;
@@ -178,6 +200,7 @@ export interface GradebookStudentRow {
   missingCount: number;
   lateCount: number;
   needsGradingCount: number;
+  heldDraftCount: number;
   gradedCount: number;
 }
 
@@ -188,6 +211,7 @@ export interface GradebookSummary {
   totalMissing: number;
   totalLate: number;
   totalNeedsGrading: number;
+  totalHeldDrafts: number;
 }
 
 export type GradebookFilter = "all" | "needs_grading" | "missing" | "late";
@@ -195,7 +219,8 @@ export type GradebookFilter = "all" | "needs_grading" | "missing" | "late";
 export function buildGradebook(
   students: readonly GradebookStudent[],
   assignments: readonly GradebookAssignment[],
-  cellList: readonly GradebookCell[]
+  cellList: readonly GradebookCell[],
+  now: Date = new Date()
 ): { rows: GradebookStudentRow[]; summary: GradebookSummary } {
   const byKey = new Map<string, GradebookCell>();
   for (const cell of cellList) {
@@ -205,6 +230,7 @@ export function buildGradebook(
   let totalMissing = 0;
   let totalLate = 0;
   let totalNeedsGrading = 0;
+  let totalHeldDrafts = 0;
   const percents: number[] = [];
 
   const rows: GradebookStudentRow[] = [...students]
@@ -216,13 +242,16 @@ export function buildGradebook(
       let missingCount = 0;
       let lateCount = 0;
       let needsGradingCount = 0;
+      let heldDraftCount = 0;
       let gradedCount = 0;
 
       for (const assignment of assignments) {
-        const cell: GradebookCell = byKey.get(`${student.enrollmentId}:${assignment.id}`) ?? {
+        const pastDue = isPastDue(assignment.dueAt, now);
+        const existing = byKey.get(`${student.enrollmentId}:${assignment.id}`);
+        const cell: GradebookCell = existing ?? {
           assignmentId: assignment.id,
           enrollmentId: student.enrollmentId,
-          status: "missing",
+          status: pastDue ? "missing" : "not_due",
           points: null,
           releasedAt: null,
           attemptNo: 0,
@@ -237,6 +266,9 @@ export function buildGradebook(
           needsGradingCount += 1;
         } else if (cell.status === "graded" || cell.status === "released") {
           gradedCount += 1;
+          if (cell.status === "graded") {
+            heldDraftCount += 1;
+          }
           if (cell.points !== null) {
             earnedPoints += cell.points;
             possiblePoints += assignment.maxPoints;
@@ -254,6 +286,7 @@ export function buildGradebook(
       totalMissing += missingCount;
       totalLate += lateCount;
       totalNeedsGrading += needsGradingCount;
+      totalHeldDrafts += heldDraftCount;
 
       return {
         enrollmentId: student.enrollmentId,
@@ -265,6 +298,7 @@ export function buildGradebook(
         missingCount,
         lateCount,
         needsGradingCount,
+        heldDraftCount,
         gradedCount,
       };
     });
@@ -283,6 +317,7 @@ export function buildGradebook(
       totalMissing,
       totalLate,
       totalNeedsGrading,
+      totalHeldDrafts,
     },
   };
 }

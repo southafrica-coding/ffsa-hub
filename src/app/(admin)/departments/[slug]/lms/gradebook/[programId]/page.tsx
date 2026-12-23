@@ -39,6 +39,7 @@ export default async function TrainingLmsProgramGradebookPage({
       assignments={gradebook.assignments}
       rows={gradebook.rows}
       summary={gradebook.summary}
+      loadError={gradebook.loadError}
     />
   );
 }

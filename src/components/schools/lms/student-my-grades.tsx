@@ -35,6 +35,15 @@ export function StudentMyGrades({
                 : `${summary.gradedCount} graded`
             }
           />
+          <div className="mt-3 flex justify-end">
+            <Link
+              href={`/my-schools/${encodeURIComponent(enrollmentId)}/grades`}
+              className="inline-flex min-h-11 items-center gap-1.5 border border-ink bg-bone px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2"
+            >
+              Open full My Grades
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden />
+            </Link>
+          </div>
         </div>
       ) : (
         <h2 id="my-grades-heading" className="sr-only">

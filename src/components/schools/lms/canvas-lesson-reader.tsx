@@ -79,7 +79,9 @@ export function CanvasLessonReader({
           <span>
             Lesson {nav.index + 1} of {nav.total}
           </span>
-          <span className="tabular-nums">{progressPct}% through course</span>
+          <span className="tabular-nums">
+            {nav.index + 1} of {nav.total} {nav.total === 1 ? "lesson" : "lessons"}
+          </span>
         </div>
         <div
           className="mt-2 h-1.5 w-full bg-rule"
@@ -193,12 +195,16 @@ export function CanvasLessonReader({
                       className="inline-flex min-h-11 w-full items-center justify-center gap-2 border border-ink bg-ink px-4 py-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-white sm:w-auto"
                     >
                       {released
-                        ? "View grade & resubmit"
+                        ? item.closed
+                          ? "View grade & feedback"
+                          : "View grade & resubmit"
                         : item.current
                           ? "View submission"
-                          : item.has_draft
-                            ? "Continue draft"
-                            : "Open & submit assignment"}
+                          : item.closed
+                            ? "View assignment (closed)"
+                            : item.has_draft
+                              ? "Continue draft"
+                              : "Open & submit assignment"}
                       <ChevronRight className="h-3.5 w-3.5" aria-hidden />
                     </Link>
                   </div>
