@@ -184,6 +184,8 @@ describe("L10 v2 pillar panels", () => {
       <ScorecardPanel
         teamId="team-1"
         api={api}
+        v2Api={v2Api}
+        measurableValues={[]}
         history={history}
         weeksWindow={13}
         onChangeWindow={vi.fn()}
@@ -204,6 +206,8 @@ describe("L10 v2 pillar panels", () => {
       <ScorecardPanel
         teamId="team-1"
         api={api}
+        v2Api={v2Api}
+        measurableValues={[]}
         history={history}
         weeksWindow={13}
         onChangeWindow={vi.fn()}

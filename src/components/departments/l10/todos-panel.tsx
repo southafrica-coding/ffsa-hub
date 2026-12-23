@@ -157,9 +157,9 @@ export function TodosPanel({
                 />
                 <div className={styles.rowMain}>
                   <div className={styles.rowWrap}>{todo.title}</div>
-                  <div className={styles.rowMeta}>
-                    {nameOf(todo.owner_id, people) ?? "No owner"}
-                    {todo.due_on ? ` · due ${formatDueDay(todo.due_on)}` : ""}
+                  <div className={`${styles.rowMeta} ${v2.metaWrap}`}>
+                    <span>{nameOf(todo.owner_id, people) ?? "No owner"}</span>
+                    {todo.due_on ? <span className={v2.metaDue}>Due {formatDueDay(todo.due_on)}</span> : null}
                   </div>
                 </div>
                 {overdue ? (
@@ -177,7 +177,10 @@ export function TodosPanel({
         <details className="mt-4">
           <summary className={v2.detailsSummary}>
             <span>Completed ({doneTodos.length})</span>
-            <span>Toggle</span>
+            <span className={v2.toggleHint}>
+              <span className={v2.whenClosed}>Show</span>
+              <span className={v2.whenOpen}>Hide</span>
+            </span>
           </summary>
           <ul className={styles.list}>
             {doneTodos.map((todo) => (
@@ -190,9 +193,9 @@ export function TodosPanel({
                 />
                 <div className={styles.rowMain}>
                   <div className={styles.rowTitle}>{todo.title}</div>
-                  <div className={styles.rowMeta}>
-                    {nameOf(todo.owner_id, people) ?? "No owner"}
-                    {todo.due_on ? ` · due ${formatDueDay(todo.due_on)}` : ""}
+                  <div className={`${styles.rowMeta} ${v2.metaWrap}`}>
+                    <span>{nameOf(todo.owner_id, people) ?? "No owner"}</span>
+                    {todo.due_on ? <span className={v2.metaDue}>Due {formatDueDay(todo.due_on)}</span> : null}
                   </div>
                 </div>
               </li>

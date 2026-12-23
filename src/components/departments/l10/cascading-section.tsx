@@ -53,6 +53,8 @@ export interface MeetingCascadingComposerProps {
   canEdit: boolean;
   canManage: boolean;
   timezone: string;
+  /** Active departments ({ id, slug, name }); GET /api/departments has no ids, so these come from the server page. */
+  departments: DepartmentTargetOption[];
 }
 
 export function MeetingCascadingComposer({
@@ -63,9 +65,9 @@ export function MeetingCascadingComposer({
   canEdit,
   canManage,
   timezone,
+  departments,
 }: MeetingCascadingComposerProps) {
   const [messages, setMessages] = useState<CascadingMessageView[]>([]);
-  const [departments, setDepartments] = useState<DepartmentTargetOption[]>([]);
   const [targetDeptId, setTargetDeptId] = useState<string>("");
   const [draft, setDraft] = useState("");
   const [loading, setLoading] = useState(true);
@@ -75,11 +77,7 @@ export function MeetingCascadingComposer({
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [res, depts] = await Promise.all([
-      v2Api.listMeetingCascadingMessages(teamId, meetingId),
-      v2Api.listDepartments(),
-    ]);
-    setDepartments(depts);
+    const res = await v2Api.listMeetingCascadingMessages(teamId, meetingId);
     setLoading(false);
     if (!res.ok) {
       if (isSchemaPending(res)) {

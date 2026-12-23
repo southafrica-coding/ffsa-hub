@@ -46,10 +46,10 @@ type Load = { state: "loading" } | { state: "failed"; kind: FailureKind } | { st
 
 type AsyncError = { kind: FailureKind; code: string | null } | null;
 
-function initialTabFromUrl(): L10TabId {
-  if (typeof window === "undefined") return "rocks";
-  const tab = new URLSearchParams(window.location.search).get("tab");
-  return tab && (VALID_TABS as readonly string[]).includes(tab) ? (tab as L10TabId) : "rocks";
+/** Reads ?tab= from the URL. Only called after mount, so server and first client render agree. */
+export function tabFromSearch(search: string): L10TabId | null {
+  const tab = new URLSearchParams(search).get("tab");
+  return tab && (VALID_TABS as readonly string[]).includes(tab) ? (tab as L10TabId) : null;
 }
 
 export function TeamView({ slug, departmentName, teamId }: { slug: string; departmentName: string; teamId: string }) {
@@ -59,7 +59,12 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
   const router = useRouter();
   const now = useNow(30_000);
 
-  const [activeTab, setActiveTab] = useState<L10TabId>(initialTabFromUrl);
+  // Always start on "rocks" (same on server and client), then apply a ?tab= deep link after mount.
+  const [activeTab, setActiveTab] = useState<L10TabId>("rocks");
+  useEffect(() => {
+    const fromUrl = tabFromSearch(window.location.search);
+    if (fromUrl) setActiveTab(fromUrl);
+  }, []);
   const [load, setLoad] = useState<Load>({ state: "loading" });
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<FailureKind | null>(null);
@@ -215,7 +220,8 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
 
   const { detail } = load;
   const { team } = detail;
-  const canEdit = detail.access?.canEdit ?? true;
+  // Fail closed: until the API confirms access, show read-only.
+  const canEdit = detail.access?.canEdit === true;
   const people = membersAsPeople(detail.members);
   const live = runningMeetingOf(detail);
   const start = nextMeetingStart(team, now);
@@ -437,6 +443,8 @@ export function TeamView({ slug, departmentName, teamId }: { slug: string; depar
           <ScorecardPanel
             teamId={teamId}
             api={api}
+            v2Api={v2Api}
+            measurableValues={detail.measurable_values}
             history={scorecardHistory}
             weeksWindow={weeksWindow}
             onChangeWindow={setWeeksWindow}

@@ -2,6 +2,9 @@
 
 import { useState, type FormEvent } from "react";
 import type { L10Api } from "./api";
+import type { L10V2Api } from "./v2-api";
+import { planScorecardWrite } from "./scorecard-write";
+import type { L10MeasurableValue } from "./types";
 import { formatDueDay, formatMeasure, goalLabel } from "./derive";
 import type { ScorecardHistoryMeasurable, ScorecardHistoryResponse, ScorecardStatus } from "./v2-types";
 import { Empty, Notice, SectionBar, failureCopy } from "./ui";
@@ -13,6 +16,9 @@ const WINDOWS = [4, 8, 13] as const;
 export interface ScorecardPanelProps {
   teamId: string;
   api: L10Api;
+  v2Api: L10V2Api;
+  /** Team detail measurable_values (carry the row id) used to PATCH an existing week. */
+  measurableValues: L10MeasurableValue[];
   history: ScorecardHistoryResponse | null;
   weeksWindow: 4 | 8 | 13;
   onChangeWindow: (weeks: 4 | 8 | 13) => void;
@@ -79,6 +85,8 @@ function Sparkline({ values }: { values: (number | null)[] }) {
 export function ScorecardPanel({
   teamId,
   api,
+  v2Api,
+  measurableValues,
   history,
   weeksWindow,
   onChangeWindow,
@@ -104,6 +112,18 @@ export function ScorecardPanel({
     setSaveError(null);
   }
 
+  /** POST a new week, or PATCH the existing row when this week already has one. */
+  async function saveWeek(m: ScorecardHistoryMeasurable, value: number | null, note?: string | null) {
+    const plan = planScorecardWrite(measurableValues, {
+      measurable_id: m.id,
+      week_start: currentWeek ?? "",
+      value,
+      ...(note !== undefined ? { note } : {}),
+    });
+    if (plan.method === "PATCH") return v2Api.updateMeasurableValue(teamId, plan.id, plan.body);
+    return api.addMeasurableValue(teamId, plan.body);
+  }
+
   async function submitValue(event: FormEvent, m: ScorecardHistoryMeasurable) {
     event.preventDefault();
     if (!currentWeek) return;
@@ -115,12 +135,7 @@ export function ScorecardPanel({
     }
     setSavingId(m.id);
     setSaveError(null);
-    const res = await api.addMeasurableValue(teamId, {
-      measurable_id: m.id,
-      week_start: currentWeek,
-      value: numeric,
-      note: draftNote.trim() || null,
-    });
+    const res = await saveWeek(m, numeric, draftNote.trim() || null);
     setSavingId(null);
     if (!res.ok) {
       setSaveError(failureCopy(res.kind, res.code));
@@ -134,11 +149,7 @@ export function ScorecardPanel({
     if (!currentWeek) return;
     setSavingId(m.id);
     setSaveError(null);
-    const res = await api.addMeasurableValue(teamId, {
-      measurable_id: m.id,
-      week_start: currentWeek,
-      value: val,
-    });
+    const res = await saveWeek(m, val);
     setSavingId(null);
     if (!res.ok) {
       setSaveError(failureCopy(res.kind, res.code));

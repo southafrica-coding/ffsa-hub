@@ -25,6 +25,7 @@ import { rockTag, Trend } from "./team-view";
 import { AutoRecapCard, Avatar, Checkbox, Empty } from "./ui";
 import { MeetingCascadingComposer } from "./cascading-section";
 import type { L10V2Api } from "./v2-api";
+import type { DepartmentTargetOption } from "./v2-types";
 import styles from "./l10.module.css";
 
 export interface MeetingActions {
@@ -61,6 +62,8 @@ export interface MeetingCtx {
   teamId?: string;
   viewerId?: string | null;
   v2Api?: L10V2Api;
+  /** Active departments a cascading message can target (server-read). */
+  departmentTargets?: DepartmentTargetOption[];
 }
 
 function Intro({ children }: { children: string }) {
@@ -632,7 +635,8 @@ export function ConcludeBody({ ctx }: { ctx: MeetingCtx }) {
           meetingId={ctx.meetingId}
           v2Api={ctx.v2Api}
           viewerId={ctx.viewerId ?? ""}
-          canEdit={ctx.detail.access?.canEdit ?? true}
+          canEdit={ctx.detail.access?.canEdit === true}
+          departments={ctx.departmentTargets ?? []}
           canManage={ctx.detail.access?.canManage ?? false}
           timezone={ctx.zone}
         />

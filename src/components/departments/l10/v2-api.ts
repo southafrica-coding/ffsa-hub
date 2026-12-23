@@ -8,7 +8,6 @@ import {
   type CascadingMessageCreateInput,
   type CascadingMessageCreateResponse,
   type DepartmentCascadingMessagesResponse,
-  type DepartmentTargetOption,
   type MeetingCascadingMessagesResponse,
   type MeetingHistoryResponse,
   type MilestoneDeleteResponse,
@@ -31,6 +30,8 @@ export function isSchemaPending(result: { ok: false; code: string | null }): boo
 export function l10V2Paths(slug: string) {
   const base = `/api/departments/${encodeURIComponent(slug)}/l10`;
   const team = (teamId: string) => `${base}/teams/${encodeURIComponent(teamId)}`;
+  const measurableValue = (teamId: string, id: string) =>
+    `${team(teamId)}/measurable_values/${encodeURIComponent(id)}`;
   return {
     scorecardHistory: (teamId: string, opts?: { weeks?: number; end?: string; all?: boolean }) => {
       const qs = new URLSearchParams();
@@ -60,6 +61,7 @@ export function l10V2Paths(slug: string) {
       const tail = qs.toString();
       return `${base}/cascading-messages${tail ? `?${tail}` : ""}`;
     },
+    measurableValue,
     meetingHistory: (teamId: string, opts?: { limit?: number; cursor?: string; offset?: number }) => {
       const qs = new URLSearchParams();
       if (opts?.limit != null) qs.set("limit", String(opts.limit));
@@ -68,7 +70,6 @@ export function l10V2Paths(slug: string) {
       const tail = qs.toString();
       return `${team(teamId)}/meetings/history${tail ? `?${tail}` : ""}`;
     },
-    departmentsList: "/api/departments",
   };
 }
 
@@ -196,19 +197,18 @@ export function createL10V2Api(slug: string, fetcher: typeof fetch = fetch) {
       return request<DepartmentCascadingMessagesResponse>(paths.departmentCascadingMessages(opts));
     },
 
-    getMeetingHistory(teamId: string, opts?: { limit?: number; cursor?: string; offset?: number }) {
-      return request<MeetingHistoryResponse>(paths.meetingHistory(teamId, opts));
+    /** PATCH .../measurable_values/:id — corrects a week that already has a row (POST would 409 on UNIQUE). */
+    updateMeasurableValue(teamId: string, valueId: string, patch: { value: number | null; note?: string | null }) {
+      const payload: { value: number | null; note?: string | null } = { value: patch.value };
+      if (patch.note !== undefined) payload.note = patch.note;
+      return request<{ success: true; measurable_value: unknown }>(paths.measurableValue(teamId, valueId), {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
     },
 
-    async listDepartments(): Promise<DepartmentTargetOption[]> {
-      const res = await request<{ departments?: Array<{ id?: string; slug?: string; name?: string }> }>(
-        paths.departmentsList
-      );
-      if (!res.ok || !Array.isArray(res.data?.departments)) return [];
-      return res.data.departments.filter(
-        (d): d is DepartmentTargetOption =>
-          typeof d?.id === "string" && typeof d?.slug === "string" && typeof d?.name === "string"
-      );
+    getMeetingHistory(teamId: string, opts?: { limit?: number; cursor?: string; offset?: number }) {
+      return request<MeetingHistoryResponse>(paths.meetingHistory(teamId, opts));
     },
   };
 }

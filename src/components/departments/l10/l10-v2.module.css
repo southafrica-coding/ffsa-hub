@@ -568,3 +568,39 @@
   max-width: 920px;
   min-width: 0;
 }
+
+/* S2: keep the due date readable at 390px instead of ellipsising the meta line. */
+.metaWrap {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 6px;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+.metaWrap > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.metaDue {
+  white-space: nowrap;
+}
+
+.metaDue::before {
+  content: "· ";
+}
+
+/* S4: Show / Hide instead of "Toggle" on the Completed disclosure. */
+.toggleHint .whenOpen {
+  display: none;
+}
+
+details[open] > summary .toggleHint .whenOpen {
+  display: inline;
+}
+
+details[open] > summary .toggleHint .whenClosed {
+  display: none;
+}
