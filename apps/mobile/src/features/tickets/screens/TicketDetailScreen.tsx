@@ -4,6 +4,7 @@ import { useState } from "react";
 import { View } from "react-native";
 
 import { Banner, Button, Divider, EmptyState, SkeletonList, Text, type BackAction } from "@/components";
+import { shareText } from "@/lib/share";
 import { ApiError } from "@/lib/api";
 import { apiFetch } from "@/lib/api-client";
 import { fontSize, space } from "@/theme/tokens";
@@ -152,6 +153,18 @@ export function TicketDetailScreen({ ticketId, onBack }: Props) {
       <Detail label={strings.ticket.where} value={ticket.event.location ?? strings.ticket.locationTbc} />
       <Detail label={strings.ticket.type} value={ticket.ticketTypeName} />
       {ticket.holderName ? <Detail label={strings.myTickets.holder} value={ticket.holderName} /> : null}
+      <Button
+        label={strings.ticket.share}
+        variant="secondary"
+        accessibilityHint={strings.ticket.shareHint}
+        testID="share-event"
+        onPress={() =>
+          void shareText({
+            title: ticket.event.title,
+            message: [ticket.event.title, formatEventWhen(ticket.event), ticket.event.location ?? strings.ticket.locationTbc, "FFSA Hub"].join("\n"),
+          })
+        }
+      />
       <Waiver ticket={ticket} />
     </TicketsScreen>
   );

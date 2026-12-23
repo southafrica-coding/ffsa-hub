@@ -68,7 +68,7 @@ const shortcutNames = () =>
   screen
     .getAllByRole("button")
     .map((b) => b.props.accessibilityLabel as string)
-    .filter((n) => ["My Finance", "My Tickets", "Bookings", "My Schools", "My History", "OKRs", "Ministries", "Staff decisions", "Me"].includes(n));
+    .filter((n) => ["My Finance", "My Tickets", "Bookings", "Departments & Services", "My Schools", "My History", "OKRs", "Ministries", "Staff decisions", "Me"].includes(n));
 
 beforeEach(async () => {
   mockFetch.mockReset();
@@ -124,7 +124,7 @@ describe("Home (redesign)", () => {
     mockFetch.mockImplementation(routes(FEED, leader));
     await renderHome();
     await screen.findByTestId("shortcut-staff-decisions");
-    expect(shortcutNames()).toEqual(["My Finance", "My Tickets", "Bookings", "My History", "OKRs", "Ministries", "Staff decisions", "Me"]);
+    expect(shortcutNames()).toEqual(["My Finance", "My Tickets", "Bookings", "Departments & Services", "My History", "OKRs", "Ministries", "Staff decisions", "Me"]);
   });
 
   it("2.1 shortcuts: admin alone gets Ministries but not Staff decisions", async () => {
@@ -142,7 +142,7 @@ describe("Home (redesign)", () => {
     expect(screen.queryByTestId("needs-you")).toBeNull();
     expect(screen.queryByTestId("feed-empty")).toBeNull();
     expect(screen.queryByRole("button", { name: /Mark all/ })).toBeNull();
-    expect(shortcutNames()).toEqual(["My Finance", "My Tickets", "Bookings", "My Schools", "My History", "OKRs", "Me"]);
+    expect(shortcutNames()).toEqual(["My Finance", "My Tickets", "Bookings", "Departments & Services", "My Schools", "My History", "OKRs", "Me"]);
   });
 
   it("2.3 couldn't refresh: the saved items stay under a calm banner with the server's message; no button", async () => {

@@ -96,6 +96,25 @@ describe("Sign-in screen", () => {
     expect(screen.getByTestId("banner-session-ended")).toBeTruthy();
   });
 
+  it("asks iOS AutoFill for the email address and password", async () => {
+    await render(<SignInScreen />);
+    expect(screen.getByLabelText("Email").props).toMatchObject({
+      textContentType: "emailAddress",
+      autoComplete: "email",
+      keyboardType: "email-address",
+    });
+    expect(screen.getByLabelText("Password").props).toMatchObject({
+      textContentType: "password",
+      autoComplete: "current-password",
+    });
+  });
+
+  it("explains Face ID lock in plain words", async () => {
+    await render(<SignInScreen />);
+    expect(screen.getByTestId("face-id-copy")).toHaveTextContent(/Face ID/);
+    expect(screen.getByTestId("face-id-copy")).toHaveTextContent(/Me › Settings/);
+  });
+
   it("shows the password only on request", async () => {
     await render(<SignInScreen />);
     expect(screen.getByLabelText("Password").props.secureTextEntry).toBe(true);

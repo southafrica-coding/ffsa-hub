@@ -4,6 +4,7 @@ import {
   CalendarClock,
   Car,
   Music,
+  Share as ShareIcon,
   ShieldAlert,
   UserPlus,
   type LucideIcon,
@@ -12,7 +13,8 @@ import { View } from "react-native";
 import { Pressable } from "@/components/Pressable";
 
 import { Text, WebHint } from "@/components";
-import { fontFamily, fontSize, hairline, radius, space } from "@/theme/tokens";
+import { shareText } from "@/lib/share";
+import { fontFamily, fontSize, hairline, radius, space, touch } from "@/theme/tokens";
 import { useTheme } from "@/theme/use-theme";
 
 import type { FeedItem } from "./api";
@@ -51,20 +53,28 @@ export function NotificationRow({
   const unread = !item.read;
 
   return (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "stretch",
+        borderBottomWidth: hairline,
+        borderBottomColor: colors.rule,
+      }}
+    >
     <Pressable
       testID={`notification-${item.key}`}
       accessibilityRole={web ? "link" : "button"}
       accessibilityLabel={homeStrings.itemA11y(item.title, item.body, item.read, when, web)}
       onPress={onPress}
       style={({ pressed }) => ({
+        flex: 1,
+        minWidth: 0,
         minHeight: 60,
         flexDirection: "row",
         alignItems: "flex-start",
         gap: space.md,
         paddingVertical: space.md,
         paddingHorizontal: space.xs,
-        borderBottomWidth: hairline,
-        borderBottomColor: colors.rule,
         backgroundColor: pressed ? colors.surface : "transparent",
       })}
     >
@@ -103,5 +113,27 @@ export function NotificationRow({
         ) : null}
       </View>
     </Pressable>
+      <Pressable
+        testID={`share-${item.key}`}
+        accessibilityRole="button"
+        accessibilityLabel={homeStrings.shareHint(item.title)}
+        onPress={() =>
+          void shareText({
+            title: item.title,
+            message: [item.title, item.body, "FFSA Hub"].filter(Boolean).join("\n"),
+          })
+        }
+        style={({ pressed }) => ({
+          minWidth: touch.minTarget,
+          minHeight: touch.minTarget,
+          alignItems: "center",
+          justifyContent: "center",
+          paddingHorizontal: space.xs,
+          backgroundColor: pressed ? colors.surface : "transparent",
+        })}
+      >
+        <ShareIcon size={18} color={colors.textSecondary} />
+      </Pressable>
+    </View>
   );
 }

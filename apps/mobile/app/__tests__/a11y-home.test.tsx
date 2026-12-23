@@ -67,7 +67,7 @@ describe("Home accessibility", () => {
     expect(screen.getByRole("button", { name: "Mark all 1 as read" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Unread\. New booking request/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: /^Practice room request\..*Opens in browser$/ })).toBeTruthy();
-    for (const name of ["My Finance", "My Tickets", "Bookings", "Me"]) {
+    for (const name of ["My Finance", "My Tickets", "Bookings", "Departments & Services", "Me"]) {
       expect(screen.getByRole("button", { name }).props.accessibilityHint).toBeTruthy();
     }
     noProblems();

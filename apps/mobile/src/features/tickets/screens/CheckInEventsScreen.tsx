@@ -33,7 +33,7 @@ export function CheckInEventsScreen() {
         (err: unknown) => {
           if (signal?.aborted || isSignedOutError(err)) return;
           if (err instanceof ApiError && err.kind === "forbidden") setLoad({ state: "denied" });
-          else setLoad({ state: "error", message: err instanceof ApiError ? err.message : "Something went wrong." });
+          else setLoad({ state: "error", message: err instanceof ApiError ? err.message : "Couldn't load events. Try again." });
         },
       ),
     [],

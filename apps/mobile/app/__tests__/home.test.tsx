@@ -225,14 +225,15 @@ describe("Home", () => {
     expect(getTabBadge("home")).toBe(0);
   });
 
-  it("shortcuts go to Finance, Tickets, Bookings and Me", async () => {
+  it("shortcuts go to Finance, Tickets, Bookings, Departments and Me", async () => {
     mockFetch.mockImplementation(routes({ items: [] }));
     await renderHome();
     await fireEvent.press(await screen.findByRole("button", { name: "My Finance" }));
     await fireEvent.press(screen.getByRole("button", { name: "My Tickets" }));
     await fireEvent.press(screen.getByRole("button", { name: "Bookings" }));
+    await fireEvent.press(screen.getByRole("button", { name: "Departments & Services" }));
     await fireEvent.press(screen.getByRole("button", { name: "Me" }));
-    expect(mockRouter.navigate.mock.calls).toEqual([["/finance"], ["/tickets"], ["/bookings"], ["/me"]]);
+    expect(mockRouter.navigate.mock.calls).toEqual([["/finance"], ["/tickets"], ["/bookings"], ["/departments"], ["/me"]]);
     expect(screen.queryByRole("button", { name: "My Schools" })).toBeNull();
   });
 

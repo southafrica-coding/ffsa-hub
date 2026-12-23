@@ -10,6 +10,7 @@ import { formatSavedAt } from "@/features/finance/cache";
 import { useCachedLoad } from "@/features/finance/use-cached-load";
 import { useMe } from "@/features/shell";
 import { useAnnounceOnIOS } from "@/lib/a11y";
+import { shareText } from "@/lib/share";
 import { refreshControlColors } from "@/theme/styles";
 import { space } from "@/theme/tokens";
 import { useTheme } from "@/theme/use-theme";
@@ -205,6 +206,21 @@ export default function SpaceDetailScreen({ id }: { id: string }) {
             </View>
           ) : null}
         </View>
+
+        <Bleed style={{ marginTop: space.md }}>
+          <Button
+            label={d.share}
+            variant="secondary"
+            accessibilityHint={d.shareHint}
+            testID="share-booking"
+            onPress={() =>
+              void shareText({
+                title: b.title,
+                message: [b.title, dateRangeLabel(b.booking_date, b.end_date), strings.status[b.status] ?? b.status, "FFSA Hub"].join("\n"),
+              })
+            }
+          />
+        </Bleed>
 
         {canDecide ? (
           <View>

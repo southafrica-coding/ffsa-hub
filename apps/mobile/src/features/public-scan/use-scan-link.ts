@@ -25,7 +25,7 @@ export function linkErrorMessage(err: unknown): string {
     if (err.status === 429) return strings.busyBody;
     return err.message;
   }
-  return "Something went wrong. Try again.";
+  return "Couldn't complete that. Try again.";
 }
 
 export function useScanLink(token: string | null, publicFetch: PublicFetch) {

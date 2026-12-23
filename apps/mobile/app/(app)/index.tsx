@@ -1,5 +1,6 @@
 import { useRouter, type Href } from "expo-router";
 import {
+  Building2,
   CalendarDays,
   Check,
   CircleUser,
@@ -187,6 +188,13 @@ export default function HomeScreen() {
           title={s.shortcuts.bookings.title}
           subtitle={s.shortcuts.bookings.subtitle}
           onPress={() => router.navigate("/bookings")}
+        />
+        <ListRow
+          testID="shortcut-departments"
+          icon={Building2}
+          title={s.shortcuts.departments.title}
+          subtitle={s.shortcuts.departments.subtitle}
+          onPress={() => router.navigate("/departments")}
         />
         {showSchools ? (
           <ListRow

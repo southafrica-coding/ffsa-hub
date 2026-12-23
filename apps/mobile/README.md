@@ -12,7 +12,7 @@ It is an **independent app**: its own `package.json`, lockfile, `node_modules`, 
 - **Bottom tab bar**: Home · Finance · Prayer · Tickets · Me.
 - **Home**: the "needs you" feed (`GET /api/notifications`, the same items as the web dashboard), one yellow band when something is unread, grouped list (Needs you / Earlier), mark read, pull-to-refresh, offline copy, shortcuts (redesigned in R2: `LargeTitleScrollView`, the band and skeleton in `src/features/home/ui.tsx`, shortcuts as a kit `ListGroup`).
 - **Finance** (my finance, receipt capture, offline outbox), **Prayer** (week, set sheet, practice, my sets) and **Tickets** (my tickets, staff door check-in).
-- **Bookings** (spaces, vehicles, approvals, collect/return photos) and **My Schools** (enrolments, attendance, read-only): not tabs, opened from Home's shortcuts.
+- **Bookings** (spaces, vehicles, approvals, collect/return photos), **My Schools** (enrolments, attendance, read-only) and **Departments & Services** (`GET /api/departments`, `GET /api/services`): not tabs, opened from Home's shortcuts.
 - **Me**: name, email, roles; edit name and phone; notification settings; **Appearance** (Match phone / Light / Dark); **Documents** (household, driver's licence, passport photo, health insurance, and the staff CV for staff: `src/features/me/screens/`); a "More on the website" link and the privacy policy; app version; sign out (this phone only).
 - The design tokens and the component kit in `src/components` (redesign R1: `LargeTitle`, `NeedsYouBand`, `ListGroup`/`ListRow`, `SectionHeader`, `StatusChip`, `Button`, `Banner`, `TextField`, `SegmentedControl`, `Sheet`, `PhotoSlot`, `EmptyState`, `Skeleton`, `MoneyText`, `WebHint`, `Toggle`, plus `Text`, `Screen`, `Divider`). See `docs/redesign-kit.md`.
 - Final app icon and splash (Option 1, "Signature": black FF mark on `#FFB801`).
@@ -97,6 +97,8 @@ Anything `EXPO_PUBLIC_*` is baked into the app and readable by anyone who has it
 
 CI (`.github/workflows/mobile-ci.yml`) runs `types:check`, `typecheck`, `lint` and `test` on changes under `apps/mobile/`.
 
+TestFlight builds are a separate manual workflow (`.github/workflows/mobile-ios-testflight.yml`). Store listing copy lives in `docs/mobile-app-store-pack.md`. Neither is run from a pull request.
+
 ## How builds work (EAS, run by Jack)
 
 Store builds use **EAS** (Expo's cloud build service). `eas.json` has three profiles: `development` (dev client, internal), `preview` (internal testers) and `production` (store, auto-incrementing build numbers; versions are managed remotely by EAS).
@@ -121,6 +123,7 @@ app/                     routes (expo-router)
   (app)/tickets/         tickets, door check-in
   (app)/bookings/        bookings + hire requests (hidden route, Home shortcut)
   (app)/schools/         My Schools + attendance (hidden route, Home shortcut)
+  (app)/departments/     Departments & Services (hidden route, Home shortcut)
   (app)/me/              Me, edit profile, notification settings, appearance
 docs/                    planning docs and decisions
 src/

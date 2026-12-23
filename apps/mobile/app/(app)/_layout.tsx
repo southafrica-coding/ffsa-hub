@@ -53,6 +53,7 @@ export default function AppLayout() {
           <Tabs.Screen name="okrs" />
           <Tabs.Screen name="ministries" />
           <Tabs.Screen name="staff-decisions" />
+          <Tabs.Screen name="departments" />
         </Tabs>
       </LockGate>
       </OutboxProvider>

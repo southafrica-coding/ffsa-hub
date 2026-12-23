@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import * as Haptics from "expo-haptics";
-import { Alert } from "react-native";
+import { Alert, Share } from "react-native";
 
 import type { MeState } from "@/features/shell";
 
@@ -78,6 +78,15 @@ describe("Space booking detail", () => {
     resolve(spaceBooking());
     expect(await screen.findByText("Youth night")).toBeTruthy();
     expect(screen.getByLabelText("Space: Main hall · Base")).toBeTruthy();
+  });
+
+  it("shares the booking through the system sheet", async () => {
+    const share = jest.spyOn(Share, "share").mockResolvedValue({ action: Share.sharedAction, activityType: undefined });
+    spaceLoad.mockResolvedValue(spaceBooking());
+    await render(inSafeArea(<SpaceDetailScreen id="sb1" />));
+    await fireEvent.press(await screen.findByTestId("share-booking"));
+    expect(share).toHaveBeenCalledWith(expect.objectContaining({ title: "Youth night" }));
+    share.mockRestore();
   });
 
   it("gone or hidden by RLS: not found", async () => {

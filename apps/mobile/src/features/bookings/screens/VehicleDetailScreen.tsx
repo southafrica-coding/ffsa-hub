@@ -10,6 +10,7 @@ import { formatSavedAt } from "@/features/finance/cache";
 import { useCachedLoad } from "@/features/finance/use-cached-load";
 import { openWebPage, useMe } from "@/features/shell";
 import { useAnnounceOnIOS } from "@/lib/a11y";
+import { shareText } from "@/lib/share";
 import { refreshControlColors } from "@/theme/styles";
 import { hairline, space } from "@/theme/tokens";
 import { useTheme } from "@/theme/use-theme";
@@ -200,6 +201,21 @@ export default function VehicleDetailScreen({ id }: { id: string }) {
             </View>
           ))}
         </View>
+
+        <Bleed style={{ marginTop: space.md }}>
+          <Button
+            label={d.share}
+            variant="secondary"
+            accessibilityHint={d.shareHint}
+            testID="share-booking"
+            onPress={() =>
+              void shareText({
+                title: b.booking_name,
+                message: [b.booking_name, vehicleNames(b), dateRangeLabel(b.checkout_date, b.return_date), strings.status[b.status] ?? b.status, "FFSA Hub"].join("\n"),
+              })
+            }
+          />
+        </Bleed>
 
         {canDecide ? (
           <View>

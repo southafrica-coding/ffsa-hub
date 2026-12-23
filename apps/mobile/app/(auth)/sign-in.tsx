@@ -123,7 +123,8 @@ export default function SignInScreen() {
           autoCapitalize="none"
           autoCorrect={false}
           autoComplete="email"
-          textContentType="username"
+          textContentType="emailAddress"
+          importantForAutofill="yes"
           keyboardType="email-address"
           returnKeyType="next"
           submitBehavior="submit"
@@ -142,6 +143,7 @@ export default function SignInScreen() {
           autoCorrect={false}
           autoComplete="current-password"
           textContentType="password"
+          importantForAutofill="yes"
           returnKeyType="go"
           onSubmitEditing={onSubmit}
           editable={!submitting}
@@ -185,6 +187,10 @@ export default function SignInScreen() {
           </Text>
           <ArrowUpRight size={14} color={colors.text} />
         </Pressable>
+
+        <Text variant="caption" tone="secondary" testID="face-id-copy">
+          After you sign in, you can lock FFSA Hub with Face ID in Me › Settings. Your phone&apos;s passcode works too.
+        </Text>
       </View>
     </Screen>
   );
