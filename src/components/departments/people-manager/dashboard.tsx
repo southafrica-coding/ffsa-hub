@@ -30,8 +30,9 @@ export function Dashboard({ slug, focusRequestId }: { slug: string; focusRequest
   const { me, today, department } = overview.data;
   if (!me.can_see_department) {
     return (
-      <Empty title="Leaders only">
-        The People Manager is for {department.name} leaders and Hub admins. <Link href={paths.mine}>Open my time off</Link>.
+      <Empty title="This page is for department leaders">
+        Leave approvals for {department.name} are handled by its leaders and Hub admins. You can still ask for time off or check your own leave.{" "}
+        <Link href={me.can_request ? paths.request : paths.mine}>{me.can_request ? "Request time off" : "Open my time off"}</Link>.
       </Empty>
     );
   }
@@ -64,11 +65,7 @@ export function Dashboard({ slug, focusRequestId }: { slug: string; focusRequest
       <UsageTable year={overview.data.year} usage={usage.data} loading={usage.loading} code={usage.code} slug={slug} />
 
       <Link className={pw.more} href={paths.settings}>
-        <span>Leave types and guidelines</span>
-        <span aria-hidden="true">→</span>
-      </Link>
-      <Link className={pw.more} href={paths.dmPreview}>
-        <span>Preview the Slack messages</span>
+        <span>Leave settings</span>
         <span aria-hidden="true">→</span>
       </Link>
     </>

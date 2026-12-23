@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useMemo } from "react";
 import pw from "@/components/song-library/pw.module.css";
-import { errorCopy, pmApi } from "./client";
+import { errorCopy, pmApi, pmPaths } from "./client";
 import { fmtDays } from "./format";
 import pm from "./pm.module.css";
 import type { PmOverview } from "./types";
@@ -15,6 +16,7 @@ import { useJson } from "./use-json";
  */
 export function SettingsView({ slug }: { slug: string }) {
   const api = useMemo(() => pmApi(slug), [slug]);
+  const paths = pmPaths(slug);
   const overview = useJson<PmOverview>(api.urls.overview());
   if (!overview.data) {
     if (overview.loading) return <Loading />;
@@ -24,9 +26,9 @@ export function SettingsView({ slug }: { slug: string }) {
   return (
     <>
       <div className={pm.svcline}>
-        <span className={pm.tag}>READ ONLY</span>
+        <span className={pm.tag}>SETTINGS</span>
         <span>
-          What {department.name}&apos;s form offers. Changing a type or a guideline isn&apos;t in the Hub yet; ask a Hub admin.
+          Leave types and yearly guidelines for {department.name}. To change them, ask a Hub admin.
         </span>
       </div>
       <SectionBar title="Leave types" meta="days per year" />
@@ -60,7 +62,7 @@ export function SettingsView({ slug }: { slug: string }) {
         <div className={pm.ltWhat}>
           <div className={pm.setrowK}>Public holidays</div>
           <div className={pm.setrowS}>
-            Never counted as leave. A holiday inside your dates is part of the calendar span, not a leave day.
+            Never counted as leave. A South African public holiday inside your dates is skipped automatically.
           </div>
         </div>
       </div>
@@ -82,6 +84,20 @@ export function SettingsView({ slug }: { slug: string }) {
         Staff: any leader of their department can approve. Leaders: another leader of the same department. One decision is enough. Admins can
         always step in. Nobody decides their own leave.
       </p>
+
+      <SectionBar title="Slack messages" meta="leaders" />
+      <div className={pm.setrow}>
+        <div className={pm.ltWhat}>
+          <div className={pm.setrowK}>Slack approval messages</div>
+          <div className={pm.setrowS}>
+            See what leaders and staff receive on Slack when a time-off request is sent or decided.
+          </div>
+        </div>
+      </div>
+      <Link className={pw.more} href={paths.dmPreview}>
+        <span>Preview Slack messages</span>
+        <span aria-hidden="true">→</span>
+      </Link>
     </>
   );
 }

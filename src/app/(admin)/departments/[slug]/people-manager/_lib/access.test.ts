@@ -13,13 +13,13 @@ const client = (admin: boolean | "error") => ({
 
 describe("peopleManagerAccess", () => {
   it("members request, leaders and admins manage, like the API's me", async () => {
-    expect(await peopleManagerAccess(client(false), home("member"))).toEqual({ canUse: true, canRequest: true, canManage: false });
-    expect(await peopleManagerAccess(client(false), home("leader"))).toEqual({ canUse: true, canRequest: true, canManage: true });
-    expect(await peopleManagerAccess(client(true), home("none"))).toEqual({ canUse: true, canRequest: false, canManage: true });
-    expect(await peopleManagerAccess(client(false), home("none"))).toEqual({ canUse: false, canRequest: false, canManage: false });
+    expect(await peopleManagerAccess(client(false), home("member"))).toEqual({ canUse: true, canRequest: true, canManage: false, isAdmin: false });
+    expect(await peopleManagerAccess(client(false), home("leader"))).toEqual({ canUse: true, canRequest: true, canManage: true, isAdmin: false });
+    expect(await peopleManagerAccess(client(true), home("none"))).toEqual({ canUse: true, canRequest: false, canManage: true, isAdmin: true });
+    expect(await peopleManagerAccess(client(false), home("none"))).toEqual({ canUse: false, canRequest: false, canManage: false, isAdmin: false });
   });
 
   it("an RPC error is not an admin", async () => {
-    expect(await peopleManagerAccess(client("error"), home("none"))).toEqual({ canUse: false, canRequest: false, canManage: false });
+    expect(await peopleManagerAccess(client("error"), home("none"))).toEqual({ canUse: false, canRequest: false, canManage: false, isAdmin: false });
   });
 });
