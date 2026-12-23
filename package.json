@@ -9,6 +9,8 @@
     "lint": "next lint",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "qa:overflow": "node scripts/qa/overflow-audit.mjs",
     "postinstall": "node scripts/patch-next-font-extension.cjs"
   },
   "dependencies": {
@@ -72,6 +74,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/dagre": "^0.7.54",
     "@types/node": "^22.13.14",
     "@types/react": "^19.0.12",
