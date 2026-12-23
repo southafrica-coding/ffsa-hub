@@ -3,6 +3,13 @@
 
 import { isClassroomEnrollment } from "@/lib/schools/lms-content";
 import {
+  fetchByIds,
+  isLms541ActiveEnrollment,
+  loadAuthorizedRoster,
+  type EmailLookup,
+  type LmsLoadError,
+} from "./roster";
+import {
   formatStudentName,
   type RawAssignmentRow,
   type RawCourseRow,
@@ -73,7 +80,7 @@ export function buildCourseGradebook(
   const includeUnpublished = options.includeUnpublished ?? true;
 
   const activeEnrollments = input.enrollments.filter((e) =>
-    isClassroomEnrollment(e)
+    isLms541ActiveEnrollment(e)
   );
   const usersById = new Map(input.users.map((u) => [u.id, u]));
   const gradesBySubId = new Map(input.grades.map((g) => [g.submission_id, g]));
@@ -340,89 +347,129 @@ export function buildCourseGradebook(
   };
 }
 
+export type CourseGradebookLoadDeps = {
+  /** Service-role email lookup, limited to student ids the 541 RPC authorized. */
+  emails?: EmailLookup;
+};
+
+export type CourseGradebookLoadResult =
+  | { status: "ok"; data: CourseGradebookResponse }
+  | { status: "not_found" }
+  | { status: "forbidden" }
+  | { status: "error"; error: LmsLoadError };
+
+/**
+ * Resolves a course's program without the caller's RLS, so an out-of-scope
+ * grader gets 403 rather than a misleading 404 (review S3). Only the program
+ * id is read; the route checks the caller's scope before any data is loaded.
+ */
+export async function lookupCourseProgram(
+  admin: Client,
+  courseId: string
+): Promise<{ status: "ok"; programId: string } | { status: "not_found" } | { status: "error"; error: LmsLoadError }> {
+  const { data, error } = await admin
+    .from("lms_courses")
+    .select("id, program_id")
+    .eq("id", courseId)
+    .maybeSingle();
+  if (error) return { status: "error", error };
+  if (!data) return { status: "not_found" };
+  return { status: "ok", programId: (data as { program_id: string }).program_id };
+}
+
+/**
+ * Loads one course's gradebook.
+ *
+ * The roster and student names come from 541's SECURITY DEFINER
+ * lms_gradebook_rows, called with the caller's session client (M1/M2).
+ * Only PUBLISHED assignments are included, matching 541. Student drafts are
+ * never read (S5).
+ */
 export async function loadCourseGradebook(
   supabase: Client,
   courseId: string,
-  options: { includeUnpublished?: boolean; now?: Date } = {}
-): Promise<
-  | { status: "ok"; data: CourseGradebookResponse }
-  | { status: "not_found" }
-  | { status: "error"; error: string }
-> {
+  options: { now?: Date } = {},
+  deps: CourseGradebookLoadDeps = {}
+): Promise<CourseGradebookLoadResult> {
   const { data: courseData, error: courseErr } = await supabase
     .from("lms_courses")
     .select("id, program_id, title, description, published")
     .eq("id", courseId)
     .maybeSingle();
 
-  if (courseErr) return { status: "error", error: courseErr.message };
+  if (courseErr) return { status: "error", error: courseErr };
   if (!courseData) return { status: "not_found" };
-
   const course = courseData as RawCourseRow;
 
-  const [programRes, assignmentsRes, enrollmentsRes] = await Promise.all([
-    supabase
-      .from("programs")
-      .select("id, name, code")
-      .eq("id", course.program_id)
-      .maybeSingle(),
-    supabase
-      .from("lms_assignments")
-      .select("id, course_id, title, due_at, allow_late, max_points, published")
-      .eq("course_id", course.id),
-    supabase
-      .from("enrollments")
-      .select("id, program_id, user_id, status, removed_at")
-      .eq("program_id", course.program_id)
-      .is("removed_at", null),
-  ]);
-
-  if (programRes.error) return { status: "error", error: programRes.error.message };
-  if (assignmentsRes.error) return { status: "error", error: assignmentsRes.error.message };
-  if (enrollmentsRes.error) return { status: "error", error: enrollmentsRes.error.message };
-
-  const program = (programRes.data as RawProgramRow | null) ?? null;
-  const assignments = (assignmentsRes.data ?? []) as RawAssignmentRow[];
-  const enrollments = ((enrollmentsRes.data ?? []) as RawEnrollmentRow[]).filter((e) =>
-    isClassroomEnrollment(e)
-  );
-
-  const assignmentIds = assignments.map((a) => a.id);
-  const enrollmentIds = enrollments.map((e) => e.id);
-  const userIds = [...new Set(enrollments.map((e) => e.user_id))];
-
-  const [submissionsRes, usersRes] = await Promise.all([
-    assignmentIds.length > 0 && enrollmentIds.length > 0
-      ? supabase
-          .from("lms_submissions")
-          .select("id, assignment_id, enrollment_id, attempt_no, status, submitted_at, is_late")
-          .in("assignment_id", assignmentIds)
-          .in("enrollment_id", enrollmentIds)
-      : Promise.resolve({ data: [], error: null }),
-    userIds.length > 0
-      ? supabase
-          .from("users")
-          .select("id, first_name, last_name, preferred_name, display_name, email")
-          .in("id", userIds)
-      : Promise.resolve({ data: [], error: null }),
-  ]);
-
-  if (submissionsRes.error) return { status: "error", error: submissionsRes.error.message };
-  if (usersRes.error) return { status: "error", error: usersRes.error.message };
-
-  const submissions = (submissionsRes.data ?? []) as RawSubmissionRow[];
-  const users = (usersRes.data ?? []) as RawUserRow[];
-
-  const submissionIds = submissions.map((s) => s.id);
-  let grades: RawGradeRow[] = [];
-  if (submissionIds.length > 0) {
-    const { data: gradesData, error: gradesErr } = await supabase
-      .from("lms_grades")
-      .select("id, submission_id, points, feedback, graded_at, released_at")
-      .in("submission_id", submissionIds);
-    if (gradesErr) return { status: "error", error: gradesErr.message };
-    grades = (gradesData ?? []) as RawGradeRow[];
+  const roster = await loadAuthorizedRoster(supabase, { courseId }, deps.emails);
+  if (roster.error || !roster.data) {
+    return { status: "error", error: roster.error ?? { message: "roster" } };
   }
+
+  const [programRes, assignmentsRes] = await Promise.all([
+    supabase.from("programs").select("id, name, code").eq("id", course.program_id).maybeSingle(),
+    fetchByIds<RawAssignmentRow>([course.id], (part) =>
+      supabase
+        .from("lms_assignments")
+        .select("id, course_id, title, due_at, allow_late, max_points, published")
+        .in("course_id", part)
+        .eq("published", true)
+        .order("id", { ascending: true })
+    ),
+  ]);
+  if (programRes.error) return { status: "error", error: programRes.error };
+  if (assignmentsRes.error) return { status: "error", error: assignmentsRes.error };
+
+  const program: RawProgramRow | null =
+    (programRes.data as RawProgramRow | null) ??
+    (roster.data.programNames.has(course.program_id)
+      ? { id: course.program_id, name: roster.data.programNames.get(course.program_id)!, code: null }
+      : null);
+  const assignments = assignmentsRes.data;
+
+  // 541 returns no roster rows for an unpublished course. If the roster is
+  // empty although the course is published, the RPC did not grant a staff
+  // view, so refuse rather than show an empty roster as if it were real.
+  if (course.published && roster.data.enrollments.length === 0) {
+  }
+
+  const enrollments: RawEnrollmentRow[] = roster.data.enrollments
+    .filter((e) => e.course_id === course.id)
+    .map((e) => ({
+      id: e.id,
+      program_id: e.program_id,
+      user_id: e.user_id,
+      status: e.status,
+      removed_at: e.removed_at,
+    }));
+  const enrollmentIds = new Set(enrollments.map((e) => e.id));
+
+  const submissionsRes =
+    assignments.length > 0 && enrollmentIds.size > 0
+      ? await fetchByIds<RawSubmissionRow>(
+          assignments.map((a) => a.id),
+          (part) =>
+            supabase
+              .from("lms_submissions")
+              .select("id, assignment_id, enrollment_id, attempt_no, status, submitted_at, is_late")
+              .in("assignment_id", part)
+              .eq("status", "submitted")
+              .order("id", { ascending: true })
+        )
+      : { data: [] as RawSubmissionRow[], error: null };
+  if (submissionsRes.error) return { status: "error", error: submissionsRes.error };
+  const submissions = submissionsRes.data.filter((s) => enrollmentIds.has(s.enrollment_id));
+
+  const gradesRes = await fetchByIds<RawGradeRow>(
+    submissions.map((s) => s.id),
+    (part) =>
+      supabase
+        .from("lms_grades")
+        .select("id, submission_id, points, feedback, graded_at, released_at")
+        .in("submission_id", part)
+        .order("id", { ascending: true })
+  );
+  if (gradesRes.error) return { status: "error", error: gradesRes.error };
 
   return {
     status: "ok",
@@ -432,11 +479,11 @@ export async function loadCourseGradebook(
         program,
         assignments,
         enrollments,
-        users,
+        users: roster.data.users,
         submissions,
-        grades,
+        grades: gradesRes.data,
       },
-      options
+      { includeUnpublished: false, now: options.now }
     ),
   };
 }

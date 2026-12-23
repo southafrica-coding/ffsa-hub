@@ -1,6 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
+let lookupCourse: { id: string; program_id: string } | null = null;
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => makeCourseLookupClient(lookupCourse),
+}));
+
 vi.mock("@/lib/lms/auth", async () => {
   const actual = await vi.importActual<typeof import("@/lib/lms/auth")>("@/lib/lms/auth");
   return {
@@ -55,8 +60,9 @@ describe("GET /api/lms/courses/[courseId]/gradebook", () => {
   });
 
   it("returns 404 when course does not exist", async () => {
+    lookupCourse = null;
     mockedAuth.mockResolvedValue({
-      supabase: makeCourseLookupClient(null) as never,
+      supabase: {} as never,
       userId: "u1",
       access: { authorized: true, scope: "all", reasons: ["unscoped_schools_or_admin"] },
     });
@@ -67,8 +73,9 @@ describe("GET /api/lms/courses/[courseId]/gradebook", () => {
   });
 
   it("returns 403 when grader is not authorized for the course's school", async () => {
+    lookupCourse = { id: C1, program_id: P2 };
     mockedAuth.mockResolvedValue({
-      supabase: makeCourseLookupClient({ id: C1, program_id: P2 }) as never,
+      supabase: {} as never,
       userId: "u1",
       access: { authorized: true, scope: [P1], reasons: ["program_staff"] },
     });
@@ -80,8 +87,9 @@ describe("GET /api/lms/courses/[courseId]/gradebook", () => {
   });
 
   it("returns 200 with gradebook data for authorized grader", async () => {
+    lookupCourse = { id: C1, program_id: P1 };
     mockedAuth.mockResolvedValue({
-      supabase: makeCourseLookupClient({ id: C1, program_id: P1 }) as never,
+      supabase: {} as never,
       userId: "u1",
       access: { authorized: true, scope: [P1], reasons: ["program_leader"] },
     });

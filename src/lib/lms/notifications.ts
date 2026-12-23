@@ -9,11 +9,10 @@
 //   - Fail-safe: never throws so a notification error never breaks an LMS write
 //   - Zero live sends when dryRun is true or env tokens are absent.
 
-import { createClient } from "@/lib/supabase/server";
 import * as slack from "@/lib/slack/client";
 import { isEmailConfigured } from "@/lib/email/resend";
 import { sendTransactional } from "@/lib/email/send-transactional";
-import { isClassroomEnrollment } from "@/lib/schools/lms-content";
+import { isLms541ActiveEnrollment } from "./roster";
 import type {
   DueSoonCandidate,
   DueSoonReminder,
@@ -24,6 +23,13 @@ import type {
 type Client = any;
 
 export type LmsNotificationDeps = {
+  /**
+   * Service-role client, created by the API route AFTER it authorized the
+   * caller (or cron). Required: notifications has no INSERT policy and its
+   * SELECT, plus notification_preferences SELECT, are own-row only, so a
+   * session client cannot write, dedupe, or read students' mute settings.
+   * src/lib/lms/** may not import the admin client (eslint allowlist).
+   */
   admin?: Client;
   slackClient?: typeof slack;
   sendEmail?: typeof sendTransactional;
@@ -127,7 +133,8 @@ export async function notifyAssignmentPublished(
   };
 
   try {
-    const admin = deps.admin ?? ((await createClient()) as Client);
+    const admin = deps.admin;
+    if (!admin) return summary;
     const { data: enrollments } = await admin
       .from("enrollments")
       .select("id, user_id, status, removed_at")
@@ -137,7 +144,7 @@ export async function notifyAssignmentPublished(
     const recipientIds = [
       ...new Set(
         ((enrollments ?? []) as Array<{ user_id: string; status: string; removed_at: string | null }>)
-          .filter((e) => isClassroomEnrollment(e))
+          .filter((e) => isLms541ActiveEnrollment(e))
           .map((e) => e.user_id)
           .filter(Boolean)
       ),
@@ -244,6 +251,13 @@ export async function notifyAssignmentPublished(
 
 // ── 2. Upcoming Due-Date Reminders (Pure + Idempotent Runner) ─
 
+/** Dedupe event type stored on the in-app notification row. Independent of windowHours. */
+export const LMS_DUE_SOON_EVENT = "lms_due_soon";
+
+export function dueSoonDedupeKey(assignmentId: string, enrollmentId: string): string {
+  return `lms_due_soon:${assignmentId}:${enrollmentId}`;
+}
+
 /**
  * Pure selector for students with unsubmitted assignments due within `windowHours`.
  * Dedupe key is stable per (assignment, enrollment, due-window bucket) so repeated
@@ -272,7 +286,7 @@ export function findDueSoonReminders(
     const diffMs = dueMs - nowMs;
     if (diffMs <= 0 || diffMs > windowMs) continue;
 
-    const dedupeKey = `lms_due_soon:${c.assignmentId}:${c.enrollmentId}:${windowHours}h`;
+    const dedupeKey = dueSoonDedupeKey(c.assignmentId, c.enrollmentId);
     if (sent.has(dedupeKey)) {
       skippedDuplicate += 1;
       continue;
@@ -343,7 +357,8 @@ export async function runDueDateReminders(
   };
 
   try {
-    const admin = deps.admin ?? ((await createClient()) as Client);
+    const admin = deps.admin;
+    if (!admin) return summary;
     const now = args.now ?? new Date();
     const windowHours = args.windowHours ?? 24;
     const windowEnd = new Date(now.getTime() + windowHours * 3_600_000).toISOString();
@@ -402,7 +417,7 @@ export async function runDueDateReminders(
         status: string;
         removed_at: string | null;
       }>
-    ).filter((e) => isClassroomEnrollment(e));
+    ).filter((e) => isLms541ActiveEnrollment(e));
 
     const submittedPairs = new Set(
       ((submissionsRes.data ?? []) as Array<{ assignment_id: string; enrollment_id: string }>).map(
@@ -446,14 +461,14 @@ export async function runDueDateReminders(
       const { data: existingNotifs } = await admin
         .from("notifications")
         .select("recipient_id, url")
-        .eq("event_type", `lms_due_soon_${windowHours}h`)
+        .eq("event_type", LMS_DUE_SOON_EVENT)
         .in("url", [...candidateUrls]);
       const sentSet = new Set<string>();
       for (const row of (existingNotifs ?? []) as Array<{ recipient_id: string; url: string }>) {
         for (const c of candidates) {
           const expectedUrl = `/my-schools/${encodeURIComponent(c.enrollmentId)}?assignment=${encodeURIComponent(c.assignmentId)}`;
           if (row.recipient_id === c.studentUserId && row.url === expectedUrl) {
-            sentSet.add(`lms_due_soon:${c.assignmentId}:${c.enrollmentId}:${windowHours}h`);
+            sentSet.add(dueSoonDedupeKey(c.assignmentId, c.enrollmentId));
           }
         }
       }
@@ -516,7 +531,7 @@ export async function runDueDateReminders(
         const { error } = await admin.from("notifications").insert({
           recipient_id: user.id,
           tier: "tier2",
-          event_type: `lms_due_soon_${windowHours}h`,
+          event_type: LMS_DUE_SOON_EVENT,
           title: msg.title,
           body: msg.body,
           url: msg.url,
@@ -635,7 +650,8 @@ export async function notifyGradeReleased(
   };
 
   try {
-    const admin = deps.admin ?? ((await createClient()) as Client);
+    const admin = deps.admin;
+    if (!admin) return summary;
     const [userRes, prefsRes] = await Promise.all([
       admin
         .from("users")

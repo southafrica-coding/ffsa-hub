@@ -5,6 +5,7 @@ import {
   GRADING_QUEUE_FILTER_STATUSES,
   type GradingQueueFilterStatus,
 } from "@/lib/lms/types";
+import { lmsAdminClient, lmsServerError, studentEmailLookup } from "../_lib/server";
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeLmsGrader();
@@ -48,17 +49,21 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Not authorized for this school" }, { status: 403 });
   }
 
-  const { data, error } = await loadGradingQueue(auth.supabase, {
-    scope: auth.access.scope,
-    programId,
-    courseId,
-    status: rawStatus as GradingQueueFilterStatus,
-    overdueHours,
-  });
+  // Caller is authorized. The roster RPC runs as the caller; the admin client
+  // only fills in emails for students that RPC returned.
+  const { data, error } = await loadGradingQueue(
+    auth.supabase,
+    {
+      scope: auth.access.scope,
+      programId,
+      courseId,
+      status: rawStatus as GradingQueueFilterStatus,
+      overdueHours,
+    },
+    { emails: studentEmailLookup(lmsAdminClient()) }
+  );
 
-  if (error || !data) {
-    return NextResponse.json({ error: error ?? "Failed to load grading queue" }, { status: 500 });
-  }
+  if (error || !data) return lmsServerError(error, "the grading queue");
 
   return NextResponse.json(data);
 }

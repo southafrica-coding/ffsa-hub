@@ -44,10 +44,29 @@ export async function isActiveTrainingDepartmentMember(
 }
 
 /**
+ * 540's lms_training_can_view(): active Training department member OR a
+ * cross-department lms.view / lms.manage grant. 540 checks scope itself:
+ * unscoped grants, or staff_ministry-scoped grants whose scope_id is the
+ * Training ministry. It never relies on has_permission(), which ignores
+ * scope_type on prod (539 caveat). Returns false when 540 is not applied
+ * or the call fails, so access falls back to the direct membership check.
+ */
+export async function trainingViewFromRpc(supabase: Client): Promise<boolean> {
+  try {
+    const { data, error } = await supabase.rpc("lms_training_can_view");
+    if (error) return false;
+    return data === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Resolves which schools/programs an active user is authorized to grade in LMS.
  *
  * - "all": unscoped admin/super_admin, unscoped schools.* permission (excluding
- *   schools.assignable_as_contact), OR active member of the Training department.
+ *   schools.assignable_as_contact), active member of the Training department,
+ *   OR 540 Training view access (cross-department lms.view / lms.manage).
  * - string[]: union of program_leaders, program_staff, and program-scoped
  *   schools.* / program_leader grants.
  * - []: unauthorized (students, inactive accounts, unrelated staff).
@@ -61,9 +80,10 @@ export async function resolveLmsGraderAccess(
     return { authorized: false, scope: [], reasons: [] };
   }
 
-  const [schoolsAccess, trainingMember, leaderRes, staffRes] = await Promise.all([
+  const [schoolsAccess, trainingMember, trainingViewRpc, leaderRes, staffRes] = await Promise.all([
     getAccessibleSchoolsProgramIds(supabase, userId),
     isActiveTrainingDepartmentMember(supabase, userId),
+    trainingViewFromRpc(supabase),
     supabase.from("program_leaders").select("program_id").eq("user_id", userId),
     supabase.from("program_staff").select("program_id").eq("user_id", userId),
   ]);
@@ -71,8 +91,9 @@ export async function resolveLmsGraderAccess(
   const reasons: string[] = [];
   if (schoolsAccess === "all") reasons.push("unscoped_schools_or_admin");
   if (trainingMember) reasons.push("training_department_member");
+  if (trainingViewRpc) reasons.push("lms_training_can_view");
 
-  if (schoolsAccess === "all" || trainingMember) {
+  if (schoolsAccess === "all" || trainingMember || trainingViewRpc) {
     return { authorized: true, scope: "all", reasons };
   }
 

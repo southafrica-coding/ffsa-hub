@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { authorizeLmsStudent, isUuid } from "@/lib/lms/auth";
 import { loadStudentMyGrades } from "@/lib/lms/gradebook";
+import { lmsServerError } from "../_lib/server";
 
 export async function GET(request: NextRequest) {
   const auth = await authorizeLmsStudent();
@@ -32,7 +33,7 @@ export async function GET(request: NextRequest) {
   });
 
   if (error || !data) {
-    return NextResponse.json({ error: error ?? "Failed to load grades" }, { status: 500 });
+    return lmsServerError(error, "your grades");
   }
 
   return NextResponse.json(data);

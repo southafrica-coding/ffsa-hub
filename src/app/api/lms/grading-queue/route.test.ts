@@ -1,6 +1,10 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import { NextRequest, NextResponse } from "next/server";
 
+vi.mock("@/lib/supabase/admin", () => ({
+  createAdminClient: () => ({ from: () => ({ select: () => ({ in: async () => ({ data: [], error: null }) }) }) }),
+}));
+
 vi.mock("@/lib/lms/auth", async () => {
   const actual = await vi.importActual<typeof import("@/lib/lms/auth")>("@/lib/lms/auth");
   return {
@@ -110,7 +114,8 @@ describe("GET /api/lms/grading-queue", () => {
     expect(json.summary.total).toBe(0);
     expect(mockedLoad).toHaveBeenCalledWith(
       expect.anything(),
-      expect.objectContaining({ programId: P1, status: "ungraded" })
+      expect.objectContaining({ programId: P1, status: "ungraded" }),
+      expect.objectContaining({ emails: expect.any(Function) })
     );
   });
 });

@@ -1,7 +1,15 @@
 // Training Department LMS Wave A — Cross-school "Needs Grading" Queue.
 // Pure builder + Supabase query loader.
 
-import { isClassroomEnrollment } from "@/lib/schools/lms-content";
+import {
+  fetchByIds,
+  isLms541ActiveEnrollment,
+  loadAuthorizedRoster,
+  type EmailLookup,
+  type LmsLoadError,
+  type RosterEnrollment,
+  type RosterUser,
+} from "./roster";
 import type {
   GraderScope,
   GradingQueueFilterStatus,
@@ -160,7 +168,7 @@ export function buildGradingQueue(
 
   const activeEnrollmentsById = new Map<string, RawEnrollmentRow>();
   for (const enr of input.enrollments) {
-    if (isClassroomEnrollment(enr)) {
+    if (isLms541ActiveEnrollment(enr)) {
       activeEnrollmentsById.set(enr.id, enr);
     }
   }
@@ -296,164 +304,153 @@ export function buildGradingQueue(
   };
 }
 
+export type GradingQueueLoadDeps = {
+  /** Service-role email lookup, limited to student ids the 541 RPC authorized. */
+  emails?: EmailLookup;
+};
+
+export type GradingQueueLoadResult = {
+  data: GradingQueueResponse | null;
+  error: LmsLoadError | null;
+};
+
+function emptyQueue(options: GradingQueueOptions): GradingQueueResponse {
+  return buildGradingQueue(
+    {
+      programs: [],
+      courses: [],
+      assignments: [],
+      enrollments: [],
+      users: [],
+      submissions: [],
+      grades: [],
+    },
+    options
+  );
+}
+
 /**
- * Loads grading queue data from Supabase using the signed-in user's client
- * (respecting RLS from migrations 305 & 310).
+ * Loads the cross-school grading queue.
+ *
+ * Roster + student names come from 541's SECURITY DEFINER
+ * \`lms_gradebook_rows\` (called with the caller's session client), never from
+ * \`enrollments\` / \`users\` directly, which RLS hides from program staff,
+ * program leaders and Training staff. Courses, assignments, submitted
+ * attempts and grades are read with the session client; 540 lets school
+ * graders and Training view them.
+ *
+ * Contract (aligned with 541 \`lms_needs_grading_rows\`): published courses
+ * and published assignments only; active enrolments per 541.
  */
 export async function loadGradingQueue(
   supabase: Client,
-  options: GradingQueueOptions
-): Promise<{ data: GradingQueueResponse | null; error: string | null }> {
-  // Determine target program IDs to narrow server-side queries
+  options: GradingQueueOptions,
+  deps: GradingQueueLoadDeps = {}
+): Promise<GradingQueueLoadResult> {
   let targetProgramIds: string[] | null = null;
   if (options.programId) {
     targetProgramIds = [options.programId];
   } else if (options.scope !== "all") {
     targetProgramIds = options.scope;
   }
-
   if (targetProgramIds && targetProgramIds.length === 0) {
-    return {
-      data: buildGradingQueue(
-        {
-          programs: [],
-          courses: [],
-          assignments: [],
-          enrollments: [],
-          users: [],
-          submissions: [],
-          grades: [],
-        },
-        options
-      ),
-      error: null,
-    };
+    return { data: emptyQueue(options), error: null };
   }
 
-  // 1. Courses (narrowed by programId / scope / courseId)
-  let courseQuery = supabase
-    .from("lms_courses")
-    .select("id, program_id, title, published");
-  if (targetProgramIds) courseQuery = courseQuery.in("program_id", targetProgramIds);
-  if (options.courseId) courseQuery = courseQuery.eq("id", options.courseId);
+  // 1. Authorized roster + names (541 RPC)
+  const rosterFilters: Array<{ programId: string | null; courseId: string | null }> =
+    targetProgramIds === null
+      ? [{ programId: null, courseId: options.courseId ?? null }]
+      : targetProgramIds.map((programId) => ({ programId, courseId: options.courseId ?? null }));
 
-  const { data: coursesData, error: coursesErr } = await courseQuery;
-  if (coursesErr) return { data: null, error: coursesErr.message };
-  const courses = (coursesData ?? []) as RawCourseRow[];
-  if (courses.length === 0) {
-    return {
-      data: buildGradingQueue(
-        {
-          programs: [],
-          courses: [],
-          assignments: [],
-          enrollments: [],
-          users: [],
-          submissions: [],
-          grades: [],
-        },
-        options
-      ),
-      error: null,
-    };
+  const rosterEnrollments: RosterEnrollment[] = [];
+  const rosterUsers = new Map<string, RosterUser>();
+  const programNames = new Map<string, string>();
+  for (const f of rosterFilters) {
+    const roster = await loadAuthorizedRoster(supabase, f, deps.emails);
+    if (roster.error || !roster.data) return { data: null, error: roster.error ?? { message: "roster" } };
+    rosterEnrollments.push(...roster.data.enrollments);
+    for (const u of roster.data.users) if (!rosterUsers.has(u.id)) rosterUsers.set(u.id, u);
+    for (const [id, name] of roster.data.programNames) programNames.set(id, name);
   }
+  if (rosterEnrollments.length === 0) return { data: emptyQueue(options), error: null };
 
-  const courseIds = courses.map((c) => c.id);
+  const courseIds = [...new Set(rosterEnrollments.map((e) => e.course_id))];
+
+  // 2. Published courses (RPC already limits to published; re-check defensively)
+  const coursesRes = await fetchByIds<RawCourseRow>(courseIds, (part) =>
+    supabase
+      .from("lms_courses")
+      .select("id, program_id, title, published")
+      .in("id", part)
+      .eq("published", true)
+      .order("id", { ascending: true })
+  );
+  if (coursesRes.error) return { data: null, error: coursesRes.error };
+  const courses = coursesRes.data;
+  if (courses.length === 0) return { data: emptyQueue(options), error: null };
+  const publishedCourseIds = new Set(courses.map((c) => c.id));
+
   const programIds = [...new Set(courses.map((c) => c.program_id))];
-
-  // 2. Programs + assignments in parallel
   const [programsRes, assignmentsRes] = await Promise.all([
-    supabase.from("programs").select("id, name, code").in("id", programIds),
-    supabase
-      .from("lms_assignments")
-      .select("id, course_id, title, due_at, allow_late, max_points, published")
-      .in("course_id", courseIds),
+    fetchByIds<RawProgramRow>(programIds, (part) =>
+      supabase.from("programs").select("id, name, code").in("id", part).order("id", { ascending: true })
+    ),
+    fetchByIds<RawAssignmentRow>([...publishedCourseIds], (part) =>
+      supabase
+        .from("lms_assignments")
+        .select("id, course_id, title, due_at, allow_late, max_points, published")
+        .in("course_id", part)
+        .eq("published", true)
+        .order("id", { ascending: true })
+    ),
   ]);
+  if (programsRes.error) return { data: null, error: programsRes.error };
+  if (assignmentsRes.error) return { data: null, error: assignmentsRes.error };
 
-  if (programsRes.error) return { data: null, error: programsRes.error.message };
-  if (assignmentsRes.error) return { data: null, error: assignmentsRes.error.message };
+  const programsById = new Map(programsRes.data.map((p) => [p.id, p]));
+  const programs: RawProgramRow[] = programIds.map(
+    (id) =>
+      programsById.get(id) ?? { id, name: programNames.get(id) ?? "Unknown school", code: null }
+  );
+  const assignments = assignmentsRes.data;
+  if (assignments.length === 0) return { data: emptyQueue(options), error: null };
 
-  const programs = (programsRes.data ?? []) as RawProgramRow[];
-  const assignments = (assignmentsRes.data ?? []) as RawAssignmentRow[];
-  if (assignments.length === 0) {
-    return {
-      data: buildGradingQueue(
-        {
-          programs,
-          courses,
-          assignments: [],
-          enrollments: [],
-          users: [],
-          submissions: [],
-          grades: [],
-        },
-        options
-      ),
-      error: null,
-    };
-  }
+  // 3. Submitted attempts
+  const submissionsRes = await fetchByIds<RawSubmissionRow>(
+    assignments.map((a) => a.id),
+    (part) =>
+      supabase
+        .from("lms_submissions")
+        .select("id, assignment_id, enrollment_id, attempt_no, status, submitted_at, is_late")
+        .in("assignment_id", part)
+        .eq("status", "submitted")
+        .order("id", { ascending: true })
+  );
+  if (submissionsRes.error) return { data: null, error: submissionsRes.error };
+  const submissions = submissionsRes.data;
 
-  const assignmentIds = assignments.map((a) => a.id);
+  // 4. Grades
+  const gradesRes = await fetchByIds<RawGradeRow>(
+    submissions.map((s) => s.id),
+    (part) =>
+      supabase
+        .from("lms_grades")
+        .select("id, submission_id, points, graded_at, released_at")
+        .in("submission_id", part)
+        .order("id", { ascending: true })
+  );
+  if (gradesRes.error) return { data: null, error: gradesRes.error };
 
-  // 3. Submitted attempts for those assignments
-  const { data: submissionsData, error: submissionsErr } = await supabase
-    .from("lms_submissions")
-    .select("id, assignment_id, enrollment_id, attempt_no, status, submitted_at, is_late")
-    .in("assignment_id", assignmentIds)
-    .eq("status", "submitted");
-
-  if (submissionsErr) return { data: null, error: submissionsErr.message };
-  const submissions = (submissionsData ?? []) as RawSubmissionRow[];
-  if (submissions.length === 0) {
-    return {
-      data: buildGradingQueue(
-        {
-          programs,
-          courses,
-          assignments,
-          enrollments: [],
-          users: [],
-          submissions: [],
-          grades: [],
-        },
-        options
-      ),
-      error: null,
-    };
-  }
-
-  const submissionIds = submissions.map((s) => s.id);
-  const enrollmentIds = [...new Set(submissions.map((s) => s.enrollment_id))];
-
-  // 4. Grades + enrollments in parallel
-  const [gradesRes, enrollmentsRes] = await Promise.all([
-    supabase
-      .from("lms_grades")
-      .select("id, submission_id, points, graded_at, released_at")
-      .in("submission_id", submissionIds),
-    supabase
-      .from("enrollments")
-      .select("id, program_id, user_id, status, removed_at")
-      .in("id", enrollmentIds),
-  ]);
-
-  if (gradesRes.error) return { data: null, error: gradesRes.error.message };
-  if (enrollmentsRes.error) return { data: null, error: enrollmentsRes.error.message };
-
-  const grades = (gradesRes.data ?? []) as RawGradeRow[];
-  const enrollments = (enrollmentsRes.data ?? []) as RawEnrollmentRow[];
-  const userIds = [...new Set(enrollments.map((e) => e.user_id))];
-
-  // 5. Student names/emails
-  let users: RawUserRow[] = [];
-  if (userIds.length > 0) {
-    const { data: usersData, error: usersErr } = await supabase
-      .from("users")
-      .select("id, first_name, last_name, preferred_name, display_name, email")
-      .in("id", userIds);
-    if (usersErr) return { data: null, error: usersErr.message };
-    users = (usersData ?? []) as RawUserRow[];
-  }
+  const enrollments: RawEnrollmentRow[] = rosterEnrollments
+    .filter((e) => publishedCourseIds.has(e.course_id))
+    .map((e) => ({
+      id: e.id,
+      program_id: e.program_id,
+      user_id: e.user_id,
+      status: e.status,
+      removed_at: e.removed_at,
+    }));
 
   return {
     data: buildGradingQueue(
@@ -462,9 +459,9 @@ export async function loadGradingQueue(
         courses,
         assignments,
         enrollments,
-        users,
+        users: [...rosterUsers.values()],
         submissions,
-        grades,
+        grades: gradesRes.data,
       },
       options
     ),

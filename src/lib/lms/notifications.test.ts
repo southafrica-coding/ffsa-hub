@@ -92,13 +92,13 @@ describe("lms/notifications", () => {
     const { reminders, skippedDuplicate } = findDueSoonReminders(candidates, {
       now,
       windowHours: 24,
-      alreadySentKeys: new Set(["lms_due_soon:a4:e1:24h"]),
+      alreadySentKeys: new Set(["lms_due_soon:a4:e1"]),
     });
 
     expect(reminders).toHaveLength(1);
     expect(reminders[0].assignmentId).toBe("a1");
     expect(reminders[0].hoursUntilDue).toBe(6);
-    expect(reminders[0].dedupeKey).toBe("lms_due_soon:a1:e1:24h");
+    expect(reminders[0].dedupeKey).toBe("lms_due_soon:a1:e1");
     expect(skippedDuplicate).toBe(1);
   });
 
