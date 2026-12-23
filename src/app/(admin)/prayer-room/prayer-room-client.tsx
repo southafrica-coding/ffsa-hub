@@ -23,6 +23,9 @@ import AdminPanel from "./components/admin-panel";
 import PracticeView from "./components/practice-view";
 import PrayerRoomChrome, { type TabDef, type TabKey } from "./components/chrome";
 import { SchedulingCard } from "@/components/prayer-sets/scheduling-card";
+import PrayerBurnPanel from "@/components/prayer-room/prayer-burn-panel";
+import EvaluationsFunnelPanel from "@/components/prayer-room/evaluations-funnel-panel";
+import PcoSchedulePanel from "@/components/prayer-room/pco-schedule-panel";
 
 interface Props {
   userId: string;
@@ -63,16 +66,19 @@ export default function PrayerRoomClient({
   const tabs: TabDef[] = [
     { key: "week", label: "Week" },
     { key: "day", label: "Day" },
+    ...(isMember || isStaff ? [{ key: "burns" as const, label: "Prayer burns" }] : []),
+    ...(isMember || isStaff ? [{ key: "pco" as const, label: "PCO schedule" }] : []),
     // Everyone sees the practice wall — names are on it for everyone. Who can
     // BOOK is the database's call (migration 224).
     { key: "practice", label: "Practice" },
     ...(showPeople ? [{ key: "people" as const, label: "People" }] : []),
     // The yellow mark is 12a's tell that this tab is not everyone's.
     ...(showEvaluators ? [{ key: "evaluators" as const, label: "Evaluators", mark: true }] : []),
+    { key: "funnel", label: showEvaluators ? "Eval funnel" : "My application" },
     ...(isMember ? [{ key: "mine" as const, label: "My sets" }] : []),
     // Always present. A member who now plays drums needs the same form a new
     // person needs — there is no other way to be evaluated for a new seat.
-    { key: "join" as const, label: "Join the room" },
+    { key: "join", label: "Join the room" },
     ...(isStaff
       ? [{ key: "manage" as const, label: bookingActions > 0 ? `Manage · ${bookingActions}` : "Manage", mark: bookingActions > 0 }]
       : []),
@@ -95,6 +101,24 @@ export default function PrayerRoomClient({
         />
       )}
 
+      {tab === "burns" && (isMember || isStaff) && (
+        <>
+          <PrayerRoomChrome context="24/7 prayer watch sign-ups and coverage" {...shared} />
+          <div className="px-5 py-6 md:px-8 md:py-7">
+            <PrayerBurnPanel viewerId={userId} isStaff={isStaff} />
+          </div>
+        </>
+      )}
+
+      {tab === "pco" && (isMember || isStaff) && (
+        <>
+          <PrayerRoomChrome context="Upcoming Prayer Room and Ministry Nights plans from Planning Center" {...shared} />
+          <div className="px-5 py-6 md:px-8 md:py-7">
+            <PcoSchedulePanel />
+          </div>
+        </>
+      )}
+
       {tab === "practice" && <PracticeView userId={userId} tabs={tabs} active={tab} onTabChange={setTab} />}
 
       {tab === "people" && showPeople && (
@@ -102,6 +126,18 @@ export default function PrayerRoomClient({
       )}
 
       {tab === "evaluators" && showEvaluators && <EvaluatorsPortal {...shared} userId={userId} myName={userName} />}
+
+      {tab === "funnel" && (
+        <>
+          <PrayerRoomChrome
+            context={showEvaluators ? "4-stage musician evaluation pipeline" : "Track your prayer room evaluation"}
+            {...shared}
+          />
+          <div className="px-5 py-6 md:px-8 md:py-7">
+            <EvaluationsFunnelPanel viewerId={userId} />
+          </div>
+        </>
+      )}
 
       {tab === "mine" && isMember && (
         <>

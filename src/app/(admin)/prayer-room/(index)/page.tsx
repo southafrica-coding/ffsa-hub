@@ -8,7 +8,7 @@ import { canManagePrayerSets } from "@/components/prayer-sets/access";
 import PrayerRoomClient from "../prayer-room-client";
 import type { TabKey } from "../components/chrome";
 
-const LINKABLE_TABS: TabKey[] = ["week", "day", "practice", "manage"];
+const LINKABLE_TABS: TabKey[] = ["week", "day", "burns", "pco", "practice", "funnel", "manage"];
 
 export default async function PrayerRoomPage({
   searchParams,
@@ -32,7 +32,7 @@ export default async function PrayerRoomPage({
     // evaluator's own name has to reach the client.
     supabase.from("users").select("first_name, last_name, preferred_name").eq("id", user.id).maybeSingle(),
     // "In the catalogue" = signed off for at least one seat (migration 181).
-    // It is what lets someone put a set on the wall without asking anyone.
+    // It is what lets someone put a set on the wall unasked.
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     (supabase as any)
       .from("prayer_room_qualifications")
@@ -60,6 +60,13 @@ export default async function PrayerRoomPage({
       ])
     : [0, 0];
 
+  const resolvedInitialTab =
+    initialTab === "manage" && !isStaff
+      ? undefined
+      : (initialTab === "burns" || initialTab === "pco") && !isMember && !isStaff
+        ? undefined
+        : initialTab;
+
   return (
     <PrayerRoomClient
       userId={user.id}
@@ -72,7 +79,7 @@ export default async function PrayerRoomPage({
       canViewDirectory={canSeeDirectory}
       pendingCount={pendingCount}
       canSchedulePrayerSets={canSchedule}
-      initialTab={initialTab === "manage" && !isStaff ? undefined : initialTab}
+      initialTab={resolvedInitialTab}
     />
   );
 }
