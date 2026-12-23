@@ -4,7 +4,7 @@ Status: draft. Not applied anywhere. Production (`thodakhvkcodfystnkxa`) must no
 receive this migration unless Jack explicitly OKs it.
 
 - Migration: `supabase/migrations/539_departments_ownership_primary_scope.sql`
-- Rollback: `supabase/scripts/rollbacks/539_departments_ownership_primary_scope_rollback.sql`
+- Rollback: `supabase/rollbacks/539_departments_ownership_primary_scope_rollback.sql`
 - Tests: `supabase/scripts/tests/departments_539_ownership_primary_scope.sql` (self-contained)
 - Target branch: `feat/departments-services`
 

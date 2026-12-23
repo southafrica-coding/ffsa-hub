@@ -463,7 +463,7 @@ INSERT INTO public.user_permissions (user_id, permission_id, scope_type, scope_i
 
 \set ON_ERROR_STOP 0
 \echo '--- rollback attempt with staff_ministry grants present (expect refusal)'
-\ir ../rollbacks/539_departments_ownership_primary_scope_rollback.sql
+\ir ../../rollbacks/539_departments_ownership_primary_scope_rollback.sql
 \set rb_refused :ERROR
 \set ON_ERROR_STOP 1
 
@@ -475,7 +475,7 @@ DELETE FROM public.user_permissions WHERE scope_type = 'staff_ministry';
 DELETE FROM public.user_roles WHERE scope_type = 'staff_ministry';
 
 \echo '--- rollback 539'
-\ir ../rollbacks/539_departments_ownership_primary_scope_rollback.sql
+\ir ../../rollbacks/539_departments_ownership_primary_scope_rollback.sql
 
 DO $rb$
 BEGIN
@@ -502,7 +502,7 @@ END
 $rb$;
 
 \echo '--- rollback again (idempotent)'
-\ir ../rollbacks/539_departments_ownership_primary_scope_rollback.sql
+\ir ../../rollbacks/539_departments_ownership_primary_scope_rollback.sql
 SELECT t.ok('rb', 'rollback is idempotent',
   NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname LIKE '%require_department_owner%' AND NOT tgisinternal));
 

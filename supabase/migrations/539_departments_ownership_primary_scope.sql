@@ -19,7 +19,7 @@
 --    also accept 'staff_ministry' (scope_id = staff_ministries.id).
 --
 -- Contract: docs/contracts/departments-539-ownership-primary-scope.md
--- Rollback: supabase/scripts/rollbacks/539_departments_ownership_primary_scope_rollback.sql
+-- Rollback: supabase/rollbacks/539_departments_ownership_primary_scope_rollback.sql
 -- Tests:    supabase/scripts/tests/departments_539_ownership_primary_scope.sql
 -- ============================================================
 
