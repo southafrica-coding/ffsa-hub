@@ -3,6 +3,14 @@
 -- captured during L10 Conclude, and supporting indexes for 13-week rolling
 -- Scorecard grids and meeting history/KPI aggregates.
 
+-- lock_timeout (Hub Review #887 S7): the foreign keys below briefly lock
+-- staff_ministries, users, rocks, l10_teams and l10_meetings, and the four
+-- indexes at the end lock existing L10 tables. Session-level SET (not SET
+-- LOCAL) because 534-537 are applied by hand in the Supabase SQL Editor as
+-- plain scripts without a BEGIN/COMMIT wrapper, where SET LOCAL is a no-op.
+-- RESET at the end of the file so the setting does not leak to later statements.
+SET lock_timeout = '5s';
+
 -- ============================================================================
 -- 1. Rock access helper functions (mirror public.rocks RLS for milestones)
 -- ============================================================================
@@ -102,7 +110,11 @@ CREATE POLICY "L10 rock milestones insert"
   ON public.l10_rock_milestones
   FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT public.l10_can_write_rock(rock_id)));
+  WITH CHECK (
+    (SELECT public.l10_can_write_rock(rock_id))
+    -- S1: audit column must be the caller (NULL is filled with auth.uid() by trigger)
+    AND created_by = (SELECT auth.uid())
+  );
 
 DROP POLICY IF EXISTS "L10 rock milestones update" ON public.l10_rock_milestones;
 CREATE POLICY "L10 rock milestones update"
@@ -199,7 +211,11 @@ CREATE POLICY "L10 cascading messages insert"
   ON public.l10_cascading_messages
   FOR INSERT
   TO authenticated
-  WITH CHECK ((SELECT public.l10_can_access_team(from_team_id)));
+  WITH CHECK (
+    (SELECT public.l10_can_access_team(from_team_id))
+    -- S1: audit column must be the caller (NULL is filled with auth.uid() by trigger)
+    AND created_by = (SELECT auth.uid())
+  );
 
 DROP POLICY IF EXISTS "L10 cascading messages update" ON public.l10_cascading_messages;
 CREATE POLICY "L10 cascading messages update"
@@ -234,6 +250,113 @@ CREATE POLICY "L10 cascading messages delete"
     )
   );
 
+-- ----------------------------------------------------------------------------
+-- 3b. Audit + update guards (Hub Review #887 S1 and M2)
+-- ----------------------------------------------------------------------------
+
+-- S1: default created_by to the caller when the client omits it. Runs BEFORE
+-- INSERT, i.e. before the RLS WITH CHECK, so an omitted value passes
+-- "created_by = auth.uid()" and a spoofed value fails it.
+CREATE OR REPLACE FUNCTION public.l10_set_created_by()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.created_by IS NULL THEN
+    NEW.created_by := (SELECT auth.uid());
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.l10_set_created_by() FROM PUBLIC, anon;
+
+DROP TRIGGER IF EXISTS l10_rock_milestones_set_created_by ON public.l10_rock_milestones;
+CREATE TRIGGER l10_rock_milestones_set_created_by
+  BEFORE INSERT ON public.l10_rock_milestones
+  FOR EACH ROW
+  EXECUTE FUNCTION public.l10_set_created_by();
+
+DROP TRIGGER IF EXISTS l10_cascading_messages_set_created_by ON public.l10_cascading_messages;
+CREATE TRIGGER l10_cascading_messages_set_created_by
+  BEFORE INSERT ON public.l10_cascading_messages
+  FOR EACH ROW
+  EXECUTE FUNCTION public.l10_set_created_by();
+
+-- M2: cascading message UPDATE guard.
+--   * Admins and trusted server-side sessions (auth.uid() IS NULL) are exempt.
+--   * created_by is immutable for every non-admin caller.
+--   * Sending-team editors (l10_can_access_team(from_team_id)) may edit the
+--     message and acknowledgement, but cannot re-point meeting_id or
+--     from_team_id.
+--   * A target-department leader who is NOT a sending-team editor may only
+--     change acknowledged_at / acknowledged_by. acknowledged_by is pinned to
+--     the caller when acknowledging and may be cleared (NULL) to un-acknowledge.
+CREATE OR REPLACE FUNCTION public.l10_cascading_messages_update_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+BEGIN
+  IF v_uid IS NULL OR public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.created_by IS DISTINCT FROM OLD.created_by THEN
+    RAISE EXCEPTION 'l10_cascading_messages.created_by cannot be changed'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF public.l10_can_access_team(OLD.from_team_id) THEN
+    IF NEW.meeting_id IS DISTINCT FROM OLD.meeting_id
+       OR NEW.from_team_id IS DISTINCT FROM OLD.from_team_id THEN
+      RAISE EXCEPTION 'Cascading messages cannot be moved to another meeting or team'
+        USING ERRCODE = '42501';
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  -- Target-department leader path (acknowledgement only).
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.meeting_id IS DISTINCT FROM OLD.meeting_id
+     OR NEW.from_team_id IS DISTINCT FROM OLD.from_team_id
+     OR NEW.target_department_id IS DISTINCT FROM OLD.target_department_id
+     OR NEW.message IS DISTINCT FROM OLD.message
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Target department leaders may only acknowledge a cascading message'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.acknowledged_by IS DISTINCT FROM OLD.acknowledged_by
+     AND NEW.acknowledged_by IS NOT NULL
+     AND NEW.acknowledged_by IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'acknowledged_by must be the acknowledging user'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.acknowledged_at IS DISTINCT FROM OLD.acknowledged_at
+     AND NEW.acknowledged_at IS NOT NULL
+     AND NEW.acknowledged_by IS NULL THEN
+    NEW.acknowledged_by := v_uid;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.l10_cascading_messages_update_guard() FROM PUBLIC, anon;
+
+DROP TRIGGER IF EXISTS l10_cascading_messages_update_guard_trg ON public.l10_cascading_messages;
+CREATE TRIGGER l10_cascading_messages_update_guard_trg
+  BEFORE UPDATE ON public.l10_cascading_messages
+  FOR EACH ROW
+  EXECUTE FUNCTION public.l10_cascading_messages_update_guard();
+
 -- ============================================================================
 -- 4. 13-week rolling Scorecard & Meeting History KPI indexes
 -- ============================================================================
@@ -255,3 +378,5 @@ CREATE INDEX IF NOT EXISTS l10_meeting_attendees_team_meeting_rating_idx
 -- To-Do completion % KPI over recent meetings/weeks
 CREATE INDEX IF NOT EXISTS l10_todos_team_created_done_idx
   ON public.l10_todos (team_id, created_at DESC, done);
+
+RESET lock_timeout;

@@ -1,6 +1,28 @@
 -- Local PG 17 verification suite for migrations 534-537
--- Expects stub parent schema + 534-537 already applied.
--- Runs as superuser, switching to authenticated/anon with request.jwt.claim.sub.
+-- Uses ONLY committed files: the parent stub next to this file, the four
+-- migrations, and the four rollbacks. Never run against a Supabase project.
+--
+-- One-command reproduction from the repo root (fresh private PG 17 cluster):
+--
+--   D=$(mktemp -d) && PGBIN=/usr/lib/postgresql/17/bin && \
+--   $PGBIN/initdb -D $D/data -U postgres --auth=trust >/dev/null && \
+--   $PGBIN/pg_ctl -D $D/data -o "-p 55442 -k $D -c listen_addresses=''" -l $D/log -w start && \
+--   P="psql -h $D -p 55442 -U postgres -d postgres -v ON_ERROR_STOP=1" && \
+--   $P -q -f supabase/scripts/tests/departments_534_537_stub.sql && \
+--   for pass in 1 2; do for f in 534_department_requests 535_l10_v2_milestones_cascading 536_prayer_burn 537_department_receipts; do $P -q -f supabase/migrations/$f.sql || echo "FAIL $f"; done; done && \
+--   $P -f supabase/scripts/tests/departments_534_537.sql && \
+--   for f in 537_department_receipts 536_prayer_burn 535_l10_v2_milestones_cascading 534_department_requests; do $P -q -f supabase/rollbacks/$f.sql || echo "FAIL rollback $f"; done && \
+--   for f in 534_department_requests 535_l10_v2_milestones_cascading 536_prayer_burn 537_department_receipts; do $P -q -f supabase/migrations/$f.sql || echo "FAIL reapply $f"; done && \
+--   $P -f supabase/scripts/tests/departments_534_537.sql; \
+--   $PGBIN/pg_ctl -D $D/data -m immediate stop; rm -rf $D
+--
+--   (Adjust PGBIN to your PG 17 bin directory.)
+--
+-- Expected: both suite runs print
+--   NOTICE:  ALL 57 CHECKS PASSED
+--   NOTICE:  ALL 49 REVIEW-FIX CHECKS PASSED
+-- (106 checks: the original 57 plus 49 for Hub Review #887 M1, M2, S1-S4 and guard privileges).
+-- The suite runs as superuser and switches to authenticated/anon with request.jwt.claim.sub.
 
 DO $$
 DECLARE
@@ -425,5 +447,398 @@ BEGIN
 
   RESET ROLE;
   RAISE NOTICE 'ALL % CHECKS PASSED', v_checks;
+END;
+$$;
+
+-- ===========================================================================
+-- 5. Hub Review #887 follow-up: M1, M2, S1, S2, S3, S4 (+ guard privileges)
+-- ===========================================================================
+DO $$
+DECLARE
+  u_admin         uuid := '00000000-0000-4000-8000-000000000001';
+  u_dept_leader   uuid := '00000000-0000-4000-8000-000000000002';
+  u_dept_member   uuid := '00000000-0000-4000-8000-000000000003';
+  u_other_user    uuid := '00000000-0000-4000-8000-000000000004';
+  u_finance       uuid := '00000000-0000-4000-8000-000000000007';
+  u_pr_staff      uuid := '00000000-0000-4000-8000-000000000008';
+  u_l10_member    uuid := '00000000-0000-4000-8000-000000000009';
+  u_target_leader uuid := '00000000-0000-4000-8000-000000000011';
+
+  d_ops           uuid := '10000000-0000-4000-8000-000000000001';
+  d_pw            uuid := '10000000-0000-4000-8000-000000000002';
+  t_l10_ops       uuid := '20000000-0000-4000-8000-000000000001';
+  m_l10_1         uuid := '30000000-0000-4000-8000-000000000001';
+  r_ministry      uuid := '40000000-0000-4000-8000-000000000001';
+  r_team          uuid := '40000000-0000-4000-8000-000000000002';
+  bl_ops          uuid := '50000000-0000-4000-8000-000000000001';
+  bl_pw           uuid := '50000000-0000-4000-8000-000000000002';
+
+  v_id            uuid;
+  v_req           uuid;
+  v_msg           uuid;
+  v_rc            uuid;
+  v_rc_self       uuid;
+  v_burn          uuid;
+  v_slot          uuid;
+  v_cnt           integer;
+  v_caught        boolean;
+  v_uuid          uuid;
+  v_txt           text;
+  v_checks        integer := 0;
+BEGIN
+  -- Guard functions: anon / PUBLIC cannot execute
+  ASSERT NOT has_function_privilege('anon', 'public.department_requests_update_guard()', 'EXECUTE'), 'anon must not EXECUTE department_requests_update_guard';
+  ASSERT NOT has_function_privilege('anon', 'public.l10_set_created_by()', 'EXECUTE'), 'anon must not EXECUTE l10_set_created_by';
+  ASSERT NOT has_function_privilege('anon', 'public.l10_cascading_messages_update_guard()', 'EXECUTE'), 'anon must not EXECUTE l10_cascading_messages_update_guard';
+  ASSERT NOT has_function_privilege('anon', 'public.department_receipts_review_guard()', 'EXECUTE'), 'anon must not EXECUTE department_receipts_review_guard';
+  ASSERT NOT has_function_privilege('anon', 'public.department_receipts_budget_link_guard()', 'EXECUTE'), 'anon must not EXECUTE department_receipts_budget_link_guard';
+  ASSERT NOT EXISTS (
+    SELECT 1 FROM pg_proc p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND p.proname IN ('department_requests_update_guard','l10_set_created_by','l10_cascading_messages_update_guard',
+                         'department_receipts_review_guard','department_receipts_budget_link_guard','prayer_burn_slots_self_claim_guard')
+       AND NOT (p.prosecdef AND 'search_path=""' = ANY (p.proconfig))
+  ), 'guard functions must be SECURITY DEFINER with search_path = ''''';
+  v_checks := v_checks + 6;
+
+  SET LOCAL ROLE authenticated;
+
+  -- -------------------------------------------------------------------------
+  -- S2: department_requests requester_id / title guard
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_other_user::text, true);
+  INSERT INTO public.department_requests (department_id, requester_id, title)
+  VALUES (d_ops, u_other_user, 'Original title')
+  RETURNING id INTO v_req;
+
+  PERFORM set_config('request.jwt.claim.sub', u_dept_member::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_requests SET requester_id = u_dept_member WHERE id = v_req;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S2: dept member must not change requester_id';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_requests SET title = 'Hijacked title' WHERE id = v_req;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S2: dept member (not requester/leader) must not change title';
+
+  UPDATE public.department_requests SET status = 'in_progress', priority = 'high' WHERE id = v_req;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S2: dept member can still triage (status/priority)';
+  v_checks := v_checks + 3;
+
+  PERFORM set_config('request.jwt.claim.sub', u_dept_leader::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_requests SET requester_id = u_dept_leader WHERE id = v_req;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S2: dept leader must not change requester_id';
+
+  UPDATE public.department_requests SET title = 'Clarified by leader' WHERE id = v_req;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S2: dept leader may change title';
+  v_checks := v_checks + 2;
+
+  -- requester who is a department member may change own title
+  PERFORM set_config('request.jwt.claim.sub', u_dept_member::text, true);
+  INSERT INTO public.department_requests (department_id, requester_id, title)
+  VALUES (d_ops, u_dept_member, 'Member own request')
+  RETURNING id INTO v_id;
+  UPDATE public.department_requests SET title = 'Member own request (edited)' WHERE id = v_id;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S2: requester may change own title';
+  v_checks := v_checks + 1;
+
+  PERFORM set_config('request.jwt.claim.sub', u_admin::text, true);
+  UPDATE public.department_requests SET requester_id = u_dept_member, title = 'Admin edit' WHERE id = v_req;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S2: admin may change requester_id and title';
+  v_checks := v_checks + 1;
+
+  -- -------------------------------------------------------------------------
+  -- S1: created_by on INSERT
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_l10_member::text, true);
+  v_caught := false;
+  BEGIN
+    INSERT INTO public.l10_cascading_messages (meeting_id, from_team_id, target_department_id, message, created_by)
+    VALUES (m_l10_1, t_l10_ops, d_pw, 'spoof', u_admin);
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S1: cascading message insert must not spoof created_by';
+
+  INSERT INTO public.l10_cascading_messages (meeting_id, from_team_id, target_department_id, message)
+  VALUES (m_l10_1, t_l10_ops, d_pw, 'Original cascading message')
+  RETURNING id, created_by INTO v_msg, v_uuid;
+  ASSERT v_uuid = u_l10_member, 'S1: omitted cascading created_by defaults to caller';
+  v_checks := v_checks + 2;
+
+  PERFORM set_config('request.jwt.claim.sub', u_dept_leader::text, true);
+  v_caught := false;
+  BEGIN
+    INSERT INTO public.l10_rock_milestones (rock_id, title, created_by)
+    VALUES (r_ministry, 'spoof', u_admin);
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S1: milestone insert must not spoof created_by';
+
+  INSERT INTO public.l10_rock_milestones (rock_id, title)
+  VALUES (r_ministry, 'Milestone without created_by')
+  RETURNING created_by INTO v_uuid;
+  ASSERT v_uuid = u_dept_leader, 'S1: omitted milestone created_by defaults to caller';
+  v_checks := v_checks + 2;
+
+  PERFORM set_config('request.jwt.claim.sub', u_l10_member::text, true);
+  INSERT INTO public.l10_rock_milestones (rock_id, title, created_by)
+  VALUES (r_team, 'Team milestone', u_l10_member)
+  RETURNING created_by INTO v_uuid;
+  ASSERT v_uuid = u_l10_member, 'S1: explicit created_by = caller is accepted';
+  v_checks := v_checks + 1;
+
+  -- -------------------------------------------------------------------------
+  -- M2: target leader may only acknowledge
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_target_leader::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.l10_cascading_messages SET message = 'Rewritten by target leader' WHERE id = v_msg;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M2: target leader must not rewrite message';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.l10_cascading_messages SET created_by = u_target_leader WHERE id = v_msg;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M2: target leader must not change created_by';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.l10_cascading_messages SET target_department_id = NULL WHERE id = v_msg;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M2: target leader must not re-target message';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.l10_cascading_messages SET acknowledged_at = now(), acknowledged_by = u_dept_leader WHERE id = v_msg;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M2: target leader must not acknowledge as someone else';
+  v_checks := v_checks + 4;
+
+  UPDATE public.l10_cascading_messages SET acknowledged_at = now() WHERE id = v_msg;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  SELECT acknowledged_by INTO v_uuid FROM public.l10_cascading_messages WHERE id = v_msg;
+  ASSERT v_cnt = 1 AND v_uuid = u_target_leader, 'M2: target leader acknowledges; acknowledged_by pinned to caller';
+
+  UPDATE public.l10_cascading_messages SET acknowledged_at = NULL, acknowledged_by = NULL WHERE id = v_msg;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'M2: target leader may clear acknowledgement';
+  v_checks := v_checks + 2;
+
+  -- sending team editor
+  PERFORM set_config('request.jwt.claim.sub', u_l10_member::text, true);
+  UPDATE public.l10_cascading_messages SET message = 'Edited by sending team' WHERE id = v_msg;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'M2: sending team member may edit message';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.l10_cascading_messages SET created_by = u_admin WHERE id = v_msg;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M2: sending team must not change created_by';
+  v_checks := v_checks + 2;
+
+  -- -------------------------------------------------------------------------
+  -- S3: volunteer cannot change slot notes
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_pr_staff::text, true);
+  INSERT INTO public.prayer_burns (title, starts_at, ends_at, status)
+  VALUES ('S3 Burn', '2027-02-01 18:00+02', '2027-02-02 18:00+02', 'open')
+  RETURNING id INTO v_burn;
+  INSERT INTO public.prayer_burn_slots (burn_id, starts_at, ends_at, notes)
+  VALUES (v_burn, '2027-02-01 18:00+02', '2027-02-01 19:00+02', 'staff note')
+  RETURNING id INTO v_slot;
+
+  PERFORM set_config('request.jwt.claim.sub', u_other_user::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.prayer_burn_slots SET worship_leader_id = u_other_user, notes = 'changed by volunteer' WHERE id = v_slot;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S3: volunteer must not change slot notes while claiming';
+
+  UPDATE public.prayer_burn_slots SET worship_leader_id = u_other_user WHERE id = v_slot;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S3: volunteer can still claim a seat without touching notes';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.prayer_burn_slots SET worship_leader_id = NULL, notes = NULL WHERE id = v_slot;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S3: volunteer must not clear slot notes while releasing';
+  v_checks := v_checks + 3;
+
+  PERFORM set_config('request.jwt.claim.sub', u_pr_staff::text, true);
+  UPDATE public.prayer_burn_slots SET notes = 'staff updated note' WHERE id = v_slot;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'S3: prayer room staff may edit slot notes';
+  v_checks := v_checks + 1;
+
+  -- -------------------------------------------------------------------------
+  -- S4: budget link must belong to the receipt department
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_other_user::text, true);
+  v_caught := false;
+  BEGIN
+    INSERT INTO public.department_receipts (department_id, budget_link_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+    VALUES (d_ops, bl_pw, u_other_user, 1000, 'X', '2026-12-23', 'r/x.jpg');
+  EXCEPTION WHEN check_violation THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'S4: receipt must not use another department''s budget link';
+
+  INSERT INTO public.department_receipts (department_id, budget_link_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES (d_ops, bl_ops, u_other_user, 45990, 'Builders', '2026-12-23', 'r/a.jpg')
+  RETURNING id INTO v_rc;
+  ASSERT v_rc IS NOT NULL, 'S4: receipt with own department budget link is accepted';
+  v_checks := v_checks + 2;
+
+  -- -------------------------------------------------------------------------
+  -- M1: receipt reviewer guard
+  -- -------------------------------------------------------------------------
+  PERFORM set_config('request.jwt.claim.sub', u_dept_leader::text, true);
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET amount_cents = 1 WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not change amount_cents';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET submitted_by = u_dept_leader WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not change submitted_by';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET storage_path = 'r/other.jpg' WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not change storage_path';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET merchant = 'Other', currency = 'USD', department_id = d_pw WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege OR check_violation THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not change merchant/currency/department';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET status = 'approved', reviewed_by = u_finance WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not forge reviewed_by';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET status = 'synced_xero', xero_ref = 'XERO-SKIP' WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: submitted receipt cannot jump straight to synced_xero';
+  v_checks := v_checks + 6;
+
+  UPDATE public.department_receipts SET status = 'approved', reviewed_at = now(), decision_note = 'OK' WHERE id = v_rc;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  SELECT reviewed_by INTO v_uuid FROM public.department_receipts WHERE id = v_rc;
+  ASSERT v_cnt = 1 AND v_uuid = u_dept_leader, 'M1: reviewer approves; reviewed_by pinned to caller';
+  v_checks := v_checks + 1;
+
+  -- self-approval: dept leader submits own receipt, then tries to approve it
+  PERFORM set_config('request.jwt.claim.sub', u_dept_leader::text, true);
+  INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES (d_ops, u_dept_leader, 2500, 'Self Shop', '2026-12-23', 'r/self.jpg')
+  RETURNING id INTO v_rc_self;
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET status = 'approved' WHERE id = v_rc_self;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not approve own receipt';
+  v_checks := v_checks + 1;
+
+  PERFORM set_config('request.jwt.claim.sub', u_finance::text, true);
+  UPDATE public.department_receipts SET status = 'approved' WHERE id = v_rc_self;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'M1: finance admin may approve the leader''s receipt';
+
+  UPDATE public.department_receipts
+     SET status = 'synced_xero', xero_ref = 'XERO-M1-0001', xero_synced_at = now()
+   WHERE id = v_rc;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'M1: finance admin may sync an approved receipt';
+  v_checks := v_checks + 2;
+
+  PERFORM set_config('request.jwt.claim.sub', u_dept_leader::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET status = 'submitted', xero_ref = NULL WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not revert a synced_xero receipt';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET xero_ref = 'XERO-CHANGED' WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not change xero_ref of a synced receipt';
+
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET status = 'approved' WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: reviewer must not move synced_xero back to approved';
+
+  DELETE FROM public.department_receipts WHERE id = v_rc;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 0, 'M1: synced receipt still cannot be deleted by reviewer';
+
+  SELECT status, xero_ref INTO v_txt, v_txt FROM public.department_receipts WHERE id = v_rc;
+  SELECT count(*) INTO v_cnt FROM public.department_receipts WHERE id = v_rc AND status = 'synced_xero' AND xero_ref = 'XERO-M1-0001';
+  ASSERT v_cnt = 1, 'M1: synced receipt unchanged after blocked attempts';
+  v_checks := v_checks + 5;
+
+  PERFORM set_config('request.jwt.claim.sub', u_finance::text, true);
+  v_caught := false;
+  BEGIN
+    UPDATE public.department_receipts SET xero_synced_at = NULL WHERE id = v_rc;
+  EXCEPTION WHEN insufficient_privilege THEN v_caught := true;
+  END;
+  ASSERT v_caught, 'M1: finance admin must not clear xero_synced_at of a synced receipt';
+  v_checks := v_checks + 1;
+
+  -- admin override
+  PERFORM set_config('request.jwt.claim.sub', u_admin::text, true);
+  UPDATE public.department_receipts SET status = 'approved', amount_cents = 46000 WHERE id = v_rc;
+  GET DIAGNOSTICS v_cnt = ROW_COUNT;
+  ASSERT v_cnt = 1, 'M1: admin may correct a synced receipt';
+  v_checks := v_checks + 1;
+
+  RESET ROLE;
+  RAISE NOTICE 'ALL % REVIEW-FIX CHECKS PASSED', v_checks;
 END;
 $$;

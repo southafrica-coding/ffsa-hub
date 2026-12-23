@@ -66,6 +66,52 @@ CREATE TRIGGER department_requests_set_updated_at
   FOR EACH ROW
   EXECUTE FUNCTION public.handle_updated_at();
 
+-- Update guard (Hub Review #887 S2):
+--   * requester_id is immutable for everyone except admins (and trusted
+--     server-side sessions with no end-user JWT, auth.uid() IS NULL).
+--   * title may only be changed by the requester, a leader of the request's
+--     department, or an admin. Regular department members can still triage
+--     (status, priority, assignee, resolution fields) but cannot rewrite the
+--     requester's title.
+-- Trigger names sort after department_requests_set_updated_at, and updated_at
+-- is deliberately not compared here.
+CREATE OR REPLACE FUNCTION public.department_requests_update_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+BEGIN
+  IF v_uid IS NULL OR public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.requester_id IS DISTINCT FROM OLD.requester_id THEN
+    RAISE EXCEPTION 'department_requests.requester_id cannot be changed'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.title IS DISTINCT FROM OLD.title
+     AND OLD.requester_id IS DISTINCT FROM v_uid
+     AND NOT public.dept_is_ministry_leader(OLD.department_id) THEN
+    RAISE EXCEPTION 'Only the requester, a department leader, or an admin may change a request title'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.department_requests_update_guard() FROM PUBLIC, anon;
+
+DROP TRIGGER IF EXISTS department_requests_update_guard_trg ON public.department_requests;
+CREATE TRIGGER department_requests_update_guard_trg
+  BEFORE UPDATE ON public.department_requests
+  FOR EACH ROW
+  EXECUTE FUNCTION public.department_requests_update_guard();
+
 -- Row Level Security & least-privilege grants
 ALTER TABLE public.department_requests ENABLE ROW LEVEL SECURITY;
 

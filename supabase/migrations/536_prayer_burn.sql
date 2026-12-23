@@ -159,7 +159,7 @@ CREATE TRIGGER prayer_burn_slots_set_updated_at
   EXECUTE FUNCTION public.handle_updated_at();
 
 -- Guard trigger so non-staff self-claim/release cannot mutate schedule metadata
--- or overwrite another user's seat.
+-- or staff-owned notes, or overwrite another user's seat.
 CREATE OR REPLACE FUNCTION public.prayer_burn_slots_self_claim_guard()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -177,7 +177,8 @@ BEGIN
   IF NEW.burn_id IS DISTINCT FROM OLD.burn_id
      OR NEW.starts_at IS DISTINCT FROM OLD.starts_at
      OR NEW.ends_at IS DISTINCT FROM OLD.ends_at
-     OR NEW.reminder_sent_at IS DISTINCT FROM OLD.reminder_sent_at THEN
+     OR NEW.reminder_sent_at IS DISTINCT FROM OLD.reminder_sent_at
+     OR NEW.notes IS DISTINCT FROM OLD.notes THEN
     RAISE EXCEPTION 'Only prayer room staff may modify burn slot schedule metadata'
       USING ERRCODE = '42501';
   END IF;

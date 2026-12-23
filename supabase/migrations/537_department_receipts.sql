@@ -155,3 +155,148 @@ CREATE POLICY "Department receipts delete"
       OR (SELECT public.is_admin())
     )
   );
+
+-- ============================================================================
+-- 3. Integrity guards (Hub Review #887 S4 and M1)
+-- ============================================================================
+
+-- S4: a receipt's budget link must belong to the receipt's department.
+-- SECURITY DEFINER so the check sees the link regardless of the caller's RLS
+-- visibility on department_budget_links.
+CREATE OR REPLACE FUNCTION public.department_receipts_budget_link_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+BEGIN
+  IF NEW.budget_link_id IS NOT NULL
+     AND NOT EXISTS (
+       SELECT 1
+         FROM public.department_budget_links bl
+        WHERE bl.id = NEW.budget_link_id
+          AND bl.staff_ministry_id = NEW.department_id
+     ) THEN
+    RAISE EXCEPTION 'budget_link_id must belong to the receipt''s department'
+      USING ERRCODE = '23514';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.department_receipts_budget_link_guard() FROM PUBLIC, anon;
+
+DROP TRIGGER IF EXISTS department_receipts_budget_link_guard_trg ON public.department_receipts;
+CREATE TRIGGER department_receipts_budget_link_guard_trg
+  BEFORE INSERT OR UPDATE ON public.department_receipts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.department_receipts_budget_link_guard();
+
+-- M1: reviewer UPDATE guard. The UPDATE policy only checks
+-- dept_can_review_receipt(department_id); this trigger limits WHAT a non-admin
+-- reviewer may change. Admins and trusted server-side sessions (auth.uid() IS
+-- NULL, e.g. service_role jobs) are exempt.
+--   * Submitted content is immutable after submit: department_id,
+--     budget_link_id, submitted_by, amount_cents, currency, merchant,
+--     receipt_date, storage_path, category, notes, created_at.
+--   * A synced_xero receipt cannot be moved to another status, and xero_ref /
+--     xero_synced_at cannot be changed or cleared once set. This keeps the
+--     "reviewer may delete only while status <> 'synced_xero'" rule intact.
+--   * Allowed non-admin transitions: submitted -> approved | rejected,
+--     approved -> synced_xero | rejected, rejected -> approved.
+--   * On a review decision (status -> approved/rejected, or reviewed_by
+--     changed) reviewed_by must be the caller; NULL is filled with auth.uid().
+--   * The submitter cannot approve, reject, or sync their own receipt.
+CREATE OR REPLACE FUNCTION public.department_receipts_review_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+  v_status_changed boolean := NEW.status IS DISTINCT FROM OLD.status;
+  v_decision boolean;
+BEGIN
+  IF v_uid IS NULL OR public.is_admin() THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.department_id IS DISTINCT FROM OLD.department_id
+     OR NEW.budget_link_id IS DISTINCT FROM OLD.budget_link_id
+     OR NEW.submitted_by IS DISTINCT FROM OLD.submitted_by
+     OR NEW.amount_cents IS DISTINCT FROM OLD.amount_cents
+     OR NEW.currency IS DISTINCT FROM OLD.currency
+     OR NEW.merchant IS DISTINCT FROM OLD.merchant
+     OR NEW.receipt_date IS DISTINCT FROM OLD.receipt_date
+     OR NEW.storage_path IS DISTINCT FROM OLD.storage_path
+     OR NEW.category IS DISTINCT FROM OLD.category
+     OR NEW.notes IS DISTINCT FROM OLD.notes
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Submitted receipt details cannot be changed after submission'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF OLD.status = 'synced_xero' THEN
+    IF v_status_changed THEN
+      RAISE EXCEPTION 'A receipt synced to Xero cannot be moved back to another status'
+        USING ERRCODE = '42501';
+    END IF;
+    IF NEW.xero_ref IS DISTINCT FROM OLD.xero_ref
+       OR NEW.xero_synced_at IS DISTINCT FROM OLD.xero_synced_at THEN
+      RAISE EXCEPTION 'Xero reference of a synced receipt cannot be changed'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF OLD.xero_ref IS NOT NULL AND NEW.xero_ref IS DISTINCT FROM OLD.xero_ref THEN
+    RAISE EXCEPTION 'xero_ref cannot be changed or cleared once set'
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF v_status_changed AND NOT (
+       (OLD.status = 'submitted' AND NEW.status IN ('approved', 'rejected'))
+    OR (OLD.status = 'approved'  AND NEW.status IN ('synced_xero', 'rejected'))
+    OR (OLD.status = 'rejected'  AND NEW.status = 'approved')
+  ) THEN
+    RAISE EXCEPTION 'Invalid receipt status transition % -> %', OLD.status, NEW.status
+      USING ERRCODE = '42501';
+  END IF;
+
+  IF NEW.status <> 'synced_xero'
+     AND (NEW.xero_ref IS DISTINCT FROM OLD.xero_ref
+          OR NEW.xero_synced_at IS DISTINCT FROM OLD.xero_synced_at) THEN
+    RAISE EXCEPTION 'Xero fields may only be set when marking a receipt synced_xero'
+      USING ERRCODE = '42501';
+  END IF;
+
+  v_decision := (v_status_changed AND NEW.status IN ('approved', 'rejected'))
+             OR NEW.reviewed_by IS DISTINCT FROM OLD.reviewed_by;
+
+  IF v_decision THEN
+    IF NEW.reviewed_by IS NULL THEN
+      NEW.reviewed_by := v_uid;
+    ELSIF NEW.reviewed_by IS DISTINCT FROM v_uid THEN
+      RAISE EXCEPTION 'reviewed_by must be the reviewing user'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  IF (v_decision OR (v_status_changed AND NEW.status = 'synced_xero'))
+     AND OLD.submitted_by = v_uid THEN
+    RAISE EXCEPTION 'You cannot review or sync a receipt you submitted'
+      USING ERRCODE = '42501';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.department_receipts_review_guard() FROM PUBLIC, anon;
+
+DROP TRIGGER IF EXISTS department_receipts_review_guard_trg ON public.department_receipts;
+CREATE TRIGGER department_receipts_review_guard_trg
+  BEFORE UPDATE ON public.department_receipts
+  FOR EACH ROW
+  EXECUTE FUNCTION public.department_receipts_review_guard();

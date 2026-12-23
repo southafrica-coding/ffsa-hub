@@ -107,7 +107,7 @@ Unified Department Service Desk & Triage Inbox (powers `/api/departments/[slug]/
 ### RLS & Self-Claim Guard
 - `prayer_burns`: active users `SELECT` where `status <> 'draft'`; `is_prayer_room_staff()` / `is_admin()` have full CRUD including drafts.
 - `prayer_burn_slots`: active users `SELECT` slots of non-draft burns and `UPDATE` to self-claim an open seat or release their own seat while burn `status IN ('open', 'live')`.
-- `BEFORE UPDATE` trigger `prayer_burn_slots_self_claim_guard()` blocks non-staff callers from mutating `burn_id`, `starts_at`, `ends_at`, `reminder_sent_at`, or overwriting another user's claimed seat (`ERRCODE 42501`).
+- `BEFORE UPDATE` trigger `prayer_burn_slots_self_claim_guard()` blocks non-staff callers from mutating `burn_id`, `starts_at`, `ends_at`, `reminder_sent_at`, staff-owned `notes`, or overwriting another user's claimed seat (`ERRCODE 42501`).
 
 ---
 
@@ -146,5 +146,49 @@ Unified Department Service Desk & Triage Inbox (powers `/api/departments/[slug]/
 ---
 
 ## Rollback Scripts & Local PG 17 Test Suite
-- Rollbacks: `supabase/scripts/rollbacks/534_department_requests.down.sql` through `537_department_receipts.down.sql`
-- PG 17 Verification: `supabase/scripts/tests/departments_534_537.sql`
+- Rollbacks (in `supabase/rollbacks/`, matching the other 48 rollbacks on the base branch): `supabase/rollbacks/534_department_requests.sql`, `535_l10_v2_milestones_cascading.sql`, `536_prayer_burn.sql`, `537_department_receipts.sql`. Run in reverse order 537 -> 534. They drop only objects created by 534-537, including the guard functions added in the review follow-up, and are safe to run twice.
+- PG 17 verification: `supabase/scripts/tests/departments_534_537.sql`, with the committed parent-schema stub `supabase/scripts/tests/departments_534_537_stub.sql` (local test use only). The one-command reproduction is in the test file header. Expected output per suite run: `ALL 57 CHECKS PASSED` and `ALL 49 REVIEW-FIX CHECKS PASSED` (106 checks).
+
+---
+
+## 5. Migration numbering
+
+534-537 intentionally start above 521 (the highest migration on `main` and on prod). 522-532 are reserved for the existing `feat/departments-services` branch migrations once `main` is synced into it, and 533 is reserved for #854. 538 is the Departments RLS/index hardening PR (#888), which merges after #887.
+
+---
+
+## 6. Guard triggers and invariants (Hub Review #887 follow-up)
+
+All guard functions are `SECURITY DEFINER`, `SET search_path = ''`, use schema-qualified names, and have `EXECUTE` revoked from `PUBLIC` and `anon`. Guard errors raise `ERRCODE 42501` (insufficient privilege), except the budget-link check, which raises `23514` (check violation).
+
+Every guard exempts admins (`public.is_admin()`) and trusted server-side sessions with no end-user JWT (`(select auth.uid()) IS NULL`, e.g. service-role jobs or SQL migrations).
+
+### 534 `department_requests`: `department_requests_update_guard()` (`BEFORE UPDATE`) — S2
+- `requester_id` is immutable for every non-admin caller.
+- `title` may be changed only by the requester, a leader of the request's department, or an admin. Regular department members can still triage (status, priority, assignee, resolution fields).
+
+### 535 `l10_rock_milestones` / `l10_cascading_messages` — S1
+- INSERT policies require `created_by = (select auth.uid())`.
+- BEFORE INSERT trigger `l10_set_created_by()` fills `created_by` with `auth.uid()` when the client omits it (BEFORE triggers run before the RLS WITH CHECK).
+
+### 535 `l10_cascading_messages`: `l10_cascading_messages_update_guard()` (`BEFORE UPDATE`) — M2
+- `created_by` is immutable for every non-admin caller.
+- Sending-team editors (`l10_can_access_team(from_team_id)`) may edit `message`, `target_department_id` and acknowledgement fields, but cannot change `meeting_id` or `from_team_id`.
+- A target-department leader who is not a sending-team editor may change only `acknowledged_at` and `acknowledged_by`. `acknowledged_by` must be the caller when set (it is filled with the caller when only `acknowledged_at` is set) and may be cleared to NULL to un-acknowledge. `message`, `created_by`, `meeting_id`, `from_team_id`, `target_department_id`, `id` and `created_at` cannot be changed by them.
+
+### 535 lock timeout — S7
+- `SET lock_timeout = '5s';` at the top of 535 and `RESET lock_timeout;` at the end. Session-level (not `SET LOCAL`) because these migrations are applied by hand in the Supabase SQL Editor without a BEGIN/COMMIT wrapper.
+
+### 536 `prayer_burn_slots`: `prayer_burn_slots_self_claim_guard()` — S3
+- Non-staff volunteers claiming or releasing a seat also cannot change `notes` (staff-owned), in addition to `burn_id`, `starts_at`, `ends_at`, `reminder_sent_at` and another user's seat.
+
+### 537 `department_receipts`: `department_receipts_budget_link_guard()` (`BEFORE INSERT OR UPDATE`) — S4
+- When `budget_link_id IS NOT NULL`, the referenced `department_budget_links` row must have `staff_ministry_id = department_id`.
+
+### 537 `department_receipts`: `department_receipts_review_guard()` (`BEFORE UPDATE`) — M1
+- Submitted content is immutable after submission for non-admins: `department_id`, `budget_link_id`, `submitted_by`, `amount_cents`, `currency`, `merchant`, `receipt_date`, `storage_path`, `category`, `notes`, `created_at`.
+- A `synced_xero` receipt cannot be moved to any other status, and `xero_ref` / `xero_synced_at` cannot be changed or cleared once the receipt is synced (`xero_ref` cannot be changed once set at all). The DELETE rule "reviewer while status <> 'synced_xero'" therefore cannot be bypassed by reverting the status.
+- Allowed non-admin status transitions: `submitted -> approved | rejected`, `approved -> synced_xero | rejected`, `rejected -> approved`. Xero fields may only be set while marking a receipt `synced_xero`.
+- On a review decision (status moves to `approved`/`rejected`, or `reviewed_by` changes), `reviewed_by` must be the caller; NULL is filled with `(select auth.uid())`.
+- The submitter cannot approve, reject, or sync their own receipt.
+- Admins keep full correction ability, including on synced receipts.
