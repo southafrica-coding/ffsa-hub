@@ -77,8 +77,11 @@ export function resolveTarget(href: string | null): Target {
   // A Leadership Track school's staff-decision tab has its own in-app screen.
   const sd = /^\/schools\/([0-9a-fA-F-]{36})\?(?:[^#]*&)?tab=staff_decision(?:[&#]|$)/.exec(href);
   if (sd) return { kind: "app", path: `/staff-decisions/${sd[1]}` };
-  const dept = /^\/departments\/([A-Za-z0-9_-]+)(?:[/?#]|$)/.exec(href);
-  if (dept) return { kind: "app", path: `/departments/${dept[1]}` };
+  const dept = /^\/departments\/([A-Za-z0-9_-]+)(?:\/([^?#]+))?\/?(?:[?#].*)?$/.exec(href);
+  if (dept) {
+    const rest = dept[2]?.replace(/\/+$/, "");
+    return { kind: "app", path: rest ? `/departments/${dept[1]}/${rest}` : `/departments/${dept[1]}` };
+  }
   const hit = IN_APP.filter((r) => matchesPrefix(href, r.web)).sort((a, b) => b.web.length - a.web.length)[0];
   if (!hit || hit.app === null) return { kind: "web", path: href };
   const id = hit.withId ? /^\/([A-Za-z0-9-]+)(?:[/?#]|$)/.exec(href.slice(hit.web.length))?.[1] : undefined;

@@ -1,11 +1,12 @@
-// API contract for Departments & Services. Pure: takes an ApiFetch.
+// API contract for Departments. Pure: takes an ApiFetch.
 //
 //   GET /api/departments           DepartmentSummary[] the caller can open
-//   GET /api/departments/[slug]    DepartmentHome (rocks, OKRs, people, budget)
+//   GET /api/departments/[slug]    DepartmentHome (goals, people, budget)
 //   GET /api/services              HubService[] the caller can use
 //
 // Parsed tolerantly so a newer server can grow without breaking the app.
-// A missing endpoint (404) is treated as "not on this Hub yet", not a crash.
+// A 404 on the collection means the feature is not on this Hub yet. A 404
+// or 403 on one slug means that department is missing or closed to the caller.
 
 import { z } from "zod";
 
@@ -152,6 +153,7 @@ export type DepartmentSummary = z.infer<typeof departmentSummarySchema>;
 export type DepartmentHome = z.infer<typeof departmentHomeSchema>;
 export type HubService = z.infer<typeof hubServiceSchema>;
 export type Rock = z.infer<typeof rockSchema>;
+export type DepartmentAccess = z.infer<typeof accessSchema>;
 
 export function getDepartments(apiFetch: ApiFetch, init?: Init) {
   return apiFetch("/api/departments", { ...init, schema: departmentListSchema });
@@ -165,19 +167,39 @@ export function getServices(apiFetch: ApiFetch, init?: Init) {
   return apiFetch("/api/services", { ...init, schema: serviceListSchema });
 }
 
-export function isUnavailable(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 404 || err.kind === "http");
+/** Collection endpoint missing: this Hub build does not have Departments yet. */
+export function isMissingEndpoint(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404;
 }
 
 export function isForbidden(err: unknown): boolean {
-  return err instanceof ApiError && err.kind === "forbidden";
+  return err instanceof ApiError && (err.kind === "forbidden" || err.status === 403);
 }
 
-export function loadErrorMessage(err: unknown): string {
+export function isNotFound(err: unknown): boolean {
+  return err instanceof ApiError && err.status === 404;
+}
+
+export function listErrorMessage(err: unknown): string {
   if (err instanceof ApiError) {
     if (err.kind === "forbidden") return strings.common.forbidden;
-    if (err.status === 404) return strings.common.unavailable;
+    if (err.status === 404) return strings.common.comingSoon;
     if (err.kind === "network" || err.kind === "timeout") return strings.common.network;
   }
   return strings.common.generic;
+}
+
+export function detailErrorMessage(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.kind === "forbidden" || err.status === 403 || err.status === 404) return strings.common.notFound;
+    if (err.kind === "network" || err.kind === "timeout") return strings.common.network;
+  }
+  if (err instanceof Error && err.message === "coming-soon") return strings.common.comingSoon;
+  if (err instanceof Error && err.message === "not found") return strings.common.notFound;
+  return strings.common.generic;
+}
+
+/** @deprecated Use listErrorMessage or detailErrorMessage. Kept for older tests. */
+export function loadErrorMessage(err: unknown): string {
+  return listErrorMessage(err);
 }

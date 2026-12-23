@@ -1,5 +1,5 @@
 import type { DepartmentHome } from "../api";
-import { departmentShareMessage, hasNoRocksYet, isSlug, sortDepartments } from "../logic";
+import { departmentShareMessage, hasNoRocksYet, isBudgetOnlyView, isSlug, sortDepartments, wantsWeeklyMeeting } from "../logic";
 
 const home = (rocks: DepartmentHome["rocks"]): DepartmentHome => ({
   department: {
@@ -53,7 +53,18 @@ describe("departments logic", () => {
     expect(rows.map((r) => r.slug)).toEqual(["a", "b"]);
   });
 
-  it("share text names the fallback when there are no rocks", () => {
-    expect(departmentShareMessage(home([]))).toMatch(/No quarterly rocks yet/);
+  it("share text names the fallback when there are no quarterly goals", () => {
+    expect(departmentShareMessage(home([]))).toMatch(/No quarterly goals yet/);
+  });
+
+  it("treats budgetOnly as a budget view", () => {
+    const row = home([]);
+    expect(isBudgetOnlyView({ ...row, department: { ...row.department, budgetOnly: true } })).toBe(true);
+    expect(isBudgetOnlyView(row)).toBe(false);
+  });
+
+  it("keeps a weekly-meeting sub-path", () => {
+    expect(wantsWeeklyMeeting(["l10"])).toBe(true);
+    expect(wantsWeeklyMeeting(["rocks"])).toBe(false);
   });
 });

@@ -15,9 +15,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import aesjs from "aes-js";
 import * as Crypto from "expo-crypto";
 import * as SecureStore from "expo-secure-store";
+import { Platform } from "react-native";
 
 const FORMAT_VERSION = 1;
 const KEY_BYTES = 32;
+const IS_WEB = Platform.OS === "web";
 const IV_BYTES = 16;
 const SHA256_BLOCK = 64;
 
@@ -61,6 +63,35 @@ function constantTimeEqual(a: Uint8Array, b: Uint8Array) {
 const hex = aesjs.utils.hex;
 const utf8 = aesjs.utils.utf8;
 
+// expo-secure-store's web build is an empty module. Expo web (screenshots,
+// local preview) keeps the wrapping keys in localStorage instead of a keychain.
+async function readSecret(name: string): Promise<string | null> {
+  if (IS_WEB) {
+    try {
+      return globalThis.localStorage?.getItem(name) ?? null;
+    } catch {
+      return null;
+    }
+  }
+  return SecureStore.getItemAsync(name);
+}
+
+async function writeSecret(name: string, value: string): Promise<void> {
+  if (IS_WEB) {
+    globalThis.localStorage?.setItem(name, value);
+    return;
+  }
+  await SecureStore.setItemAsync(name, value);
+}
+
+async function deleteSecret(name: string): Promise<void> {
+  if (IS_WEB) {
+    globalThis.localStorage?.removeItem(name);
+    return;
+  }
+  await SecureStore.deleteItemAsync(name);
+}
+
 function macInput(iv: Uint8Array, data: Uint8Array) {
   return concat(new Uint8Array([FORMAT_VERSION]), iv, data);
 }
@@ -88,7 +119,7 @@ export const largeSecureStore = {
   async getItem(key: string): Promise<string | null> {
     try {
       const [keyHex, blob] = await Promise.all([
-        SecureStore.getItemAsync(secureKeyName(key)),
+        readSecret(secureKeyName(key)),
         AsyncStorage.getItem(key),
       ]);
       if (!keyHex || !blob) return null;
@@ -116,13 +147,13 @@ export const largeSecureStore = {
       data: hex.fromBytes(data),
       mac: hex.fromBytes(mac),
     };
-    await SecureStore.setItemAsync(secureKeyName(key), hex.fromBytes(concat(encKey, macKey)));
+    await writeSecret(secureKeyName(key), hex.fromBytes(concat(encKey, macKey)));
     await AsyncStorage.setItem(key, JSON.stringify(envelope));
   },
 
   async removeItem(key: string): Promise<void> {
     await Promise.all([
-      SecureStore.deleteItemAsync(secureKeyName(key)),
+      deleteSecret(secureKeyName(key)),
       AsyncStorage.removeItem(key),
     ]);
   },

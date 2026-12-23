@@ -27,7 +27,7 @@ export const strings = {
     stuck: "Stuck",
     complete: "Complete",
   } satisfies Record<OkrStatus, string>,
-  shortcut: { title: "OKRs", subtitle: "Every ministry's objectives for this cycle" },
+  shortcut: { title: "Team goals", subtitle: "Every ministry's objectives for this cycle" },
   cycle: {
     label: "Cycle",
     current: (name: string) => `${name} (current)`,

@@ -58,7 +58,7 @@ describe("Home accessibility", () => {
   });
 
   it("success: headings, the band's Open names its item, rows say read state and browser cue in words", async () => {
-    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe(), "/api/notifications": FEED }));
+    mockFetch.mockImplementation(apiRoutes({ "/api/me": makeMe(), "/api/notifications": FEED, "/api/departments": [] }));
     await renderHome();
     expect(await screen.findByRole("header", { name: "Hello, Sample" })).toBeTruthy();
     expect(screen.getByRole("header", { name: "Needs you (1)" })).toBeTruthy();
@@ -67,7 +67,9 @@ describe("Home accessibility", () => {
     expect(screen.getByRole("button", { name: "Mark all 1 as read" })).toBeTruthy();
     expect(screen.getByRole("button", { name: /^Unread\. New booking request/ })).toBeTruthy();
     expect(screen.getByRole("link", { name: /^Practice room request\..*Opens in browser$/ })).toBeTruthy();
-    for (const name of ["My Finance", "My Tickets", "Bookings", "Departments & Services", "Me"]) {
+    expect(screen.queryByRole("button", { name: /^Share / })).toBeNull();
+    for (const name of ["My Finance", "My Tickets", "Bookings", "Departments", "Me"]) {
+      expect(await screen.findByRole("button", { name })).toBeTruthy();
       expect(screen.getByRole("button", { name }).props.accessibilityHint).toBeTruthy();
     }
     noProblems();

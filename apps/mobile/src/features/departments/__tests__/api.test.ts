@@ -1,7 +1,7 @@
 import { ApiError, createApiFetch } from "@/lib/api";
 
-import { getDepartment, getDepartments, getServices, loadErrorMessage } from "../api";
-import { loadDepartmentsIndex } from "../load";
+import { detailErrorMessage, getDepartment, getDepartments, getServices, listErrorMessage } from "../api";
+import { loadDepartmentHome, loadDepartmentsIndex } from "../load";
 import { strings } from "../strings";
 
 function server(respond: (url: string) => { status?: number; body?: unknown }) {
@@ -65,12 +65,18 @@ describe("GET /api/departments/[slug]", () => {
 });
 
 describe("loadDepartmentsIndex", () => {
-  it("is unavailable when both endpoints 404", async () => {
+  it("is unavailable when the departments endpoint 404s", async () => {
     const { apiFetch } = server(() => ({ status: 404, body: { error: "not found" } }));
-    await expect(loadDepartmentsIndex(apiFetch)).resolves.toEqual({ departments: [], services: [], unavailable: true });
+    await expect(loadDepartmentsIndex(apiFetch)).resolves.toEqual({
+      departments: [],
+      services: [],
+      unavailable: true,
+      servicesUnavailable: false,
+      servicesError: false,
+    });
   });
 
-  it("still shows departments when services 404", async () => {
+  it("still shows departments when services 404, and marks services unavailable", async () => {
     const { apiFetch } = server((url) =>
       url.endsWith("/api/services")
         ? { status: 404, body: {} }
@@ -80,16 +86,49 @@ describe("loadDepartmentsIndex", () => {
     expect(out.unavailable).toBe(false);
     expect(out.departments).toHaveLength(1);
     expect(out.services).toEqual([]);
+    expect(out.servicesUnavailable).toBe(true);
+    expect(out.servicesError).toBe(false);
+  });
+
+  it("does not treat a services 500 as an empty list", async () => {
+    const { apiFetch } = server((url) =>
+      url.endsWith("/api/services")
+        ? { status: 500, body: { error: "boom" } }
+        : { body: [{ slug: "media", name: "Media", access: {} }] },
+    );
+    const out = await loadDepartmentsIndex(apiFetch);
+    expect(out.departments).toHaveLength(1);
+    expect(out.services).toEqual([]);
+    expect(out.servicesError).toBe(true);
+    expect(out.servicesUnavailable).toBe(false);
   });
 });
 
-describe("loadErrorMessage", () => {
+describe("loadDepartmentHome", () => {
+  it("says coming soon when the collection 404s", async () => {
+    const { apiFetch } = server(() => ({ status: 404, body: {} }));
+    await expect(loadDepartmentHome(apiFetch, "media")).rejects.toThrow("coming-soon");
+  });
+
+  it("says not found when the collection is live but the slug 404s", async () => {
+    const { apiFetch } = server((url) =>
+      url.endsWith("/api/departments")
+        ? { body: [{ slug: "media", name: "Media", access: {} }] }
+        : { status: 404, body: {} },
+    );
+    await expect(loadDepartmentHome(apiFetch, "missing")).rejects.toMatchObject({ status: 404 });
+  });
+});
+
+describe("error messages", () => {
   it("uses plain words, never a status code", () => {
-    expect(loadErrorMessage(new ApiError("http", "x", 404))).toBe(strings.common.unavailable);
-    expect(loadErrorMessage(new ApiError("forbidden", "x", 403))).toBe(strings.common.forbidden);
-    expect(loadErrorMessage(new ApiError("network", "x"))).toBe(strings.common.network);
-    expect(loadErrorMessage(new Error("?"))).toBe(strings.common.generic);
+    expect(listErrorMessage(new ApiError("http", "x", 404))).toBe(strings.common.comingSoon);
+    expect(detailErrorMessage(new ApiError("http", "x", 404))).toBe(strings.common.notFound);
+    expect(detailErrorMessage(new ApiError("forbidden", "x", 403))).toBe(strings.common.notFound);
+    expect(listErrorMessage(new ApiError("network", "x"))).toBe(strings.common.network);
+    expect(listErrorMessage(new Error("?"))).toBe(strings.common.generic);
     expect(strings.common.generic).not.toMatch(/something went wrong/i);
     expect(strings.common.generic).not.toMatch(/\d{3}/);
+    expect(strings.common.notFound).toMatch(/don't have access/i);
   });
 });

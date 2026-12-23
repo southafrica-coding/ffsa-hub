@@ -16,6 +16,8 @@ import {
 import { clearSignOutReason, useSignOutReason } from "@/auth/sign-out-reason";
 import { Banner, Button, LargeTitle, Screen, Text, TextField } from "@/components";
 import { announce } from "@/lib/a11y";
+import { checkBiometrics } from "@/features/lock/biometrics";
+import { lockStrings } from "@/features/lock/strings";
 import { DEACTIVATED_MESSAGE } from "@/lib/api";
 import { getEnv } from "@/lib/env";
 import { supabase } from "@/lib/supabase";
@@ -39,6 +41,19 @@ export default function SignInScreen() {
   const [submitting, setSubmitting] = useState(false);
   const [cooldown, setCooldown] = useState<CooldownState>(initialCooldown);
   const [now, setNow] = useState(() => Date.now());
+  const [biometricHint, setBiometricHint] = useState<string | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void checkBiometrics().then((availability) => {
+      if (!alive || availability.status !== "available") return;
+      const name = lockStrings.biometricName(availability.kind);
+      setBiometricHint(`After you sign in, you can lock FFSA Hub with ${name} in Me › Settings. Your phone's passcode works too.`);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   // Tick once a second while cooling down, so the countdown stays live.
   const waitSeconds = secondsRemaining(cooldown, now);
@@ -188,9 +203,11 @@ export default function SignInScreen() {
           <ArrowUpRight size={14} color={colors.text} />
         </Pressable>
 
-        <Text variant="caption" tone="secondary" testID="face-id-copy">
-          After you sign in, you can lock FFSA Hub with Face ID in Me › Settings. Your phone&apos;s passcode works too.
-        </Text>
+        {biometricHint ? (
+          <Text variant="caption" tone="secondary" testID="face-id-copy">
+            {biometricHint}
+          </Text>
+        ) : null}
       </View>
     </Screen>
   );

@@ -18,6 +18,7 @@ jest.mock("@/features/shell", () => ({
   useMe: () => ({ status: "ready", me: null, error: null, refresh: jest.fn() }),
 }));
 jest.mock("@/features/schools/shortcut", () => ({ useSchoolsShortcut: () => false }));
+jest.mock("@/features/departments/shortcut", () => ({ useDepartmentsShortcut: () => false }));
 jest.mock("@/features/home/use-feed", () => ({
   useFeed: () => ({ status: "ready", items: [], asOf: 0, savedAt: null, notice: null, error: null, refreshing: false, refresh: jest.fn(), retry: jest.fn(), markRead: jest.fn() }),
 }));

@@ -21,7 +21,7 @@ on:
       submit:
         description: Submit the finished production build to TestFlight
         type: boolean
-        default: true
+        default: false
 
 permissions:
   contents: read
@@ -38,9 +38,6 @@ jobs:
       run:
         working-directory: apps/mobile
     env:
-      EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-      EXPO_ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
-      EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
       EXPO_NO_TELEMETRY: 1
     steps:
       - uses: actions/checkout@v7
@@ -54,6 +51,9 @@ jobs:
       - name: Check required secrets
         working-directory: .
         env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
           ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
         run: |
           missing=0
@@ -68,7 +68,7 @@ jobs:
       - name: Setup Expo and EAS
         uses: expo/expo-github-action@v9
         with:
-          eas-version: latest
+          eas-version: 28.5.0
           token: ${{ secrets.EXPO_TOKEN }}
 
       - name: Install mobile dependencies
@@ -85,8 +85,16 @@ jobs:
           echo "EXPO_ASC_API_KEY_PATH=$RUNNER_TEMP/asc/AuthKey.p8" >> "$GITHUB_ENV"
 
       - name: Build iOS production
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: eas build --platform ios --profile production --non-interactive --wait
 
       - name: Submit to TestFlight
         if: ${{ inputs.submit }}
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          EXPO_ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
         run: eas submit --platform ios --profile production --non-interactive --latest

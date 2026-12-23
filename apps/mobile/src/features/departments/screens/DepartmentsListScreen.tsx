@@ -25,7 +25,7 @@ import { refreshControlColors } from "@/theme/styles";
 import { space } from "@/theme/tokens";
 import { useTheme } from "@/theme/use-theme";
 
-import { loadErrorMessage } from "../api";
+import { listErrorMessage } from "../api";
 import { loadDepartmentsIndex, type DepartmentsIndex } from "../load";
 import { listShareMessage, sortDepartments, sortServices } from "../logic";
 import { strings } from "../strings";
@@ -43,12 +43,12 @@ export default function DepartmentsListScreen() {
     userId,
     cacheName: "departments.index",
     load,
-    errorMessage: loadErrorMessage,
+    errorMessage: listErrorMessage,
   });
 
   const data = state.status === "ready" ? state.data : null;
   const forbidden = state.status === "error" && state.message === strings.common.forbidden;
-  const unavailable = !!data?.unavailable || (state.status === "error" && state.message === strings.common.unavailable);
+  const comingSoon = !!data?.unavailable || (state.status === "error" && state.message === strings.common.comingSoon);
   const departments = sortDepartments(data?.departments ?? []);
   const services = sortServices(data?.services ?? []);
 
@@ -64,14 +64,14 @@ export default function DepartmentsListScreen() {
         {state.status === "loading" ? <SkeletonList label={s.loading} count={5} inset={false} /> : null}
         {forbidden ? (
           <EmptyState testID="forbidden" icon={Building2} title={s.title} body={strings.common.forbidden} />
-        ) : unavailable ? (
+        ) : comingSoon ? (
           <EmptyState
             testID="unavailable"
             icon={Building2}
-            title={s.title}
-            body={strings.common.unavailable}
-            actionLabel={strings.common.openWebsite}
-            onAction={() => void openWebPage("/departments", colors)}
+            title={strings.common.comingSoon}
+            body={strings.common.comingSoonBody}
+            actionLabel={strings.common.openMinistries}
+            onAction={() => void openWebPage("/ministry", colors)}
           />
         ) : state.status === "error" ? (
           <LoadError title={s.errorTitle} message={state.message} onRetry={retry} />
@@ -108,9 +108,13 @@ export default function DepartmentsListScreen() {
             )}
           </Bleed>
 
-          <SectionTitle title={s.services} meta={services.length} />
+          <SectionTitle title={s.services} meta={data.servicesError || data.servicesUnavailable ? undefined : services.length} />
           <Bleed>
-            {services.length === 0 ? (
+            {data.servicesError ? (
+              <LoadError title={s.servicesErrorTitle} message={strings.common.generic} onRetry={retry} />
+            ) : data.servicesUnavailable ? (
+              <EmptyState testID="services-unavailable" title={s.servicesUnavailableTitle} body={s.servicesUnavailableBody} />
+            ) : services.length === 0 ? (
               <EmptyState testID="empty-services" title={s.emptyServicesTitle} body={s.emptyServicesBody} />
             ) : (
               <ListGroup inset={false}>
@@ -122,7 +126,7 @@ export default function DepartmentsListScreen() {
                     subtitle={svc.summary || undefined}
                     trailing="web"
                     accessibilityHint={s.serviceHint}
-                    onPress={() => void openWebPage(svc.href || "/departments", colors)}
+                    onPress={() => void openWebPage(svc.href || "/ministry", colors)}
                   />
                 ))}
               </ListGroup>

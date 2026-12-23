@@ -4,6 +4,7 @@ import { Linking } from "react-native";
 import { setSignOutReason } from "@/auth/sign-out-reason";
 import { GENERIC_SIGN_IN_ERROR } from "@/auth/sign-in-logic";
 import { supabase } from "@/lib/supabase";
+import * as LocalAuthentication from "expo-local-authentication";
 
 import SignInScreen from "../(auth)/sign-in";
 
@@ -109,9 +110,19 @@ describe("Sign-in screen", () => {
     });
   });
 
-  it("explains Face ID lock in plain words", async () => {
+  it("hides the Face ID hint when biometrics are not enrolled", async () => {
     await render(<SignInScreen />);
-    expect(screen.getByTestId("face-id-copy")).toHaveTextContent(/Face ID/);
+    expect(screen.queryByTestId("face-id-copy")).toBeNull();
+  });
+
+  it("explains Face ID lock in plain words when biometrics are available", async () => {
+    (LocalAuthentication.hasHardwareAsync as jest.Mock).mockResolvedValue(true);
+    (LocalAuthentication.isEnrolledAsync as jest.Mock).mockResolvedValue(true);
+    (LocalAuthentication.supportedAuthenticationTypesAsync as jest.Mock).mockResolvedValue([
+      LocalAuthentication.AuthenticationType.FACIAL_RECOGNITION,
+    ]);
+    await render(<SignInScreen />);
+    expect(await screen.findByTestId("face-id-copy")).toHaveTextContent(/Face ID/);
     expect(screen.getByTestId("face-id-copy")).toHaveTextContent(/Me › Settings/);
   });
 

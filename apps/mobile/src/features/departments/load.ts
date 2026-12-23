@@ -1,17 +1,26 @@
 import { ApiError, type ApiFetch } from "@/lib/api";
 
-import { getDepartments, getServices, type DepartmentSummary, type HubService } from "./api";
+import {
+  getDepartment,
+  getDepartments,
+  getServices,
+  isForbidden,
+  isMissingEndpoint,
+  type DepartmentHome,
+  type DepartmentSummary,
+  type HubService,
+} from "./api";
 
 export type DepartmentsIndex = {
   departments: DepartmentSummary[];
   services: HubService[];
-  /** True when both endpoints answered 404: this Hub build doesn't have the API yet. */
+  /** True when GET /api/departments answered 404: this Hub build doesn't have the API yet. */
   unavailable: boolean;
+  /** True when GET /api/services answered 404. Distinct from an empty list. */
+  servicesUnavailable: boolean;
+  /** True when GET /api/services failed with something other than 404. */
+  servicesError: boolean;
 };
-
-function isMissing(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 404;
-}
 
 function isAuth(err: unknown): boolean {
   return err instanceof ApiError && (err.kind === "unauthenticated" || err.kind === "deactivated");
@@ -24,16 +33,45 @@ export async function loadDepartmentsIndex(apiFetch: ApiFetch): Promise<Departme
   if (departments.status === "rejected" && isAuth(departments.reason)) throw departments.reason;
   if (services.status === "rejected" && isAuth(services.reason)) throw services.reason;
 
-  const deptMissing = departments.status === "rejected" && isMissing(departments.reason);
-  const svcMissing = services.status === "rejected" && isMissing(services.reason);
-  if (deptMissing && svcMissing) return { departments: [], services: [], unavailable: true };
+  const deptMissing = departments.status === "rejected" && isMissingEndpoint(departments.reason);
+  if (deptMissing) {
+    return { departments: [], services: [], unavailable: true, servicesUnavailable: false, servicesError: false };
+  }
 
-  if (departments.status === "rejected" && !deptMissing) throw departments.reason;
-  if (services.status === "rejected" && !svcMissing && departments.status === "rejected") throw services.reason;
+  if (departments.status === "rejected") throw departments.reason;
+
+  const svcMissing = services.status === "rejected" && isMissingEndpoint(services.reason);
+  const svcFailed = services.status === "rejected" && !svcMissing;
 
   return {
-    departments: departments.status === "fulfilled" ? departments.value : [],
+    departments: departments.value,
     services: services.status === "fulfilled" ? services.value : [],
     unavailable: false,
+    servicesUnavailable: svcMissing,
+    servicesError: svcFailed,
   };
+}
+
+/**
+ * Load one department. A 404 on the slug is "not found / no access" when the
+ * collection itself is live; if the collection 404s, the feature is coming soon.
+ */
+export async function loadDepartmentHome(apiFetch: ApiFetch, slug: string): Promise<DepartmentHome> {
+  try {
+    return await getDepartment(apiFetch, slug);
+  } catch (err) {
+    if (isAuth(err)) throw err;
+    if (isForbidden(err)) throw err;
+    if (!isMissingEndpoint(err)) throw err;
+    try {
+      await getDepartments(apiFetch);
+    } catch (listErr) {
+      if (isAuth(listErr)) throw listErr;
+      if (isMissingEndpoint(listErr)) {
+        const comingSoon = new Error("coming-soon");
+        throw comingSoon;
+      }
+    }
+    throw err;
+  }
 }

@@ -13,6 +13,7 @@ import {
   ListGroup,
   ListRow,
   LoadError,
+  MoneyText,
   SectionTitle,
   SkeletonList,
   StatusChip,
@@ -26,24 +27,26 @@ import { refreshControlColors } from "@/theme/styles";
 import { space } from "@/theme/tokens";
 import { useTheme } from "@/theme/use-theme";
 
-import { getDepartment, loadErrorMessage, type DepartmentHome } from "../api";
-import { departmentShareMessage, hasNoRocksYet, isSlug, rockStatusLabel } from "../logic";
+import { detailErrorMessage, type DepartmentHome } from "../api";
+import { loadDepartmentHome } from "../load";
+import { departmentShareMessage, hasBudgetSummary, hasNoRocksYet, isBudgetOnlyView, isSlug, rockStatusLabel, wantsWeeklyMeeting } from "../logic";
 import { strings } from "../strings";
 
 const s = strings.detail;
 
-export default function DepartmentDetailScreen({ slug }: { slug: string }) {
+export default function DepartmentDetailScreen({ slug, rest }: { slug: string; rest?: string[] }) {
   const router = useRouter();
   const { colors } = useTheme();
   const { session } = useSession();
   const userId = session?.user?.id ?? null;
   const valid = isSlug(slug);
+  const meetingLink = wantsWeeklyMeeting(rest);
 
   const load = useCallback(
-    () => (valid ? getDepartment(apiFetch, slug) : Promise.reject(new Error("not found"))),
+    () => (valid ? loadDepartmentHome(apiFetch, slug) : Promise.reject(new Error("not found"))),
     [slug, valid],
   );
-  const errorMessage = useCallback((err: unknown) => (valid ? loadErrorMessage(err) : strings.common.notFound), [valid]);
+  const errorMessage = useCallback((err: unknown) => (valid ? detailErrorMessage(err) : strings.common.notFound), [valid]);
   const { state, refreshing, refresh, retry } = useCachedLoad<DepartmentHome>({
     userId,
     cacheName: `departments.home.${valid ? slug : "invalid"}`,
@@ -53,6 +56,8 @@ export default function DepartmentDetailScreen({ slug }: { slug: string }) {
 
   const home = state.status === "ready" ? state.data : null;
   const back = { label: strings.list.title, onPress: () => router.navigate("/departments") };
+  const budgetPath = `/departments/${encodeURIComponent(slug)}`;
+  const meetingPath = `/departments/${encodeURIComponent(slug)}/l10`;
 
   if (state.status === "loading") {
     return (
@@ -65,19 +70,22 @@ export default function DepartmentDetailScreen({ slug }: { slug: string }) {
   }
 
   if (state.status === "error") {
-    const unavailable = state.message === strings.common.unavailable || state.message === strings.common.notFound;
+    const comingSoon = state.message === strings.common.comingSoon;
+    const missing = state.message === strings.common.notFound;
     return (
       <LargeTitleScrollView back={back} eyebrow={strings.list.context} title={strings.list.title}>
         <Bleed>
-          {unavailable ? (
+          {comingSoon ? (
             <EmptyState
               testID="detail-unavailable"
               icon={Building2}
-              title={strings.list.title}
-              body={state.message}
-              actionLabel={strings.common.openWebsite}
-              onAction={() => void openWebPage(`/departments/${encodeURIComponent(slug)}`, colors)}
+              title={strings.common.comingSoon}
+              body={strings.common.comingSoonBody}
+              actionLabel={strings.common.openMinistries}
+              onAction={() => void openWebPage("/ministry", colors)}
             />
+          ) : missing ? (
+            <EmptyState testID="detail-missing" icon={Building2} title={strings.list.title} body={strings.common.notFound} />
           ) : (
             <LoadError title={s.errorTitle} message={state.message} onRetry={retry} />
           )}
@@ -90,6 +98,8 @@ export default function DepartmentDetailScreen({ slug }: { slug: string }) {
 
   const d = home.department;
   const rocks = home.rocks ?? [];
+  const budgetOnly = isBudgetOnlyView(home);
+  const budgetLinks = home.budget?.links ?? [];
 
   return (
     <LargeTitleScrollView
@@ -111,63 +121,136 @@ export default function DepartmentDetailScreen({ slug }: { slug: string }) {
         </Bleed>
       ) : null}
 
-      <SectionTitle title={s.rocks} meta={rocks.length} tight />
-      <Bleed>
-        {hasNoRocksYet(home) ? (
-          <EmptyState testID="rocks-empty" title={s.rocksEmptyTitle} body={s.rocksEmptyBody} />
-        ) : (
-          <ListGroup inset={false}>
-            {rocks.map((rock) => (
-              <ListRow
-                key={rock.id}
-                testID={`rock-${rock.id}`}
-                title={rock.title}
-                subtitle={[rock.owner ? s.owner(rock.owner) : null, rock.dueOn ? s.due(rock.dueOn) : null].filter(Boolean).join(" · ")}
-                meta={
-                  <StatusChip
-                    label={rockStatusLabel(rock.status)}
-                    variant={rock.status === "off_track" ? "attention" : rock.status === "done" ? "quiet" : "positive"}
+      {meetingLink ? (
+        <Bleed style={{ marginBottom: space.md }}>
+          <EmptyState
+            testID="meeting-deeplink"
+            title={s.openMeeting}
+            body={s.meetingDeepLink}
+            actionLabel={s.openMeeting}
+            onAction={() => void openWebPage(meetingPath, colors)}
+          />
+        </Bleed>
+      ) : null}
+
+      {budgetOnly ? (
+        <>
+          <SectionTitle title={s.budget} meta={budgetLinks.length} tight />
+          <Bleed>
+            {hasBudgetSummary(home) ? (
+              <ListGroup inset={false}>
+                {budgetLinks.map((link, i) => (
+                  <ListRow
+                    key={link.projectId ?? `${link.name}-${i}`}
+                    testID={`budget-${link.projectId ?? i}`}
+                    title={link.name || s.budget}
+                    subtitle={`${s.allocated} · ${s.spent}`}
+                    meta={
+                      <View style={{ alignItems: "flex-end" }}>
+                        <MoneyText amount={link.budgetCents / 100} currency={link.currency} />
+                        <MoneyText amount={link.spentCents / 100} currency={link.currency} variant="caption" tone="secondary" />
+                      </View>
+                    }
                   />
-                }
+                ))}
+              </ListGroup>
+            ) : (
+              <EmptyState
+                testID="budget-website"
+                title={s.budgetEmptyTitle}
+                body={s.budgetEmptyBody}
+                actionLabel={strings.common.openBudgetWebsite}
+                onAction={() => void openWebPage(budgetPath, colors)}
               />
-            ))}
-          </ListGroup>
-        )}
-      </Bleed>
-
-      {home.okrs ? (
+            )}
+            <View style={{ marginTop: space.md }}>
+              <Text tone="secondary">{s.budgetOnlyBody}</Text>
+            </View>
+          </Bleed>
+        </>
+      ) : (
         <>
-          <SectionTitle title={s.okrs} meta={home.okrs.objectives.length} />
+          <SectionTitle title={s.rocks} meta={rocks.length} tight />
           <Bleed>
-            {home.okrs.objectives.length === 0 ? (
-              <EmptyState testID="okrs-empty" title={s.okrs} body={s.okrsEmpty} />
+            {hasNoRocksYet(home) ? (
+              <EmptyState testID="rocks-empty" title={s.rocksEmptyTitle} body={s.rocksEmptyBody} />
             ) : (
               <ListGroup inset={false}>
-                {home.okrs.objectives.map((o, i) => (
-                  <ListRow key={`${o.title}-${i}`} title={o.title || s.okrs} subtitle={o.keyResults.map((k) => k.description).filter(Boolean).join(" · ")} />
+                {rocks.map((rock) => (
+                  <ListRow
+                    key={rock.id}
+                    testID={`rock-${rock.id}`}
+                    title={rock.title}
+                    subtitle={[rock.owner ? s.owner(rock.owner) : null, rock.dueOn ? s.due(rock.dueOn) : null].filter(Boolean).join(" · ")}
+                    meta={
+                      <StatusChip
+                        label={rockStatusLabel(rock.status)}
+                        variant={rock.status === "off_track" ? "attention" : rock.status === "done" ? "quiet" : "positive"}
+                      />
+                    }
+                  />
                 ))}
               </ListGroup>
             )}
           </Bleed>
-        </>
-      ) : null}
 
-      {home.people ? (
-        <>
-          <SectionTitle title={s.people} meta={home.people.length} />
-          <Bleed>
-            {home.people.length === 0 ? (
-              <EmptyState testID="people-empty" title={s.people} body={s.peopleEmpty} />
-            ) : (
-              <ListGroup inset={false}>
-                {home.people.map((p, i) => (
-                  <ListRow key={`${p.name}-${i}`} title={p.name} subtitle={p.role ?? (p.capacity === "leader" ? "Leader" : "Staff")} />
-                ))}
-              </ListGroup>
-            )}
-          </Bleed>
+          {home.okrs ? (
+            <>
+              <SectionTitle title={s.okrs} meta={home.okrs.objectives.length} />
+              <Bleed>
+                {home.okrs.objectives.length === 0 ? (
+                  <EmptyState testID="okrs-empty" title={s.okrs} body={s.okrsEmpty} />
+                ) : (
+                  <ListGroup inset={false}>
+                    {home.okrs.objectives.map((o, i) => (
+                      <ListRow key={`${o.title}-${i}`} title={o.title || s.okrs} subtitle={o.keyResults.map((k) => k.description).filter(Boolean).join(" · ")} />
+                    ))}
+                  </ListGroup>
+                )}
+              </Bleed>
+            </>
+          ) : null}
+
+          {home.people ? (
+            <>
+              <SectionTitle title={s.people} meta={home.people.length} />
+              <Bleed>
+                {home.people.length === 0 ? (
+                  <EmptyState testID="people-empty" title={s.people} body={s.peopleEmpty} />
+                ) : (
+                  <ListGroup inset={false}>
+                    {home.people.map((p, i) => (
+                      <ListRow key={`${p.name}-${i}`} title={p.name} subtitle={p.role ?? (p.capacity === "leader" ? "Leader" : "Staff")} />
+                    ))}
+                  </ListGroup>
+                )}
+              </Bleed>
+            </>
+          ) : null}
+
+          {home.access.canSeeBudget ? (
+            <>
+              <SectionTitle title={s.budget} meta={budgetLinks.length} />
+              <Bleed>
+                {hasBudgetSummary(home) ? (
+                  <ListGroup inset={false}>
+                    {budgetLinks.map((link, i) => (
+                      <ListRow
+                        key={link.projectId ?? `${link.name}-${i}`}
+                        testID={`budget-${link.projectId ?? i}`}
+                        title={link.name || s.budget}
+                        meta={<MoneyText amount={link.budgetCents / 100} currency={link.currency} />}
+                      />
+                    ))}
+                  </ListGroup>
+                ) : (
+                  <EmptyState testID="budget-website" title={s.budgetEmptyTitle} body={s.budgetEmptyBody} />
+                )}
+              </Bleed>
+            </>
+          ) : null}
         </>
-      ) : null}
+      )}
 
       <Bleed style={{ marginTop: space.lg, gap: space.sm }}>
         <Button
@@ -178,14 +261,25 @@ export default function DepartmentDetailScreen({ slug }: { slug: string }) {
           onPress={() => void shareText({ title: d.name, message: departmentShareMessage(home) })}
           testID="share-department"
         />
-        <ListGroup inset={false}>
-          <ListRow
-            title={s.openL10}
-            trailing="web"
-            accessibilityHint={s.openL10Hint}
-            onPress={() => void openWebPage(`/departments/${encodeURIComponent(d.slug)}/l10`, colors)}
-          />
-        </ListGroup>
+        {!budgetOnly ? (
+          <ListGroup inset={false}>
+            <ListRow
+              title={s.openMeeting}
+              trailing="web"
+              accessibilityHint={s.openMeetingHint}
+              onPress={() => void openWebPage(meetingPath, colors)}
+            />
+          </ListGroup>
+        ) : (
+          <ListGroup inset={false}>
+            <ListRow
+              title={strings.common.openBudgetWebsite}
+              trailing="web"
+              accessibilityHint={strings.common.openBudgetWebsiteHint}
+              onPress={() => void openWebPage(budgetPath, colors)}
+            />
+          </ListGroup>
+        )}
       </Bleed>
       <View style={{ height: space.xl }} />
     </LargeTitleScrollView>

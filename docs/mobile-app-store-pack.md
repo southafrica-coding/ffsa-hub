@@ -33,7 +33,7 @@ Sign in with your FFSA Hub account to see what needs you, your tickets, prayer s
 FFSA Hub is the iPhone app for Fire and Fragrance South Africa. Sign in with the same email and password you use on the website.
 
 What you can do
-• Home shows what needs you, with a shortcut to Departments & Services
+• Home shows what needs you, with a shortcut to Departments when this Hub has them
 • My Tickets: your event QR codes, ready at the door
 • Prayer Room: the week, your sets, and practice
 • Bookings: request a space or a vehicle, and follow the answer
@@ -59,10 +59,10 @@ FFSA,Fire and Fragrance,prayer,tickets,bookings,school,outreach,ministry,South A
 ### Support URL
 
 ```
-https://www.ffsahub.com/legal/delete-account
+https://www.fireandfragrance.com
 ```
 
-Public page. Lists the office contact (`info@fireandfragrance.com`) when a deletion request cannot be filed.
+Public Fire and Fragrance South Africa site. Office support email: `info@fireandfragrance.com`.
 
 ### Privacy Policy URL
 
@@ -186,4 +186,4 @@ Trigger: **Run workflow** in GitHub Actions (`workflow_dispatch`). It does not r
 5. Put the public `EXPO_PUBLIC_*` values in the EAS production environment.
 6. Create `appreview@ffsouthafrica.com` on production only when you are ready for review. Do not put the password in the repo.
 
-The workflow builds with EAS (`production` profile) and, if Submit is left on, sends the latest build to TestFlight. It does not submit the app for public App Review.
+The workflow builds with EAS (`production` profile). Submit stays off unless you turn it on; then it sends the latest build to TestFlight. It does not submit the app for public App Review.
