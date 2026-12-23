@@ -666,7 +666,7 @@ export type StudentAssignmentItem = {
   assignment: Pick<
     LmsAssignment,
     "id" | "title" | "due_at" | "allow_late" | "submission_types" | "max_points" | "course_id"
-  > & { course_title?: string };
+  > & { course_title?: string; lesson_id?: string | null; instructions?: string | null };
   bucket: StudentBucket;
   has_draft: boolean;
   attempts: number;

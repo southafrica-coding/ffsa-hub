@@ -12,6 +12,7 @@ import { StatusPill } from "@/components/ffsa";
 import { DataTable, EmptyNote, LocalTabs, PageHeading, SectionHeading, StackLink } from "../local-ui";
 import { l10Pages } from "@/components/departments/l10/api";
 import { songwritingHref } from "@/components/departments/songwriting/header";
+import { trainingLmsPaths } from "./lms/has-training-lms";
 import { pmPaths } from "@/components/departments/people-manager/client";
 import { PeopleSubnav } from "@/components/departments/people-manager/header";
 
@@ -28,6 +29,7 @@ export function DepartmentView({
   services,
   hasL10Teams,
   hasSongwriting,
+  hasTrainingLms,
   peopleManager,
 }: {
   model: DepartmentHome;
@@ -38,6 +40,8 @@ export function DepartmentView({
   hasL10Teams?: boolean;
   /** From the page loader: this department has songwriting data the viewer can see. */
   hasSongwriting?: boolean;
+  /** From the page loader: Training owns the Classroom / LMS service. */
+  hasTrainingLms?: boolean;
   /** From the page loader: the viewer can use this department's People Manager (member, leader or admin). */
   peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean };
 }) {
@@ -71,6 +75,7 @@ export function DepartmentView({
           </dl>
           {hasL10Teams ? <L10HomeLinkView slug={department.slug} /> : null}
           {hasSongwriting ? <SongwritingHomeLinkView slug={department.slug} /> : null}
+          {hasTrainingLms ? <TrainingLmsHomeLinkView slug={department.slug} /> : null}
           {peopleManager?.canUse ? <PeopleManagerHomeLinkView slug={department.slug} canManage={peopleManager.canManage} /> : null}
         </>
       )}
@@ -299,6 +304,16 @@ export function L10HomeLinkView({ slug }: { slug: string }) {
 
 export function SongwritingHomeLinkView({ slug }: { slug: string }) {
   return <StackLink href={songwritingHref(slug)} title="Songwriting" meta="Nations, trainings and the Song Library" />;
+}
+
+export function TrainingLmsHomeLinkView({ slug }: { slug: string }) {
+  return (
+    <StackLink
+      href={trainingLmsPaths(slug).home}
+      title="Classroom & LMS"
+      meta="School classrooms, grading queue, and gradebook"
+    />
+  );
 }
 
 export function PeopleManagerHomeLinkView({ slug, canManage }: { slug: string; canManage: boolean }) {
