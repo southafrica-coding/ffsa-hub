@@ -25,6 +25,21 @@ describe("service-helpers", () => {
     ).toBe("comms_outreach");
   });
 
+  it("puts Evangelism Follow-up under Comms & Outreach, not People & Leave (S4)", () => {
+    expect(
+      categorizeService(
+        makeService({
+          id: "evangelism",
+          name: "Evangelism Follow-up",
+          summary: "Follow up with people who responded.",
+          href: "/evangelism",
+          moduleId: "evangelism",
+        })
+      )
+    ).toBe("comms_outreach");
+    expect(categorizeService(makeService({ id: "communications", name: "Communications", summary: "Newsletters", href: "/communications", moduleId: "communications" }))).toBe("comms_outreach");
+  });
+
   it("always names an owning department, never a blank", () => {
     const names = new Map([["operations", "Base Operations"]]);
     expect(owningDepartmentName(makeService({}), names)).toBe("Base Operations");

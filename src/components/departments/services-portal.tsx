@@ -9,6 +9,12 @@ import { cn } from "@/lib/utils/cn";
 import { rangeLabel, statusLabel } from "@/components/departments/people-manager/format";
 import { pmPaths } from "@/components/departments/people-manager/client";
 import type { LeaveStatus } from "@/components/departments/people-manager/types";
+import {
+  leaveTypeLabel,
+  pickRecentLeaveRequests,
+  todayInSa,
+  type LeaveRequestRow,
+} from "@/components/departments/people-manager/leave-list";
 import { HUB_CONTEXT_LABEL, isMyDepartment, primaryLeaveDepartment } from "./department-helpers";
 import {
   categorizeService,
@@ -27,7 +33,7 @@ interface MyRequestItem {
   meta: string;
   status: string;
   href: string;
-  sortKey: string;
+  startDate: string;
 }
 
 function requestTone(status: string): Tone {
@@ -95,14 +101,19 @@ export function ServicesPortal({
               title: typeof row.title === "string" ? row.title : "Service request",
               meta: typeof row.department_name === "string" ? row.department_name : "Service request",
               status: typeof row.status === "string" ? row.status : "pending",
-              href: typeof row.href === "string" && row.href.startsWith("/") ? row.href : "/services",
-              sortKey: typeof row.created_at === "string" ? row.created_at : "",
+              href:
+                typeof row.href === "string" && row.href.startsWith("/") && !row.href.startsWith("//")
+                  ? row.href
+                  : "/services",
+              startDate: typeof row.created_at === "string" ? row.created_at.slice(0, 10) : "",
             });
           }
         }
       }
 
-      const slugs = myDeptKey ? myDeptKey.split(",").filter(Boolean).slice(0, 4) : [];
+      // Every department the viewer belongs to (members and leaders, never budget-only).
+      const slugs = myDeptKey ? myDeptKey.split(",").filter(Boolean) : [];
+      const leaveRows: (LeaveRequestRow & { item: MyRequestItem })[] = [];
       const leaveGroups = await Promise.all(
         slugs.map(async (slug) => {
           const data = await readJson(
@@ -111,30 +122,26 @@ export function ServicesPortal({
           );
           if (!Array.isArray(data?.requests)) return [];
           const deptName = names.get(slug) ?? slug;
-          return (data.requests as {
-            id: string;
-            status?: string;
-            start_date?: string;
-            end_date?: string;
-            created_at?: string;
-            leave_type?: { label?: string };
-          }[])
-            .slice(0, 4)
-            .map((r) => ({
+          return (data.requests as LeaveRequestRow[]).map((r) => ({
+              ...r,
+              item: {
               id: "leave-" + slug + "-" + r.id,
-              title: (r.leave_type?.label ?? "Time off") + " request",
+              title: leaveTypeLabel(r) + " request",
               meta: deptName + (r.start_date && r.end_date ? " · " + rangeLabel(r.start_date, r.end_date) : ""),
               status: r.status ?? "pending",
               href: pmPaths(slug).mineFocus(r.id),
-              sortKey: r.created_at ?? r.start_date ?? "",
+              startDate: r.start_date ?? "",
+              },
             }));
         })
       );
-      for (const group of leaveGroups) items.push(...group);
+      for (const group of leaveGroups) leaveRows.push(...group);
+      // Filter and sort the full list before cutting it down to the strip.
+      for (const row of pickRecentLeaveRequests(leaveRows, todayInSa(), 8)) items.push(row.item);
 
       // Open requests first, then most recent.
       const rank = (s: string) => (s === "pending" || s === "triage" || s === "in_progress" ? 0 : 1);
-      items.sort((a, b) => rank(a.status) - rank(b.status) || b.sortKey.localeCompare(a.sortKey));
+      items.sort((a, b) => rank(a.status) - rank(b.status) || b.startDate.localeCompare(a.startDate));
 
       if (!ac.signal.aborted) {
         setRequests(items.slice(0, 4));

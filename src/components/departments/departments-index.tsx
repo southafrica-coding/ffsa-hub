@@ -255,7 +255,7 @@ function DepartmentCard({
             ) : null}
             {liveBadge.l10TeamCount > 0 ? (
               <StatusPill tone="good">
-                L10 · {liveBadge.l10TeamCount} {liveBadge.l10TeamCount === 1 ? "team" : "teams"}
+                Weekly meetings · {liveBadge.l10TeamCount} {liveBadge.l10TeamCount === 1 ? "team" : "teams"}
               </StatusPill>
             ) : null}
           </div>

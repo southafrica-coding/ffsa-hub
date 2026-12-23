@@ -25,19 +25,23 @@ export const SERVICE_CATEGORIES: readonly ServiceCategory[] = [
   { key: "comms_outreach", label: "Comms & Outreach" },
 ];
 
+/** Whole-word match, so "people" doesn't match inside another word and ids like "bookings" still match "booking". */
 function has(haystack: string, words: readonly string[]): boolean {
-  return words.some((w) => haystack.includes(w));
+  return words.some((w) => new RegExp("(^|[^a-z])" + w.replace(/[.*+?^\${}()|[\]\\]/g, "\\$&") + "").test(haystack));
 }
 
 export function categorizeService(
   service: Pick<HubService, "id" | "name" | "summary" | "moduleId" | "href">
 ): Exclude<ServiceCategoryKey, "all"> {
   const haystack = [service.id, service.moduleId, service.name, service.summary, service.href].join(" ").toLowerCase();
+  const identity = [service.id, service.moduleId, service.name, service.href].join(" ").toLowerCase();
+  // Outreach and follow-up services belong with Comms & Outreach, even when their summary mentions "people".
+  if (has(identity, ["evangelism", "outreach", "follow-up", "follow up", "hulc"])) return "comms_outreach";
   if (has(haystack, ["prayer", "worship", "song", "burn"])) return "prayer_worship";
-  if (has(haystack, ["leave", "time off", "people", "visa", "hr"])) return "people_leave";
+  if (has(haystack, ["leave", "time off", "people manager", "visa", "hr"]) || has(identity, ["people"])) return "people_leave";
   if (has(haystack, ["book", "room", "space", "vehicle", "fleet", "hire", "gear"])) return "spaces_fleet";
   if (has(haystack, ["finance", "budget", "receipt", "expense", "xero", "invoice", "store"])) return "finance";
-  if (has(haystack, ["comm", "newsletter", "campaign", "contact", "evangelism", "outreach", "hulc", "follow-up"])) {
+  if (has(haystack, ["communic", "newsletter", "campaign", "contact", "evangelism", "outreach", "hulc", "follow-up"])) {
     return "comms_outreach";
   }
   return "operations";

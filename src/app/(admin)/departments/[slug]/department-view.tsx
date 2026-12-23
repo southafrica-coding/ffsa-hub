@@ -31,7 +31,7 @@ const ROCK_TONE: Record<RockStatus, Tone> = {
 
 const PLAIN_TAB_LABEL: Partial<Record<DepartmentTab, string>> = {
   okrs: "Goals",
-  rocks: "Quarterly rocks",
+  rocks: "Quarterly goals",
 };
 
 const BTN_OUTLINE =
@@ -59,7 +59,7 @@ export function DepartmentView({
   /** From the page loader: this department has songwriting data the viewer can see. */
   hasSongwriting?: boolean;
   /** From the page loader: the viewer can use this department's People Manager (member, leader or admin). */
-  peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean };
+  peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean; isAdmin?: boolean };
 }) {
   const { department, access } = model;
   const leaders = (model.people ?? []).filter((person) => person.capacity === "leader");
@@ -86,7 +86,7 @@ export function DepartmentView({
                   href={l10Pages(department.slug).teams}
                   className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2"
                 >
-                  Open L10
+                  Weekly meetings
                 </Link>
               ) : null}
             </>
@@ -151,7 +151,13 @@ export function DepartmentView({
           canManage={peopleManager.canManage}
         />
       ) : null}
-      {tab === "people" && access.canSeeDepartmentDetail ? <PeopleTab model={model} /> : null}
+      {tab === "people" && access.canSeeDepartmentDetail ? (
+        <PeopleTab
+          model={model}
+          canManageTeam={department.viewerMembership === "leader" || Boolean(peopleManager?.isAdmin)}
+          canManageAccess={Boolean(peopleManager?.isAdmin)}
+        />
+      ) : null}
       {tab === "okrs" && access.canSeeDepartmentDetail ? <OkrsTab model={model} /> : null}
       {tab === "rocks" && access.canSeeDepartmentDetail ? <RocksTab model={model} hasL10Teams={Boolean(hasL10Teams)} /> : null}
       {tab === "budget" && access.canSeeBudget ? <BudgetTab model={model} /> : null}
@@ -221,7 +227,10 @@ function OverviewTab({
       </div>
 
       {/* 2. L10 & Rocks snapshot */}
-      <SectionBar title="L10 & quarterly rocks" meta={quarter} />
+      <SectionBar title="Weekly meetings & quarterly goals" meta={quarter} />
+      <p className="px-5 pt-3 text-sm text-[color:var(--text-secondary)] md:px-8">
+        L10 is your team&apos;s short weekly meeting. Quarterly goals, called rocks, are the big goals for the next 90 days.
+      </p>
       <div className="px-5 py-4 md:px-8">
         {rocks.length > 0 ? (
           <div className="grid gap-2.5 md:grid-cols-2">
@@ -243,7 +252,7 @@ function OverviewTab({
             <p className="text-sm font-medium text-ink">No quarterly rocks set for {quarter} yet</p>
             <p className="mt-1 max-w-prose text-sm text-[color:var(--text-secondary)]">
               Quarterly rocks are your team&apos;s most important goals for the next 90 days.
-              {hasL10Teams ? " Your team reviews them in its weekly L10 meeting." : ""}
+              {hasL10Teams ? " Your team reviews them in its weekly L10 meeting (a short weekly check-in)." : ""}
             </p>
             <div className="mt-3 flex flex-wrap gap-2">
               {hasL10Teams ? (
@@ -334,7 +343,17 @@ function PersonCard({
   );
 }
 
-function PeopleTab({ model }: { model: DepartmentHome }) {
+function PeopleTab({
+  model,
+  canManageTeam,
+  canManageAccess,
+}: {
+  model: DepartmentHome;
+  /** Department leaders and Hub admins can open Ministries; other members are sent back to Home there. */
+  canManageTeam: boolean;
+  /** Only Hub admins can open Users, where extra access is managed. */
+  canManageAccess: boolean;
+}) {
   const people = model.people ?? [];
   const listed = people.length;
   const count = model.department.memberCount;
@@ -347,10 +366,16 @@ function PeopleTab({ model }: { model: DepartmentHome }) {
       <SectionHeading title="Team" meta={count == null ? undefined : count === 1 ? "1 person" : count + " people"} />
       {listed === 0 ? (
         <EmptyNote title="No team members are listed here yet">
-          <p>Add leaders and team members in Ministries so everyone knows who is on {deptName}.</p>
-          <Link href="/ministry" className={cn(BTN_OUTLINE, "mt-3")}>
-            Manage team
-          </Link>
+          <p>
+            {canManageTeam
+              ? "Add leaders and team members in Ministries so everyone knows who is on " + deptName + "."
+              : "When leaders add people to " + deptName + ", they will appear here."}
+          </p>
+          {canManageTeam ? (
+            <Link href="/ministry" className={cn(BTN_OUTLINE, "mt-3")}>
+              Manage team
+            </Link>
+          ) : null}
         </EmptyNote>
       ) : (
         <>
@@ -385,21 +410,25 @@ function PeopleTab({ model }: { model: DepartmentHome }) {
               What someone sees first in the Hub follows their department and job description. Extra access to other
               departments or services is given separately in Hub user settings.
             </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              <Link href="/ministry" className={BTN_OUTLINE}>
-                Manage team &amp; job descriptions
-              </Link>
-              {showEmail ? (
-                <Link href="/users" className={BTN_QUIET}>
-                  Manage extra access
-                </Link>
-              ) : null}
-            </div>
+            {canManageTeam || canManageAccess ? (
+              <div className="mt-3 flex flex-wrap gap-2">
+                {canManageTeam ? (
+                  <Link href="/ministry" className={BTN_OUTLINE}>
+                    Manage team &amp; job descriptions
+                  </Link>
+                ) : null}
+                {canManageAccess ? (
+                  <Link href="/users" className={BTN_QUIET}>
+                    Manage extra access
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </>
       )}
       {(model.subMinistries ?? []).map((ministry) => (
-        <SubMinistryPeople key={ministry.slug} ministry={ministry} showEmail={showEmail} />
+        <SubMinistryPeople key={ministry.slug} ministry={ministry} showEmail={showEmail} canManageTeam={canManageTeam} />
       ))}
     </>
   );
@@ -408,9 +437,11 @@ function PeopleTab({ model }: { model: DepartmentHome }) {
 function SubMinistryPeople({
   ministry,
   showEmail,
+  canManageTeam,
 }: {
   ministry: NonNullable<DepartmentHome["subMinistries"]>[number];
   showEmail: boolean;
+  canManageTeam: boolean;
 }) {
   return (
     <>
@@ -424,9 +455,11 @@ function SubMinistryPeople({
             {ministry.memberCount === 1 ? "1 person is" : ministry.memberCount + " people are"} part of {ministry.name}. Update the team in
             Ministries to show names here.
           </p>
-          <Link href="/ministry" className={cn(BTN_QUIET, "mt-3")}>
-            Manage team
-          </Link>
+          {canManageTeam ? (
+            <Link href="/ministry" className={cn(BTN_QUIET, "mt-3")}>
+              Manage team
+            </Link>
+          ) : null}
         </EmptyNote>
       ) : (
         <>
@@ -507,10 +540,10 @@ function RocksTab({ model, hasL10Teams }: { model: DepartmentHome; hasL10Teams: 
   const quarter = currentQuarter();
   return (
     <>
-      <SectionHeading title="Quarterly rocks" meta={quarter} />
+      <SectionHeading title="Quarterly goals (rocks)" meta={quarter} />
       {rocks.length === 0 ? (
         <EmptyNote title={"No quarterly rocks for " + quarter + " yet"}>
-          <p>Quarterly rocks are the most important goals your department wants to finish this quarter.</p>
+          <p>Rocks are the most important goals your department wants to finish this quarter, usually three to seven of them.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {hasL10Teams ? (
               <Link href={l10Pages(model.department.slug).teams} className={BTN_SOLID}>
@@ -667,7 +700,14 @@ function ToolCard({ href, title, meta, cta }: { href: string; title: string; met
 }
 
 export function L10HomeLinkView({ slug }: { slug: string }) {
-  return <ToolCard href={l10Pages(slug).teams} title="L10" meta="Weekly Level 10 meetings" cta="Open L10" />;
+  return (
+    <ToolCard
+      href={l10Pages(slug).teams}
+      title="Weekly team meetings (L10)"
+      meta="A short weekly check-in on goals, numbers and issues"
+      cta="Open meetings"
+    />
+  );
 }
 
 export function SongwritingHomeLinkView({ slug }: { slug: string }) {

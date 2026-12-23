@@ -20,6 +20,16 @@ describe("sa-holidays", () => {
     expect(upcoming.map((h) => h.day)).toEqual(["2026-12-25", "2026-12-26", "2027-01-01"]);
   });
 
+  it("keeps the observed Monday when a Sunday holiday is last in the list (S5)", () => {
+    const upcoming = getUpcomingSaHolidays("2026-12-23", 4);
+    expect(upcoming.map((h) => h.day)).toEqual(["2026-12-25", "2026-12-26", "2027-01-01", "2027-03-21", "2027-03-22"]);
+    expect(upcoming[4].name).toContain("observed");
+  });
+
+  it("does not add an extra day when the last holiday is not a Sunday", () => {
+    expect(getUpcomingSaHolidays("2026-12-23", 3)).toHaveLength(3);
+  });
+
   it("returns an empty list for invalid or reversed ranges", () => {
     expect(getHolidaysInRange("2026-12-28", "2026-12-23")).toEqual([]);
     expect(getHolidaysInRange("bad-date", "2026-12-28")).toEqual([]);

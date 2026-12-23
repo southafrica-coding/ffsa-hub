@@ -1,4 +1,4 @@
-import { addDays, daysBetween, isIsoDate, saHolidayName } from "@/lib/people-manager/days";
+import { addDays, daysBetween, isIsoDate, saHolidayName, weekdayOf } from "@/lib/people-manager/days";
 
 export interface SaHolidayItem {
   day: string;
@@ -37,6 +37,13 @@ export function getUpcomingSaHolidays(fromIsoDate: string, count = 4): SaHoliday
     const name = saHolidayName(cursor);
     if (name) items.push({ day: cursor, name, shortDate: formatHolidayShortDate(cursor) });
     cursor = addDays(cursor, 1);
+  }
+  // If the list ends on a Sunday holiday, keep the Monday it is observed on as well.
+  const last = items[items.length - 1];
+  if (last && weekdayOf(last.day) === 0) {
+    const monday = addDays(last.day, 1);
+    const name = saHolidayName(monday);
+    if (name) items.push({ day: monday, name, shortDate: formatHolidayShortDate(monday) });
   }
   return items;
 }

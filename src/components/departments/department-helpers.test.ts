@@ -61,6 +61,11 @@ describe("department-helpers", () => {
     expect(plainClusterLabel(null)).toBe("Ministry");
   });
 
+  it("never falls back to a budget-only membership for time-off requests (S6)", () => {
+    const depts = [makeDept({ slug: "finance", budgetOnly: true, viewerMembership: "member" })];
+    expect(primaryLeaveDepartment(depts)).toBeNull();
+  });
+
   it("prefers a non-budget-only home department for time-off requests", () => {
     const depts = [
       makeDept({ slug: "finance", budgetOnly: true, viewerMembership: "member" }),

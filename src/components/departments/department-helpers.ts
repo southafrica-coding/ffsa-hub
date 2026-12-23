@@ -41,8 +41,8 @@ export function viewerRoleBadge(membership: DepartmentSummary["viewerMembership"
 
 export function primaryLeaveDepartment(departments: readonly DepartmentSummary[]): DepartmentSummary | null {
   const mine = departments.filter((d) => isMyDepartment(d) && !d.budgetOnly);
-  if (mine.length > 0) return mine[0];
-  return departments.find((d) => isMyDepartment(d)) ?? null;
+  // Budget-only memberships are never used: those viewers get a 404 on the leave pages.
+  return mine[0] ?? null;
 }
 
 export interface PartitionedDepartments {

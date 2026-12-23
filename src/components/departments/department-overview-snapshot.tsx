@@ -7,6 +7,7 @@ import { l10Pages } from "@/components/departments/l10/api";
 import { pmPaths } from "@/components/departments/people-manager/client";
 import { rangeLabel, statusLabel } from "@/components/departments/people-manager/format";
 import type { LeaveStatus } from "@/components/departments/people-manager/types";
+import { leaveTypeLabel, pickRecentLeaveRequests, todayInSa } from "@/components/departments/people-manager/leave-list";
 
 interface LiveL10Team {
   id: string;
@@ -18,7 +19,8 @@ interface LiveLeaveRequest {
   status: LeaveStatus;
   start_date: string;
   end_date: string;
-  leave_type?: { label?: string } | null;
+  created_at?: string;
+  type?: { label?: string | null } | null;
 }
 
 async function readJson(url: string, signal: AbortSignal): Promise<Record<string, unknown> | null> {
@@ -106,7 +108,7 @@ export function LiveRequestsLeaveCard({
     }
     if (canRequest) {
       void readJson(base + "?scope=mine", ac.signal).then((data) => {
-        if (!ac.signal.aborted && Array.isArray(data?.requests)) setMyRequests((data.requests as LiveLeaveRequest[]).slice(0, 3));
+        if (!ac.signal.aborted && Array.isArray(data?.requests)) setMyRequests(pickRecentLeaveRequests(data.requests as LiveLeaveRequest[], todayInSa(), 3));
       });
     }
     return () => ac.abort();
@@ -131,7 +133,7 @@ export function LiveRequestsLeaveCard({
                 {myRequests.map((req) => (
                   <li key={req.id} className="flex flex-wrap items-center justify-between gap-2">
                     <Link href={paths.mineFocus(req.id)} className="inline-flex min-h-11 items-center font-medium text-ink underline-offset-4 hover:underline">
-                      {(req.leave_type?.label ?? "Time off") + " · " + rangeLabel(req.start_date, req.end_date)}
+                      {leaveTypeLabel(req) + " · " + rangeLabel(req.start_date, req.end_date)}
                     </Link>
                     <StatusPill tone={leaveTone(req.status)}>{statusLabel(req.status)}</StatusPill>
                   </li>
