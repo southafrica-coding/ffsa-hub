@@ -109,6 +109,8 @@ const adminImportAllowlist = [
   "src/lib/operations/change.ts",
   // Operations → a room message: Slack ids and team hosts, read after the Hospitality check.
   "src/lib/operations/room-send.ts",
+  // Operations → photos: the private ops-photos bucket, after the row is read or written as the user.
+  "src/lib/operations/photos.ts",
   "src/lib/outreach/cash-alerts.ts",
   "src/lib/prayer-room/booking-alerts.ts",
   "src/lib/push/notify.ts",

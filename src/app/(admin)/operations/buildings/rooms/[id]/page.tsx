@@ -5,11 +5,12 @@ import { toItem } from "@/lib/operations/change";
 import { dayLabel, sastDate } from "@/lib/operations/dates";
 import { WHY_WORDS, isCurrent, recipientsFor, type RoomPerson, type Why } from "@/lib/operations/room-people";
 import { countSince, roomState, roomUseLabel, type Building, type Room } from "@/lib/operations/rooms";
-import { getBuilding, getHospitalityLead, getRoom, listAllRoomPeople, listBuildings, listRoomItems, listRoomMessages, listRooms } from "@/services/operations";
+import { getBuilding, getHospitalityLead, getRoom, listAllRoomPeople, listBuildings, listRoomItems, listRoomMessages, listRoomNotes, listRoomPhotos, listRooms } from "@/services/operations";
 import { hubPeople, opsContext } from "../../../context";
 import { NeedsFixingForm } from "../../buildings-forms";
 import { ItemRows } from "../../item-rows";
 import { InChargePicker, LivingHere, RoomMessageForm, type Living, type Target } from "../../people-forms";
+import { AddNoteForm, PhotoGrid, PhotoUpload, type PhotoCard } from "../../notes-photos";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const time = (iso: string) =>
   new Date(iso).toLocaleTimeString("en-ZA", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Johannesburg" });
 
+type NoteRow = { id: string; body: string; author_name: string | null; created_at: string };
+type PhotoRow = { id: string; item_id: string | null; caption: string | null; taken_by_user_id: string | null; taken_by_name: string | null; created_at: string; source: string };
 type MessageRow = { id: string; body: string; sent_by_name: string | null; sent_at: string; recipients: { name: string; why: string; delivered: boolean }[] | null };
 
 // A room or space on the base map: who lives there (Operations and
@@ -27,9 +30,9 @@ type MessageRow = { id: string; body: string; sent_by_name: string | null; sent_
 
 export default async function RoomPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const { supabase, isTeam } = await opsContext({ teamOnly: true, hospitality: true });
+  const { supabase, user, isTeam, isAdmin } = await opsContext({ teamOnly: true, hospitality: true });
   if (!UUID.test(id)) notFound();
-  const [{ data: roomRow }, { data: itemRows }, { data: allRooms }, { data: allBuildings }, { data: peopleRows }, { data: msgRows }, { data: settings }, hub] =
+  const [{ data: roomRow }, { data: itemRows }, { data: allRooms }, { data: allBuildings }, { data: peopleRows }, { data: msgRows }, { data: settings }, hub, { data: noteRows }] =
     await Promise.all([
       getRoom(supabase, id),
       listRoomItems(supabase, id),
@@ -39,6 +42,7 @@ export default async function RoomPage({ params }: { params: Promise<{ id: strin
       listRoomMessages(supabase, id),
       getHospitalityLead(supabase),
       hubPeople(),
+      listRoomNotes(supabase, id),
     ]);
   if (!roomRow) notFound();
   const room = roomRow as Room;
@@ -47,6 +51,7 @@ export default async function RoomPage({ params }: { params: Promise<{ id: strin
   const today = sastDate();
 
   const items = ((itemRows ?? []) as Parameters<typeof toItem>[0][]).map(toItem);
+  const { data: photoRows } = await listRoomPhotos(supabase, id, items.map((i) => i.id));
   const { open } = roomState(items);
   const closed = items.filter((i) => isClosed(i.status)).sort((a, b) => (b.closed_at ?? "").localeCompare(a.closed_at ?? ""));
   const now = new Date();
@@ -68,6 +73,16 @@ export default async function RoomPage({ params }: { params: Promise<{ id: strin
   const leadId = (settings as { hospitality_lead_user_id?: string | null } | null)?.hospitality_lead_user_id ?? null;
   const inChargeName = (room.in_charge_user_id && nameOf.get(room.in_charge_user_id)) || (leadId && nameOf.get(leadId)) || null;
   const messages = (msgRows ?? []) as MessageRow[];
+  const notes = (noteRows ?? []) as NoteRow[];
+  const itemTitle = new Map(items.map((i) => [i.id, i.title]));
+  const photos: PhotoCard[] = ((photoRows ?? []) as PhotoRow[]).map((p) => ({
+    id: p.id,
+    caption: p.caption,
+    by: p.taken_by_name,
+    when: dayLabel(sastDate(p.created_at)),
+    request: p.item_id ? { id: p.item_id, title: itemTitle.get(p.item_id) ?? "A request" } : null,
+    mine: p.source === "upload" && p.taken_by_user_id === user.id,
+  }));
   const isKitchen = room.kind === "kitchen";
 
   const facts: [string, string][] = [
@@ -116,6 +131,33 @@ export default async function RoomPage({ params }: { params: Promise<{ id: strin
 
       <SectionBar title={isKitchen ? "Kitchen parents" : "Living here"} meta={`${here.filter((p) => p.current).length}`} />
       <LivingHere roomId={room.id} isKitchen={isKitchen} people={here} hub={hub} />
+
+      <SectionBar title="Notes" meta={`${notes.length}`} />
+      <div className="grid gap-4 md:grid-cols-[1fr_360px]">
+        {notes.length === 0 ? (
+          <p className="px-5 py-5 text-[14px] text-[color:var(--text-tertiary)] md:px-8">No notes yet.</p>
+        ) : (
+          <ul className="divide-y divide-rule">
+            {notes.map((n) => (
+              <li key={n.id} className="px-5 py-3 md:px-8">
+                <div className="font-mono text-[10px] uppercase tracking-[0.12em] text-[color:var(--text-tertiary)]">
+                  {dayLabel(sastDate(n.created_at))} · {time(n.created_at)} · {n.author_name ?? "Someone"}
+                </div>
+                <p className="mt-1 whitespace-pre-wrap text-[14px] text-ink">{n.body}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <div className="border-t border-rule px-5 py-4 md:border-l md:border-t-0 md:px-6">
+          <AddNoteForm roomId={room.id} />
+        </div>
+      </div>
+
+      <SectionBar title="Photos" meta={`${photos.length}`} />
+      <PhotoGrid photos={photos} canRemoveAll={isAdmin} />
+      <div className="border-b border-rule px-5 pb-5 md:px-8">
+        <PhotoUpload roomId={room.id} />
+      </div>
 
       {isTeam && (
         <>
