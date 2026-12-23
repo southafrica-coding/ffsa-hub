@@ -3,7 +3,8 @@ import { isPrayerRoomStaff, isPrayerRoomEvaluator, canViewDirectory } from "@/li
 import { getPendingApplicationCount } from "@/services/prayer-room";
 import { countBookingSuggestions } from "@/services/prayer-room-booking-suggestions";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { getMemberFlags } from "@/services/prayer-room-members";
+import { getMemberFlags, listEvaluators } from "@/services/prayer-room-members";
+import type { FunnelEvaluatorOption } from "@/lib/prayer-worship/wave4-types";
 import { canManagePrayerSets } from "@/components/prayer-sets/access";
 import PrayerRoomClient from "../prayer-room-client";
 import type { TabKey } from "../components/chrome";
@@ -60,6 +61,21 @@ export default async function PrayerRoomPage({
       ])
     : [0, 0];
 
+  // Coordinators schedule evaluations, which requires an evaluatorId (#903).
+  // Load the active Prayer Room evaluators for the "Schedule evaluation" picker.
+  let funnelEvaluators: FunnelEvaluatorOption[] = [];
+  if (isStaff) {
+    const evaluatorsRes = await listEvaluators(createAdminClient()).catch(() => ({ data: null }));
+    type NameRow = { id: string; first_name?: string | null; last_name?: string | null; preferred_name?: string | null; is_active?: boolean | null };
+    funnelEvaluators = ((evaluatorsRes.data ?? []) as Array<{ user_id: string; user: NameRow | null }>)
+      .filter((row) => row.user && row.user.is_active !== false)
+      .map((row) => {
+        const u = row.user as NameRow;
+        const name = [u.preferred_name?.trim() || u.first_name?.trim(), u.last_name?.trim()].filter(Boolean).join(" ");
+        return { id: row.user_id, name: name || "Evaluator" };
+      });
+  }
+
   const resolvedInitialTab =
     initialTab === "manage" && !isStaff
       ? undefined
@@ -80,6 +96,7 @@ export default async function PrayerRoomPage({
       pendingCount={pendingCount}
       canSchedulePrayerSets={canSchedule}
       initialTab={resolvedInitialTab}
+      funnelEvaluators={funnelEvaluators}
     />
   );
 }

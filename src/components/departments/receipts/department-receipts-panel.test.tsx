@@ -109,4 +109,47 @@ describe("DepartmentReceiptsPanel", () => {
     );
     expect(html).toContain("Department receipts aren&#x27;t set up yet");
   });
+  it("M2: renders exact summary tile counts from #903's byStatus response shape", () => {
+    const html = renderToStaticMarkup(
+      <DepartmentReceiptsPanel
+        slug="prayer-worship"
+        departmentName="Prayer & Worship"
+        viewerId="leader-1"
+        canEditBudget={true}
+        initialCanReview={true}
+        initialReceipts={RECEIPTS}
+        initialSummary={
+          { totalCount: 3, totalAmountCents: 95450, byStatus: { submitted: 2, approved: 0, synced_xero: 1, rejected: 0 } } as never
+        }
+      />
+    );
+    expect(html).not.toContain("NaN");
+    const tile = (label: string) => {
+      const i = html.indexOf(label);
+      const m = html.slice(i).match(/<\/p><p[^>]*>([^<]*)<\/p>/);
+      return m?.[1] ?? "";
+    };
+    expect(tile("Total submitted")).toContain("954");
+    expect(tile("Needs review")).toBe("2");
+    expect(tile("Approved / Xero")).toBe("1");
+    expect(tile("Rejected")).toBe("0");
+  });
+
+  it("S4/S5: Xero draft checkbox is off by default and review note is capped at 500 chars with a counter", () => {
+    const html = renderToStaticMarkup(
+      <DepartmentReceiptsPanel
+        slug="prayer-worship"
+        departmentName="Prayer & Worship"
+        viewerId="leader-1"
+        canEditBudget={true}
+        initialCanReview={true}
+        initialReceipts={RECEIPTS}
+      />
+    );
+    const cb = html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0] ?? "";
+    expect(cb).not.toBe("");
+    expect(cb).not.toContain("checked");
+    expect(html).toContain('maxLength="500"');
+    expect(html).toContain("0/500");
+  });
 });

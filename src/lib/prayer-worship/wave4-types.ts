@@ -323,6 +323,7 @@ export type DepartmentReceiptStatus = (typeof DEPARTMENT_RECEIPT_STATUSES)[numbe
 export const MAX_RECEIPT_CATEGORY_LENGTH = 64;
 export const MAX_RECEIPT_MERCHANT_LENGTH = 160;
 export const MAX_RECEIPT_AMOUNT_CENTS = 100_000_000; // R1,000,000.00
+export const MAX_RECEIPT_NOTE_LENGTH = 500;
 
 export const RECEIPT_CATEGORY_SUGGESTIONS = [
   "Equipment",
@@ -360,6 +361,86 @@ export interface DepartmentReceiptSummaryDto {
   approvedCount: number;
   syncedXeroCount: number;
   rejectedCount: number;
+}
+
+/** Exact #903 GET /receipts summary shape. */
+export interface DepartmentReceiptSummaryResponse {
+  totalCount?: number;
+  totalAmountCents?: number;
+  byStatus?: Partial<Record<DepartmentReceiptStatus, number>>;
+}
+
+export function computeReceiptSummary(receipts: readonly Pick<DepartmentReceiptDto, "amountCents" | "status">[]): DepartmentReceiptSummaryDto {
+  const out: DepartmentReceiptSummaryDto = {
+    totalCount: receipts.length,
+    totalAmountCents: 0,
+    submittedCount: 0,
+    approvedCount: 0,
+    syncedXeroCount: 0,
+    rejectedCount: 0,
+  };
+  for (const r of receipts) {
+    out.totalAmountCents += Number.isFinite(r.amountCents) ? r.amountCents : 0;
+    if (r.status === "submitted") out.submittedCount += 1;
+    else if (r.status === "approved") out.approvedCount += 1;
+    else if (r.status === "synced_xero") out.syncedXeroCount += 1;
+    else if (r.status === "rejected") out.rejectedCount += 1;
+  }
+  return out;
+}
+
+/** Maps #903's summary.byStatus shape to flat tile counts; falls back to counting receipts when byStatus is missing. */
+export function normalizeReceiptSummary(
+  raw: DepartmentReceiptSummaryResponse | DepartmentReceiptSummaryDto | null | undefined,
+  receipts: readonly Pick<DepartmentReceiptDto, "amountCents" | "status">[]
+): DepartmentReceiptSummaryDto {
+  const fallback = computeReceiptSummary(receipts);
+  if (!raw || typeof raw !== "object") return fallback;
+  const num = (v: unknown, fb: number) => (typeof v === "number" && Number.isFinite(v) ? v : fb);
+  const by = (raw as DepartmentReceiptSummaryResponse).byStatus;
+  if (by && typeof by === "object") {
+    return {
+      totalCount: num(raw.totalCount, fallback.totalCount),
+      totalAmountCents: num(raw.totalAmountCents, fallback.totalAmountCents),
+      submittedCount: num(by.submitted, 0),
+      approvedCount: num(by.approved, 0),
+      syncedXeroCount: num(by.synced_xero, 0),
+      rejectedCount: num(by.rejected, 0),
+    };
+  }
+  const flat = raw as Partial<DepartmentReceiptSummaryDto>;
+  if (typeof flat.submittedCount === "number") {
+    return {
+      totalCount: num(flat.totalCount, fallback.totalCount),
+      totalAmountCents: num(flat.totalAmountCents, fallback.totalAmountCents),
+      submittedCount: num(flat.submittedCount, 0),
+      approvedCount: num(flat.approvedCount, 0),
+      syncedXeroCount: num(flat.syncedXeroCount, 0),
+      rejectedCount: num(flat.rejectedCount, 0),
+    };
+  }
+  return fallback;
+}
+
+export interface FunnelEvaluatorOption {
+  id: string;
+  name: string;
+}
+
+/**
+ * Picks the evaluator to send when scheduling: the chosen one, else the candidate's
+ * current evaluator, else the signed-in viewer when they aren't the applicant.
+ */
+export function resolveScheduleEvaluatorId(input: {
+  chosen?: string | null;
+  currentEvaluatorId?: string | null;
+  viewerId: string;
+  applicantId: string;
+}): string | null {
+  if (input.chosen) return input.chosen;
+  if (input.currentEvaluatorId) return input.currentEvaluatorId;
+  if (input.viewerId && input.viewerId !== input.applicantId) return input.viewerId;
+  return null;
 }
 
 export interface DepartmentReceiptsListResponse {

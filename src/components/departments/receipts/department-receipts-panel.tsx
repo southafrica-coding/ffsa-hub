@@ -8,12 +8,16 @@ import {
   RECEIPT_CATEGORY_SUGGESTIONS,
   canDecideReceipt,
   formatRandFromCents,
+  computeReceiptSummary,
   isOwnReceipt,
+  normalizeReceiptSummary,
   receiptStatusLabel,
   validateReceiptFormInput,
   type DepartmentReceiptDto,
   type DepartmentReceiptStatus,
   type DepartmentReceiptSummaryDto,
+  type DepartmentReceiptSummaryResponse,
+  MAX_RECEIPT_NOTE_LENGTH,
 } from "@/lib/prayer-worship/wave4-types";
 import {
   decideDepartmentReceipt,
@@ -29,7 +33,7 @@ interface DepartmentReceiptsPanelProps {
   canEditBudget: boolean;
   /** Optional initial state for tests or SSR hydration. */
   initialReceipts?: DepartmentReceiptDto[];
-  initialSummary?: DepartmentReceiptSummaryDto;
+  initialSummary?: DepartmentReceiptSummaryDto | DepartmentReceiptSummaryResponse;
   initialCanReview?: boolean;
   initialPreMigration?: boolean;
 }
@@ -65,28 +69,7 @@ function todayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function computeSummary(receipts: DepartmentReceiptDto[]): DepartmentReceiptSummaryDto {
-  let totalAmountCents = 0;
-  let submittedCount = 0;
-  let approvedCount = 0;
-  let syncedXeroCount = 0;
-  let rejectedCount = 0;
-  for (const r of receipts) {
-    totalAmountCents += r.amountCents;
-    if (r.status === "submitted") submittedCount += 1;
-    else if (r.status === "approved") approvedCount += 1;
-    else if (r.status === "synced_xero") syncedXeroCount += 1;
-    else if (r.status === "rejected") rejectedCount += 1;
-  }
-  return {
-    totalCount: receipts.length,
-    totalAmountCents,
-    submittedCount,
-    approvedCount,
-    syncedXeroCount,
-    rejectedCount,
-  };
-}
+const computeSummary = computeReceiptSummary;
 
 export default function DepartmentReceiptsPanel({
   slug,
@@ -100,7 +83,7 @@ export default function DepartmentReceiptsPanel({
 }: DepartmentReceiptsPanelProps) {
   const [receipts, setReceipts] = useState<DepartmentReceiptDto[]>(initialReceipts ?? []);
   const [summary, setSummary] = useState<DepartmentReceiptSummaryDto>(
-    initialSummary ?? computeSummary(initialReceipts ?? [])
+    normalizeReceiptSummary(initialSummary, initialReceipts ?? [])
   );
   // v2 guard: canReview is always gated to canEditBudget.
   const [apiCanReview, setApiCanReview] = useState<boolean>(initialCanReview ?? canEditBudget);
@@ -142,7 +125,7 @@ export default function DepartmentReceiptsPanel({
     }
     setApiCanReview(Boolean(res.data.canReview));
     setReceipts(res.data.receipts);
-    setSummary(res.data.summary ?? computeSummary(res.data.receipts));
+    setSummary(normalizeReceiptSummary(res.data.summary, res.data.receipts));
   }, [slug]);
 
   useEffect(() => {
@@ -198,7 +181,7 @@ export default function DepartmentReceiptsPanel({
     setNotice(null);
 
     const note = decisionNotes[receipt.id]?.trim() || undefined;
-    const syncToXero = decision === "approve" ? syncXeroFlags[receipt.id] ?? true : false;
+    const syncToXero = decision === "approve" ? syncXeroFlags[receipt.id] ?? false : false;
     const res = await decideDepartmentReceipt(slug, receipt.id, { decision, note, syncToXero });
     setDecidingId(null);
 
@@ -542,6 +525,8 @@ export default function DepartmentReceiptsPanel({
                         </span>
                         <input
                           type="text"
+                          maxLength={MAX_RECEIPT_NOTE_LENGTH}
+                          aria-describedby={`review-note-count-${receipt.id}`}
                           value={decisionNotes[receipt.id] ?? ""}
                           onChange={(e) =>
                             setDecisionNotes((prev) => ({ ...prev, [receipt.id]: e.target.value }))
@@ -549,12 +534,18 @@ export default function DepartmentReceiptsPanel({
                           placeholder="Add context for the submitter or finance team..."
                           className="mt-1 min-h-11 w-full border border-border bg-bone px-3 py-2 text-sm text-ink"
                         />
+                        <span
+                          id={`review-note-count-${receipt.id}`}
+                          className="mt-1 block text-right font-mono text-xs text-[color:var(--text-secondary)]"
+                        >
+                          {(decisionNotes[receipt.id] ?? "").length}/{MAX_RECEIPT_NOTE_LENGTH}
+                        </span>
                       </label>
 
                       <label className="flex min-h-11 cursor-pointer items-center gap-2.5 text-sm text-ink">
                         <input
                           type="checkbox"
-                          checked={syncXeroFlags[receipt.id] ?? true}
+                          checked={syncXeroFlags[receipt.id] ?? false}
                           onChange={(e) =>
                             setSyncXeroFlags((prev) => ({ ...prev, [receipt.id]: e.target.checked }))
                           }

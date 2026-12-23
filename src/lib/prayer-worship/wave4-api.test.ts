@@ -13,6 +13,8 @@ import {
   mapWave4HttpError,
   normalizeBurnStatus,
   normalizeReceiptDto,
+  normalizeReceiptSummary,
+  resolveScheduleEvaluatorId,
   validateCreateBurnInput,
   validateReceiptFormInput,
 } from "./wave4-types";
@@ -21,6 +23,7 @@ import {
   createPrayerBurn,
   decideDepartmentReceipt,
   fetchDepartmentReceipts,
+  transitionEvaluationCandidate,
   fetchPrayerBurns,
 } from "./wave4-api";
 
@@ -211,7 +214,7 @@ describe("Wave 4 Base Receipts v2 rules", () => {
     if (!burnRes.ok) expect(burnRes.error.isPreMigration).toBe(true);
   });
 
-  it("posts decision payload cleanly", async () => {
+  it("sends receipt decisions with PATCH, matching #903 (POST would return 405)", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -237,9 +240,87 @@ describe("Wave 4 Base Receipts v2 rules", () => {
 
     const res = await decideDepartmentReceipt("media", "r1", { decision: "approve", note: "Looks good", syncToXero: false });
     expect(res.ok).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/departments/media/receipts/r1/decision");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PATCH");
     if (res.ok) {
       expect(res.data.receipt.reviewedBy).toBe("u2");
       expect(res.data.receipt.decisionNote).toBe("Looks good");
     }
+  });
+});
+
+describe("PR #907 review fixes", () => {
+  it("M1: reject also uses PATCH", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        receipt: { id: "r2", submitted_by: "u1", status: "rejected" },
+        decision: { action: "reject", decidedBy: "u2", decidedAt: "2026-12-21T09:00:00Z", note: null },
+        xero: { attempted: false, synced: false, xeroRef: null },
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await decideDepartmentReceipt("media", "r2", { decision: "reject" });
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PATCH");
+  });
+
+  it("M2: maps #903's exact summary.byStatus shape to flat tile counts", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          department: { id: "d1", slug: "prayer-worship", name: "Prayer & Worship" },
+          canReview: true,
+          receipts: [
+            { id: "a", submitted_by: "u1", amount_cents: 1000, status: "submitted" },
+            { id: "b", submitted_by: "u2", amount_cents: 2000, status: "submitted" },
+            { id: "c", submitted_by: "u3", amount_cents: 3000, status: "approved" },
+            { id: "d", submitted_by: "u4", amount_cents: 4000, status: "synced_xero" },
+            { id: "e", submitted_by: "u5", amount_cents: 5000, status: "rejected" },
+          ],
+          summary: { totalCount: 5, totalAmountCents: 15000, byStatus: { submitted: 2, approved: 1, synced_xero: 1, rejected: 1 } },
+        }),
+      })
+    );
+    const res = await fetchDepartmentReceipts("prayer-worship");
+    expect(res.ok).toBe(true);
+    if (res.ok) {
+      expect(res.data.summary).toEqual({
+        totalCount: 5,
+        totalAmountCents: 15000,
+        submittedCount: 2,
+        approvedCount: 1,
+        syncedXeroCount: 1,
+        rejectedCount: 1,
+      });
+      for (const v of Object.values(res.data.summary)) expect(Number.isFinite(v)).toBe(true);
+    }
+  });
+
+  it("M2: falls back to counting receipts when summary.byStatus is missing", () => {
+    const receipts = [
+      { amountCents: 100, status: "submitted" as const },
+      { amountCents: 200, status: "rejected" as const },
+    ];
+    expect(normalizeReceiptSummary(undefined, receipts)).toMatchObject({ submittedCount: 1, rejectedCount: 1, totalAmountCents: 300 });
+    expect(normalizeReceiptSummary({ totalCount: 2 }, receipts)).toMatchObject({ submittedCount: 1, rejectedCount: 1 });
+  });
+
+  it("M3: sends evaluatorId in the PATCH body when scheduling", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ candidate: { id: "c1", stage: "scheduled" } }) });
+    vi.stubGlobal("fetch", fetchMock);
+    const res = await transitionEvaluationCandidate("c1", { stage: "scheduled", evaluatorId: "eval-7" });
+    expect(res.ok).toBe(true);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe("/api/prayer-room/evaluations/funnel/c1");
+    expect(fetchMock.mock.calls[0]?.[1]?.method).toBe("PATCH");
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({ stage: "scheduled", evaluatorId: "eval-7" });
+  });
+
+  it("M3: resolves the default scheduling evaluator without picking the applicant", () => {
+    expect(resolveScheduleEvaluatorId({ chosen: "e1", currentEvaluatorId: "e2", viewerId: "v", applicantId: "a" })).toBe("e1");
+    expect(resolveScheduleEvaluatorId({ currentEvaluatorId: "e2", viewerId: "v", applicantId: "a" })).toBe("e2");
+    expect(resolveScheduleEvaluatorId({ viewerId: "v", applicantId: "a" })).toBe("v");
+    expect(resolveScheduleEvaluatorId({ viewerId: "a", applicantId: "a" })).toBeNull();
   });
 });

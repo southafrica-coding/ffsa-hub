@@ -26,6 +26,7 @@ import { SchedulingCard } from "@/components/prayer-sets/scheduling-card";
 import PrayerBurnPanel from "@/components/prayer-room/prayer-burn-panel";
 import EvaluationsFunnelPanel from "@/components/prayer-room/evaluations-funnel-panel";
 import PcoSchedulePanel from "@/components/prayer-room/pco-schedule-panel";
+import type { FunnelEvaluatorOption } from "@/lib/prayer-worship/wave4-types";
 
 interface Props {
   userId: string;
@@ -43,6 +44,8 @@ interface Props {
   initialTab?: TabKey;
   /** Prayer set scheduling manager (Jaden, Lizaan, prayer room staff). */
   canSchedulePrayerSets?: boolean;
+  /** Active Prayer Room evaluators for the Evaluations scheduling picker (staff only). */
+  funnelEvaluators?: FunnelEvaluatorOption[];
 }
 
 export default function PrayerRoomClient({
@@ -57,6 +60,7 @@ export default function PrayerRoomClient({
   bookingActions,
   initialTab,
   canSchedulePrayerSets = false,
+  funnelEvaluators = [],
 }: Props) {
   const [tab, setTab] = useState<TabKey>(initialTab ?? "week");
 
@@ -74,7 +78,7 @@ export default function PrayerRoomClient({
     ...(showPeople ? [{ key: "people" as const, label: "People" }] : []),
     // The yellow mark is 12a's tell that this tab is not everyone's.
     ...(showEvaluators ? [{ key: "evaluators" as const, label: "Evaluators", mark: true }] : []),
-    { key: "funnel", label: showEvaluators ? "Eval funnel" : "My application" },
+    { key: "funnel", label: "Evaluations" },
     ...(isMember ? [{ key: "mine" as const, label: "My sets" }] : []),
     // Always present. A member who now plays drums needs the same form a new
     // person needs — there is no other way to be evaluated for a new seat.
@@ -134,7 +138,7 @@ export default function PrayerRoomClient({
             {...shared}
           />
           <div className="px-5 py-6 md:px-8 md:py-7">
-            <EvaluationsFunnelPanel viewerId={userId} />
+            <EvaluationsFunnelPanel viewerId={userId} evaluators={funnelEvaluators} />
           </div>
         </>
       )}

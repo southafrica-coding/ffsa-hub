@@ -8,8 +8,10 @@ import {
   funnelStageHint,
   funnelStageLabel,
   isSelfApplication,
+  resolveScheduleEvaluatorId,
   type EvaluationFunnelStage,
   type FunnelCandidateDto,
+  type FunnelEvaluatorOption,
   type FunnelListResponse,
 } from "@/lib/prayer-worship/wave4-types";
 import { fetchEvaluationFunnel, transitionEvaluationCandidate } from "@/lib/prayer-worship/wave4-api";
@@ -17,6 +19,8 @@ import { fetchEvaluationFunnel, transitionEvaluationCandidate } from "@/lib/pray
 interface EvaluationsFunnelPanelProps {
   viewerId: string;
   initialData?: FunnelListResponse;
+  /** Active Prayer Room evaluators, loaded server-side for coordinators. */
+  evaluators?: FunnelEvaluatorOption[];
 }
 
 function stageBadgeClass(stage: EvaluationFunnelStage): string {
@@ -56,7 +60,7 @@ function formatShortDate(iso: string | null): string {
   return d.toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
 }
 
-export default function EvaluationsFunnelPanel({ viewerId, initialData }: EvaluationsFunnelPanelProps) {
+export default function EvaluationsFunnelPanel({ viewerId, initialData, evaluators = [] }: EvaluationsFunnelPanelProps) {
   const [data, setData] = useState<FunnelListResponse | null>(initialData ?? null);
   const [loading, setLoading] = useState<boolean>(initialData === undefined);
   const [error, setError] = useState<string | null>(null);
@@ -66,6 +70,17 @@ export default function EvaluationsFunnelPanel({ viewerId, initialData }: Evalua
   const [notesDraft, setNotesDraft] = useState<string>("");
   const [metAtDraft, setMetAtDraft] = useState<string>("");
   const [submittingId, setSubmittingId] = useState<string | null>(null);
+  const [evaluatorDraft, setEvaluatorDraft] = useState<string>("");
+
+  const evaluatorOptions = (candidate: FunnelCandidateDto): FunnelEvaluatorOption[] => {
+    const opts = new Map<string, string>();
+    for (const e of evaluators) if (e.id !== candidate.applicantId) opts.set(e.id, e.name);
+    if (candidate.evaluatorId && !opts.has(candidate.evaluatorId) && candidate.evaluatorId !== candidate.applicantId) {
+      opts.set(candidate.evaluatorId, candidate.evaluatorName ?? "Current evaluator");
+    }
+    if (viewerId && viewerId !== candidate.applicantId && !opts.has(viewerId)) opts.set(viewerId, "Me");
+    return Array.from(opts, ([id, name]) => ({ id, name }));
+  };
 
   const loadFunnel = useCallback(async () => {
     setLoading(true);
@@ -97,7 +112,22 @@ export default function EvaluationsFunnelPanel({ viewerId, initialData }: Evalua
     setError(null);
     setNotice(null);
 
-    const payload: { stage: EvaluationFunnelStage; notes?: string; metAt?: string } = { stage: nextStage };
+    const payload: { stage: EvaluationFunnelStage; notes?: string; metAt?: string; evaluatorId?: string } = {
+      stage: nextStage,
+    };
+    if (nextStage === "scheduled") {
+      const evaluatorId = resolveScheduleEvaluatorId({
+        chosen: evaluatorDraft,
+        currentEvaluatorId: candidate.evaluatorId,
+        viewerId,
+        applicantId: candidate.applicantId,
+      });
+      if (!evaluatorId) {
+        setError("Choose an evaluator before scheduling this evaluation.");
+        return;
+      }
+      payload.evaluatorId = evaluatorId;
+    }
     if (notesDraft.trim()) payload.notes = notesDraft.trim();
     if (nextStage === "evaluated" && metAtDraft) {
       payload.metAt = new Date(metAtDraft).toISOString();
@@ -249,6 +279,13 @@ export default function EvaluationsFunnelPanel({ viewerId, initialData }: Evalua
                           setActiveCandidateId(candidate.id);
                           setNotesDraft(candidate.latestEvaluation?.notes ?? candidate.decisionNote ?? "");
                           setMetAtDraft("");
+                          setEvaluatorDraft(
+                            resolveScheduleEvaluatorId({
+                              currentEvaluatorId: candidate.evaluatorId,
+                              viewerId,
+                              applicantId: candidate.applicantId,
+                            }) ?? ""
+                          );
                         }
                       }}
                       className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-bone px-3.5 py-2 text-xs font-semibold uppercase tracking-[0.1em] text-ink hover:bg-white"
@@ -313,6 +350,28 @@ export default function EvaluationsFunnelPanel({ viewerId, initialData }: Evalua
                         className="mt-1.5 w-full border border-border bg-bone px-3 py-2 text-sm text-ink"
                       />
                     </label>
+                    {nextStages.includes("scheduled") ? (
+                      <label className="block max-w-sm">
+                        <span className="block text-xs font-semibold uppercase tracking-[0.08em] text-ink">
+                          Evaluator for this musician
+                        </span>
+                        <select
+                          value={evaluatorDraft}
+                          onChange={(e) => setEvaluatorDraft(e.target.value)}
+                          className="mt-1.5 min-h-11 w-full border border-border bg-bone px-3 py-2 text-sm text-ink"
+                        >
+                          <option value="">Choose an evaluator</option>
+                          {evaluatorOptions(candidate).map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.name}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="mt-1 block text-xs text-[color:var(--text-secondary)]">
+                          Pick who will meet and listen to this musician.
+                        </span>
+                      </label>
+                    ) : null}
                     {nextStages.includes("evaluated") ? (
                       <label className="block max-w-xs">
                         <span className="block text-xs font-semibold uppercase tracking-[0.08em] text-ink">

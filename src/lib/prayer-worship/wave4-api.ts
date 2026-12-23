@@ -2,6 +2,7 @@ import {
   mapWave4HttpError,
   normalizeBurnStatus,
   normalizeReceiptDto,
+  normalizeReceiptSummary,
   type BurnSlotAction,
   type BurnSlotRole,
   type DepartmentReceiptDto,
@@ -258,7 +259,7 @@ export async function fetchDepartmentReceipts(
     data: {
       department: res.data.department,
       canReview: Boolean(res.data.canReview),
-      summary: res.data.summary,
+      summary: normalizeReceiptSummary(res.data.summary, (res.data.receipts ?? []).map(normalizeReceiptDto)),
       receipts: (res.data.receipts ?? []).map(normalizeReceiptDto),
     },
   };
@@ -294,7 +295,7 @@ export async function decideDepartmentReceipt(
   const res = await requestJson<Omit<ReceiptDecisionResponse, "receipt"> & { receipt: Record<string, unknown> }>(
     `/api/departments/${encodeURIComponent(slug)}/receipts/${encodeURIComponent(receiptId)}/decision`,
     {
-      method: "POST",
+      method: "PATCH",
       body: JSON.stringify({
         decision: input.decision,
         note: input.note?.trim() || undefined,
