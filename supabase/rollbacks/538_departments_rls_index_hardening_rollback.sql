@@ -179,10 +179,7 @@ END
 $ops_access$;
 
 -- 5. Indexes added by 538 (only these names; pre-existing indexes are untouched)
-DROP INDEX IF EXISTS public.l10_headlines_recap_of_meeting_id_idx;
 DROP INDEX IF EXISTS public.l10_headlines_department_id_idx;
-DROP INDEX IF EXISTS public.rocks_team_id_idx;
-DROP INDEX IF EXISTS public.rocks_staff_ministry_id_idx;
 DROP INDEX IF EXISTS public.staff_ministry_members_added_by_idx;
 DROP INDEX IF EXISTS public.staff_ministry_members_approved_by_idx;
 DROP INDEX IF EXISTS public.ops_reminder_log_user_id_idx;
@@ -218,6 +215,17 @@ ALTER POLICY contact_phones_select ON public.contact_phones
     OR has_permission('contacts.read'::text)
     OR has_permission('contacts.view'::text)
     OR (contact_id = get_my_contact_id())
+  );
+
+ALTER POLICY "Staff can read contact labels" ON public.contact_labels
+  TO authenticated
+  USING (
+    (( SELECT auth.uid() AS uid) IS NOT NULL)
+    AND (
+      has_any_role(ARRAY['super_admin'::text, 'admin'::text, 'staff'::text, 'events_admin'::text])
+      OR has_permission('contacts.view'::text)
+      OR has_permission('contacts.read'::text)
+    )
   );
 
 DROP FUNCTION IF EXISTS public.dept_is_any_point_leader();

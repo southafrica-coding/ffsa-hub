@@ -1,24 +1,20 @@
 -- supabase/scripts/tests/departments_rls_index_hardening.sql
 -- Tests for 538_departments_rls_index_hardening.sql.
--- LOCAL ONLY: run against a private PG 17 stub loaded with the prod policy
--- definitions and the seed below. Never run against prod or preview
--- (preview shares the prod DB).
+-- LOCAL ONLY: never run against prod or preview (preview shares the prod DB).
 --
---   psql -d stub -v ON_ERROR_STOP=1 -f <stub schema> -f <seed>
---   psql -d stub -v ON_ERROR_STOP=1 -v phase=before -f supabase/scripts/tests/departments_rls_index_hardening.sql
---   psql -d stub -v ON_ERROR_STOP=1 -f supabase/migrations/538_departments_rls_index_hardening.sql
---   psql -d stub -v ON_ERROR_STOP=1 -v phase=after  -f supabase/scripts/tests/departments_rls_index_hardening.sql
---   psql -d stub -v ON_ERROR_STOP=1 -f supabase/migrations/538_departments_rls_index_hardening.sql   -- re-apply
---   psql -d stub -v ON_ERROR_STOP=1 -v phase=after_reapply -f supabase/scripts/tests/departments_rls_index_hardening.sql
---   psql -d stub -v ON_ERROR_STOP=1 -f supabase/scripts/rollbacks/538_departments_rls_index_hardening_rollback.sql
---   psql -d stub -v ON_ERROR_STOP=1 -v phase=rolledback -f supabase/scripts/tests/departments_rls_index_hardening.sql
+-- One command, from the repo root, on a fresh empty PG 17 database. The
+-- committed stub next to this file builds the schema and seed, then runs
+-- this file for each phase (before, after, after_reapply, rolledback):
+--   psql -X -d <fresh_db> -v ON_ERROR_STOP=1 -f supabase/scripts/tests/departments_rls_index_hardening_stub.sql
+--   psql -X -d <fresh_db> -v ON_ERROR_STOP=1 -v ops_access=0 -f supabase/scripts/tests/departments_rls_index_hardening_stub.sql
 --
 -- Seed personas (uuid suffix): 01 super_admin, 02 admin, 03 events_admin,
 -- 04 plain staff, 05 point leader (also staff), 06 contacts.read holder,
 -- 07 contacts.view holder, 08 comms_admin, 09 ops team, 0a ops item owner,
 -- 0b visiting-team host, 0c hospitality, 0d ministry leader (not point),
 -- 0e plain member, 0f student linked to contact 3, 10 inactive point leader,
--- 11 point leader of an inactive ministry, 12 pending point leader.
+-- 11 point leader of an inactive ministry, 12 pending point leader,
+-- 13 events.view holder (also staff), 14 event-scoped events.view holder.
 
 \if :{?phase}
 \else
@@ -86,6 +82,8 @@ BEGIN
     ('inactive_point_leader','00000000-0000-0000-0000-000000000010','authenticated'),
     ('inactive_ministry_point_leader','00000000-0000-0000-0000-000000000011','authenticated'),
     ('pending_point_leader','00000000-0000-0000-0000-000000000012','authenticated'),
+    ('events_view','00000000-0000-0000-0000-000000000013','authenticated'),
+    ('events_view_scoped','00000000-0000-0000-0000-000000000014','authenticated'),
     ('anon',NULL,'anon')
   ) v(persona, uid, role)
   LOOP
@@ -93,6 +91,7 @@ BEGIN
       ('contacts.select', 'select id from public.contacts'),
       ('contact_emails.select', 'select contact_id from public.contact_emails'),
       ('contact_phones.select', 'select contact_id from public.contact_phones'),
+      ('contact_labels.select', 'select contact_id from public.contact_labels'),
       ('ops_items.select', 'select id from public.ops_items'),
       ('ops_items.update_owned_by_a', 'update public.ops_items set details = ''probe'' where id = ''40000000-0000-0000-0000-000000000001'''),
       ('ops_item_updates.select', 'select item_id from public.ops_item_updates'),
@@ -141,6 +140,7 @@ DECLARE
   v_after timestamptz;
   v_res text;
   c_all text := '10000000-0000-0000-0000-000000000001,10000000-0000-0000-0000-000000000002,10000000-0000-0000-0000-000000000003';
+  c_reg text := '10000000-0000-0000-0000-000000000001';
 BEGIN
   SELECT phase INTO v_phase FROM t.phase WHERE id;
 
@@ -186,9 +186,14 @@ BEGIN
     SELECT string_agg(tablename || '.' || policyname || '=' || roles::text, ', ') INTO v_bad
       FROM pg_policies
      WHERE schemaname = 'public'
-       AND (tablename, policyname) IN (('contacts','Admins and staff can read all contacts'), ('contact_emails','contact_emails_select'), ('contact_phones','contact_phones_select'))
+       AND (tablename, policyname) IN (('contacts','Admins and staff can read all contacts'), ('contact_emails','contact_emails_select'), ('contact_phones','contact_phones_select'), ('contact_labels','Staff can read contact labels'))
        AND roles::text <> '{authenticated}';
-    INSERT INTO t.checks VALUES (v_phase, 'contacts SELECT policies TO authenticated', v_bad IS NULL, coalesce(v_bad, 'ok'));
+    INSERT INTO t.checks VALUES (v_phase, 'contacts + contact_labels SELECT policies TO authenticated', v_bad IS NULL, coalesce(v_bad, 'ok'));
+
+    SELECT count(*) INTO v_n FROM pg_policies
+     WHERE schemaname = 'public' AND tablename IN ('contacts','contact_emails','contact_phones','contact_labels') AND cmd = 'SELECT'
+       AND qual LIKE '%events.view%' AND qual LIKE '%event_registrations%';
+    INSERT INTO t.checks VALUES (v_phase, 'events.view registration-scoped clause on all 4 contact tables', v_n = 4, v_n::text);
 
     -- 3. unchanged access on wrapped policies: identical to "before" for every non-contacts probe
     SELECT count(*), string_agg(b.persona || '/' || b.probe || ': ' || b.result || ' -> ' || a.result, '; ')
@@ -207,28 +212,37 @@ BEGIN
         ('staff_plain', ''), ('ministry_leader', ''), ('member', ''), ('ops_team', ''), ('hospitality', ''),
         ('pending_point_leader', ''), ('inactive_ministry_point_leader', ''), ('inactive_point_leader', ''),
         ('student_own_contact', '10000000-0000-0000-0000-000000000003'),
+        ('events_view', c_reg), ('events_view_scoped', c_reg),
         ('anon', 'DENIED')
       ) v(persona, expected)
     LOOP
-      FOR v_bad IN SELECT unnest(ARRAY['contacts.select','contact_emails.select','contact_phones.select'])
+      FOR v_bad IN SELECT unnest(ARRAY['contacts.select','contact_emails.select','contact_phones.select','contact_labels.select'])
       LOOP
         SELECT result INTO v_res FROM t.results WHERE phase = v_phase AND persona = r.persona AND probe = v_bad;
         INSERT INTO t.checks VALUES (v_phase, v_bad || ' / ' || r.persona,
-          v_res IS NOT DISTINCT FROM r.expected
-            OR (r.persona = 'student_own_contact' AND v_bad = 'contacts.select' AND v_res = r.expected),
+          (v_res IS NOT DISTINCT FROM r.expected
+            AND NOT (r.persona = 'student_own_contact' AND v_bad = 'contact_labels.select'))
+            OR (r.persona = 'student_own_contact' AND v_bad = 'contact_labels.select' AND v_res = ''),
           coalesce(v_res, 'missing') || ' (expected ' || r.expected || ')');
       END LOOP;
     END LOOP;
 
     -- 5. indexes
     FOR v_bad IN SELECT unnest(ARRAY[
-        'l10_headlines_recap_of_meeting_id_idx','l10_headlines_department_id_idx',
-        'rocks_team_id_idx','rocks_staff_ministry_id_idx',
+        'l10_headlines_department_id_idx',
         'staff_ministry_members_added_by_idx','staff_ministry_members_approved_by_idx',
         'ops_reminder_log_user_id_idx','ops_room_people_visiting_team_id_idx','staff_ministries_parent_id_idx'])
     LOOP
       INSERT INTO t.checks VALUES (v_phase, 'index ' || v_bad, to_regclass('public.' || v_bad) IS NOT NULL, '');
     END LOOP;
+
+    SELECT count(*) INTO v_n FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
+        'l10_headlines_recap_of_meeting_id_idx','rocks_team_id_idx','rocks_staff_ministry_id_idx');
+    INSERT INTO t.checks VALUES (v_phase, 'redundant indexes (S1) are not created', v_n = 0, v_n::text);
+    INSERT INTO t.checks VALUES (v_phase, 'event_registrations(contact_id) index present for EXISTS lookups',
+      EXISTS (SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indrelid
+               WHERE c.oid = 'public.event_registrations'::regclass
+                 AND (SELECT a.attname FROM pg_attribute a WHERE a.attrelid = c.oid AND a.attnum = i.indkey[0]) = 'contact_id'), '');
 
     -- 6. updated_at triggers fire
     SELECT updated_at INTO v_before FROM public.ops_settings WHERE id;
@@ -266,11 +280,10 @@ BEGIN
     INSERT INTO t.checks VALUES (v_phase, 'rollback restores every probe result', v_n = 0, coalesce(v_bad, 'ok'));
 
     SELECT count(*) INTO v_n FROM pg_indexes WHERE schemaname = 'public' AND indexname IN (
-        'l10_headlines_recap_of_meeting_id_idx','l10_headlines_department_id_idx',
-        'rocks_team_id_idx','rocks_staff_ministry_id_idx',
+        'l10_headlines_department_id_idx',
         'staff_ministry_members_added_by_idx','staff_ministry_members_approved_by_idx',
         'ops_reminder_log_user_id_idx','ops_room_people_visiting_team_id_idx','staff_ministries_parent_id_idx');
-    INSERT INTO t.checks VALUES (v_phase, 'rollback drops the 9 new indexes', v_n = 0, v_n::text);
+    INSERT INTO t.checks VALUES (v_phase, 'rollback drops the 6 new indexes', v_n = 0, v_n::text);
 
     SELECT count(*) INTO v_n FROM pg_trigger WHERE NOT tgisinternal AND tgname = 'set_updated_at'
        AND tgrelid IN ('public.ops_settings'::regclass, 'public.staff_ministries'::regclass);

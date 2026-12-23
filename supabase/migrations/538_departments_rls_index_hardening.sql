@@ -10,10 +10,13 @@
 --      anon already gets "permission denied" before RLS; authenticated is unaffected.
 --   3. Add missing foreign-key indexes.
 --   4. Add set_updated_at triggers on ops_settings and staff_ministries.
---   5. Tighten contacts / contact_emails / contact_phones SELECT: remove broad
---      'staff' access; keep super_admin, admin, events_admin, contacts.read /
---      contacts.view holders, comms_admin, active point leaders, and (for the
---      email/phone tables) the caller's own contact rows.
+--   5. Tighten contacts / contact_emails / contact_phones / contact_labels SELECT:
+--      remove broad 'staff' access; keep super_admin, admin, events_admin,
+--      contacts.read / contacts.view holders, comms_admin, active point leaders,
+--      and (for the email/phone tables) the caller's own contact rows.
+--      events.view holders (Hub Review #888 M1) additionally read ONLY contacts
+--      that have an event_registrations row, plus those contacts' emails, phones
+--      and labels, so the Events pages keep showing registrant names.
 --   6. department_budget_links: reject links to finance projects that are not
 --      FFSA NPC (finance_orgs.key = 'npc').
 --   7. ops_access_* policies (from main's 486/487/515): wrapped only when those
@@ -23,7 +26,7 @@
 -- Idempotent: ALTER POLICY sets the full definition, CREATE INDEX IF NOT EXISTS,
 -- DROP TRIGGER IF EXISTS + CREATE TRIGGER, CREATE OR REPLACE FUNCTION.
 -- No bare BEGIN/COMMIT.
--- Rollback: supabase/scripts/rollbacks/538_departments_rls_index_hardening_rollback.sql
+-- Rollback: supabase/rollbacks/538_departments_rls_index_hardening_rollback.sql
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 1. ops_items / ops_item_updates (authenticated)
@@ -211,19 +214,15 @@ $ops_access$;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 5. Missing foreign-key indexes
---    Note: rocks(team_id) and rocks(staff_ministry_id) already lead existing
---    indexes on prod (rocks_team_quarter_idx, rocks_ministry_quarter_idx), and
---    l10_headlines(recap_of_meeting_id) has a partial index. The explicit
---    single-column indexes below are still added as requested; they are small.
+--    Skipped as redundant (Hub Review #888 S1): rocks(team_id) and
+--    rocks(staff_ministry_id) already lead rocks_team_quarter_idx and
+--    rocks_ministry_quarter_idx, and l10_headlines(recap_of_meeting_id) is
+--    covered by the partial l10_headlines_recap_of_meeting_idx.
+--    event_registrations(contact_id) already has idx_event_registrations_person
+--    on prod, so the events.view EXISTS lookups below need no new index.
 -- ─────────────────────────────────────────────────────────────────────────────
-CREATE INDEX IF NOT EXISTS l10_headlines_recap_of_meeting_id_idx
-  ON public.l10_headlines (recap_of_meeting_id);
 CREATE INDEX IF NOT EXISTS l10_headlines_department_id_idx
   ON public.l10_headlines (department_id);
-CREATE INDEX IF NOT EXISTS rocks_team_id_idx
-  ON public.rocks (team_id);
-CREATE INDEX IF NOT EXISTS rocks_staff_ministry_id_idx
-  ON public.rocks (staff_ministry_id);
 CREATE INDEX IF NOT EXISTS staff_ministry_members_added_by_idx
   ON public.staff_ministry_members (added_by);
 CREATE INDEX IF NOT EXISTS staff_ministry_members_approved_by_idx
@@ -289,6 +288,14 @@ ALTER POLICY "Admins and staff can read all contacts" ON public.contacts
     OR (select public.has_permission('contacts.read'::text))
     OR (select public.has_role('comms_admin'::text))
     OR (select public.dept_is_any_point_leader())
+    OR (
+      (select public.has_permission('events.view'::text))
+      AND EXISTS (
+        SELECT 1
+          FROM public.event_registrations er
+         WHERE er.contact_id = contacts.id
+      )
+    )
   );
 
 ALTER POLICY contact_emails_select ON public.contact_emails
@@ -300,6 +307,14 @@ ALTER POLICY contact_emails_select ON public.contact_emails
     OR (select public.has_role('comms_admin'::text))
     OR (select public.dept_is_any_point_leader())
     OR (contact_id = (select public.get_my_contact_id()))
+    OR (
+      (select public.has_permission('events.view'::text))
+      AND EXISTS (
+        SELECT 1
+          FROM public.event_registrations er
+         WHERE er.contact_id = contact_emails.contact_id
+      )
+    )
   );
 
 ALTER POLICY contact_phones_select ON public.contact_phones
@@ -311,6 +326,38 @@ ALTER POLICY contact_phones_select ON public.contact_phones
     OR (select public.has_role('comms_admin'::text))
     OR (select public.dept_is_any_point_leader())
     OR (contact_id = (select public.get_my_contact_id()))
+    OR (
+      (select public.has_permission('events.view'::text))
+      AND EXISTS (
+        SELECT 1
+          FROM public.event_registrations er
+         WHERE er.contact_id = contact_phones.contact_id
+      )
+    )
+  );
+
+-- contact_labels (Hub Review #888 S3): same audience as contacts. Already TO
+-- authenticated with (select auth.uid()) IS NOT NULL on prod; the NOT NULL
+-- check is kept.
+ALTER POLICY "Staff can read contact labels" ON public.contact_labels
+  TO authenticated
+  USING (
+    (select auth.uid()) IS NOT NULL
+    AND (
+      (select public.has_any_role(ARRAY['super_admin'::text, 'admin'::text, 'events_admin'::text]))
+      OR (select public.has_permission('contacts.view'::text))
+      OR (select public.has_permission('contacts.read'::text))
+      OR (select public.has_role('comms_admin'::text))
+      OR (select public.dept_is_any_point_leader())
+      OR (
+        (select public.has_permission('events.view'::text))
+        AND EXISTS (
+          SELECT 1
+            FROM public.event_registrations er
+           WHERE er.contact_id = contact_labels.contact_id
+        )
+      )
+    )
   );
 
 -- ─────────────────────────────────────────────────────────────────────────────
