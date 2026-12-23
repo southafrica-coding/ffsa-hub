@@ -9,6 +9,7 @@ import { getAuthedUser } from "@/lib/api-auth";
 import { accountIsActive } from "@/lib/auth/grant-scope";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { loadMinistryAccess } from "./access";
+import { withHomeV2, type DepartmentHomeV2Result } from "./internal/home-v2";
 import { notAuthenticated, notAuthorized, notFound, serverError } from "./http";
 import { resolveHome } from "./internal/open";
 import { buildDepartmentHome, listVisibleDepartments, rocksDueFor, viewerMemberships } from "./internal/page";
@@ -30,6 +31,9 @@ export type ViewerFailure =
 export type ViewerResult<T> = { kind: "ok"; data: T } | ViewerFailure;
 
 export type DepartmentHomeResult = ViewerResult<DepartmentHome> | { kind: "redirect"; slug: string };
+
+/** The home with the v2 fields (pendingCounts, L10 team rocks, viewerContext). */
+export type { DepartmentHomeV2, DepartmentHomeV2Result } from "./internal/home-v2";
 
 async function callerHasEquipmentAccess(userClient: UserClient): Promise<boolean> {
   const { data, error } = await userClient.rpc("has_equipment_access");
@@ -71,7 +75,10 @@ export async function loadDepartmentsIndexForViewer(userClient: UserClient): Pro
 }
 
 /** donors_dev resolves to { kind: 'redirect', slug: 'finances_legal' } so a page can redirect. */
-export async function loadDepartmentHomeForViewer(userClient: UserClient, slug: string): Promise<DepartmentHomeResult> {
+export async function loadDepartmentHomeForViewer(
+  userClient: UserClient,
+  slug: string
+): Promise<DepartmentHomeV2Result> {
   const viewer = await requireViewer(userClient);
   if ("kind" in viewer) return viewer;
   const found = await resolveHome(userClient, slug);
@@ -83,8 +90,9 @@ export async function loadDepartmentHomeForViewer(userClient: UserClient, slug: 
   if (!decision.ok) return { kind: "forbidden" };
   if (decision.denied) return { kind: "not_found" };
 
+  const admin = createAdminClient();
   const home = await buildDepartmentHome(
-    createAdminClient(),
+    admin,
     userClient,
     viewer.userId,
     decision.access,
@@ -94,7 +102,8 @@ export async function loadDepartmentHomeForViewer(userClient: UserClient, slug: 
     if (home.error) return { kind: "error", error: home.error };
     return { kind: "not_found" };
   }
-  return { kind: "ok", data: home.data };
+  // v2: live L10 team rocks, pending counts and viewer context. Best effort.
+  return withHomeV2(admin, { kind: "ok", data: home.data }, userClient);
 }
 
 export async function loadServicesForViewer(userClient: UserClient): Promise<ViewerResult<HubService[]>> {
