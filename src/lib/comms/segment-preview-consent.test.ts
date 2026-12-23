@@ -160,3 +160,86 @@ describe("S6: total rule-tree node cap", () => {
     expect(normalizeSegmentRules({ rules: Array.from({ length: 40 }, () => leaf) }).ok).toBe(true);
   });
 });
+
+describe("v3 M1: narrowing filters do not switch off label consent rules", () => {
+  // FAM members: keep, topicout (unsubscribed from FAM, still subscribed), unticked (interest sign-up, never ticked)
+  const contacts = [c("keep", { city: "Durban", country: "South Africa" }), c("topicout", { city: "Durban", country: "South Africa" }), c("unticked", { city: "Durban", country: "South Africa" })];
+  const labels = [
+    { label_id: FAM, contact_id: "keep", added_via: "staff" },
+    { label_id: FAM, contact_id: "topicout", added_via: "staff" },
+    { label_id: FAM, contact_id: "unticked", added_via: "interest:family" },
+  ];
+  const guard: InterestGuardData = { ...emptyGuard, pages: [{ id: "p1", label_id: FAM }] };
+  const src = () => source({ contacts, labels, labelUnsub: [{ contact_id: "topicout", label_id: FAM }], guard, lists: [] });
+
+  const narrowed: Array<[string, unknown]> = [
+    ["flat label AND status", { labelIds: [FAM], statuses: ["active"] }],
+    ["flat label AND campus", { labelIds: [FAM], campuses: ["Durban"] }],
+    ["flat label AND country", { labelIds: [FAM], countries: ["South Africa"] }],
+    ["flat label AND consent status", { labelIds: [FAM], consentStatuses: ["subscribed"] }],
+    ["tree and(label, country)", { rule: { op: "and", rules: [{ type: "has_label", label_id: FAM }, { type: "in_country", countries: ["South Africa"] }] } }],
+    ["tree and(label, not(in_list))", { rule: { op: "and", rules: [{ type: "has_label", label_id: FAM }, { op: "not", rule: { type: "in_list", list_id: LIST } }] } }],
+    ["tree and(label, status)", { rule: { op: "and", rules: [{ type: "has_label", label_id: FAM }, { type: "status", values: ["active"] }] } }],
+    ["tree or(and(label, status))", { rules: [{ op: "and", rules: [{ type: "has_label", label_id: FAM }, { type: "status", values: ["active"] }] }], match: "any" }],
+  ];
+
+  for (const [name, body] of narrowed) {
+    it(name + ": topic opt-out and unticked interest sign-up stay excluded", async () => {
+      const r = await previewSegment(src(), rules(body));
+      expect(r.matchedCount).toBe(3);
+      expect(r.count).toBe(1);
+      expect(r.sampleContacts.map((x) => x.id)).toEqual(["keep"]);
+      expect(r.excludedByConsent.unsubscribed_label).toBe(1);
+      expect(r.excludedByConsent.interest_topic_unconsented).toBe(1);
+    });
+  }
+
+  it("topic-only opt-in still counts when the label is narrowed by status / campus / country / NOT", async () => {
+    const g: InterestGuardData = { ...emptyGuard, topicOptins: [{ contact_id: "g", label_id: FAM, granted_at: "2026-12-01T00:00:00Z" }] };
+    const src2 = source({
+      contacts: [c("g", { marketing_status: "unsubscribed_all", city: "Durban", country: "South Africa" })],
+      labels: [{ label_id: FAM, contact_id: "g" }],
+      globalUnsub: ["g"],
+      guard: g,
+    });
+    for (const body of [
+      { labelIds: [FAM] },
+      { labelIds: [FAM], statuses: ["active"] },
+      { labelIds: [FAM], campuses: ["Durban"] },
+      { labelIds: [FAM], countries: ["South Africa"] },
+      { rule: { op: "and", rules: [{ type: "has_label", label_id: FAM }, { op: "not", rule: { type: "in_list", list_id: LIST } }] } },
+    ]) {
+      const r = await previewSegment(src2, rules(body));
+      expect(r.count, JSON.stringify(body)).toBe(1);
+    }
+  });
+
+  it("a bare list, or label OR list, still includes someone who unsubscribed from the label", async () => {
+    const s2 = source({
+      contacts: [c("topicout")],
+      labels: [{ label_id: FAM, contact_id: "topicout" }],
+      lists: [[LIST, "topicout"]],
+      labelUnsub: [{ contact_id: "topicout", label_id: FAM }],
+    });
+    expect((await previewSegment(s2, rules({ listIds: [LIST] }))).count).toBe(1);
+    expect((await previewSegment(s2, rules({ labelIds: [FAM], listIds: [LIST], match: "any" }))).count).toBe(1);
+    expect((await previewSegment(s2, rules({ labelIds: [FAM] }))).count).toBe(0);
+  });
+
+  it("a list narrowed by status still counts as reached through the list", async () => {
+    const s2 = source({
+      contacts: [c("topicout")],
+      labels: [{ label_id: FAM, contact_id: "topicout" }],
+      lists: [[LIST, "topicout"]],
+      labelUnsub: [{ contact_id: "topicout", label_id: FAM }],
+    });
+    expect((await previewSegment(s2, rules({ listIds: [LIST], statuses: ["active"] }))).count).toBe(1);
+  });
+
+  it("status-only or country-only segments have no label rules; global unsubscribe still excludes", async () => {
+    const s2 = source({ contacts: [c("a"), c("g", { marketing_status: "unsubscribed_all" })], globalUnsub: ["g"] });
+    const r = await previewSegment(s2, rules({ statuses: ["active"] }));
+    expect(r.count).toBe(1);
+    expect(r.excludedByConsent.unsubscribed).toBe(1);
+  });
+});

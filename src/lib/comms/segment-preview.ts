@@ -20,11 +20,14 @@
 //   unsubscribed_label, interest_topic_unconsented.
 // Label rules behave like campaign labels: a membership only counts when the
 // contact has not unsubscribed from THAT label and is not an unticked interest
-// sign-up for it. A contact reached only through labels is excluded when none of
-// those label memberships counts. Contacts also reached through a list or a
-// non-label rule (status, city, country...) are not subject to the label rules,
-// like lists / hand-picks in #860. A globally unsubscribed contact with a valid
-// topic-only opt-in (511 contact_topic_optins) for a counting label is included.
+// sign-up for it. A contact reached through labels and not through a list is
+// excluded when none of those label memberships counts. Only a satisfied LIST
+// condition is "reached another way" (#860: a list, segment or hand-pick path
+// still includes someone who unsubscribed from a label). Narrowing filters
+// (status, consent status, campus/city, country, NOT) only narrow the audience
+// and never switch the label consent rules off (PR #895 v2 review M1). The same
+// rule decides the 511 topic-only allow: a globally unsubscribed contact with a
+// valid topic-only opt-in (contact_topic_optins) for a counting label is included.
 
 export const SEGMENT_PREVIEW_SAMPLE_SIZE = 10;
 const MAX_DEPTH = 5;
@@ -299,38 +302,41 @@ function matches(r: SegmentRule, c: PreviewContact, ctx: Ctx): boolean {
 
 /**
  * How a matching contact was reached: the labels of satisfied positive
- * has_label leaves, and whether any satisfied list or non-label leaf (or a
- * satisfied NOT) reached them too.
+ * has_label leaves, and whether a satisfied in_list leaf reached them.
+ * Narrowing filters and satisfied NOTs contribute neither.
  */
-type Reach = { labels: Set<string>; viaOther: boolean };
+type Reach = { labels: Set<string>; viaList: boolean };
 
 function reach(r: SegmentRule, c: PreviewContact, ctx: Ctx): Reach | null {
   if ("op" in r) {
-    if (r.op === "not") return matches(r.rule, c, ctx) ? null : { labels: new Set(), viaOther: true };
+    if (r.op === "not") return matches(r.rule, c, ctx) ? null : { labels: new Set(), viaList: false };
     if (r.op === "and") {
-      const out: Reach = { labels: new Set(), viaOther: false };
+      const out: Reach = { labels: new Set(), viaList: false };
       for (const child of r.rules) {
         const x = reach(child, c, ctx);
         if (!x) return null;
         x.labels.forEach((l) => out.labels.add(l));
-        out.viaOther ||= x.viaOther;
+        out.viaList ||= x.viaList;
       }
       return out;
     }
-    const out: Reach = { labels: new Set(), viaOther: false };
+    // OR: a contact matched by a satisfied list branch is reached through that
+    // list, even if a label branch also matched (#860 list path).
+    const out: Reach = { labels: new Set(), viaList: false };
     let any = false;
     for (const child of r.rules) {
       const x = reach(child, c, ctx);
       if (!x) continue;
       any = true;
       x.labels.forEach((l) => out.labels.add(l));
-      out.viaOther ||= x.viaOther;
+      out.viaList ||= x.viaList;
     }
     return any ? out : null;
   }
   if (!matches(r, c, ctx)) return null;
-  if (r.type === "has_label") return { labels: new Set([r.label_id]), viaOther: false };
-  return { labels: new Set(), viaOther: true };
+  if (r.type === "has_label") return { labels: new Set([r.label_id]), viaList: false };
+  if (r.type === "in_list") return { labels: new Set(), viaList: true };
+  return { labels: new Set(), viaList: false };
 }
 
 /* ----------------------- 511 interest guard (in app) --------------------- */
@@ -418,7 +424,9 @@ export function consentExclusion(c: PreviewContact, reached: Reach | null, cx: C
   if (!c.email || !c.email_normalized) return "no_email";
   if (cx.suppressed.has(c.email_normalized)) return "suppressed";
 
-  const labelOnly = reached != null && !reached.viaOther && reached.labels.size > 0;
+  // Label consent rules apply when the contact came in through labels and no
+  // satisfied list condition reached them.
+  const labelOnly = reached != null && !reached.viaList && reached.labels.size > 0;
   const labels = labelOnly ? [...reached!.labels] : [];
   const notUnsubscribedFromLabel = labels.filter((l) => !cx.labelUnsubscribed.has(key(c.id, l)));
   const counting = notUnsubscribedFromLabel.filter((l) => !interestUnconsented(cx.guard, c.id, l));
