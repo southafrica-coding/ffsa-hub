@@ -75,9 +75,26 @@ export type EffectiveBrand = {
   social_links: SocialLink[];
 };
 
+/**
+ * Email clients can't resolve a site-relative path like
+ * "/brand/ff-wordmark-black@email.png", and the campaign renderer drops any
+ * non-http(s) image URL to "#" (a broken-image box). Make site paths absolute
+ * so the default brand logo (and any "/brand/..." logo saved in a brand kit)
+ * actually loads in an inbox.
+ */
+export function absoluteBrandUrl(url: string | null | undefined): string | null {
+  const t = (url ?? "").trim();
+  if (!t) return null;
+  if (t.startsWith("/") && !t.startsWith("//")) {
+    const base = (process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com").replace(/\/+$/, "");
+    return `${base}${t}`;
+  }
+  return t;
+}
+
 export function mergeBrand(row: BrandKitRow | null): EffectiveBrand {
   return {
-    logo_url: row?.logo_url ?? BRAND_DEFAULTS.logo_url,
+    logo_url: absoluteBrandUrl(row?.logo_url ?? BRAND_DEFAULTS.logo_url),
     primary_color: row?.primary_color || BRAND_DEFAULTS.primary_color,
     accent_color: row?.accent_color || BRAND_DEFAULTS.accent_color,
     text_color: row?.text_color || BRAND_DEFAULTS.text_color,

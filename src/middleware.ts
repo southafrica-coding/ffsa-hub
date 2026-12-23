@@ -137,6 +137,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/hulc/connect", // public HULC connect submit, 404 card_closed until HULC_CONNECT_CARD_LIVE is "true". Not any other /api/hulc route
     "/preferences", // public email preference / unsubscribe page
     "/subscribe", // public sign-up page for labels opened up with public_subscribe (196)
+    "/interest", // public Communications interest sign-up pages (/interest/[slug]); submit is /api/public/interest/[slug]
     "/unsubscribe", // public one-click opt-out landing page from email footers
     "/schedule", // public: /schedule/[token] — applicants pick an interview slot
     "/fb", // public event-feedback runtime (/fb/[slug])
@@ -148,6 +149,7 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/store", // public Store endpoints (checkout, preview, page images, resend, redeem). NOT /api/store/admin — see storeStaffArea below
     "/t", // public tag landing (/t/[tag]) — the QR on every equipment tag; staff are sent on to the register
     "/track-intent", // public FFX track-intent survey (/track-intent/[token], migration 222) — same gotcha as /vr above
+    "/alarm.webmanifest", // public: the /alarm home-screen manifest (static, no data). Browsers fetch it without cookies. /alarm itself still needs sign-in
     "/.well-known", // public app-link files (apple-app-site-association, assetlinks.json) — fetched by Apple / Google with no session
     "/api/scan", // public door scanner actions — authorised by the token in the path, not session cookies
     "/api/serve/missio", // public Missio availability — authorised by the hashed token, not session cookies
@@ -157,6 +159,8 @@ export async function middleware(request: NextRequest, event?: NextFetchEvent) {
     "/api/fb", // public feedback submission (/api/fb/[slug]/submit)
     "/api/scheduling", // public interview-slot pick — authorised by the magic token
     "/api/preferences", // public email preference save — authorised by the signed prefs token
+    "/api/unsubscribe", // RFC 8058 one-click unsubscribe (/api/unsubscribe/one-click) — Gmail/Yahoo POST with no cookies; authorised by the signed prefs token
+    "/api/email/unsubscribe", // RFC 8058 one-click for campaign mail (/api/email/unsubscribe?t=) — same token, no cookies
     "/api/integrations", // payment webhooks (PayFast ITN, future Stripe, etc.) — must be reachable by external services with no auth cookies
     "/api/tickets", // public QR image endpoint (the code in the URL is the auth) — referenced from confirmation emails
     "/api/cron", // Vercel Cron endpoints — authenticated by CRON_SECRET bearer token in the route handler, not session cookies

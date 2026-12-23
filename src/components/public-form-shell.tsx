@@ -253,8 +253,18 @@ export function PublicFormShell({
       <div className="mx-auto" style={{ maxWidth }}>
         <BrandLockup brand={brand} />
 
+        {/*
+          Do not put overflow:hidden on this card. That property makes
+          the card a scroll container, and on iOS Safari a focused field
+          then traps touch-scroll inside it — even though the card is
+          taller than the screen and has nothing to scroll *inside*.
+          Referees filling the long school reference form reported they
+          could not scroll down any further. The top rail is clipped
+          with its own radii so the rounded corners still look right.
+        */}
         <div
-          className={flatCard || isMissio ? "overflow-hidden" : "rounded-2xl overflow-hidden"}
+          data-slot="public-form-card"
+          className={flatCard || isMissio ? undefined : "rounded-2xl"}
           style={cardStyle}
         >
           {/* Top accent rail — F&F: soft gradient gold; SEND: solid gold
@@ -304,6 +314,8 @@ export function PublicFormShell({
             </div>
           ) : isMissio ? null : (
             <div
+              className="overflow-hidden rounded-t-2xl"
+              aria-hidden="true"
               style={{
                 height: 3,
                 background: `linear-gradient(90deg, transparent, ${tk.yellow}, transparent)`,

@@ -175,7 +175,7 @@ export const WIDGET_REGISTRY: WidgetDef[] = [
     key: "schools-track",
     title: "Who's doing which part",
     description:
-      "For schools split into sections (like FFX): how many accepted students are doing the whole programme versus which sections, so you can plan each part.",
+      "For schools split into sections (like FFX): how many accepted and enrolled students are doing the whole programme versus which sections, so you can plan each part.",
     category: "Schools",
     defaultOrder: 65,
     fullWidth: true,
@@ -186,7 +186,7 @@ export const WIDGET_REGISTRY: WidgetDef[] = [
     key: "schools-pipeline",
     title: "Application pipeline & conversion",
     description:
-      "Where students fall out between applying and arriving — acceptance rate and accepted-to-arrival conversion per school.",
+      "Where people fall out between applying and enrolling — acceptance rate and accepted-to-enrolled conversion per school.",
     category: "Schools",
     defaultOrder: 70,
     fullWidth: true,

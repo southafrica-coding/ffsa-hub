@@ -17,6 +17,7 @@ const nextConfig: NextConfig = {
       "./public/brand/fonts/*.ttf",
       "./public/brand/*wordmark*.png",
       "./public/brand/ffx-graphic-blue.png",
+      "./public/store/og/*.jpg",
       "./public/brands/missio/*.png",
     ],
     // Dated Sunday-feedback card (?sunday=) is a route handler, not an

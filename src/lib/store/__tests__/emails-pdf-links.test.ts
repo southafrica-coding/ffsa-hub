@@ -44,9 +44,11 @@ describe("Download your PDF in Store emails", () => {
     expect(withPdf.html).toContain("7 days");
     expect(withPdf.html).toContain("Open My Library");
 
+    // A physical-only order (a tee) has nothing in My Library: no PDF button,
+    // no library steps (10 Dec 2026).
     const without = orderConfirmationEmail(order, [selfTee], { library: "https://hub.test/store/library", orders: "https://hub.test/store/orders" });
     expect(without.html).not.toContain("Download your PDF");
-    expect(without.html).toContain("Open My Library");
+    expect(without.html).not.toContain("Open My Library");
   });
 
   it("names each product when there is more than one PDF", () => {

@@ -103,18 +103,18 @@ export function studentStatus(input: {
 
   if (courses.length === 0) {
     return enrollmentStatus === "arrived"
-      ? { key: "arrived", label: "Arrived", tone: "here" }
-      : { key: "waiting", label: "Waiting for arrival", tone: "waiting" };
+      ? { key: "arrived", label: "Enrolled", tone: "here" }
+      : { key: "waiting", label: "Accepted", tone: "waiting" };
   }
 
   const mine = coursesOnTrack(track, courses);
   const running = mine.find((c) => courseTiming(c, today) === "running");
   if (running) {
     const a = arrivals.get(running.id);
-    if (a === "arrived") return { key: "arrived", label: `Arrived ${running.code}`, tone: "here", courseCode: running.code };
+    if (a === "arrived") return { key: "arrived", label: `Enrolled ${running.code}`, tone: "here", courseCode: running.code };
     if (a === "no_show") return { key: "no_show", label: `No-show ${running.code}`, tone: "problem", courseCode: running.code };
     // Started and nobody has marked them yet.
-    return { key: "expected", label: `Not arrived ${running.code}`, tone: "attention", courseCode: running.code };
+    return { key: "expected", label: `Not enrolled ${running.code}`, tone: "attention", courseCode: running.code };
   }
 
   const started = mine.filter((c) => courseTiming(c, today) !== "upcoming");
@@ -122,15 +122,15 @@ export function studentStatus(input: {
     const first = mine[0];
     // Arriving a few days early for the first course still reads as arrived.
     if (first && arrivals.get(first.id) === "arrived") {
-      return { key: "arrived", label: `Arrived ${first.code}`, tone: "here", courseCode: first.code };
+      return { key: "arrived", label: `Enrolled ${first.code}`, tone: "here", courseCode: first.code };
     }
-    return { key: "waiting", label: "Waiting for arrival", tone: "waiting" };
+    return { key: "waiting", label: "Accepted", tone: "waiting" };
   }
   if (started.length === mine.length) return { key: "finished", label: "Finished", tone: "done" };
 
   const next = mine.find((c) => courseTiming(c, today) === "upcoming");
   if (next && arrivals.get(next.id) === "arrived") {
-    return { key: "arrived", label: `Arrived ${next.code}`, tone: "here", courseCode: next.code };
+    return { key: "arrived", label: `Enrolled ${next.code}`, tone: "here", courseCode: next.code };
   }
   return { key: "between", label: "Between courses", tone: "waiting", courseCode: next?.code };
 }

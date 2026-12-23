@@ -9,6 +9,7 @@ type TrackProgram = {
   name: string;
   code: string;
   accepted: number;
+  enrolled: number;
   whole: number;
   partYear: number;
   unknown: number;
@@ -18,7 +19,7 @@ type TrackProgram = {
   applyingTold: number;
 };
 
-// "Of the people accepted, who is doing the whole programme and who is doing
+// "Of the people accepted or enrolled, who is doing the whole programme and who is doing
 // which part?" — for school leaders planning each section. Self-hides for
 // anyone the endpoint refuses and for anyone with no segmented school.
 export function SchoolsTrackCard() {
@@ -50,7 +51,7 @@ export function SchoolsTrackCard() {
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <p className="text-sm font-bold text-ink">{p.name}</p>
             <p className="mono-label">
-              {p.accepted} ACCEPTED
+              {p.accepted} ACCEPTED · {p.enrolled} ENROLLED
               {p.applying > 0 && ` · ${p.applying} STILL APPLYING (${p.applyingTold} TOLD US)`}
             </p>
           </div>
@@ -61,7 +62,7 @@ export function SchoolsTrackCard() {
             <Figure label="Not reported yet" value={p.unknown} muted />
           </div>
 
-          <p className="mono-label mb-2 mt-4">Accepted for this part only</p>
+          <p className="mono-label mb-2 mt-4">Accepted or enrolled, this part only</p>
           <div className="grid grid-cols-2 gap-px border border-rule bg-[var(--rule)] md:grid-cols-4">
             {p.bySegment.map((s) => (
               <div key={s.code} className="bg-white px-4 py-3">

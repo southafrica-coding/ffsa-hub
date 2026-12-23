@@ -6,6 +6,7 @@ import { storeAdminClient } from "@/lib/store/db";
 import { canActOnOrder } from "@/lib/store/signing";
 import { clientIp, getRateLimiter } from "@/lib/rate-limit";
 import { getOrder } from "@/services/store";
+import { autoSettleEftOnProof } from "@/lib/store/fulfil";
 import { bad, NO_STORE } from "../../../_shared";
 
 const TYPES: Record<string, string> = { "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png" };
@@ -16,8 +17,15 @@ const TYPES: Record<string, string> = { "application/pdf": "pdf", "image/jpeg": 
 // `t`), or a signed-in buyer (confirmed email) who placed the order.
 // One proof per order: the file goes to a fresh path (never upsert) and the
 // order only takes it while eft_proof_path is still empty, so nobody can
-// overwrite a proof already given. Media still checks the bank before
-// marking paid.
+// overwrite a proof already given.
+//
+// Jack, 14 Dec 2026: the buyer doesn't wait for Media. Once the proof is
+// saved the order is settled straight away (access, fulfilment, the normal
+// purchase email) through settleAndNotify's path (autoSettleEftOnProof), which marks
+// it "paid on proof" for Media's EFT to verify queue and emails media@.
+// Only the upload that took the empty eft_proof_path gets this far, and the
+// settle itself is one guarded UPDATE, so nothing is granted or emailed
+// twice. Without migration 519 the order simply stays pending, as before.
 export async function POST(request: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) return bad("Not found", 404);
@@ -57,5 +65,14 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     await admin.storage.from("store-source").remove([path]);
     return bad("We already have your proof of payment", 409);
   }
-  return NextResponse.json({ ok: true }, { headers: NO_STORE });
+  let settled = false;
+  try {
+    const outcome = await autoSettleEftOnProof(admin, id);
+    settled = outcome === "settled";
+    if (outcome === "error") console.error("[store/eft-proof] auto-settle failed part-way", id);
+  } catch (e) {
+    // The proof is saved; Media can still Mark paid by hand.
+    console.error("[store/eft-proof] auto-settle threw", id, e instanceof Error ? e.message : e);
+  }
+  return NextResponse.json({ ok: true, settled }, { headers: NO_STORE });
 }

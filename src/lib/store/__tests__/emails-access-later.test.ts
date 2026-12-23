@@ -159,6 +159,7 @@ describe("How to access your purchase later", () => {
     const mail = orderConfirmationEmail(order, [nasty], {
       library,
       orders: "https://hub.test/store/orders?x=\"oops\"",
+      reads: [{ title: nasty.title, url: "https://hub.test/store/library/p" }],
     });
     expect(mail.html).not.toContain("<script>alert(1)</script>");
     expect(mail.html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");

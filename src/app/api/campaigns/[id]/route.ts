@@ -12,6 +12,7 @@ import {
   type CampaignBody,
 } from "@/lib/campaigns/blocks";
 import { getEffectiveBrand } from "@/services/brand";
+import { dailySendCapTooHigh, normalizeDailySendCap } from "@/services/campaign-pace";
 import { getAuthedUser, canManageComms } from "@/lib/api-auth";
 import type { Json } from "@/types/database";
 
@@ -64,6 +65,8 @@ export async function PATCH(
     sending_identity_id?: string;
     scheduled_at?: string | null;
     status?: string;
+    /** Migration 521. Null clears the cap. A numeric string is accepted from JSON. */
+    daily_send_cap?: number | string | null;
   };
   try {
     body = await request.json();
@@ -79,6 +82,22 @@ export async function PATCH(
     patch.sending_identity_id = body.sending_identity_id;
   if (body.scheduled_at !== undefined) patch.scheduled_at = body.scheduled_at;
   if (body.status !== undefined) patch.status = body.status;
+  if (body.daily_send_cap !== undefined) {
+    if (dailySendCapTooHigh(body.daily_send_cap)) {
+      return NextResponse.json(
+        { error: "Daily send cap cannot be more than 100000." },
+        { status: 400 }
+      );
+    }
+    const cap = normalizeDailySendCap(body.daily_send_cap);
+    if (body.daily_send_cap != null && body.daily_send_cap !== "" && cap == null) {
+      return NextResponse.json(
+        { error: "Daily send cap must be a whole number from 1 to 100000, or blank." },
+        { status: 400 }
+      );
+    }
+    patch.daily_send_cap = cap;
+  }
 
   if (body.body_source !== undefined) {
     patch.body_source = body.body_source as unknown as Json;
@@ -97,8 +116,28 @@ export async function PATCH(
     return NextResponse.json({ error: "No fields to update" }, { status: 400 });
   }
 
+  let capNotSaved = false;
   if (Object.keys(patch).length > 0) {
-    const { error } = await updateCampaign(supabase, id, patch);
+    let { error } = await updateCampaign(
+      supabase,
+      id,
+      patch as Parameters<typeof updateCampaign>[2]
+    );
+      if (error && missingDailyCapColumn(error) && "daily_send_cap" in patch) {
+        capNotSaved = true;
+        const rest = { ...patch };
+        delete rest.daily_send_cap;
+      if (Object.keys(rest).length > 0) {
+        const retry = await updateCampaign(
+          supabase,
+          id,
+          rest as Parameters<typeof updateCampaign>[2]
+        );
+        error = retry.error;
+      } else {
+        error = null;
+      }
+    }
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
@@ -117,7 +156,21 @@ export async function PATCH(
   }
 
   const refreshed = await getCampaignById(supabase, id);
-  return NextResponse.json({ campaign: refreshed.data });
+  return NextResponse.json({
+    campaign: refreshed.data,
+    ...(capNotSaved
+      ? {
+          warning:
+            "The daily send cap was not saved. Migration 521 has not been applied yet.",
+        }
+      : {}),
+  });
+}
+
+function missingDailyCapColumn(error: { code?: string; message?: string } | null) {
+  if (!error) return false;
+  const msg = error.message ?? "";
+  return error.code === "42703" || /daily_send_cap/i.test(msg);
 }
 
 export async function DELETE(
