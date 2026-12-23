@@ -366,6 +366,29 @@ describe("lms-wave-b-client — PR #906 contract verification", () => {
     expect(validateLessonLinkUrl("javascript:alert(1)").ok).toBe(false);
   });
 
+  it("v3 S-link: lesson links must use https:// and reject http://", () => {
+    expect(validateLessonLinkUrl("https://bibleproject.com/explore")).toEqual({
+      ok: true,
+      url: "https://bibleproject.com/explore",
+    });
+    const insecure = validateLessonLinkUrl("http://bibleproject.com/explore");
+    expect(insecure.ok).toBe(false);
+    if (!insecure.ok) {
+      expect(insecure.error).toContain("https://");
+      expect(insecure.error).not.toContain("or http://");
+    }
+    const invalid = validateLessonLinkUrl("not a url");
+    expect(invalid.ok).toBe(false);
+    if (!invalid.ok) expect(invalid.error).not.toContain("http://");
+  });
+
+  it("v3 S-link: constraint errors get a generic message that doesn't mention quiz deadlines", () => {
+    const err = formatFriendlyWaveBError(400, "invalid_request", "Request violated a data constraint.");
+    expect(err.message).not.toMatch(/data constraint/i);
+    expect(err.message).not.toMatch(/quiz|time limit|due date/i);
+    expect(err.message).toContain("Check what you entered");
+  });
+
   it("classifies student track status accurately", () => {
     const now = Date.parse("2026-12-20T12:00:00Z");
     expect(

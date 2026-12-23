@@ -74,6 +74,7 @@ export function StudentQuizRunner({
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [timeExpired, setTimeExpired] = useState(false);
+  const [pastDeadline, setPastDeadline] = useState(false);
   const autoSubmitForRef = useRef<string | null>(null);
 
   const loadQuiz = useCallback(async () => {
@@ -159,6 +160,16 @@ export function StudentQuizRunner({
 
   async function handleSubmitQuiz(auto = false) {
     if (!activeAttempt || activeAttempt.status !== "in_progress") return;
+    const deadline =
+      quiz?.timeLimitMinutes && activeAttempt.startedAt
+        ? Date.parse(activeAttempt.startedAt) + quiz.timeLimitMinutes * 60_000
+        : null;
+    if (deadline !== null && Date.now() >= deadline) {
+      // Past the time limit the server rejects the submit, so don't send it.
+      setPastDeadline(true);
+      setErrorMsg(null);
+      return;
+    }
     setBusy(true);
     setErrorMsg(null);
     const payload = buildAnswerPayload();
@@ -169,9 +180,9 @@ export function StudentQuizRunner({
     );
     setBusy(false);
     if (!res.ok) {
-      if (auto) {
-        // The server rejected the late submit (time limit passed). Show the
-        // saved answers as recorded instead of leaving the student stuck.
+      const expiredNow = deadline !== null && Date.now() >= deadline;
+      if (auto || expiredNow) {
+        // Show results if the attempt was submitted some other way.
         const det = await getQuizAttemptDetailApi(quizId, activeAttempt.id);
         if (det.ok && det.data?.attempt && det.data.attempt.status !== "in_progress") {
           setActiveAttempt(det.data.attempt);
@@ -179,9 +190,15 @@ export function StudentQuizRunner({
           return;
         }
       }
+      if (expiredNow) {
+        setPastDeadline(true);
+        setErrorMsg(null);
+        return;
+      }
+      if (auto) setTimeExpired(false); // still before the deadline: let the student submit manually
       setErrorMsg(
         auto
-          ? "Time is up for this quiz. Your saved answers were recorded, but we couldn't submit automatically. Tap Submit quiz to try again."
+          ? "We couldn't submit your quiz automatically. Tap Submit quiz before the timer reaches 0:00."
           : res.error.message
       );
       return;
@@ -213,6 +230,8 @@ export function StudentQuizRunner({
       : null;
   const remainingMs = deadlineMs !== null ? Math.max(0, deadlineMs - nowMs) : null;
   const timerExpired = deadlineMs !== null && remainingMs === 0;
+  const inAutoSubmitWindow =
+    deadlineMs !== null && remainingMs !== null && remainingMs > 0 && remainingMs <= AUTO_SUBMIT_BUFFER_MS;
 
   useEffect(() => {
     if (deadlineMs === null) return;
@@ -223,15 +242,31 @@ export function StudentQuizRunner({
   const submitRef = useRef<(auto: boolean) => Promise<void>>(async () => {});
   submitRef.current = handleSubmitQuiz;
 
+  // Auto-submit inside the 15s safety buffer BEFORE the deadline, so the
+  // request reaches the server while now < started_at + time_limit and
+  // migration 542's guard accepts it.
   useEffect(() => {
-    if (!timerExpired || !activeAttempt || activeAttempt.status !== "in_progress") return;
+    if (!inAutoSubmitWindow || !activeAttempt || activeAttempt.status !== "in_progress") return;
     if (autoSubmitForRef.current === activeAttempt.id) return;
     autoSubmitForRef.current = activeAttempt.id;
     setTimeExpired(true);
     void submitRef.current(true);
+  }, [inAutoSubmitWindow, activeAttempt]);
+
+  const activeAttemptId = activeAttempt?.id ?? null;
+  useEffect(() => {
+    setPastDeadline(false);
+    setTimeExpired(false);
+  }, [activeAttemptId]);
+
+  // Already past the deadline (e.g. the tab was closed and reopened later):
+  // never call /submit — lock answering and explain what to do.
+  useEffect(() => {
+    if (!timerExpired || !activeAttempt || activeAttempt.status !== "in_progress") return;
+    setPastDeadline(true);
   }, [timerExpired, activeAttempt]);
 
-  const answersLocked = timeExpired || timerExpired;
+  const answersLocked = timeExpired || timerExpired || pastDeadline;
 
   const canStartNew =
     !activeAttempt ||
@@ -319,10 +354,14 @@ export function StudentQuizRunner({
                   </span>
                 </div>
               ) : null}
-              {timeExpired ? (
+              {pastDeadline || timerExpired ? (
                 <div role="status" className="border border-ink bg-bone px-4 py-3 text-sm text-ink">
-                  Time expired. Your answers are being submitted automatically and can no longer be
-                  changed.
+                  {TIME_LIMIT_PASSED_MESSAGE}
+                </div>
+              ) : timeExpired ? (
+                <div role="status" className="border border-ink bg-bone px-4 py-3 text-sm text-ink">
+                  Time is almost up. Your quiz is being submitted automatically and answers can no
+                  longer be changed.
                 </div>
               ) : null}
               <fieldset disabled={answersLocked} className="space-y-4 disabled:opacity-70">
@@ -614,6 +653,11 @@ export function StudentQuizRunner({
     </div>
   );
 }
+
+const AUTO_SUBMIT_BUFFER_MS = 15_000;
+
+export const TIME_LIMIT_PASSED_MESSAGE =
+  "The time limit for this quiz has passed, so this attempt can no longer be submitted. Please contact your instructor if you need another attempt.";
 
 function formatCountdown(ms: number): string {
   const total = Math.max(0, Math.ceil(ms / 1000));

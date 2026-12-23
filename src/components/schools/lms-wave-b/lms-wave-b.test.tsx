@@ -596,44 +596,12 @@ describe("PR #908 v2 review fixes", () => {
     expect(view.textContent).not.toContain("Module details will appear here");
   });
 
-  it("S3: an expired timed attempt shows Time expired, locks answering, and auto-submits", async () => {
-    const fetchSpy = vi.fn(async (url: string) => {
-      if (url.endsWith("/submit")) {
-        return jsonResponse({
-          attempt: v2Attempt("submitted"),
-          autoGrade: { attemptId: "att1", status: "submitted", scorePoints: 2, maxPoints: 7, percentage: 28, passed: false, autoGradedCount: 1, pendingManualCount: 1 },
-          answers: [],
-        });
-      }
-      return jsonResponse({});
-    });
-    vi.stubGlobal("fetch", fetchSpy);
-    const started = new Date(Date.now() - 11 * 60_000).toISOString();
-    const attempt = v2Attempt("in_progress", started);
-    const view = renderNode(
-      <StudentQuizRunner
-        enrollmentId="enr1"
-        quizId="qz1"
-        initialQuiz={v2Quiz}
-        initialQuestions={v2StudentQuestions}
-        initialAttempts={[attempt]}
-        initialActiveAttempt={attempt}
-      />
-    );
-    await flush();
-    expect(view.textContent).toContain("Time expired");
-    expect(view.textContent).toContain("submitted automatically");
-    expect(fetchSpy).toHaveBeenCalledWith(
-      "/api/lms/quizzes/qz1/attempts/att1/submit",
-      expect.objectContaining({ method: "POST" })
-    );
-  });
-
   it("S3: maps the raw data-constraint message to plain English", async () => {
     const { formatFriendlyWaveBError } = await import("@/lib/schools/lms-wave-b-client");
     const err = formatFriendlyWaveBError(400, "invalid_request", "Request violated a data constraint.");
     expect(err.message).not.toContain("data constraint");
-    expect(err.message).toContain("time limit");
+    expect(err.message).not.toContain("time limit");
+    expect(err.message).toContain("Check what you entered");
   });
 
   it("S4: hidden answers label auto-graded questions Recorded, short answers Pending review, and humanize statuses", () => {
@@ -698,55 +666,108 @@ describe("PR #908 v2 review fixes", () => {
   });
 });
 
-describe("S3 timer lock before auto-submit resolves", () => {
-  it("locks the answer fieldset while the expired attempt is still in progress", async () => {
-    let resolveSubmit: ((r: Response) => void) | null = null;
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((url: string) => {
-        if (url.endsWith("/submit")) {
-          return new Promise<Response>((resolve) => {
-            resolveSubmit = resolve;
-          });
-        }
-        return Promise.resolve(jsonResponse({}));
-      })
-    );
-    const attempt = v2Attempt("in_progress", new Date(Date.now() - 11 * 60_000).toISOString());
+describe("PR #908 v3 timed quiz expiry (M1)", () => {
+  const submitCalls = (spy: ReturnType<typeof vi.fn>) =>
+    spy.mock.calls.filter((call) => String(call[0]).endsWith("/submit")).length;
+
+  it("auto-submits inside the 15s pre-expiry buffer while now < deadline", async () => {
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith("/submit")) {
+        return jsonResponse({
+          attempt: v2Attempt("submitted"),
+          autoGrade: { attemptId: "att1", status: "submitted", scorePoints: 2, maxPoints: 7, percentage: 28, passed: false, autoGradedCount: 1, pendingManualCount: 1 },
+          answers: [],
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    // 10-minute limit, started 9m52s ago -> ~8s remaining (inside the 15s buffer, before deadline)
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - (10 * 60_000 - 8_000)).toISOString());
     const view = renderNode(
-      <StudentQuizRunner
-        enrollmentId="enr1"
-        quizId="qz1"
-        initialQuiz={v2Quiz}
-        initialQuestions={v2StudentQuestions}
-        initialAttempts={[attempt]}
-        initialActiveAttempt={attempt}
-      />
+      <StudentQuizRunner enrollmentId="enr1" quizId="qz1" initialQuiz={v2Quiz} initialQuestions={v2StudentQuestions} initialAttempts={[attempt]} initialActiveAttempt={attempt} />
     );
     await flush();
-    expect(view.textContent).toContain("Time expired");
-    expect(view.querySelector("fieldset")?.disabled).toBe(true);
-    const submitBtn = buttonsByText(view, "Submit quiz")[0];
-    expect(submitBtn?.disabled).toBe(true);
-    await act(async () => {
-      resolveSubmit?.(jsonResponse({ error: "invalid_request" }, 400));
-      await new Promise((r) => setTimeout(r, 20));
-    });
+    expect(submitCalls(fetchSpy)).toBe(1);
+    expect(view.textContent).toContain("submitted automatically");
+    expect(view.textContent).not.toContain("Tap Submit quiz to try again");
   });
 
-  it("shows a running countdown for a timed attempt that has not expired", () => {
+  it("does not auto-submit while more than 15s remain", async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchSpy);
     const attempt = v2Attempt("in_progress", new Date(Date.now() - 60_000).toISOString());
     const view = renderNode(
-      <StudentQuizRunner
-        enrollmentId="enr1"
-        quizId="qz1"
-        initialQuiz={v2Quiz}
-        initialQuestions={v2StudentQuestions}
-        initialAttempts={[attempt]}
-        initialActiveAttempt={attempt}
-      />
+      <StudentQuizRunner enrollmentId="enr1" quizId="qz1" initialQuiz={v2Quiz} initialQuestions={v2StudentQuestions} initialAttempts={[attempt]} initialActiveAttempt={attempt} />
     );
+    await flush();
+    expect(submitCalls(fetchSpy)).toBe(0);
     expect(view.textContent).toContain("Time remaining");
-    expect(view.querySelector("fieldset")?.disabled).toBe(false);
+  });
+
+  it("already-expired attempt on mount does not call /submit and shows instructor guidance", async () => {
+    const fetchSpy = vi.fn(async () => jsonResponse({}));
+    vi.stubGlobal("fetch", fetchSpy);
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - 11 * 60_000).toISOString());
+    const view = renderNode(
+      <StudentQuizRunner enrollmentId="enr1" quizId="qz1" initialQuiz={v2Quiz} initialQuestions={v2StudentQuestions} initialAttempts={[attempt]} initialActiveAttempt={attempt} />
+    );
+    await flush();
+    await flush();
+    expect(submitCalls(fetchSpy)).toBe(0);
+    expect(view.textContent).toContain("The time limit for this quiz has passed");
+    expect(view.textContent).toContain("contact your instructor");
+    expect(view.textContent).not.toContain("Tap Submit quiz to try again");
+    expect(view.querySelector("fieldset")?.disabled).toBe(true);
+    expect(buttonsByText(view, "Submit quiz")[0]?.disabled).toBe(true);
+  });
+
+  it("a 400 on the buffered auto-submit that lands after the deadline shows instructor guidance, not retry copy", async () => {
+    const realNow = Date.now;
+    let offset = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + offset);
+    try {
+      const fetchSpy = vi.fn(async (url: string) => {
+        if (url.endsWith("/submit")) {
+          offset = 20_000; // the response arrives after the deadline
+          return jsonResponse({ error: "invalid_request", message: "Request violated a data constraint." }, 400);
+        }
+        if (/\/attempts\/att1$/.test(url)) return jsonResponse({ attempt: v2Attempt("in_progress"), answers: [] });
+        return jsonResponse({});
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+      const attempt = v2Attempt("in_progress", new Date(realNow() - (10 * 60_000 - 8_000)).toISOString());
+      const view = renderNode(
+        <StudentQuizRunner enrollmentId="enr1" quizId="qz1" initialQuiz={v2Quiz} initialQuestions={v2StudentQuestions} initialAttempts={[attempt]} initialActiveAttempt={attempt} />
+      );
+      await flush();
+      await flush();
+      expect(submitCalls(fetchSpy)).toBe(1);
+      expect(view.textContent).toContain("The time limit for this quiz has passed");
+      expect(view.textContent).toContain("contact your instructor");
+      expect(view.textContent).not.toContain("Tap Submit quiz to try again");
+      expect(view.textContent).not.toContain("data constraint");
+      expect(buttonsByText(view, "Submit quiz")[0]?.disabled).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it("a failed auto-submit before the deadline re-enables Submit quiz and offers a retry", async () => {
+    const fetchSpy = vi.fn(async (url: string) => {
+      if (url.endsWith("/submit")) return jsonResponse({ error: "server_error", message: "Something went wrong." }, 500);
+      if (/\/attempts\/att1$/.test(url)) return jsonResponse({ attempt: v2Attempt("in_progress"), answers: [] });
+      return jsonResponse({});
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - (10 * 60_000 - 8_000)).toISOString());
+    const view = renderNode(
+      <StudentQuizRunner enrollmentId="enr1" quizId="qz1" initialQuiz={v2Quiz} initialQuestions={v2StudentQuestions} initialAttempts={[attempt]} initialActiveAttempt={attempt} />
+    );
+    await flush();
+    await flush();
+    expect(submitCalls(fetchSpy)).toBe(1);
+    expect(view.textContent).toContain("Tap Submit quiz before the timer reaches 0:00");
+    expect(buttonsByText(view, "Submit quiz")[0]?.disabled).toBe(false);
   });
 });

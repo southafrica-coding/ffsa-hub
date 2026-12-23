@@ -296,25 +296,14 @@ export function formatFriendlyWaveBError(
       isUnavailable: false,
     };
   }
-  if (
-    (status === 400 || code === "bad_request" || code === "invalid_request") &&
-    serverMessage &&
-    /data constraint/i.test(serverMessage)
-  ) {
-    return {
-      status,
-      code: code ?? "invalid_request",
-      message:
-        "This couldn't be saved. If a quiz time limit or due date has passed, the attempt can no longer be changed.",
-      isUnavailable: false,
-    };
-  }
   if (status === 400 || code === "bad_request" || code === "invalid_request") {
+    const isConstraint = Boolean(serverMessage && /data constraint/i.test(serverMessage));
     return {
       status,
       code: code ?? "bad_request",
-      message:
-        serverMessage && serverMessage.length <= 180
+      message: isConstraint
+        ? "This couldn't be saved because some of the details weren't accepted. Check what you entered and try again."
+        : serverMessage && serverMessage.length <= 180
           ? serverMessage
           : "Please check your entries and try again.",
       isUnavailable: false,
@@ -428,10 +417,10 @@ export function validateLessonLinkUrl(
   try {
     parsed = new URL(trimmed);
   } catch {
-    return { ok: false, error: "Enter a valid URL starting with https:// or http://." };
+    return { ok: false, error: "Enter a valid URL starting with https://." };
   }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    return { ok: false, error: "Links must start with https:// or http://." };
+  if (parsed.protocol !== "https:") {
+    return { ok: false, error: "Links must start with https:// (secure link)." };
   }
   return { ok: true, url: trimmed };
 }
