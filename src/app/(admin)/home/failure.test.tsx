@@ -101,7 +101,7 @@ describe("home and services survive a failed department read", () => {
     loadServicesForViewer.mockResolvedValue({ kind: "ok", data: [service] });
     loadDepartmentsIndexForViewer.mockResolvedValue({ kind: "forbidden" });
     const markup = renderToStaticMarkup(await ServicesPage());
-    expect(markup).toContain("Couldn&#x27;t load departments.");
+    expect(markup).toContain("Some department names couldn&#x27;t load right now, but your services are still ready to use.");
     expect(markup).toContain("Prayer room");
   });
 

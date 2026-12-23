@@ -104,7 +104,7 @@ describe("department pages with loader fixtures", () => {
     expect(element.props.hasL10Teams).toBe(true);
     const markup = renderToStaticMarkup(element);
     expect(markup).toContain('href="/departments/finances_legal/l10"');
-    expect(markup).toContain("Weekly Level 10 meetings");
+    expect(markup).toContain("short weekly check-in on goals");
   });
 
   it("has no L10 link when the department has no L10 team", async () => {
@@ -117,7 +117,7 @@ describe("department pages with loader fixtures", () => {
     expect(element.props.hasL10Teams).toBe(false);
     const markup = renderToStaticMarkup(element);
     expect(markup).not.toContain("/l10");
-    expect(markup).not.toContain("Weekly Level 10 meetings");
+    expect(markup).not.toContain("short weekly check-in on goals");
   });
 
   it("links to Songwriting from the overview when the department has songwriting data", async () => {
