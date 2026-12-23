@@ -114,8 +114,7 @@ describe("Comms CRM Wave 3 UI", () => {
     const el = await mountAsync(
       <CampaignAnalytics
         stats={{
-          campaign_id: "camp-1",
-          total_recipients: 100,
+          total: 100,
           sent: 100,
           delivered: 96,
           opened: 0,

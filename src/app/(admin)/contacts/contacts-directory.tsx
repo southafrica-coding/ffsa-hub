@@ -212,7 +212,7 @@ export function ContactsDirectory({
           <button
             type="button"
             onClick={() => setParam("label", null)}
-            className="block text-left font-display text-[24px] font-black uppercase leading-none text-ink"
+            className="inline-flex min-h-[44px] items-center text-left font-display text-[24px] font-black uppercase leading-none text-ink"
           >
             {activeLabel ? activeLabel.name : "Everyone"}
           </button>
@@ -272,13 +272,13 @@ export function ContactsDirectory({
         <div className="flex flex-col gap-[7px] border-t border-ink px-[18px] py-3.5">
           <Link
             href="/contacts/import"
-            className="border border-ink px-2.5 py-2 text-center font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink hover:bg-ink hover:text-white"
+            className="inline-flex min-h-[44px] items-center justify-center border border-ink px-2.5 py-2 text-center font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-ink hover:bg-ink hover:text-white"
           >
             Import a spreadsheet
           </Link>
           <Link
             href="/contacts/labels"
-            className="px-1 py-1 text-center font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)] hover:text-ink"
+            className="inline-flex min-h-[44px] items-center justify-center px-1 py-1 text-center font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)] hover:text-ink"
           >
             Manage labels
           </Link>
@@ -297,7 +297,7 @@ export function ContactsDirectory({
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Search"
               aria-label="Search contacts by name, any email, or any phone"
-              className="min-w-0 flex-1 border-0 bg-transparent p-0 font-display text-[20px] font-black leading-none text-ink outline-none placeholder:text-[#C7C3B5] md:text-[24px]"
+              className="min-h-[44px] min-w-0 flex-1 border-0 bg-transparent p-0 font-display text-[20px] font-black leading-none text-ink outline-none placeholder:text-[#C7C3B5] md:text-[24px]"
             />
             <span className="hidden shrink-0 font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-tertiary)] lg:inline">
               Name · Any email · Any phone

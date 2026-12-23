@@ -49,20 +49,25 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
       overdueAfterHours: 48,
       viewer: { userId: "u1", canAssignOthers: true },
       owners: [
-        { userId: "u2", name: "Thabo Mokoena", role: "core_team", activeCount: 2, cap: 8 },
+        { userId: "u2", name: "Thabo Mokoena", role: "core_team", activeCount: 2, atCap: false },
       ],
       reconnectRequests: [],
       people: [
         {
           id: "p1",
-          displayName: "Naledi Dlamini",
+          campusId: "c1",
+          displayName: "Naledi D.",
+          stage: "new",
+          sideState: null,
+          source: "connect_card",
           isMinor: false,
+          ownerUserId: null,
           waitingHours: 52,
           hoursWaiting: 52,
           isOverdue48h: true,
           summary: "Gave life",
           createdAt: "2026-12-21T10:00:00Z",
-          suggested: { userId: "u2", name: "Thabo Mokoena", role: "core_team", activeCount: 2, cap: 8 },
+          suggested: { userId: "u2", name: "Thabo Mokoena", role: "core_team", activeCount: 2, atCap: false },
           whatsappTemplate: {
             message: "Hi Naledi! It's Lerato from HULC Ridgeview Campus.",
             url: "https://wa.me/27825550100?text=Hi%20Naledi",
@@ -94,6 +99,8 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
         displayName: "Sipho Khumalo",
         stage: "assigned",
         sideState: null,
+        source: "connect_card",
+        summary: "Gave life",
         isMinor: false,
         createdAt: "2026-12-21T08:00:00Z",
         ownerAssignedAt: "2026-12-21T09:00:00Z",
@@ -121,11 +128,11 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
   it("PersonScreen renders clickable tel: links and no ugly placeholder/draft labels", () => {
     const adult: HulcPersonDetail = {
       id: "p3",
+      access: "full",
       campusId: "c1",
       campusName: "Ridgeview Campus",
       firstName: "Naledi",
       lastName: "Dlamini",
-      displayName: "Naledi Dlamini",
       isMinor: false,
       stage: "assigned",
       sideState: null,
@@ -134,6 +141,11 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
       nextStep: null,
       nextStepAt: null,
       schoolName: null,
+      residence: null,
+      yearOfStudy: null,
+      source: "connect_card",
+      createdAt: "2026-12-21T10:00:00Z",
+      optedOut: false,
       contact: {
         whatsapp: "+27825550199",
         email: "naledi@example.test",
@@ -142,23 +154,21 @@ describe("HULC Wave 3 & PR #895 alignment", () => {
         guardianRelationship: null,
       },
       responses: ["gave_life"],
-      prayerRequest: null,
+      prayerNeeds: [],
       whatsappLink: "https://wa.me/27825550199?text=Hi",
       timeline: [],
-      access: "full",
-      canReverseOptOut: false,
-      canUnassign: true,
     };
 
     const el = mount(
       <PersonScreen
         person={adult}
-        backHref="/departments/hulc/follow-up"
-        onStage={vi.fn().mockResolvedValue(null)}
-        onNextStep={vi.fn().mockResolvedValue(null)}
-        onLogContact={vi.fn().mockResolvedValue(null)}
-        onReverseOptOut={vi.fn().mockResolvedValue(null)}
-        onUnassign={vi.fn().mockResolvedValue(null)}
+        isCaptain={true}
+        viewerUserId="u1"
+        onStage={vi.fn().mockResolvedValue(true)}
+        onNextStep={vi.fn().mockResolvedValue(true)}
+        onLogContact={vi.fn().mockResolvedValue(true)}
+        onReverseOptOut={vi.fn().mockResolvedValue(true)}
+        onUnassign={vi.fn().mockResolvedValue(true)}
       />
     );
 
