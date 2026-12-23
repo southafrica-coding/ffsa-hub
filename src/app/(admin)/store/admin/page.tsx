@@ -4,6 +4,7 @@ import { Kpi, KpiStrip, Masthead, MastheadAction, SectionBar, StatusPill } from 
 import { fulfilmentOf, type AdminOrderListItem } from "@/lib/store/admin-orders-client";
 import { kindLabel } from "@/lib/store/catalogue";
 import { formatZar } from "@/lib/store/money";
+import { EFT_VERIFY_PATH, isAwaitingEftVerification } from "@/lib/store/eft-verify-shared";
 import type { StoreProduct } from "@/lib/store/types";
 import { listAllProducts, listOrders } from "@/services/store";
 import { storeAdminGuard } from "./guard";
@@ -20,11 +21,13 @@ export default async function StoreAdminPage({ searchParams }: { searchParams: P
   const orders = (orderRows ?? []) as AdminOrderListItem[];
 
   const eftWaiting = orders.filter((o) => o.status === "pending" && o.payment_method === "eft");
+  // Paid on proof (519), waiting for Media to check the bank. Empty until 519 is applied.
+  const eftToVerify = orders.filter((o) => isAwaitingEftVerification(o));
   const toPack = orders.filter((o) => o.status === "paid" && ["to_pack", "ready_to_collect"].includes(fulfilmentOf(o)?.status ?? ""));
   const paid = orders.filter((o) => o.status === "paid");
   const since = Date.now() - 30 * 86_400_000;
   const takings30 = paid.filter((o) => o.paid_at && new Date(o.paid_at).getTime() >= since).reduce((s, o) => s + o.total_cents, 0);
-  const todo = eftWaiting.length + toPack.length;
+  const todo = eftToVerify.length + eftWaiting.length + toPack.length;
 
   return (
     <div className="ffsa-screen">
@@ -36,11 +39,15 @@ export default async function StoreAdminPage({ searchParams }: { searchParams: P
             <Suspense fallback={<a href="/api/store/admin/orders/export" className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">Export orders</a>}>
               <StoreOrdersExportLink className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2" />
             </Suspense>
+            {eftToVerify.length > 0 && (
+              <Link href={EFT_VERIFY_PATH} className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">EFT to verify · {eftToVerify.length}</Link>
+            )}
             <Link href="/store" className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">View store</Link>
             {canManage && (
               <Link href="/store/admin/coupons" className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">Coupons</Link>
             )}
             <Link href="/store/admin/shipping" className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">Shipping</Link>
+            <Link href="/store/admin/paperback-interest" className="inline-flex min-h-11 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2">Paperback interest</Link>
             {canManage && <MastheadAction href="/store/admin/products/new">New product</MastheadAction>}
           </>
         }
@@ -52,6 +59,7 @@ export default async function StoreAdminPage({ searchParams }: { searchParams: P
             <span className="needs-you-tag">TO DO</span>
             <span className="needs-you-text">
               {[
+                eftToVerify.length ? `${eftToVerify.length} EFT ${eftToVerify.length === 1 ? "order was" : "orders were"} paid on proof: check the bank` : null,
                 eftWaiting.length ? `${eftWaiting.length} EFT ${eftWaiting.length === 1 ? "order is" : "orders are"} waiting to be checked` : null,
                 toPack.length ? `${toPack.length} ${toPack.length === 1 ? "order" : "orders"} to pack or hand over` : null,
               ]
@@ -59,7 +67,7 @@ export default async function StoreAdminPage({ searchParams }: { searchParams: P
                 .join(" · ")}
             </span>
           </div>
-          <Link href={eftWaiting.length ? "/store/admin?status=pending&payment_method=eft" : "/store/admin?view=pack"} className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-yellow hover:bg-[var(--ink-bg-hover)]">
+          <Link href={eftToVerify.length ? EFT_VERIFY_PATH : eftWaiting.length ? "/store/admin?status=pending&payment_method=eft" : "/store/admin?view=pack"} className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-ink px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-yellow hover:bg-[var(--ink-bg-hover)]">
             Show me
           </Link>
         </div>

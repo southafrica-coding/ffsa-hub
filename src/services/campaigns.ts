@@ -2,7 +2,10 @@ import type { TablesInsert, TablesUpdate } from "@/types/database";
 import { isPreferencesLink } from "@/lib/campaigns/link-labels";
 
 type CampaignInsert = TablesInsert<"campaigns">;
-type CampaignUpdate = TablesUpdate<"campaigns">;
+type CampaignUpdate = TablesUpdate<"campaigns"> & {
+  /** Migration 521 — not in generated types until that SQL is applied. */
+  daily_send_cap?: number | null;
+};
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;

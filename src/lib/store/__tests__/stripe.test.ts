@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createStoreStripeSession,
   handleStoreStripeWebhook,
@@ -18,6 +18,9 @@ const sdk = new Stripe(FAKE_KEY);
 const ORDER = "44444444-4444-4444-8444-444444444444";
 const SESSION = "cs_test_store_1";
 
+beforeEach(() => {
+  vi.stubEnv("STORE_STRIPE_WEBHOOK_SECRET", "");
+});
 afterEach(() => vi.unstubAllEnvs());
 
 function enable() {
@@ -25,6 +28,7 @@ function enable() {
   vi.stubEnv("STORE_STRIPE_ENABLED", "1");
   vi.stubEnv("STRIPE_SECRET_KEY", FAKE_KEY);
   vi.stubEnv("STRIPE_WEBHOOK_SECRET", FAKE_WHSEC);
+  vi.stubEnv("STORE_STRIPE_WEBHOOK_SECRET", "");
   vi.stubEnv("STORE_STRIPE_ALLOW_LIVE", "");
   vi.stubEnv("STRIPE_MODE", "");
 }

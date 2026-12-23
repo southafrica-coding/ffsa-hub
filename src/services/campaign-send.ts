@@ -2,13 +2,17 @@ import {
   renderCampaignHtml,
   renderCampaignText,
   type CampaignBody,
+  type RenderOpts,
 } from "@/lib/campaigns/blocks";
+import { tagNewsletterLinks, tagNewsletterText } from "@/lib/campaigns/newsletter-utm";
 import { createHash } from "node:crypto";
-import { sendBatchViaResend } from "@/lib/email/resend-send";
+import { sendBatchViaResend, getEmailSendMode } from "@/lib/email/resend-send";
 import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
 import { sendingBlockedReason, checkDomain } from "@/lib/email/dns-checks";
 import { signPrefsToken } from "@/lib/tokens/unsubscribe";
 import { getEffectiveBrand } from "@/services/brand";
+import { planCampaignSend } from "@/services/campaign-pace";
+import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Client = any;
@@ -36,6 +40,8 @@ export type BatchResult = {
   done: boolean;
   /** Set when the run stopped early because Resend said "try again later". */
   rateLimited?: boolean;
+  /** Set when a daily cap stopped this run with people still waiting. */
+  dailyCapReached?: boolean;
 };
 
 type LedgerMirror = {
@@ -121,17 +127,117 @@ async function fetchAllRows<T>(
   return all;
 }
 
-function prefsUrlFor(contactId: string, campaignId: string): string {
+/**
+ * Per-recipient unsubscribe links. Both carry the same never-expiring signed
+ * token (src/lib/tokens/unsubscribe.ts):
+ * - prefsUrl: the visible footer link — the preferences page, where one
+ *   button unsubscribes from everything.
+ * - oneClickUrl: the List-Unsubscribe header target — the RFC 8058 POST
+ *   endpoint Gmail and Yahoo call (/api/email/unsubscribe?t=…).
+ */
+export function unsubscribeLinksFor(contactId: string, campaignId: string) {
   const token = signPrefsToken(contactId, campaignId);
-  return `${APP_URL}/preferences?t=${encodeURIComponent(token)}`;
+  const t = encodeURIComponent(token);
+  return {
+    prefsUrl: `${APP_URL}/preferences?t=${t}`,
+    oneClickUrl: `${APP_URL}/api/email/unsubscribe?t=${t}`,
+  };
 }
 
-function footerHtml(prefsUrl: string): string {
+/**
+ * Why this person is getting the email, in plain words (POPIA s69(4)).
+ *
+ * Only labels opened up for public sign-up (labels.public_subscribe) are
+ * ever named: the rest are internal segments (staff, donors, lapsed …) and
+ * their names must not reach recipients. With none to name — including
+ * hand-picked audiences, where no list membership or consent is implied —
+ * the wording stays neutral.
+ */
+export function receivingReason(orgName: string, publicLabelNames: string[]): string {
+  const names = publicLabelNames.map((n) => n.trim()).filter(Boolean);
+  if (names.length === 0) {
+    return `You're receiving this because you're a contact of ${orgName}.`;
+  }
+  const list =
+    names.length === 1
+      ? names[0]
+      : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+  return `You're receiving this because you're on ${orgName}'s ${list} ${
+    names.length === 1 ? "list" : "lists"
+  }.`;
+}
+
+/**
+ * The per-recipient compliance footer (POPIA s69(4), stream 0B finding F10):
+ * why they're receiving it, and the word "Unsubscribe" as a link. The
+ * organisation's name and postal address are NOT repeated here: the brand
+ * footer renderCampaignHtml already prints (name, address from the brand kit)
+ * directly above this block, and renderCampaignText's sign-off does the same
+ * in plain text.
+ */
+export function footerHtml(args: { prefsUrl: string; reason: string }): string {
+  const url = escapeHtml(args.prefsUrl);
   return `<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;width:100%;">
 <tr><td style="padding:18px 36px;font-size:12px;line-height:1.6;color:#94a3b8;text-align:center;">
-<a href="${prefsUrl}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a>
-&middot; Fire &amp; Fragrance South Africa
+${escapeHtml(args.reason)}<br/>
+<a href="${url}" style="color:#94a3b8;text-decoration:underline;">Unsubscribe</a>
+&middot; <a href="${url}" style="color:#94a3b8;text-decoration:underline;">Manage email preferences</a>
 </td></tr></table>`;
+}
+
+/** Plain-text twin of footerHtml. */
+export function footerText(args: { prefsUrl: string; reason: string }): string {
+  return `———\n${args.reason}\nUnsubscribe or manage email preferences: ${args.prefsUrl}`;
+}
+
+/**
+ * HTML for one recipient, shared by the live send and the test send.
+ * First-name tokens are filled in, then Hub links get newsletter UTM tags.
+ */
+export function campaignMessageHtml(args: {
+  body: CampaignBody;
+  campaignId: string;
+  campaignName?: string | null;
+  previewText?: string;
+  brand?: RenderOpts["brand"];
+  footerHtml?: string;
+  testNotice?: string;
+  firstName: string;
+}): string {
+  const html = substituteFirstName(
+    renderCampaignHtml(args.body, {
+      previewText: args.previewText,
+      brand: args.brand,
+      footerHtml: args.footerHtml,
+      testNotice: args.testNotice,
+    }),
+    escapeHtml(args.firstName)
+  );
+  return tagNewsletterLinks(html, { id: args.campaignId, name: args.campaignName });
+}
+
+/**
+ * Plain-text twin of campaignMessageHtml. Same Hub hosts and the same
+ * skip rules (external, mailto, tel, unsubscribe, one-off tokens).
+ */
+export function campaignMessageText(args: {
+  body: CampaignBody;
+  campaignId: string;
+  campaignName?: string | null;
+  brand?: RenderOpts["brand"];
+  testNotice?: string;
+  firstName: string;
+  footerText?: string;
+}): string {
+  const bodyText = substituteFirstName(
+    renderCampaignText(args.body, {
+      brand: args.brand,
+      testNotice: args.testNotice,
+    }),
+    args.firstName
+  );
+  const text = args.footerText ? `${bodyText}\n\n${args.footerText}` : bodyText;
+  return tagNewsletterText(text, { id: args.campaignId, name: args.campaignName });
 }
 
 /**
@@ -140,23 +246,36 @@ function footerHtml(prefsUrl: string): string {
  *   Required by Gmail / Yahoo for senders over ~5K emails/day as of 2024,
  *   and a strong inbox-placement signal at any volume.
  * - List-ID: groups campaigns under a logical list (per campaign here).
- * - Precedence: bulk: signals this is mass mail (filters score it correctly).
+ * - Precedence is omitted. "bulk" pushes Gmail toward Promotions.
  * - X-Entity-Ref-ID: unique per-send identifier so threads don't collapse.
  */
-function deliverabilityHeaders(args: {
-  prefsUrl: string;
+export function deliverabilityHeaders(args: {
+  oneClickUrl: string;
   campaignId: string;
   fromEmail: string;
   contactId: string;
+  /** Included only when the caller already has a mailto unsubscribe address. */
+  mailto?: string | null;
 }): Record<string, string> {
   const domain = args.fromEmail.split("@")[1] ?? "ffsahub.com";
+  const https = `<${args.oneClickUrl}>`;
+  const mail = mailtoListItem(args.mailto);
   return {
-    "List-Unsubscribe": `<${args.prefsUrl}>`,
+    // Must be the POST endpoint: RFC 8058 clients POST here, and the
+    // preferences page has no POST handler (finding F1).
+    "List-Unsubscribe": mail ? `${https}, ${mail}` : https,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "List-ID": `campaigns.${domain} <campaign-${args.campaignId}.${domain}>`,
-    Precedence: "bulk",
     "X-Entity-Ref-ID": `${args.campaignId}:${args.contactId}`,
   };
+}
+
+function mailtoListItem(mailto: string | null | undefined): string | null {
+  const raw = mailto?.trim();
+  if (!raw) return null;
+  const uri = /^mailto:/i.test(raw) ? raw : `mailto:${raw}`;
+  if (!/^mailto:[^<>\s]+$/i.test(uri)) return null;
+  return `<${uri}>`;
 }
 
 /**
@@ -179,10 +298,24 @@ export async function sendCampaignBatch(
     done: false,
   };
 
+  // A preview or local run shares the production database but its sandbox
+  // sends nothing (src/lib/email/send-mode.ts). Recording that as a send would
+  // mark every recipient "sent", write 'sent' ledger rows and flip the
+  // campaign to sent while nobody was emailed — so refuse before touching
+  // anything.
+  if (getEmailSendMode() !== "live") {
+    return {
+      ...base,
+      ok: false,
+      error:
+        "Campaign sending is disabled outside production (email send mode is sandbox). Use Send test, or send from the live site.",
+    };
+  }
+
   const { data: campaign, error: cErr } = await supabase
     .from("campaigns")
     .select(
-      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id), campaign_contacts(contact_id)"
+      "*, sending_identities(from_email, from_name, reply_to, sending_domains(domain, dkim_ok, dkim_selector, last_checked_at)), campaign_labels(label_id, labels(name, public_subscribe)), campaign_contacts(contact_id)"
     )
     .eq("id", campaignId)
     .maybeSingle();
@@ -241,6 +374,16 @@ export async function sendCampaignBatch(
     return { ...base, ok: false, error: "Campaign has no audience — add a label or individual contacts" };
   }
 
+  // Plain letters must not go out signed "Your name" / "Your role". Blank is
+  // allowed. The composer checks this too; the send route and the drip cron
+  // both come through here, so a scheduled run cannot skip it.
+  const signatureError = plainSignatureSendError(
+    campaign.body_source && typeof campaign.body_source === "object"
+      ? (campaign.body_source as { design?: { layout?: string; signature?: { name?: string; role?: string } } }).design
+      : null
+  );
+  if (signatureError) return { ...base, ok: false, error: signatureError };
+
   if (campaign.status !== "sending") {
     await supabase.from("campaigns").update({ status: "sending" }).eq("id", campaignId);
   }
@@ -285,9 +428,29 @@ export async function sendCampaignBatch(
   const fromName = campaign.sending_identities.from_name;
   const replyTo = campaign.sending_identities.reply_to;
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);
+  const reason = receivingReason(
+    brand.org_name,
+    (
+      (campaign.campaign_labels ?? []) as {
+        labels?: { name?: string | null; public_subscribe?: boolean | null } | null;
+      }[]
+    )
+      .filter((cl) => cl.labels?.public_subscribe === true)
+      .map((cl) => cl.labels?.name ?? "")
+  );
 
   type Recipient = { contact_id: string; email: string; first_name: string | null };
-  const toSend = (pending as Recipient[]).slice(0, maxRecipients);
+  const plan = await planCampaignSend<Recipient>(supabase, {
+    campaignId,
+    pending: pending as Recipient[],
+    maxRecipients,
+    dailySendCap: campaign.daily_send_cap,
+  });
+  if (plan.error) return { ...base, ok: false, error: plan.error };
+  if (plan.held) {
+    return { ...base, remaining: pending.length, done: false, dailyCapReached: true };
+  }
+  const toSend = plan.toSend;
   const startedAt = Date.now();
 
   let sent = 0;
@@ -301,24 +464,30 @@ export async function sendCampaignBatch(
     const chunk = toSend.slice(i, i + RESEND_BATCH_SIZE);
 
     const emails = chunk.map((recipient) => {
-      const prefsUrl = prefsUrlFor(recipient.contact_id, campaignId);
+      const { prefsUrl, oneClickUrl } = unsubscribeLinksFor(recipient.contact_id, campaignId);
+      const footer = { prefsUrl, reason };
       // Personalise [First Name] / {{first_name}} tokens the user dropped into
       // any block or the subject. Fall back to "there" when a contact has no
       // first name. The name is HTML-escaped before it lands in HTML so an odd
       // name can't break the markup (mirrors the workflow email path).
       const firstName = recipient.first_name?.trim() || "there";
-      const html = substituteFirstName(
-        renderCampaignHtml(body, {
-          previewText: campaign.preview_text ?? undefined,
-          brand,
-          footerHtml: footerHtml(prefsUrl),
-        }),
-        escapeHtml(firstName)
-      );
-      const text = substituteFirstName(
-        renderCampaignText(body, { brand }),
-        firstName
-      );
+      const html = campaignMessageHtml({
+        body,
+        campaignId,
+        campaignName: campaign.name,
+        previewText: campaign.preview_text ?? undefined,
+        brand,
+        footerHtml: footerHtml(footer),
+        firstName,
+      });
+      const text = campaignMessageText({
+        body,
+        campaignId,
+        campaignName: campaign.name,
+        brand,
+        firstName,
+        footerText: footerText(footer),
+      });
       return {
         fromEmail,
         fromName,
@@ -326,10 +495,10 @@ export async function sendCampaignBatch(
         to: recipient.email,
         subject: substituteFirstName(campaign.subject, firstName),
         html,
-        text: `${text}\n\n———\nManage email preferences: ${prefsUrl}`,
+        text,
         category: `campaign:${campaignId}`,
         headers: deliverabilityHeaders({
-          prefsUrl,
+          oneClickUrl,
           campaignId,
           fromEmail,
           contactId: recipient.contact_id,
@@ -426,6 +595,11 @@ export async function sendCampaignBatch(
   // Recipients still awaiting a send after this run. Uses `processed` (rather
   // than the slice length) so an early stop is reflected correctly.
   const remaining = pending.length - processed;
+  const dailyCapReached =
+    plan.dailyCap != null &&
+    !rateLimited &&
+    remaining > 0 &&
+    plan.sentToday + sent >= plan.dailyCap;
   // Only flip to "sent" when the whole audience is drained AND we didn't stop
   // on a rate limit — otherwise a later run resumes the remainder.
   if (remaining === 0 && !rateLimited) {
@@ -440,6 +614,7 @@ export async function sendCampaignBatch(
     sent,
     failed,
     rateLimited,
+    dailyCapReached,
     remaining,
     done: remaining === 0 && !rateLimited,
   };

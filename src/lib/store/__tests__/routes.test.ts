@@ -279,6 +279,16 @@ describe("ready to collect: the buyer email", () => {
     expect(sent.html).toContain("reception at the base");
   });
 
+  it("an order with the printed book says to collect from our offices at the base (other orders keep 'reception', above)", async () => {
+    vi.stubEnv("STORE_EMAILS_ENABLED", "1");
+    db.table("store_products").push({ ...catalogue.products[0], id: "p-print-1", slug: "yearendreview2026-print" });
+    db.table("store_order_items").push({ id: "oi-1", order_id: ORDER, product_id: "p-print-1", variant_id: null, title: "Year-End Review 2026 (Printed)", variant_label: null, quantity: 1, unit_price_cents: 32000, purpose: "self" });
+    expect((await move("ready_to_collect")).status).toBe(200);
+    const html = (sendTransactional.mock.calls[0][0] as { html: string }).html;
+    expect(html).toContain("our offices at the base in Potchefstroom");
+    expect(html).not.toContain("reception");
+  });
+
   it("skips and logs (no send) when the flag is off", async () => {
     vi.stubEnv("STORE_EMAILS_ENABLED", "");
     const info = vi.spyOn(console, "info").mockImplementation(() => {});

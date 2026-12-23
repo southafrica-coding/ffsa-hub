@@ -149,6 +149,13 @@ describe("wireFulfilment and delivery UI", () => {
     expect(deliveryUiFromQuote(both, { feeCents: 8500, deliveryEnabled: true }, true)).toBe("collect-only");
     expect(deliveryUiFromQuote({ fulfilmentOptions: [] }, { feeCents: null, deliveryEnabled: false })).toBe("none");
   });
+  it("trusts a quote that priced delivery itself (the printed book's own R 60), but never over a refusal", () => {
+    const priced = { fulfilmentOptions: ["collect", "delivery"] as const, deliveryFeeCents: 6000 };
+    expect(deliveryUiFromQuote(priced, { feeCents: null, deliveryEnabled: false })).toBe("choice");
+    expect(deliveryUiFromQuote(priced, { feeCents: null, deliveryEnabled: false }, true)).toBe("collect-only");
+    expect(deliveryUiFromQuote({ fulfilmentOptions: ["collect"], deliveryFeeCents: null }, { feeCents: null, deliveryEnabled: false })).toBe("collect-only");
+    expect(deliveryUiFromQuote({ fulfilmentOptions: ["collect", "delivery"], deliveryFeeCents: null }, { feeCents: null, deliveryEnabled: false })).toBe("collect-only");
+  });
 });
 
 describe("fee formatting and parsing", () => {

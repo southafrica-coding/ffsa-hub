@@ -2,24 +2,23 @@ import { NextResponse } from "next/server";
 import { createClient } from "@/lib/supabase/server";
 import { getCampaignById } from "@/services/campaigns";
 import { getEffectiveBrand } from "@/services/brand";
-import {
-  renderCampaignHtml,
-  renderCampaignText,
-  type CampaignBody,
-} from "@/lib/campaigns/blocks";
+import { type CampaignBody } from "@/lib/campaigns/blocks";
 import { sendViaResend } from "@/lib/email/resend-send";
-import { substituteFirstName, escapeHtml } from "@/lib/email/placeholders";
+import { substituteFirstName } from "@/lib/email/placeholders";
+import { campaignMessageHtml, campaignMessageText } from "@/services/campaign-send";
 import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
+import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 
 // POST /api/campaigns/[id]/test-send
 // Body: { to: string }
 //
-// Renders the campaign through the same renderer used for real sends,
-// including the brand kit attached to the campaign's sending identity.
+// Renders the campaign through campaignMessageHtml and campaignMessageText,
+// the same path as a real send, including the brand kit and the newsletter
+// UTM tags on Hub links in both the HTML and the plain-text part.
 // Subject is unchanged from the real campaign so deliverability mirrors
 // production exactly — no [TEST] prefix (it tanks spam scores). A subtle
 // preview banner inside the email body indicates it's a preview.
@@ -76,6 +75,10 @@ export async function POST(
       { status: 400 }
     );
   }
+  const signatureError = plainSignatureSendError(source.design);
+  if (signatureError) {
+    return NextResponse.json({ error: signatureError }, { status: 400 });
+  }
 
   const brand = await getEffectiveBrand(supabase, campaign.sending_identity_id);
   const testNotice = `Preview send to ${to}. Recipients won't see this notice. The rest of the email is exactly what would be sent.`;
@@ -102,18 +105,23 @@ export async function POST(
     firstName = (me?.first_name as string | null)?.trim() || "there";
   }
 
-  const html = substituteFirstName(
-    renderCampaignHtml(source, {
-      previewText: campaign.preview_text ?? undefined,
-      brand,
-      testNotice,
-    }),
-    escapeHtml(firstName)
-  );
-  const text = substituteFirstName(
-    renderCampaignText(source, { brand, testNotice }),
-    firstName
-  );
+  const html = campaignMessageHtml({
+    body: source,
+    campaignId: id,
+    campaignName: campaign.name,
+    previewText: campaign.preview_text ?? undefined,
+    brand,
+    testNotice,
+    firstName,
+  });
+  const text = campaignMessageText({
+    body: source,
+    campaignId: id,
+    campaignName: campaign.name,
+    brand,
+    testNotice,
+    firstName,
+  });
   const subject = substituteFirstName(campaign.subject, firstName);
 
   const identity = campaign.sending_identities as {
@@ -125,12 +133,11 @@ export async function POST(
   // Mirror real-send deliverability headers so the test is an honest preview
   // of how Gmail/Yahoo/Outlook will route the actual campaign.
   const domain = identity.from_email.split("@")[1] ?? "ffsahub.com";
-  const prefsUrl = `${APP_URL}/preferences?t=test`;
+  const oneClickUrl = `${APP_URL}/api/email/unsubscribe?t=test`;
   const headers: Record<string, string> = {
-    "List-Unsubscribe": `<${prefsUrl}>`,
+    "List-Unsubscribe": `<${oneClickUrl}>`,
     "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
     "List-ID": `campaigns.${domain} <campaign-test-${id}.${domain}>`,
-    Precedence: "bulk",
     "X-Entity-Ref-ID": `test:${id}:${Date.now()}`,
   };
 

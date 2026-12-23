@@ -11,6 +11,19 @@ const STALE_REFRESH_MS = 60_000;
 const MIN_GAP_MS = REFRESH_INTERVAL_MS - 1_000;
 
 /**
+ * True while a form says it holds unsaved work (`data-pause-auto-refresh`)
+ * or the cursor is in a text box.
+ */
+export function shouldPauseForEditing(doc: Document): boolean {
+  if (doc.querySelector("[data-pause-auto-refresh]")) return true;
+  const active = doc.activeElement as HTMLElement | null;
+  if (!active) return false;
+  if (active.tagName === "TEXTAREA") return true;
+  if (active.isContentEditable) return true;
+  return false;
+}
+
+/**
  * Silently re-fetches all server component data on a timer.
  * Drop this anywhere in a layout to keep data fresh across all connected clients.
  *
@@ -49,6 +62,11 @@ export function AutoRefresh() {
       // screen — a background refresh re-runs the gate and can auto-advance the
       // user mid-flow (e.g. jump to consent while they're adding another child).
       if (document.querySelector("[data-blocking-gate]")) return;
+      // Never refresh under someone who is typing. A refresh whose request
+      // fails (a phone dropping signal, a sign-in that just lapsed) makes
+      // Next.js fall back to a full page load, which throws away anything
+      // not yet saved. That is how interview notes were lost mid-interview.
+      if (shouldPauseForEditing(document)) return;
       if (document.visibilityState !== "visible") return;
       const now = Date.now();
       const inFlightSince = inFlightSinceRef.current;

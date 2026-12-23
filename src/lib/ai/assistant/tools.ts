@@ -126,7 +126,7 @@ const TOOL_DEFS: ToolDef[] = [
     tool: {
       name: "application_stats",
       description:
-        "Count training-school applications, optionally for one program (e.g. 'DTS'), one status and/or a period. Without a status it returns a breakdown by status.",
+        "Count people at training schools by stage (applied, accepted, enrolled, waitlisted, declined, withdrawn, left), optionally for one program (e.g. 'DTS'), one stage and/or a period (people who applied in that period). Each person is counted in one stage only, so the stages add up to the total; accepted means accepted and not enrolled yet. Without a stage it returns all stages.",
       input_schema: {
         type: "object",
         properties: {

@@ -86,7 +86,7 @@ export function OverviewTab({
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
   const needs: Array<{ text: string; filter: RosterFilter }> = [];
   if (expected.length)
-    needs.push({ text: `${plural(expected.length, "student", "students")} not marked arrived${courseOf(expected)}`, filter: "status:expected" });
+    needs.push({ text: `${plural(expected.length, "student", "students")} not marked enrolled${courseOf(expected)}`, filter: "status:expected" });
   if (noShows.length)
     needs.push({ text: `${plural(noShows.length, "no-show", "no-shows")}${courseOf(noShows)}`, filter: "status:no_show" });
   const unassigned = count((r) => !r.staffId);
@@ -192,8 +192,8 @@ export function OverviewTab({
               <tr className="border-b border-ink">
                 <th className={cn(th, "text-left")}>Course</th>
                 <th className={th}>Signed up</th>
-                <th className={th}>Arrived</th>
-                <th className={th}>Not arrived</th>
+                <th className={th}>Enrolled</th>
+                <th className={th}>Not enrolled</th>
                 <th className={th}>No-show</th>
               </tr>
             </thead>
@@ -222,8 +222,8 @@ export function OverviewTab({
             <thead>
               <tr className="border-b border-ink">
                 <th className={cn(th, "text-left")}>Students</th>
-                <th className={th}>Arrived</th>
-                <th className={th}>Waiting</th>
+                <th className={th}>Enrolled</th>
+                <th className={th}>Accepted</th>
               </tr>
             </thead>
             <tbody>
