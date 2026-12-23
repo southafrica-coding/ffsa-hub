@@ -73,7 +73,7 @@ describe("campaign preflight", () => {
     const r = buildPreflight(input({ dailyCapColumnPresent: false }));
     expect(check(r, "daily_send_cap")).toMatchObject({ status: "pass", details: { capConfigured: false } });
     expect(isMissingColumnError({ code: "42703" })).toBe(true);
-    expect(isMissingColumnError({ message: "column campaigns.daily_send_cap does not exist" })).toBe(true);
+    expect(isMissingColumnError({ message: "column campaigns.daily_send_cap does not exist" })).toBe(false);
   });
 
   it("daily cap: headroom and pacing", () => {

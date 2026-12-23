@@ -17,6 +17,8 @@ function source(over: Partial<{ contacts: PreviewContact[]; labels: Array<[strin
     listMembers: async (ids) => (over.lists ?? []).filter(([l]) => ids.includes(l)).map(([list_id, contact_id]) => ({ list_id, contact_id })),
     globalUnsubscribes: async () => over.unsub ?? [],
     suppressedEmails: async () => over.suppressed ?? [],
+    labelUnsubscribes: async () => [],
+    interestGuard: async () => null,
   };
 }
 
@@ -88,7 +90,7 @@ describe("segment preview count and consent exclusion", () => {
     expect(r.matchedCount).toBe(6);
     expect(r.count).toBe(2);
     expect(r.excludedByConsentCount).toBe(4);
-    expect(r.excludedByConsent).toEqual({ no_email: 1, suppressed: 1, unsubscribed: 1, not_subscribed: 1 });
+    expect(r.excludedByConsent).toEqual({ no_email: 1, suppressed: 1, unsubscribed: 1, not_subscribed: 1, unsubscribed_label: 0, interest_topic_unconsented: 0 });
     expect(r.sampleContacts.map((s) => s.id)).toEqual(["a", "e"]);
   });
 

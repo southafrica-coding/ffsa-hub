@@ -167,16 +167,21 @@ export async function readCampusNames(user: Client, campusIds: readonly string[]
   return out;
 }
 
-/** People flagged no_contact among my people (the list read doesn't return it). Caller's session. */
+/**
+ * People flagged no_contact among my people (the list read doesn't return it). Caller's session.
+ * Fails CLOSED (S7): if the read errors, every listed person is treated as no_contact, so no
+ * WhatsApp link is offered rather than offering one to someone who asked not to be contacted.
+ */
 export async function readNoContact(user: Client, personIds: readonly string[]): Promise<Set<string>> {
   const out = new Set<string>();
   if (personIds.length === 0) return out;
+  const closed = () => new Set(personIds);
   try {
     const { data, error } = await user.from("hulc_people").select("id, no_contact").in("id", [...personIds]).eq("no_contact", true);
-    if (error) return out;
+    if (error) return closed();
     for (const row of (data ?? []) as Array<{ id: string }>) out.add(row.id);
   } catch {
-    // Unknown: treated as contactable, same as before Wave 4.
+    return closed();
   }
   return out;
 }

@@ -69,7 +69,7 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
   // client the send path uses, so the checklist sees exactly what a send sees.
   const admin = createAdminClient();
   try {
-    const base = "id, status, subject, preview_text, body_source, sending_identity_id, sending_identities(from_email, from_name, reply_to, is_active, sending_domains(domain, spf_ok, dkim_ok, dmarc_ok, last_checked_at)), campaign_labels(label_id), campaign_contacts(contact_id)";
+    const base = "id, status, subject, preview_text, sending_identity_id, sending_identities(from_email, from_name, reply_to, is_active, sending_domains(domain, spf_ok, dkim_ok, dmarc_ok, last_checked_at)), campaign_labels(label_id)";
     let dailyCapColumnPresent = true;
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     let { data, error }: { data: any; error: { code?: string; message?: string } | null } = await admin.from("campaigns").select(base + ", daily_send_cap").eq("id", id).maybeSingle();
@@ -84,13 +84,13 @@ export async function GET(_request: Request, context: { params: Promise<{ id: st
     const identityRaw = Array.isArray(row.sending_identities) ? row.sending_identities[0] : row.sending_identities;
     const domainRaw = identityRaw ? (Array.isArray(identityRaw.sending_domains) ? identityRaw.sending_domains[0] : identityRaw.sending_domains) : null;
     const labelIds = ((row.campaign_labels ?? []) as Array<{ label_id: string }>).map((l) => l.label_id);
-    const pickedCount = ((row.campaign_contacts ?? []) as unknown[]).length;
+    // S2: head count, not an embed (embeds stop at PostgREST's 1000-row default).
+    const pickedCount = await countRows((admin as Client).from("campaign_contacts").select("contact_id", { count: "exact", head: true }).eq("campaign_id", id));
     const campaign: PreflightCampaign = {
       id: row.id,
       status: row.status,
       subject: row.subject,
       preview_text: row.preview_text,
-      body_source: row.body_source,
       sending_identity_id: row.sending_identity_id,
       daily_send_cap: dailyCapColumnPresent ? row.daily_send_cap : null,
       labelCount: labelIds.length,

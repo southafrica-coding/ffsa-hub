@@ -37,7 +37,6 @@ export type PreflightCampaign = {
   status: string;
   subject: string | null;
   preview_text?: string | null;
-  body_source?: unknown;
   sending_identity_id: string | null;
   daily_send_cap?: unknown;
   labelCount: number;
@@ -109,12 +108,12 @@ function audienceCheck(c: PreflightCampaign, input: PreflightInput): PreflightCh
 function unsubscribeCheck(input: PreflightInput): PreflightCheck {
   const base = { id: "unsubscribe" as const, label: "Unsubscribe link" };
   if (!input.unsubscribeSecretConfigured) {
-    return { ...base, status: "fail", message: "Unsubscribe links can't be signed (UNSUBSCRIBE_TOKEN_SECRET is not set).", details: { footerLink: false, listUnsubscribeHeader: false } };
+    return { ...base, status: "fail", message: "Unsubscribe links aren't set up yet, so emails would go out without a working unsubscribe link. Ask an admin to finish the email setup before sending.", details: { footerLink: false, listUnsubscribeHeader: false } };
   }
   return {
     ...base,
     status: "pass",
-    message: "Every email gets a preferences link in the footer and List-Unsubscribe / one-click headers.",
+    message: "Unsubscribe links are set up. Every email gets a preferences link and an unsubscribe option in the recipient's email app.",
     details: { footerLink: true, listUnsubscribeHeader: true, oneClickHeader: true },
   };
 }
@@ -221,5 +220,6 @@ export function trackingConfirmedOffFromEnv(env: Record<string, string | undefin
 /** PostgREST / Postgres "column does not exist" for campaigns.daily_send_cap. */
 export function isMissingColumnError(error: { code?: string; message?: string } | null | undefined): boolean {
   if (!error) return false;
-  return error.code === "42703" || error.code === "PGRST204" || /daily_send_cap/.test(error.message ?? "");
+  // S4: only the Postgres / PostgREST "column does not exist" codes, never a message match.
+  return error.code === "42703" || error.code === "PGRST204";
 }
