@@ -2,7 +2,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { NextResponse } from "next/server";
 import { isUuid, type Db } from "@/lib/departments/receipts-545";
 import { isFinanceOpen, openFinance } from "@/lib/finance/receipts-access";
-import { receiptFileDbError, signedReceiptPreview } from "@/lib/departments/receipt-preview";
+import { receiptFileDbError, signedReceiptPreview, type ReceiptFileRow } from "@/lib/departments/receipt-preview";
 
 export const dynamic = "force-dynamic";
 
@@ -14,8 +14,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   if (!isUuid(id)) return NextResponse.json({ error: "Invalid receipt id" }, { status: 400 });
 
   const admin = createAdminClient() as Db;
-  const { data, error } = await admin.from("department_receipts").select("id, storage_path").eq("id", id).maybeSingle();
+  const { data, error } = await admin.from("department_receipts").select("id, department_id, submitted_by, source_channel, storage_path").eq("id", id).maybeSingle();
   if (error) return receiptFileDbError(error);
   if (!data) return NextResponse.json({ error: "Receipt not found" }, { status: 404 });
-  return signedReceiptPreview(admin, data as { storage_path: string | null });
+  return signedReceiptPreview(admin, data as ReceiptFileRow);
 }

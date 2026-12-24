@@ -268,3 +268,49 @@ describe("POST /api/finance/receipts/[id]/return", () => {
     expect(audit.payload).toMatchObject({ action: "rejected" });
   });
 });
+
+// ── PR #912 M1: storage_path ownership before signing ──────────────────────
+describe("file-url routes only sign paths the receipt owns (545 v2 dept_receipt_storage_path_owned)", () => {
+  const OTHER_DEPT = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockOpenFinance.mockResolvedValue(finance("coreen", true, true));
+  });
+
+  const cases: Array<{ name: string; extra: Record<string, unknown>; status: number }> = [
+    { name: "cross-department path", extra: { storage_path: OTHER_DEPT + "/member-1/f.jpg" }, status: 404 },
+    { name: "cross-submitter path", extra: { storage_path: DEPT + "/member-2/f.jpg" }, status: 404 },
+    { name: "another user's personal-prefix path", extra: { storage_path: "member-2/personal.jpg" }, status: 404 },
+    { name: "Hub prefix <dept>/<submitter>/", extra: { storage_path: DEPT + "/member-1/f.jpg" }, status: 200 },
+    { name: "Hub prefix <submitter>/", extra: { storage_path: "member-1/f.jpg" }, status: 200 },
+    { name: "Slack prefix slack/<dept>/ on a slack receipt", extra: { source_channel: "slack", storage_path: "slack/" + DEPT + "/F1-f.jpg" }, status: 200 },
+    { name: "Slack prefix <dept>/ on a slack receipt", extra: { source_channel: "slack", storage_path: DEPT + "/F1-f.jpg" }, status: 200 },
+    { name: "Slack prefix slack/<dept>/ on a hub receipt", extra: { source_channel: "hub", storage_path: "slack/" + DEPT + "/F1-f.jpg" }, status: 404 },
+    { name: "Slack prefix of another department", extra: { source_channel: "slack", storage_path: "slack/" + OTHER_DEPT + "/F1-f.jpg" }, status: 404 },
+  ];
+
+  for (const c of cases) {
+    it("finance route: " + c.name + " -> " + c.status, async () => {
+      const admin = fakeAdmin(receipt(c.extra));
+      adminHolder.admin = admin;
+      const res = await financeFileUrl(get(), idParams());
+      expect(res.status).toBe(c.status);
+      expect(admin.signed).toHaveLength(c.status === 200 ? 1 : 0);
+    });
+
+    it("department route: " + c.name + " -> " + c.status, async () => {
+      const admin = fakeAdmin(receipt(c.extra));
+      mockOpenDepartment.mockResolvedValue(openDept(admin, "leader-1", { canEditBudget: true }));
+      const res = await deptFileUrl(get(), deptParams());
+      expect(res.status).toBe(c.status);
+      expect(admin.signed).toHaveLength(c.status === 200 ? 1 : 0);
+    });
+  }
+
+  it("department route: the submitter cannot get a signed URL for another department's file", async () => {
+    const admin = fakeAdmin(receipt({ storage_path: OTHER_DEPT + "/finance-user/f.jpg" }));
+    mockOpenDepartment.mockResolvedValue(openDept(admin, "member-1", { canEditBudget: false }));
+    expect((await deptFileUrl(get(), deptParams())).status).toBe(404);
+    expect(admin.signed).toHaveLength(0);
+  });
+});
