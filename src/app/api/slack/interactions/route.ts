@@ -21,6 +21,7 @@
 
 import { after, NextResponse } from "next/server";
 import { verifySlackSignature } from "@/lib/slack/verify";
+import { handleReceiptsInteraction, isReceiptsAction, type ReceiptsInteraction } from "@/lib/slack/base-receipts";
 import * as slack from "@/lib/slack/client";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { isPrayerRoomStaff } from "@/lib/auth/prayer-room-access";
@@ -135,6 +136,22 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "bad payload" }, { status: 400 });
   }
   const admin = createAdminClient() as Client;
+
+  // ── #receipts Base receipt form (lib/slack/base-receipts), action ids receipts_* ──
+  if (
+    payload.type === "block_actions" &&
+    payload.actions?.some((a) => isReceiptsAction(a.action_id))
+  ) {
+    const receiptsPayload = payload as unknown as ReceiptsInteraction;
+    after(async () => {
+      try {
+        await handleReceiptsInteraction(admin, receiptsPayload);
+      } catch (err) {
+        console.error("[slack/interactions] #receipts action failed", err);
+      }
+    });
+    return new NextResponse(null, { status: 200 });
+  }
 
   // ── vehicle coordinator DMs (lib/vehicles/slack-alerts) ──
   if (

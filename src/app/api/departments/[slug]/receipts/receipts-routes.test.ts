@@ -62,7 +62,7 @@ describe("department receipts API routes", () => {
     mockOpenDepartment.mockResolvedValue(opened({ canSeeDepartmentDetail: true, canSeeBudget: false, canEditBudget: false }, {
       from: (t: string) => t === "users" ? usersTable : { insert: () => ({ select: () => ({ single: async () => ({ data: { ...row, amount_cents: 8900 }, error: null }) }) }) },
     }));
-    const res = await createReceipt(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ amountCents: 8900, merchant: "Builders", receiptDate: "2026-12-23", storagePath: "receipts/pw/rec-2.jpg", category: "Gear" }) }), { params: Promise.resolve({ slug: "prayer-worship" }) });
+    const res = await createReceipt(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ amountCents: 8900, merchant: "Builders", receiptDate: "2026-12-23", storagePath: "dept-1/member-1/rec-2.jpg", category: "Gear" }) }), { params: Promise.resolve({ slug: "prayer-worship" }) });
     expect(res.status).toBe(201);
     expect((await res.json()).receipt.status).toBe("submitted");
   });
@@ -127,5 +127,28 @@ describe("department receipts API routes", () => {
     mockOpenDepartment.mockResolvedValue({ response: NextResponse.json({ error: "Department not found" }, { status: 404 }) });
     const res = await decideReceipt(new Request("http://localhost/x", { method: "PATCH", body: "{}" }), { params: Promise.resolve({ slug: "prayer-worship", id: RID }) });
     expect(res.status).toBe(404);
+  });
+});
+
+describe("storage_path ownership (545 v2, Hub Review #909 M1)", () => {
+  beforeEach(() => vi.clearAllMocks());
+  const post = (storagePath: string) =>
+    createReceipt(new Request("http://localhost/x", { method: "POST", body: JSON.stringify({ amountCents: 1000, merchant: "Engen", receiptDate: "2026-12-23", storagePath, category: "Fuel" }) }), { params: Promise.resolve({ slug: "prayer-worship" }) });
+
+  it("rejects paths under another user or another department with 403 and inserts nothing", async () => {
+    const insert = vi.fn();
+    mockOpenDepartment.mockResolvedValue(opened({ canSeeDepartmentDetail: true }, { from: () => ({ insert }) }));
+    for (const p of ["dept-1/member-2/rec.jpg", "dept-2/member-1/rec.jpg", "member-2/rec.jpg", "receipts/pw/rec.jpg"]) {
+      expect((await post(p)).status).toBe(403);
+    }
+    expect((await post("member-1/../member-2/rec.jpg")).status).toBe(400); // unsafe path rejected by #903 validation
+    expect(insert).not.toHaveBeenCalled();
+  });
+
+  it("accepts <submitted_by>/<file> paths", async () => {
+    mockOpenDepartment.mockResolvedValue(opened({ canSeeDepartmentDetail: true }, {
+      from: (t: string) => t === "users" ? usersTable : { insert: () => ({ select: () => ({ single: async () => ({ data: row, error: null }) }) }) },
+    }));
+    expect((await post("member-1/rec-3.jpg")).status).toBe(201);
   });
 });
