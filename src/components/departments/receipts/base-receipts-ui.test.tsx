@@ -7,6 +7,7 @@ import FinanceControlCenter from "@/components/finance/receipts-control-center/f
 import FinanceReturnActions from "@/components/finance/receipts-control-center/finance-return-actions";
 import ReceiptFilePreview from "./receipt-file-preview";
 import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
+import { groupTrackingOptions } from "@/components/finance/receipts-control-center/coding-declutter";
 import type {
   BudgetLineDto,
   BudgetsResponse,
@@ -273,9 +274,10 @@ describe("Finance Control Center", () => {
     expect(html).toContain("Not a duplicate");
     expect(html).toContain("Xero account");
     expect(html).toContain("Xero tracking option");
-    expect(html).toContain("Xero tax type");
-    expect(html).toContain("Split across lines");
-    expect(html).toContain("Remember this rule");
+    expect(html).not.toContain("Xero tax type");
+    expect(html).toContain("Split this receipt");
+    expect(html).toContain("More options");
+    expect(html).not.toContain("Remember this rule");
     expect(html).toContain("Save coding");
   });
 
@@ -544,3 +546,163 @@ describe("Department receipts View receipt", () => {
     expect(html).toContain("No receipt file is attached to this receipt.");
   });
 });
+
+describe("Xero audit declutter (coding panel)", () => {
+  const fr = (over: Partial<FinanceReceiptDto>): FinanceReceiptDto => ({
+    ...receipt({}),
+    departmentSlug: "pw",
+    departmentName: "Prayer & Worship",
+    reimbursementOwedToName: null,
+    flagged: false,
+    budgetImpact: null,
+    ...over,
+  });
+  const t = (id: string, categoryName: string, optionName: string) => ({ id, trackingCategoryId: "tc-" + categoryName, categoryName, optionId: "o-" + id, optionName, departmentId: null });
+  const accounts: XeroAccountsResponse = {
+    region: "za",
+    accounts: [{ code: "3010-020", accountId: "a", name: "Student Support - Entertainment / Hospitality", type: "EXPENSE", status: "ACTIVE", taxType: "NONE", description: null }],
+    trackingOptions: [
+      t("m1", "Ministries", "Worship & Prayer"),
+      t("s1", "Schools", "SBS 2026"),
+      t("m2", "Ministries", "Missio - Potch"),
+      t("s2", "Schools", "FFBX 26"),
+      t("x1", "", "Legacy option"),
+    ],
+    lastSyncedAt: null,
+    canSync: true,
+  };
+  const funnelFor = (r: FinanceReceiptDto): FunnelResponse => ({
+    stage: "submitted",
+    counts: {},
+    receipts: [r],
+    page: { limit: 100, offset: 0, total: 1 },
+    truncated: false,
+    canApprove: true,
+  });
+  const render = (r: FinanceReceiptDto, extra: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(
+      <FinanceControlCenter viewerId="finance-1" initialFunnel={funnelFor(r)} initialSelectedId={r.id} initialLines={{ pw: [] }} initialCards={cards} initialAccounts={accounts} {...extra} />
+    );
+  const base = fr({ id: "c1", submittedBy: "u2" });
+
+  it("hides split controls by default behind 'Split this receipt'", () => {
+    const html = render(base);
+    expect(html).toContain("Split this receipt");
+    expect(html).toContain('aria-controls="cd-split-panel"');
+    expect(html).not.toContain('id="cd-split-panel"');
+    expect(html).not.toContain("Split across lines");
+    expect(html).not.toContain("split-badge");
+  });
+
+  it("expands the split controls when 'Split this receipt' is opened", () => {
+    const html = render(base, { codingInitialSplitOpen: true });
+    expect(html).toContain('id="cd-split-panel"');
+    expect(html).toContain("Hide split");
+    expect(html).toContain("Split across lines");
+  });
+
+  it("shows saved splits with a 'Split across N lines' badge and keeps them open", () => {
+    const split = (i: number) => ({ id: "sp" + i, receiptId: "c2", departmentId: "d1", budgetLineId: null, description: null, amountCents: 10000, xeroAccountCode: null, xeroTrackingOption: null, sortOrder: i });
+    const html = render(fr({ id: "c2", submittedBy: "u2", splits: [split(0), split(1), split(2)] } as Partial<FinanceReceiptDto>));
+    expect(html).toContain("Split across 3 lines");
+    expect(html).toContain('id="cd-split-panel"');
+  });
+
+  it("tucks Tax Type and Reference inside 'More options', collapsed by default, with Tax Type defaulting to NONE", () => {
+    const html = render(base);
+    expect(html).toContain("More options");
+    expect(html).toContain("· Tax NONE");
+    expect(html).toContain('aria-controls="cd-more-panel"');
+    expect(html).not.toContain('id="cd-more-panel"');
+    expect(html).not.toContain('id="cd-tax"');
+    expect(html).toContain("Xero account");
+    expect(html).toContain("Xero tracking option");
+    expect(html).toContain("Budget line");
+  });
+
+  it("shows Tax Type (NONE / INPUT3) and Reference when 'More options' is expanded", () => {
+    const html = render(fr({ id: "c1", submittedBy: "u2", notes: "Team lunch receipt" }), { codingInitialMoreOpen: true });
+    expect(html).toContain('id="cd-more-panel"');
+    expect(html).toContain('id="cd-tax"');
+    expect(html).toMatch(/<option value="NONE" selected=""/);
+    expect(html).toContain("INPUT3");
+    expect(html).toContain("Reference / note");
+    expect(html).toContain("Team lunch receipt");
+  });
+
+  it("keeps an existing non-NONE tax type", () => {
+    const html = render(fr({ id: "c1", submittedBy: "u2", xeroTaxType: "INPUT3" }));
+    expect(html).toContain("· Tax INPUT3");
+  });
+
+  it("does not render 'Remember this rule' in the main coding panel", () => {
+    expect(render(base)).not.toContain("Remember this rule");
+    expect(render(base, { codingInitialMoreOpen: true, codingInitialSplitOpen: true })).not.toContain("Remember this rule");
+  });
+
+  it("groups tracking options into Schools, Ministries and Other", () => {
+    const html = render(base);
+    expect(html).toContain('<optgroup label="Schools">');
+    expect(html).toContain('<optgroup label="Ministries">');
+    expect(html).toContain('<optgroup label="Other">');
+    expect(html.indexOf('<optgroup label="Schools">')).toBeLessThan(html.indexOf('<optgroup label="Ministries">'));
+    expect(html.indexOf('<optgroup label="Ministries">')).toBeLessThan(html.indexOf('<optgroup label="Other">'));
+    const start = html.indexOf('<optgroup label="Schools">');
+    const schools = html.slice(start, html.indexOf("</optgroup>", start));
+    expect(schools).toContain("FFBX 26");
+    expect(schools).toContain("SBS 2026");
+    expect(schools).not.toContain("Missio - Potch");
+  });
+
+  it("groups tracking options helper handles missing categories gracefully", () => {
+    expect(groupTrackingOptions(null)).toEqual([]);
+    expect(groupTrackingOptions([t("a", "ministries", "Media")]).map((g) => g.label)).toEqual(["Ministries"]);
+  });
+
+  it("explains card-receipt bank-feed reconciliation near batch approve", () => {
+    const html = renderToStaticMarkup(<FinanceControlCenter viewerId="finance-1" initialFunnel={funnelFor(base)} />);
+    expect(html).toContain("stay coded in the Hub for bank-feed reconciliation");
+    expect(html).toContain("avoids duplicate entries in Xero");
+  });
+
+  it("explains card-receipt reconciliation in the coding panel when paid with a Base bank card", () => {
+    const html = render(fr({ id: "c1", submittedBy: "u2", paymentMethod: "base_card" }));
+    expect(html).toContain("coding-card-reconciliation-note");
+    expect(html).toContain("stay coded in the Hub for bank-feed reconciliation");
+    expect(render(fr({ id: "c1", submittedBy: "u2", paymentMethod: "cash" }))).not.toContain("coding-card-reconciliation-note");
+  });
+});
+
+describe("Xero audit declutter (department receipts)", () => {
+  it("shows the card reconciliation note on card receipts in the list", () => {
+    const html = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[receipt({ id: "s", status: "approved", paymentMethod: "base_card" })]} />
+    );
+    expect(html).toContain("stay coded in the Hub for bank-feed reconciliation");
+    expect(html).toContain("avoids duplicate entries in Xero");
+  });
+
+  it("shows the card reconciliation note when Base bank card is selected on upload", () => {
+    const upload: UploadResponse = {
+      storagePath: "d1/u1/woolworths.jpg",
+      fileSha256: "abc",
+      contentType: "image/jpeg",
+      sizeBytes: 1000,
+      potentialDuplicateOfId: null,
+      potentialDuplicateReason: null,
+      ocr: { vendor: "Woolworths", date: "2026-12-20", totalCents: 45000, taxCents: 0, currency: "ZAR", lineItems: [], purchaseKind: "Hospitality", confidence: 0.9, isReceipt: true },
+      ocrStatus: "done",
+      xeroSuggestion: null,
+    };
+    const withCard = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[]} initialUpload={upload} initialPaymentMethod="base_card" />
+    );
+    expect(withCard).toContain("Which card?");
+    expect(withCard).toContain("stay coded in the Hub for bank-feed reconciliation");
+    const noCard = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[]} initialUpload={upload} />
+    );
+    expect(noCard).not.toContain("stay coded in the Hub for bank-feed reconciliation");
+  });
+});
+

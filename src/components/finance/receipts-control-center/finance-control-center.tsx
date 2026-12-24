@@ -48,6 +48,7 @@ import {
 } from "@/lib/finance/base-receipts-client";
 import ReceiptFilePreview from "@/components/departments/receipts/receipt-file-preview";
 import FinanceReturnActions, { type FinanceReturnMode } from "./finance-return-actions";
+import { CARD_RECONCILIATION_COPY, groupTrackingOptions } from "./coding-declutter";
 import {
   BTN,
   BTN_PRIMARY,
@@ -81,6 +82,9 @@ export interface FinanceControlCenterProps {
   initialSettings?: { settings: FinanceSettings; canEdit: boolean };
   /** Test/preview hook: open a return/reject form in the review panel. */
   returnInitialMode?: FinanceReturnMode | null;
+  /** Test/preview hook: start with "More options" / "Split this receipt" expanded in the review panel. */
+  codingInitialMoreOpen?: boolean;
+  codingInitialSplitOpen?: boolean;
 }
 
 const CHECK = "h-6 w-6 shrink-0";
@@ -124,7 +128,7 @@ export default function FinanceControlCenter(props: FinanceControlCenterProps) {
 
 /* ═══════════════ Funnel ═══════════════ */
 
-function FunnelTab({ viewerId, returnInitialMode, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
+function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingInitialSplitOpen, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
   const [stage, setStage] = useState<FunnelStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
   const [data, setData] = useState<FunnelResponse | null>(initialFunnel ?? null);
   const [loading, setLoading] = useState(initialFunnel === undefined);
@@ -241,6 +245,11 @@ function FunnelTab({ viewerId, returnInitialMode, initialStage, initialFunnel, i
           </>
         ) : null}
       </div>
+      {canApprove ? (
+        <p className="text-xs text-ink/65" data-testid="batch-card-reconciliation-note">
+          Leave “Sync draft to Xero” off for Base bank card receipts. {CARD_RECONCILIATION_COPY}
+        </p>
+      ) : null}
       {ownSelected.length > 0 ? (
         <Notice tone="warn">
           {ownSelected.length === 1 ? "One selected receipt was" : `${ownSelected.length} selected receipts were`} submitted by you. You can&apos;t approve your own receipts — untick {ownSelected.length === 1 ? "it" : "them"} or ask another finance team member.
@@ -339,6 +348,8 @@ function FunnelTab({ viewerId, returnInitialMode, initialStage, initialFunnel, i
             onSaved={() => void load(stage)}
             canReturn={canApprove}
             returnInitialMode={returnInitialMode}
+            moreInitialOpen={codingInitialMoreOpen}
+            splitInitialOpen={codingInitialSplitOpen}
           />
         ) : null}
       </div>
@@ -366,6 +377,8 @@ function CodingPanel({
   onSaved,
   canReturn,
   returnInitialMode,
+  moreInitialOpen = false,
+  splitInitialOpen = false,
 }: {
   receipt: FinanceReceiptDto;
   viewerId: string;
@@ -377,10 +390,13 @@ function CodingPanel({
   /** Viewer is finance staff (funnel canApprove): may return for info / reject via POST /api/finance/receipts/[id]/return. */
   canReturn: boolean;
   returnInitialMode?: FinanceReturnMode | null;
+  moreInitialOpen?: boolean;
+  splitInitialOpen?: boolean;
 }) {
   const [account, setAccount] = useState(receipt.xeroAccountCode ?? "");
   const [tracking, setTracking] = useState(receipt.xeroTrackingOption ?? "");
-  const [taxType, setTaxType] = useState(receipt.xeroTaxType ?? "");
+  // Live Xero audit: 91.2% of Spend Money lines are tax NONE, so default to NONE when unset.
+  const [taxType, setTaxType] = useState(receipt.xeroTaxType?.trim() || "NONE");
   const [budgetLineId, setBudgetLineId] = useState(receipt.budgetLineId ?? "");
   const [method, setMethod] = useState<PaymentMethod | "">(receipt.paymentMethod ?? "");
   const [cardId, setCardId] = useState(receipt.paymentCardId ?? "");
@@ -388,7 +404,6 @@ function CodingPanel({
   const [detailMerchant, setDetailMerchant] = useState(receipt.merchant);
   const [detailAmount, setDetailAmount] = useState(randInputFromCents(receipt.amountCents));
   const [detailDate, setDetailDate] = useState(receipt.receiptDate);
-  const [remember, setRemember] = useState(false);
   const [splits, setSplits] = useState<SplitRow[]>(
     (receipt.splits ?? []).map((s) => ({
       budgetLineId: s.budgetLineId ?? "",
@@ -409,6 +424,10 @@ function CodingPanel({
   const remaining = splitRemainingCents(splitTotalCents, splitCents);
   const splitError = validateSplits(splitTotalCents, splitCents);
   const hadSplits = (receipt.splits ?? []).length > 0;
+  // Existing splits are never hidden silently: the section starts open when the receipt already has splits.
+  const [splitOpen, setSplitOpen] = useState(splitInitialOpen || hadSplits);
+  const [moreOpen, setMoreOpen] = useState(moreInitialOpen);
+  const trackingGroups = groupTrackingOptions(accounts?.trackingOptions);
 
   const save = async (extra: { dismissDuplicate?: boolean } = {}) => {
     if (splits.length > 0 && splitError) {
@@ -432,7 +451,6 @@ function CodingPanel({
       ...(detailMerchant.trim() && detailMerchant.trim() !== receipt.merchant ? { merchant: detailMerchant.trim() } : {}),
       ...(detailCents !== null && detailCents > 0 && detailCents !== receipt.amountCents ? { amountCents: detailCents } : {}),
       ...(detailDate && detailDate !== receipt.receiptDate ? { receiptDate: detailDate } : {}),
-      rememberRule: remember,
       ...extra,
     };
     if (splits.length > 0) {
@@ -454,7 +472,7 @@ function CodingPanel({
       setError(res.message);
       return;
     }
-    setNotice(extra.dismissDuplicate ? "Marked as not a duplicate." : res.data.rememberedRule ? "Coding saved and rule remembered." : "Coding saved.");
+    setNotice(extra.dismissDuplicate ? "Marked as not a duplicate." : "Coding saved.");
     onSaved();
   };
 
@@ -540,17 +558,21 @@ function CodingPanel({
             {accounts && accounts.trackingOptions.length > 0 ? (
               <select id="cd-tracking" className={INPUT} value={tracking} onChange={(e) => setTracking(e.target.value)}>
                 <option value="">None</option>
-                {accounts.trackingOptions.map((t) => (
-                  <option key={t.id} value={t.optionName}>{t.categoryName} · {t.optionName}</option>
+                {trackingGroups.map((g) => (
+                  <optgroup key={g.label} label={g.label}>
+                    {g.options.map((t) => (
+                      <option key={t.id} value={t.optionName}>{t.optionName}</option>
+                    ))}
+                  </optgroup>
                 ))}
+                {tracking && !accounts.trackingOptions.some((t) => t.optionName === tracking) ? <option value={tracking}>{tracking}</option> : null}
               </select>
             ) : (
               <input id="cd-tracking" className={INPUT} value={tracking} onChange={(e) => setTracking(e.target.value)} />
             )}
-          </div>
-          <div className="min-w-0">
-            <label htmlFor="cd-tax" className={LABEL}>Xero tax type</label>
-            <input id="cd-tax" className={INPUT} value={taxType} onChange={(e) => setTaxType(e.target.value)} placeholder="e.g. INPUT2" />
+            {trackingGroups.length > 1 ? (
+              <p className="mt-1 text-xs text-ink/60">Grouped by {(() => { const l = trackingGroups.map((g) => g.label); return l.length > 2 ? l.slice(0, -1).join(", ") + " and " + l[l.length - 1] : l.join(" and "); })()}.</p>
+            ) : null}
           </div>
           <div className="min-w-0">
             <label htmlFor="cd-line" className={LABEL}>Budget line</label>
@@ -582,13 +604,36 @@ function CodingPanel({
               </select>
             </div>
           ) : null}
+          {method === "base_card" ? (
+            <p className="min-w-0 text-xs text-ink/70 sm:col-span-2" data-testid="coding-card-reconciliation-note">
+              {CARD_RECONCILIATION_COPY}
+            </p>
+          ) : null}
           <div className="min-w-0">
             <label htmlFor="cd-kind" className={LABEL}>Purchase kind</label>
             <input id="cd-kind" className={INPUT} maxLength={64} value={kind} onChange={(e) => setKind(e.target.value)} />
           </div>
         </fieldset>
 
-        <section aria-label="Split receipt" className="border border-ink/15 p-3">
+        <section aria-label="Split receipt" className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={BTN}
+              aria-expanded={splitOpen}
+              aria-controls="cd-split-panel"
+              onClick={() => setSplitOpen((v) => !v)}
+            >
+              {splitOpen ? "Hide split" : "Split this receipt"}
+            </button>
+            {splits.length > 0 ? (
+              <span className="inline-flex min-h-[28px] items-center border border-ink/30 bg-bone/30 px-2 py-1 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink" data-testid="split-badge">
+                Split across {splits.length} lines
+              </span>
+            ) : null}
+          </div>
+          {splitOpen ? (
+          <div id="cd-split-panel" className="mt-2 border border-ink/15 p-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold text-ink">Split receipt</h3>
             {!locked ? (
@@ -652,24 +697,41 @@ function CodingPanel({
               ) : null}
             </div>
           )}
+          </div>
+          ) : null}
         </section>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={remember}
-          disabled={locked}
-          onClick={() => setRemember((v) => !v)}
-          className={`flex min-h-[44px] w-full items-center justify-between gap-3 border px-3 py-2 text-left text-sm ${remember ? "border-ink bg-bone/30" : "border-ink/30 bg-white"} disabled:opacity-50`}
-        >
-          <span>
-            <span className="font-semibold text-ink">Remember this rule</span>
-            <span className="block text-xs text-ink/65">Code future {receipt.merchant} receipts for this department the same way.</span>
-          </span>
-          <span className={`inline-flex h-6 w-11 shrink-0 items-center border border-ink px-0.5 ${remember ? "justify-end bg-ink" : "justify-start bg-white"}`} aria-hidden>
-            <span className={`h-4 w-4 ${remember ? "bg-white" : "bg-ink"}`} />
-          </span>
-        </button>
+        <section aria-label="More options" className="min-w-0">
+          <button
+            type="button"
+            className={BTN}
+            aria-expanded={moreOpen}
+            aria-controls="cd-more-panel"
+            onClick={() => setMoreOpen((v) => !v)}
+          >
+            <span aria-hidden className="mr-2">{moreOpen ? "▾" : "▸"}</span>
+            {moreOpen ? "Hide more options" : "More options"}
+            {!moreOpen ? <span className="ml-2 font-normal text-ink/60">· Tax {taxType || "NONE"}</span> : null}
+          </button>
+          {moreOpen ? (
+            <div id="cd-more-panel" className="mt-2 grid min-w-0 gap-3 border border-ink/15 p-3 sm:grid-cols-2">
+              <div className="min-w-0">
+                <label htmlFor="cd-tax" className={LABEL}>Xero tax type</label>
+                <select id="cd-tax" className={INPUT} disabled={locked} value={taxType || "NONE"} onChange={(e) => setTaxType(e.target.value)}>
+                  <option value="NONE">NONE · no VAT (most receipts)</option>
+                  <option value="INPUT3">INPUT3 · 15% input VAT</option>
+                  {taxType && taxType !== "NONE" && taxType !== "INPUT3" ? <option value={taxType}>{taxType}</option> : null}
+                </select>
+              </div>
+              <div className="min-w-0">
+                <span className={LABEL}>Reference / note</span>
+                <p className="min-h-[44px] break-words border border-ink/15 bg-bone/10 px-3 py-2 text-sm text-ink/80">
+                  {receipt.notes?.trim() ? receipt.notes : "No reference or note on this receipt."}
+                </p>
+              </div>
+            </div>
+          ) : null}
+        </section>
 
         {error ? <Notice tone="error">{error}</Notice> : null}
         {notice ? <Notice tone="success">{notice}</Notice> : null}
