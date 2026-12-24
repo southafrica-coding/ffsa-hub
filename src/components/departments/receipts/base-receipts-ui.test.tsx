@@ -70,7 +70,8 @@ describe("Base receipts upload panel", () => {
     );
     expect(html).toContain('type="file"');
     expect(html).toContain('accept="image/*,application/pdf"');
-    expect(html).toContain('capture="environment"');
+    expect(html).toContain('accept="image/*,application/pdf"');
+    expect(html).not.toContain("capture=");
     expect(html).toContain("drag a photo or PDF");
     expect(html).not.toMatch(/storage path/i);
   });
@@ -362,5 +363,46 @@ describe("Batch approve eligibility", () => {
     expect(html).toContain("Needs info — can&#x27;t be approved until it&#x27;s completed and resubmitted");
     expect(html).toContain("another finance team member must approve it");
     expect((html.match(/disabled=""/g) ?? []).length).toBeGreaterThanOrEqual(3);
+  });
+});
+
+describe("Reject as duplicate permission (M1)", () => {
+  const dup = {
+    ...receipt({ id: "f2", merchant: "Builders Warehouse", submittedBy: "u2", status: "submitted", potentialDuplicateOfId: "f0" }),
+    departmentSlug: "pw",
+    departmentName: "PW",
+    reimbursementOwedToName: null,
+    flagged: true,
+    budgetImpact: null,
+  } as FinanceReceiptDto;
+  const funnel: FunnelResponse = {
+    stage: "submitted",
+    counts: {},
+    receipts: [dup],
+    page: { limit: 100, offset: 0, total: 1 },
+    truncated: false,
+    canApprove: true,
+  };
+  const render = (extra: { canDecideAllReceipts?: boolean; decidableDepartmentIds?: string[] }) =>
+    renderToStaticMarkup(
+      <FinanceControlCenter viewerId="finance-1" initialFunnel={funnel} initialSelectedId="f2" initialLines={{ pw: [] }} initialCards={[]} {...extra} />
+    );
+
+  it("hides the reject action from finance_admin without department decision permission", () => {
+    const html = render({});
+    expect(html).toContain("Possible duplicate");
+    expect(html).not.toContain("Reject as duplicate");
+    expect(html).not.toContain("Return as duplicate");
+  });
+
+  it("shows 'Reject as duplicate' to an admin", () => {
+    const html = render({ canDecideAllReceipts: true });
+    expect(html).toContain("Reject as duplicate");
+    expect(html).not.toContain("Return as duplicate");
+  });
+
+  it("shows 'Reject as duplicate' to a leader of that receipt's department only", () => {
+    expect(render({ decidableDepartmentIds: ["d1"] })).toContain("Reject as duplicate");
+    expect(render({ decidableDepartmentIds: ["other-dept"] })).not.toContain("Reject as duplicate");
   });
 });

@@ -61,6 +61,10 @@ type LineOption = BudgetLineDto & { budgetName: string };
 
 export interface FinanceControlCenterProps {
   viewerId: string;
+  /** Viewer is an unscoped admin/super_admin: may approve/reject receipts in every department. */
+  canDecideAllReceipts?: boolean;
+  /** Department ids where the viewer is a leader and may approve/reject receipts. */
+  decidableDepartmentIds?: string[];
   initialTab?: Tab;
   initialStage?: FunnelStage;
   initialFunnel?: FunnelResponse;
@@ -114,7 +118,7 @@ export default function FinanceControlCenter(props: FinanceControlCenterProps) {
 
 /* ═══════════════ Funnel ═══════════════ */
 
-function FunnelTab({ viewerId, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
+function FunnelTab({ viewerId, canDecideAllReceipts, decidableDepartmentIds, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
   const [stage, setStage] = useState<FunnelStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
   const [data, setData] = useState<FunnelResponse | null>(initialFunnel ?? null);
   const [loading, setLoading] = useState(initialFunnel === undefined);
@@ -164,10 +168,10 @@ function FunnelTab({ viewerId, initialStage, initialFunnel, initialSelectedId, i
 
   const approve = async () => {
     if (selected.length === 0) return;
-    setApproving(true);
-    setNotice(null);
     const ids = receipts.filter((r) => selected.includes(r.id) && r.status === "submitted" && r.submittedBy !== viewerId).map((r) => r.id);
     if (ids.length === 0) return;
+    setApproving(true);
+    setNotice(null);
     const res = await batchApprove({ receiptIds: ids, syncToXero });
     setApproving(false);
     if (!res.ok) {
@@ -327,6 +331,7 @@ function FunnelTab({ viewerId, initialStage, initialFunnel, initialSelectedId, i
             accounts={accounts}
             onClose={() => setOpenId(null)}
             onSaved={() => void load(stage)}
+            canDecide={Boolean(canDecideAllReceipts) || (decidableDepartmentIds ?? []).includes(open.departmentId)}
           />
         ) : null}
       </div>
@@ -352,6 +357,7 @@ function CodingPanel({
   accounts,
   onClose,
   onSaved,
+  canDecide,
 }: {
   receipt: FinanceReceiptDto;
   viewerId: string;
@@ -360,6 +366,8 @@ function CodingPanel({
   accounts: XeroAccountsResponse | null;
   onClose: () => void;
   onSaved: () => void;
+  /** Viewer may reject this receipt via the department decision endpoint (admin or department leader). */
+  canDecide: boolean;
 }) {
   const [account, setAccount] = useState(receipt.xeroAccountCode ?? "");
   const [tracking, setTracking] = useState(receipt.xeroTrackingOption ?? "");
@@ -489,8 +497,8 @@ function CodingPanel({
               <button type="button" className={BTN} disabled={saving || locked} onClick={() => void save({ dismissDuplicate: true })}>
                 Not a duplicate
               </button>
-              {receipt.status === "submitted" && receipt.submittedBy !== viewerId ? (
-                <ConfirmDelete label="Return as duplicate" confirmLabel="Confirm return" question="Return this receipt?" onConfirm={returnReceipt} busy={saving} />
+              {canDecide && receipt.status === "submitted" && receipt.submittedBy !== viewerId ? (
+                <ConfirmDelete label="Reject as duplicate" confirmLabel="Confirm reject" question="Reject this receipt?" onConfirm={returnReceipt} busy={saving} />
               ) : null}
             </div>
           </div>

@@ -121,7 +121,7 @@ export default function BudgetsPanel({ slug, departmentName, initialData }: Budg
   const submitNew = async () => {
     const year = Number(newYear);
     if (!newName.trim()) return setError("Give the budget a name.");
-    if (!Number.isInteger(year) || year < 2000 || year > 2100) return setError("Enter a valid year.");
+    if (!Number.isInteger(year) || year < 2020 || year > 2100) return setError("Enter a year between 2020 and 2100.");
     const total = newTotal.trim() ? centsFromRandInput(newTotal) : 0;
     if (total === null) return setError("Enter the planned total in rand, for example 5000.");
     const ok = await run(
@@ -190,7 +190,7 @@ export default function BudgetsPanel({ slug, departmentName, initialData }: Budg
             </div>
             <div className="min-w-0">
               <label htmlFor="nb-year" className={LABEL}>Year</label>
-              <input id="nb-year" inputMode="numeric" className={INPUT} value={newYear} onChange={(e) => setNewYear(e.target.value)} />
+              <input id="nb-year" inputMode="numeric" min={2020} max={2100} className={INPUT} value={newYear} onChange={(e) => setNewYear(e.target.value)} />
             </div>
             <div className="min-w-0">
               <label htmlFor="nb-period" className={LABEL}>Period</label>

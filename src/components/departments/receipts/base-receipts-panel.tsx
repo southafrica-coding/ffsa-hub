@@ -247,7 +247,6 @@ export default function BaseReceiptsPanel({
               id="receipt-file"
               type="file"
               accept="image/*,application/pdf"
-              capture="environment"
               className="sr-only"
               disabled={step === "reading"}
               onChange={(e) => void handleFile(e.target.files?.[0])}
