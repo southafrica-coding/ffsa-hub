@@ -33,6 +33,7 @@ import * as slack from "@/lib/slack/client";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { handleSlackDeactivation } from "@/lib/slack/deactivation";
 import { verifySlackSignature } from "@/lib/slack/verify";
+import { handleReceiptsSlackEvent, isReceiptsChannelEvent, type ReceiptsSlackEvent } from "@/lib/slack/base-receipts";
 import { BOT_NAMES, isBotConfigured } from "@/lib/slack/bots";
 
 export const maxDuration = 60; // covers the after() agent work
@@ -78,6 +79,25 @@ export async function POST(request: Request) {
   // (3) URL verification handshake — Slack sends this once.
   if (body.type === "url_verification") {
     return NextResponse.json({ challenge: body.challenge });
+  }
+
+  // #receipts (C08EPVA4T0A) intake: a message with a file (subtype file_share)
+  // or file_shared. Handled before the generic retry/subtype filters; the
+  // intake is idempotent on (slack_channel_id, slack_message_ts, slack_file_id).
+  if (
+    body.type === "event_callback" &&
+    body.event &&
+    isReceiptsChannelEvent(body.event as ReceiptsSlackEvent)
+  ) {
+    const receiptsEvent = body.event as ReceiptsSlackEvent;
+    after(async () => {
+      try {
+        await handleReceiptsSlackEvent(createAdminClient(), receiptsEvent);
+      } catch (err) {
+        console.error("[slack/events] #receipts intake failed", err);
+      }
+    });
+    return NextResponse.json({ ok: true });
   }
 
   // (4) Drop retries — we already accepted the original delivery.
