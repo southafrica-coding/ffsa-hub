@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   FUNNEL_STAGES,
   type FinanceReturnAction,
@@ -16,7 +16,6 @@ import {
   deleteXeroRule,
   fetchBudgets,
   fetchFinanceSettings,
-  fetchFunnel,
   fetchPaymentCards,
   fetchReimbursements,
   fetchXeroAccounts,
@@ -51,6 +50,21 @@ import FinanceReturnActions, { type FinanceReturnMode } from "./finance-return-a
 import { CARD_RECONCILIATION_COPY, bankFeedSkippedNote, countBankFeedSkipped, groupTrackingOptions } from "./coding-declutter";
 import TrackingMappingsSection from "./tracking-mappings-section";
 import type { TrackingMappingsResponse } from "./tracking-mappings-client";
+import { fetchTrackingMappings } from "./tracking-mappings-client";
+import ReceiptSearchBar, { type DepartmentOption } from "./receipt-search-bar";
+import {
+  EMPTY_FILTERS,
+  SEARCH_DEBOUNCE_MS,
+  clampSearchQuery,
+  serverAppliedQuery,
+  applyClientFilters,
+  exportSearchUrl,
+  fetchFunnelSearch,
+  funnelSearchUrl,
+  hasActiveSearchOrFilters,
+  type ReceiptFilters,
+  type SearchStage,
+} from "./receipt-search-filters";
 import {
   BTN,
   BTN_PRIMARY,
@@ -89,6 +103,12 @@ export interface FinanceControlCenterProps {
   codingInitialSplitOpen?: boolean;
   /** Test/preview hook: tracking mappings data for the Settings tab. */
   initialTrackingMappings?: TrackingMappingsResponse;
+  /** Test/preview hook: start with search/filters set. */
+  initialFilters?: Partial<ReceiptFilters>;
+  /** Test/preview hook: start with the secondary filters expanded. */
+  initialFiltersOpen?: boolean;
+  /** Test/preview hook: department options for the filter. */
+  initialDepartments?: DepartmentOption[];
 }
 
 const CHECK = "h-6 w-6 shrink-0";
@@ -132,8 +152,29 @@ export default function FinanceControlCenter(props: FinanceControlCenterProps) {
 
 /* ═══════════════ Funnel ═══════════════ */
 
-function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingInitialSplitOpen, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
-  const [stage, setStage] = useState<FunnelStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
+function mergeDepartments(prev: DepartmentOption[], next: DepartmentOption[]): DepartmentOption[] {
+  const map = new Map(prev.map((d) => [d.id, d]));
+  for (const d of next) if (d.id && !map.has(d.id)) map.set(d.id, d);
+  return [...map.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function allCount(data: FunnelResponse | null): { count: number; amountCents: number } | undefined {
+  if (!data) return undefined;
+  if (data.counts.all) return data.counts.all;
+  const stages: FunnelStage[] = ["needs_info", "submitted", "approved", "synced_xero", "rejected"];
+  return stages.reduce(
+    (acc, s) => ({ count: acc.count + (data.counts[s]?.count ?? 0), amountCents: acc.amountCents + (data.counts[s]?.amountCents ?? 0) }),
+    { count: 0, amountCents: 0 }
+  );
+}
+
+function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingInitialSplitOpen, initialFilters, initialFiltersOpen, initialDepartments, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
+  const [stage, setStage] = useState<SearchStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
+  const [filters, setFilters] = useState<ReceiptFilters>({ ...EMPTY_FILTERS, ...(initialFilters ?? {}) });
+  const [debouncedQ, setDebouncedQ] = useState(clampSearchQuery(initialFilters?.q ?? ""));
+  const [filtersOpen, setFiltersOpen] = useState(Boolean(initialFiltersOpen));
+  const [departments, setDepartments] = useState<DepartmentOption[]>(initialDepartments ?? []);
+  const requestSeq = useRef(0);
   const [data, setData] = useState<FunnelResponse | null>(initialFunnel ?? null);
   const [loading, setLoading] = useState(initialFunnel === undefined);
   const [error, setError] = useState<string | null>(null);
@@ -147,27 +188,74 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
   const [accounts, setAccounts] = useState<XeroAccountsResponse | null>(initialAccounts ?? null);
   const [linesBySlug, setLinesBySlug] = useState<Record<string, LineOption[]>>(initialLines ?? {});
 
-  const load = useCallback(async (s: FunnelStage) => {
-    setLoading(true);
-    const res = await fetchFunnel(s);
-    if (res.ok) {
-      setData(res.data);
-      setError(null);
-    } else setError(res.message);
-    setLoading(false);
-  }, []);
+  const { departmentId, from, to, paymentMethod } = filters;
+  const load = useCallback(
+    async (s: SearchStage) => {
+      const seq = ++requestSeq.current;
+      setLoading(true);
+      const res = await fetchFunnelSearch(funnelSearchUrl(s, { q: "", departmentId, from, to, paymentMethod }, debouncedQ));
+      // Ignore stale responses from earlier searches/filters.
+      if (seq !== requestSeq.current) return;
+      if (res.ok) {
+        setData(res.data);
+        setError(null);
+      } else setError(res.message);
+      setLoading(false);
+    },
+    [departmentId, from, to, paymentMethod, debouncedQ]
+  );
+
+  // Debounce the search text (~300ms) before asking the server.
+  useEffect(() => {
+    const t = setTimeout(() => setDebouncedQ(clampSearchQuery(filters.q)), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(t);
+  }, [filters.q]);
 
   useEffect(() => {
     if (initialFunnel === undefined) void load(stage);
   }, [initialFunnel, load, stage]);
+
+  // Department options for the filter: from tracking mappings when available, plus any seen in the list.
+  useEffect(() => {
+    if (initialDepartments !== undefined) return;
+    void fetchTrackingMappings().then((res) => {
+      if (res.ok) setDepartments((prev) => mergeDepartments(prev, (res.data.departments ?? []).map((d) => ({ id: d.id, name: d.name }))));
+    });
+  }, [initialDepartments]);
+
+  useEffect(() => {
+    const seen = (data?.receipts ?? []).map((r) => ({ id: r.departmentId, name: r.departmentName }));
+    if (seen.length) setDepartments((prev) => mergeDepartments(prev, seen));
+  }, [data]);
 
   useEffect(() => {
     if (initialCards === undefined) void fetchPaymentCards().then((r) => r.ok && setCards(r.data.cards ?? []));
     if (initialAccounts === undefined) void fetchXeroAccounts().then((r) => r.ok && setAccounts(r.data));
   }, [initialCards, initialAccounts]);
 
-  const receipts = useMemo(() => data?.receipts ?? [], [data]);
-  const open = receipts.find((r) => r.id === openId) ?? null;
+  const loadedReceipts = useMemo(() => data?.receipts ?? [], [data]);
+  const cardLabel = useCallback(
+    (cardId: string | null | undefined) => {
+      const c = cardId ? cards.find((x) => x.id === cardId) : undefined;
+      return c ? c.label + (c.last4 ? " " + c.last4 : "") : null;
+    },
+    [cards]
+  );
+  // If the server already searched for the current query, trust its rows (it also matches
+  // submitter email, which the row payload doesn't carry). Otherwise filter q on the client,
+  // including while a newly typed query is still waiting for its debounced response.
+  const serverSearched = serverAppliedQuery(data, filters.q) && debouncedQ === clampSearchQuery(filters.q);
+  // Instant client-side filtering (also the fallback while the server doesn't filter on q yet).
+  const receipts = useMemo(
+    () => applyClientFilters(loadedReceipts, filters, { cardLabel, skipQuery: serverSearched }),
+    [loadedReceipts, filters, cardLabel, serverSearched]
+  );
+  const searchActive = hasActiveSearchOrFilters(filters);
+  const clearFilters = () => {
+    setFilters(EMPTY_FILTERS);
+    setSelected([]);
+  };
+  const open = receipts.find((r) => r.id === openId) ?? loadedReceipts.find((r) => r.id === openId) ?? null;
 
   useEffect(() => {
     if (!open || initialLines?.[open.departmentSlug]) return;
@@ -210,9 +298,9 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
 
   return (
     <div className="flex min-w-0 flex-col gap-5">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6" role="group" aria-label="Receipt stages">
-        {FUNNEL_STAGES.map(({ stage: s, label }) => {
-          const c = data?.counts?.[s];
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 lg:grid-cols-7" role="group" aria-label="Receipt stages">
+        {[...FUNNEL_STAGES, { stage: "all" as SearchStage, label: "All" }].map(({ stage: s, label }) => {
+          const c = s === "all" ? allCount(data) : data?.counts?.[s];
           const active = stage === s;
           return (
             <button
@@ -237,8 +325,20 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
         })}
       </div>
 
+      <ReceiptSearchBar
+        filters={filters}
+        onChange={(next) => {
+          setFilters(next);
+          setSelected([]);
+        }}
+        onClear={clearFilters}
+        departments={departments}
+        filtersOpen={filtersOpen}
+        onToggleFilters={() => setFiltersOpen((v) => !v)}
+      />
+
       <div className="flex flex-wrap items-center gap-3">
-        <a href={urls.exportCsv()} className={BTN} download>
+        <a href={searchActive || stage !== "submitted" ? exportSearchUrl(stage, filters) : urls.exportCsv()} className={BTN} download>
           Export CSV
         </a>
         {canApprove ? (
@@ -271,6 +371,16 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
         <section aria-label="Receipts in this stage" className="min-w-0">
           {loading ? (
             <p className="text-sm text-ink/60" role="status">Loading receipts…</p>
+          ) : receipts.length === 0 && searchActive ? (
+            <div className="flex flex-col items-center gap-3 border border-ink/15 bg-white px-4 py-8 text-center">
+              <p className="text-sm text-ink/70">
+                {filters.q.trim() ? "No receipts match “" + filters.q.trim() + "”" : "No receipts match these filters"}
+                {stage !== "all" ? " in this stage. Try “All” to search every stage." : "."}
+              </p>
+              <button type="button" className={BTN} onClick={clearFilters}>
+                Clear filters
+              </button>
+            </div>
           ) : receipts.length === 0 ? (
             <p className="border border-ink/15 bg-white px-4 py-8 text-center text-sm text-ink/70">Nothing in this stage right now.</p>
           ) : (
