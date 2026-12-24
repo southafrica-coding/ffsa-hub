@@ -25,6 +25,7 @@ export default function NeedsInfoCompletion({
   cards,
   onDone,
   previewOpen = false,
+  detailsOpen = false,
 }: {
   slug: string;
   receipt: ReceiptDto545;
@@ -34,8 +35,10 @@ export default function NeedsInfoCompletion({
   onDone: () => void;
   /** Start with the receipt preview expanded (tests / previews). */
   previewOpen?: boolean;
+  /** Test/preview hook: start with the completion form open. */
+  detailsOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(detailsOpen);
   const placeholderVendor = receipt.merchant === "Unknown vendor";
   const placeholderAmount = receipt.amountCents <= 1;
   const [merchant, setMerchant] = useState(placeholderVendor ? "" : receipt.merchant);

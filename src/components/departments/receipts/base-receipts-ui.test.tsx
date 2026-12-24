@@ -1,4 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+afterEach(() => vi.unstubAllGlobals());
 import { renderToStaticMarkup } from "react-dom/server";
 import BaseReceiptsPanel from "./base-receipts-panel";
 import BudgetsPanel from "../budgets/budgets-panel";
@@ -8,6 +10,8 @@ import FinanceReturnActions from "@/components/finance/receipts-control-center/f
 import ReceiptFilePreview from "./receipt-file-preview";
 import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 import { groupTrackingOptions } from "@/components/finance/receipts-control-center/coding-declutter";
+import type { TrackingMappingsResponse } from "@/components/finance/receipts-control-center/tracking-mappings-client";
+import { bankFeedSkippedNote, countBankFeedSkipped } from "@/components/finance/receipts-control-center/coding-declutter";
 import type {
   BudgetLineDto,
   BudgetsResponse,
@@ -678,8 +682,8 @@ describe("Xero audit declutter (department receipts)", () => {
     const html = renderToStaticMarkup(
       <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[receipt({ id: "s", status: "approved", paymentMethod: "base_card" })]} />
     );
-    expect(html).toContain("stay coded in the Hub for bank-feed reconciliation");
-    expect(html).toContain("avoids duplicate entries in Xero");
+    expect(html).toContain("Finance matches Base card receipts directly to the bank statement.");
+    expect(html).not.toContain("bank-feed reconciliation");
   });
 
   it("shows the card reconciliation note when Base bank card is selected on upload", () => {
@@ -698,7 +702,8 @@ describe("Xero audit declutter (department receipts)", () => {
       <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[]} initialUpload={upload} initialPaymentMethod="base_card" />
     );
     expect(withCard).toContain("Which card?");
-    expect(withCard).toContain("stay coded in the Hub for bank-feed reconciliation");
+    expect(withCard).toContain("Finance matches Base card receipts directly to the bank statement.");
+    expect(withCard).not.toContain("bank-feed reconciliation");
     const noCard = renderToStaticMarkup(
       <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialReceipts={[]} initialUpload={upload} />
     );
@@ -706,3 +711,155 @@ describe("Xero audit declutter (department receipts)", () => {
   });
 });
 
+
+describe("Tracking mapping + copy polish (#914 review)", () => {
+  const opt = (id: string, trackingCategoryName: string, optionName: string) => ({ id, trackingCategoryId: "tc-" + trackingCategoryName, trackingCategoryName, optionId: "o-" + id, optionName, departmentId: null });
+  const mappings: TrackingMappingsResponse = {
+    trackingCategories: ["Ministries", "Schools"],
+    trackingOptions: [opt("s1", "Schools", "FFBX 26"), opt("s2", "Schools", "SBS 2026"), opt("s3", "Schools", "Ltrack 2026.4"), opt("m1", "Ministries", "Worship & Prayer"), opt("m2", "Ministries", "Missio - Potch"), opt("m3", "Ministries", "HULC")],
+    departments: [
+      { id: "d-pw", slug: "pw", name: "Prayer & Worship", mappedTracking: [], suggestedTracking: { trackingCategoryName: "Ministries", optionName: "Worship & Prayer", source: "audit" } },
+      { id: "d-hulk", slug: "hulk", name: "HULC", mappedTracking: [opt("m3", "Ministries", "HULC")], suggestedTracking: null },
+      { id: "d-media", slug: "media", name: "Media", mappedTracking: [], suggestedTracking: null },
+    ],
+    cards: [
+      { id: "c-ffbx", label: "FFBX FNB card", last4: "4242", bankName: "FNB", isActive: true, xeroBankAccountCode: "5060", xeroBankAccountId: null, xeroBankAccountName: "FFBX", departmentId: null, departmentName: null, departmentTracking: [], suggestedTracking: { trackingCategoryName: "Schools", optionName: "FFBX 26" } },
+    ],
+    suggestedMappings: [
+      { bankAccountCode: "5060", bankAccountName: "FFBX", trackingCategoryName: "Schools", trackingOptionName: "FFBX 26", trackingOptionFound: true, trackingOptionId: "s1", cardIds: ["c-ffbx"] },
+      { bankAccountCode: "5120", bankAccountName: "SBS", trackingCategoryName: "Schools", trackingOptionName: "SBS 2026", trackingOptionFound: true, trackingOptionId: "s2", cardIds: [] },
+      { bankAccountCode: "5080", bankAccountName: "L-TRACK", trackingCategoryName: "Schools", trackingOptionName: "Ltrack 2026.4", trackingOptionFound: true, trackingOptionId: "s3", cardIds: [] },
+      { bankAccountCode: "5110", bankAccountName: "MISSIO", trackingCategoryName: "Ministries", trackingOptionName: "Missio - Potch", trackingOptionFound: true, trackingOptionId: "m2", cardIds: [] },
+      { bankAccountCode: "5100", bankAccountName: "Events-HULC", trackingCategoryName: "Ministries", trackingOptionName: "HULC", trackingOptionFound: true, trackingOptionId: "m3", cardIds: [] },
+    ],
+  };
+
+  it("uses the contract URL verbatim for GET and PATCH", async () => {
+    const { TRACKING_MAPPINGS_URL, fetchTrackingMappings, saveTrackingMappings } = await import("@/components/finance/receipts-control-center/tracking-mappings-client");
+    expect(TRACKING_MAPPINGS_URL).toBe("/api/finance/receipts/tracking-mappings");
+    const spy = vi.fn(async () => new Response(JSON.stringify(mappings), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    await fetchTrackingMappings();
+    expect((spy.mock.calls[0] as unknown as [string, RequestInit])[0]).toBe("/api/finance/receipts/tracking-mappings");
+    expect((spy.mock.calls[0] as unknown as [string, RequestInit])[1].cache).toBe("no-store");
+    await saveTrackingMappings({ departmentMappings: [{ departmentId: "d-media", options: [] }] });
+    const [url, init] = spy.mock.calls[1] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/finance/receipts/tracking-mappings");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(String(init.body))).toEqual({ departmentMappings: [{ departmentId: "d-media", options: [] }] });
+  });
+
+  it("maps 404/503/403 to calm plain-English copy", async () => {
+    const { fetchTrackingMappings, saveTrackingMappings } = await import("@/components/finance/receipts-control-center/tracking-mappings-client");
+    for (const status of [404, 503]) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "relation does not exist" }), { status })));
+      const res = await fetchTrackingMappings();
+      expect(!res.ok && res.message).toBe("Department tracking mappings aren't available yet. Please try again later.");
+    }
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })));
+    const denied = await saveTrackingMappings({});
+    expect(!denied.ok && denied.message).toBe("Only finance team members can change tracking mappings.");
+  });
+
+  it("builds PATCH departmentMappings with max one option per category, and [] to clear", async () => {
+    const { selectionFromResponse, buildDepartmentMappings } = await import("@/components/finance/receipts-control-center/tracking-mappings-client");
+    const initial = selectionFromResponse(mappings);
+    expect(initial["d-hulk"]).toEqual({ schools: "", ministries: "m3" });
+    const current = { ...initial, "d-pw": { schools: "s1", ministries: "m1" }, "d-hulk": { schools: "", ministries: "" } };
+    const body = buildDepartmentMappings(mappings, initial, current);
+    expect(body).toEqual([
+      { departmentId: "d-pw", options: [{ trackingOptionId: "s1" }, { trackingOptionId: "m1" }] },
+      { departmentId: "d-hulk", options: [] },
+    ]);
+    for (const m of body) expect(m.options.length).toBeLessThanOrEqual(2);
+  });
+
+  it("renders the Department → Xero tracking section with Schools and Ministries pickers and suggestions", () => {
+    const html = renderToStaticMarkup(
+      <FinanceControlCenter viewerId="finance-1" initialTab="setup" initialRules={[]} initialCards={[]} initialSettings={{ settings: { autoApproveEnabled: false } as never, canEdit: true }} initialTrackingMappings={mappings} />
+    );
+    expect(html).toContain("Department → Xero tracking");
+    expect(html).toContain("Prayer &amp; Worship");
+    expect((html.match(/Schools tracking option/g) ?? []).length).toBe(3);
+    expect((html.match(/Ministries tracking option/g) ?? []).length).toBe(3);
+    expect(html).toContain(">None<");
+    expect(html).toContain("Suggested: Ministries · Worship &amp; Prayer");
+    expect(html).toContain("Apply suggestion");
+    expect(html).toContain("Apply all suggestions (1)");
+    expect(html).toContain("Save mappings");
+    expect(html).toContain("5060 FFBX");
+    expect(html).toContain("5100 Events-HULC");
+    expect(html).toContain("Suggested tracking: Schools · FFBX 26");
+    expect(html).toMatch(/<option value="m3" selected="">HULC<\/option>/);
+  });
+
+  it("applies a department suggestion into the matching category picker", async () => {
+    const { selectionFromResponse, suggestionOption, categoryKey } = await import("@/components/finance/receipts-control-center/tracking-mappings-client");
+    const sel = selectionFromResponse(mappings);
+    const d = mappings.departments[0];
+    const o = suggestionOption(mappings, d)!;
+    expect(o.id).toBe("m1");
+    expect(categoryKey(o.trackingCategoryName)).toBe("ministries");
+    expect(sel[d.id]).toEqual({ schools: "", ministries: "" });
+  });
+
+  it("treats skipped_bank_feed batch-approve results as a calm info note, not an error", () => {
+    const results = [
+      { receiptId: "a", status: "approved", approved: true, xero: { attempted: false, synced: false, skipped: "skipped_bank_feed", xeroSyncStatus: "skipped_bank_feed" } },
+      { receiptId: "b", status: "approved", approved: true, xero: { attempted: false, synced: false, skipped: "feature_disabled" } },
+      { receiptId: "c", status: "submitted", approved: false, error: "needs_info" },
+    ] as never;
+    expect(countBankFeedSkipped(results)).toBe(1);
+    expect(bankFeedSkippedNote(1)).toBe("1 Base bank card receipt was kept in Hub for FNB bank-feed reconciliation, so Xero doesn't get a duplicate entry.");
+    expect(bankFeedSkippedNote(2)).toContain("2 Base bank card receipts were kept in Hub for FNB bank-feed reconciliation");
+    expect(bankFeedSkippedNote(0)).toBeNull();
+  });
+
+  const fr = (over: Partial<FinanceReceiptDto>): FinanceReceiptDto => ({
+    ...receipt({}),
+    departmentSlug: "pw",
+    departmentName: "Prayer & Worship",
+    reimbursementOwedToName: null,
+    flagged: false,
+    budgetImpact: null,
+    ...over,
+  });
+  const funnelFor = (r: FinanceReceiptDto): FunnelResponse => ({ stage: "submitted", counts: {}, receipts: [r], page: { limit: 100, offset: 0, total: 1 }, truncated: false, canApprove: true });
+  const renderPanel = (r: FinanceReceiptDto, extra: Record<string, unknown> = {}) =>
+    renderToStaticMarkup(<FinanceControlCenter viewerId="finance-1" initialFunnel={funnelFor(r)} initialSelectedId={r.id} initialLines={{ pw: [] }} initialCards={cards} {...extra} />);
+  const split = (i: number, amountCents: number) => ({ id: "sp" + i, receiptId: "c2", departmentId: "d1", budgetLineId: null, description: null, amountCents, xeroAccountCode: null, xeroTrackingOption: null, sortOrder: i });
+  const saveButton = (html: string) => {
+    const i = html.indexOf(">Save coding<");
+    return html.slice(html.lastIndexOf("<button", i), i);
+  };
+
+  it("keeps Save coding clickable when unbalanced splits are collapsed, so saving can reopen the split editor", () => {
+    const unbalanced = fr({ id: "c2", submittedBy: "u2", amountCents: 45000, splits: [split(0, 10000), split(1, 10000)] } as Partial<FinanceReceiptDto>);
+    const collapsed = renderPanel(unbalanced, { codingInitialSplitOpen: false });
+    expect(collapsed).not.toContain('id="cd-split-panel"');
+    expect(collapsed).toContain("Split across 2 lines");
+    expect(saveButton(collapsed)).not.toContain('disabled=""');
+    const open = renderPanel(unbalanced);
+    expect(open).toContain('id="cd-split-panel"');
+    expect(saveButton(open)).toContain('disabled=""');
+  });
+
+  it("shows '· Has note' on collapsed More options when the receipt has a note, and omits it otherwise", () => {
+    const withNote = renderPanel(fr({ id: "c1", submittedBy: "u2", notes: "Team lunch with visitors" }));
+    expect(withNote).toContain("· Tax NONE · Has note");
+    const blank = renderPanel(fr({ id: "c1", submittedBy: "u2", notes: "   " }));
+    expect(blank).toContain("· Tax NONE");
+    expect(blank).not.toContain("Has note");
+    expect(renderPanel(fr({ id: "c1", submittedBy: "u2", notes: null }))).not.toContain("Has note");
+  });
+});
+
+describe("Department Needs info completion plain-English card copy", () => {
+  it("shows the plain-English card copy in the opened Needs info completion form", () => {
+    const html = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={cards} initialNeedsInfoOpen initialReceipts={[receipt({ id: "n", status: "needs_info", paymentMethod: "base_card" })]} />
+    );
+    expect(html).toContain("Finance matches Base card receipts directly to the bank statement.");
+    expect(html).not.toContain("bank-feed reconciliation");
+  });
+});

@@ -39,6 +39,8 @@ export interface BaseReceiptsPanelProps {
   initialPreviewOpenIds?: string[];
   /** Test/preview hook: preselect a payment method on the upload details step. */
   initialPaymentMethod?: PaymentMethod | "";
+  /** Test/preview hook: start Needs info completion forms open. */
+  initialNeedsInfoOpen?: boolean;
 }
 
 type Step = "pick" | "reading" | "details" | "done";
@@ -56,6 +58,7 @@ export default function BaseReceiptsPanel({
   initialCards,
   initialPreviewOpenIds,
   initialPaymentMethod = "",
+  initialNeedsInfoOpen = false,
 }: BaseReceiptsPanelProps) {
   const [receipts, setReceipts] = useState<ReceiptDto545[]>(initialReceipts ?? []);
   const [loading, setLoading] = useState(initialReceipts === undefined);
@@ -475,6 +478,7 @@ export default function BaseReceiptsPanel({
                 cards={cards}
                 onDone={() => void load()}
                 previewOpen={initialPreviewOpenIds?.includes(r.id) ?? false}
+                detailsOpen={initialNeedsInfoOpen}
               />
             ))}
           </ul>
