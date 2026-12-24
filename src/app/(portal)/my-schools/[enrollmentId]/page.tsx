@@ -18,6 +18,7 @@ import {
 import { TranscriptButton } from "./transcript-button";
 import { ClassroomSection } from "./classroom-section";
 import { AssignmentsSection } from "./assignments-section";
+import { StudentMyGrades } from "@/components/schools/lms/student-my-grades";
 import { listAssignmentsForProgram, listAttemptsForEnrollment } from "@/services/lms-assignments";
 import { buildStudentItems, type StudentAssignmentItem } from "@/lib/schools/lms-assignments";
 import { getProgramClassroom } from "@/services/lms-content";
@@ -259,8 +260,9 @@ export default async function EnrollmentDetailPage({
       </div>
       </div>
 
-      {classroom && <ClassroomSection courses={classroom} />}
+      {classroom && <ClassroomSection enrollmentId={enrollmentId} courses={classroom} assignments={assignmentItems ?? []} />}
       {assignmentItems && <AssignmentsSection enrollmentId={enrollmentId} items={assignmentItems} />}
+      {assignmentItems && <StudentMyGrades enrollmentId={enrollmentId} items={assignmentItems} />}
     </div>
   );
 }

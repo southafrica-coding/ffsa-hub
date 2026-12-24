@@ -11,6 +11,7 @@ import { Masthead, MastheadAction, SectionBar, StatusPill, type Tone } from "@/c
 import { DataTable, EmptyNote, SectionHeading, StackLink } from "@/components/ffsa/department-ui";
 import { l10Pages } from "@/components/departments/l10/api";
 import { songwritingHref } from "@/components/departments/songwriting/header";
+import { trainingLmsPaths } from "./lms/has-training-lms";
 import { pmPaths } from "@/components/departments/people-manager/client";
 import { PeopleSubnav } from "@/components/departments/people-manager/header";
 import { HUB_CONTEXT_LABEL, plainClusterLabel, plainClusterSubtitle } from "@/components/departments/department-helpers";
@@ -48,6 +49,7 @@ export function DepartmentView({
   services,
   hasL10Teams,
   hasSongwriting,
+  hasTrainingLms,
   peopleManager,
 }: {
   model: DepartmentHome;
@@ -58,6 +60,8 @@ export function DepartmentView({
   hasL10Teams?: boolean;
   /** From the page loader: this department has songwriting data the viewer can see. */
   hasSongwriting?: boolean;
+  /** From the page loader: Training owns the Classroom / LMS service. */
+  hasTrainingLms?: boolean;
   /** From the page loader: the viewer can use this department's People Manager (member, leader or admin). */
   peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean; isAdmin?: boolean };
 }) {
@@ -139,6 +143,7 @@ export function DepartmentView({
           runServices={runServices}
           hasL10Teams={Boolean(hasL10Teams)}
           hasSongwriting={Boolean(hasSongwriting)}
+          hasTrainingLms={Boolean(hasTrainingLms)}
           peopleManager={peopleManager}
         />
       ) : null}
@@ -172,6 +177,7 @@ function OverviewTab({
   runServices,
   hasL10Teams,
   hasSongwriting,
+  hasTrainingLms,
   peopleManager,
 }: {
   model: DepartmentHome;
@@ -179,12 +185,13 @@ function OverviewTab({
   runServices: (HubService & { role: "owner" | "manager" | "moderator" })[];
   hasL10Teams: boolean;
   hasSongwriting: boolean;
+  hasTrainingLms: boolean;
   peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean };
 }) {
   const { department } = model;
   const rocks = model.rocks ?? [];
   const quarter = currentQuarter();
-  const hasTools = runServices.length > 0 || hasSongwriting || hasL10Teams || Boolean(peopleManager?.canUse);
+  const hasTools = runServices.length > 0 || hasSongwriting || hasL10Teams || hasTrainingLms || Boolean(peopleManager?.canUse);
 
   return (
     <div>
@@ -212,6 +219,7 @@ function OverviewTab({
         {hasL10Teams ? <L10HomeLinkView slug={department.slug} /> : null}
         {peopleManager?.canUse ? <PeopleManagerHomeLinkView slug={department.slug} canManage={peopleManager.canManage} /> : null}
         {hasSongwriting ? <SongwritingHomeLinkView slug={department.slug} /> : null}
+        {hasTrainingLms ? <TrainingLmsHomeLinkView slug={department.slug} /> : null}
 
         {!hasTools ? (
           <div className="border border-border bg-white p-4 md:col-span-2">
@@ -712,6 +720,17 @@ export function L10HomeLinkView({ slug }: { slug: string }) {
 
 export function SongwritingHomeLinkView({ slug }: { slug: string }) {
   return <ToolCard href={songwritingHref(slug)} title="Songwriting" meta="Nations, trainings and the Song Library" cta="Open Songwriting" />;
+}
+
+export function TrainingLmsHomeLinkView({ slug }: { slug: string }) {
+  return (
+    <ToolCard
+      href={trainingLmsPaths(slug).home}
+      title="Classroom & LMS"
+      meta="School classrooms, grading queue, and gradebook"
+      cta="Open Classroom & LMS"
+    />
+  );
 }
 
 export function PeopleManagerHomeLinkView({ slug, canManage }: { slug: string; canManage: boolean }) {
