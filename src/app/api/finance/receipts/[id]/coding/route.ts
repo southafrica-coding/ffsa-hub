@@ -28,6 +28,79 @@ import { financeDbError } from "../../_lib";
 
 export const dynamic = "force-dynamic";
 
+function splitInsertRows(receiptId: string, splits: SplitInput[]) {
+  return splits.map((s, i) => ({
+    receipt_id: receiptId,
+    department_id: s.departmentId,
+    budget_line_id: s.budgetLineId,
+    description: s.description,
+    amount_cents: s.amountCents,
+    xero_account_code: s.xeroAccountCode,
+    xero_tracking_option: s.xeroTrackingOption,
+    sort_order: i,
+  }));
+}
+
+function oldSplitRows(receiptId: string, old: SplitRow[]) {
+  return old.map((s) => ({
+    receipt_id: receiptId,
+    department_id: s.department_id,
+    budget_line_id: s.budget_line_id,
+    description: s.description,
+    amount_cents: s.amount_cents,
+    xero_account_code: s.xero_account_code,
+    xero_tracking_option: s.xero_tracking_option,
+    sort_order: s.sort_order,
+  }));
+}
+
+/**
+ * M2 (review afdc34d0): 545's deferred split-sum triggers fire at the end of each PostgREST call.
+ * When amount_cents changes and a new split set (or a clear) is supplied, the only safe order is:
+ * delete the old splits -> update the parent -> insert the new splits.
+ * Best-effort rollback: a failed parent update restores the old splits; a failed insert also reverts the parent fields.
+ */
+async function replaceSplitsAroundAmountChange(
+  admin: Db,
+  receipt: ReceiptRow545,
+  patch: Record<string, unknown>,
+  splits: SplitInput[]
+): Promise<{ updated: ReceiptRow545 | null; error: unknown }> {
+  const id = receipt.id;
+  const before = await loadSplits(admin, [id]);
+  if (before.error) return { updated: null, error: before.error };
+  const old = before.splits.get(id) ?? [];
+  const restoreOld = async () => {
+    if (old.length) await admin.from("department_receipt_splits").insert(oldSplitRows(id, old));
+  };
+
+  const { error: delErr } = await admin.from("department_receipt_splits").delete().eq("receipt_id", id);
+  if (delErr) return { updated: null, error: delErr };
+
+  let updated = receipt;
+  if (Object.keys(patch).length) {
+    const { data, error } = await admin.from("department_receipts").update(patch).eq("id", id).select(RECEIPT_COLUMNS_545);
+    if (error || !((data ?? []) as unknown[]).length) {
+      await restoreOld();
+      return { updated: null, error: error ?? { message: "receipt update returned no row" } };
+    }
+    updated = (data as ReceiptRow545[])[0];
+  }
+
+  if (splits.length) {
+    const { error: insErr } = await admin.from("department_receipt_splits").insert(splitInsertRows(id, splits));
+    if (insErr) {
+      const revert: Record<string, unknown> = {};
+      for (const k of Object.keys(patch)) revert[k] = (receipt as unknown as Record<string, unknown>)[k] ?? null;
+      if (Object.keys(revert).length) await admin.from("department_receipts").update(revert).eq("id", id);
+      await admin.from("department_receipt_splits").delete().eq("receipt_id", id);
+      await restoreOld();
+      return { updated: null, error: insErr };
+    }
+  }
+  return { updated, error: null };
+}
+
 async function replaceSplits(admin: Db, receiptId: string, splits: SplitInput[]): Promise<{ error: unknown }> {
   const before = await loadSplits(admin, [receiptId]);
   if (before.error) return { error: before.error };
@@ -202,15 +275,24 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (Object.keys(patch).length === 0 && splits === undefined && !remember) return badRequest("Nothing to update");
 
   let updated = receipt;
-  if (Object.keys(patch).length) {
-    const { data, error } = await admin.from("department_receipts").update(patch).eq("id", id).select(RECEIPT_COLUMNS_545);
-    if (error) return financeDbError(error);
-    updated = ((data ?? []) as ReceiptRow545[])[0] ?? receipt;
-  }
-  if (splits !== undefined) {
-    const res = await replaceSplits(admin, id, splits);
+  const amountChanged = patch.amount_cents !== undefined && Number(patch.amount_cents) !== Number(receipt.amount_cents);
+  if (splits !== undefined && amountChanged) {
+    // M2: delete old splits -> update parent amount -> insert new splits.
+    const res = await replaceSplitsAroundAmountChange(admin, receipt, patch, splits);
     if (res.error) return financeDbError(res.error);
+    updated = res.updated ?? receipt;
     await writeReceiptAudit(admin, id, fin.userId, "split_updated", { split_count: splits.length });
+  } else {
+    if (Object.keys(patch).length) {
+      const { data, error } = await admin.from("department_receipts").update(patch).eq("id", id).select(RECEIPT_COLUMNS_545);
+      if (error) return financeDbError(error);
+      updated = ((data ?? []) as ReceiptRow545[])[0] ?? receipt;
+    }
+    if (splits !== undefined) {
+      const res = await replaceSplits(admin, id, splits);
+      if (res.error) return financeDbError(res.error);
+      await writeReceiptAudit(admin, id, fin.userId, "split_updated", { split_count: splits.length });
+    }
   }
 
   let rule: unknown = null;

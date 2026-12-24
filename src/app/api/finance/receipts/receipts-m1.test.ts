@@ -110,3 +110,131 @@ describe("M1: finance coding can correct amount, merchant and date", () => {
     expect((await recode(req({ amountCents: 100 }, "PATCH"), { params: Promise.resolve({ id: R1 }) })).status).toBe(409);
   });
 });
+
+// ── M2 (review afdc34d0): split-sum order when amountCents changes ─────────
+describe("M2: amount change with supplied splits uses delete -> update parent -> insert", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockOpenFinance.mockResolvedValue({ supabase: {}, userId: "coreen", isFinanceStaff: true, isFinanceReader: true });
+  });
+
+  type Op = string;
+  const oldSplits = () => [
+    { id: "s1", receipt_id: R1, department_id: "d1", budget_line_id: null, description: null, amount_cents: 2000, xero_account_code: null, xero_tracking_option: null, sort_order: 0 },
+    { id: "s2", receipt_id: R1, department_id: "d1", budget_line_id: null, description: null, amount_cents: 3000, xero_account_code: null, xero_tracking_option: null, sort_order: 1 },
+  ];
+
+  /** Records write order and simulates 545's deferred split-sum checks at the end of each call. */
+  function orderedAdmin(ops: Op[], opts: { failParentUpdate?: boolean; failSplitInsert?: boolean } = {}) {
+    const rec = receipt(R1);
+    let splits = oldSplits() as Array<Record<string, unknown>>;
+    const sumOk = () => !splits.length || splits.reduce((t, s) => t + Number(s.amount_cents), 0) === Number(rec.amount_cents);
+    const splitErr = { code: "23514", message: "Split amounts must add up to the receipt amount" };
+    return {
+      state: () => ({ amount: rec.amount_cents, splits: splits.map((s) => s.amount_cents) }),
+      from(table: string) {
+        let mode: "select" | "update" | "delete" | "insert" = "select";
+        let payload: unknown = null;
+        const chain: Record<string, unknown> = {};
+        const self = () => chain;
+        for (const m of ["select", "eq", "neq", "in", "gte", "lte", "is", "or", "order", "limit", "ilike"]) chain[m] = self;
+        chain.update = (p: unknown) => { mode = "update"; payload = p; return chain; };
+        chain.delete = () => { mode = "delete"; return chain; };
+        chain.insert = (p: unknown) => { mode = "insert"; payload = p; return chain; };
+        const run = () => {
+          if (table === "department_receipt_splits") {
+            if (mode === "delete") { ops.push("DELETE splits"); splits = []; return { data: [], error: null }; }
+            if (mode === "insert") {
+              const rows = (Array.isArray(payload) ? payload : [payload]) as Array<Record<string, unknown>>;
+              const restoring = rows.some((r) => "sort_order" in r && rows.length === 2 && Number(r.amount_cents) === 2000);
+              if (opts.failSplitInsert && !restoring) { ops.push("INSERT splits (failed)"); return { data: null, error: { message: "insert failed" } }; }
+              ops.push("INSERT splits");
+              splits = [...splits, ...rows];
+              return sumOk() ? { data: rows, error: null } : { data: null, error: splitErr };
+            }
+            return { data: splits, error: null };
+          }
+          if (table === "department_receipts") {
+            if (mode === "update") {
+              ops.push("amount_cents" in (payload as object) ? "UPDATE department_receipts" : "UPDATE department_receipts (duplicate flag)");
+              if (opts.failParentUpdate) return { data: null, error: { message: "update failed" } };
+              const prev = { ...rec };
+              Object.assign(rec, payload as object);
+              if (!sumOk()) { Object.assign(rec, prev); return { data: null, error: splitErr }; }
+              return { data: [rec], error: null };
+            }
+            return { data: [rec], error: null };
+          }
+          return { data: [], error: null };
+        };
+        // Return copies so later mutations of the stored row do not rewrite what the route already read.
+        const cp = (d: unknown) => (Array.isArray(d) ? d.map((x) => ({ ...(x as object) })) : d && typeof d === "object" ? { ...(d as object) } : d);
+        const single = async () => { const r = run(); const d = cp(r.data); return { data: Array.isArray(d) ? d[0] ?? null : d, error: r.error }; };
+        chain.maybeSingle = single;
+        chain.single = single;
+        chain.then = (resolve: (v: unknown) => void) => { const r = run(); resolve({ ...r, data: cp(r.data) }); };
+        return chain;
+      },
+    };
+  }
+
+  // Only the split writes and the parent update that carries the new amount; the later duplicate-flag update is not part of the order.
+  const writes = (ops: Op[]) => ops.filter((o) => o.includes("splits") || o === "UPDATE department_receipts");
+
+  it("resizing splits: DELETE splits -> UPDATE department_receipts -> INSERT splits", async () => {
+    const ops: Op[] = [];
+    const admin = orderedAdmin(ops);
+    adminHolder.admin = admin;
+    const res = await recode(req({ amountCents: 6000, splits: [{ amountCents: 3000 }, { amountCents: 3000 }] }, "PATCH"), { params: Promise.resolve({ id: R1 }) });
+    expect(res.status).toBe(200);
+    expect(writes(ops)).toEqual(["DELETE splits", "UPDATE department_receipts", "INSERT splits"]);
+    expect(admin.state()).toEqual({ amount: 6000, splits: [3000, 3000] });
+  });
+
+  for (const clear of [[], null] as const) {
+    it(`clearing splits with splits: ${JSON.stringify(clear)} while the amount changes uses the same order`, async () => {
+      const ops: Op[] = [];
+      const admin = orderedAdmin(ops);
+      adminHolder.admin = admin;
+      const res = await recode(req({ amountCents: 6000, splits: clear }, "PATCH"), { params: Promise.resolve({ id: R1 }) });
+      expect(res.status).toBe(200);
+      expect(writes(ops)).toEqual(["DELETE splits", "UPDATE department_receipts"]);
+      expect(admin.state()).toEqual({ amount: 6000, splits: [] });
+    });
+  }
+
+  it("restores the old splits when the parent update fails", async () => {
+    const ops: Op[] = [];
+    const admin = orderedAdmin(ops, { failParentUpdate: true });
+    adminHolder.admin = admin;
+    const res = await recode(req({ amountCents: 6000, splits: [{ amountCents: 3000 }, { amountCents: 3000 }] }, "PATCH"), { params: Promise.resolve({ id: R1 }) });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(writes(ops)).toEqual(["DELETE splits", "UPDATE department_receipts", "INSERT splits"]);
+    expect(admin.state()).toEqual({ amount: 5000, splits: [2000, 3000] });
+  });
+
+  it("reverts the parent and restores the old splits when inserting the new splits fails", async () => {
+    const ops: Op[] = [];
+    const admin = orderedAdmin(ops, { failSplitInsert: true });
+    adminHolder.admin = admin;
+    const res = await recode(req({ amountCents: 6000, splits: [{ amountCents: 3000 }, { amountCents: 3000 }] }, "PATCH"), { params: Promise.resolve({ id: R1 }) });
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(writes(ops)).toEqual([
+      "DELETE splits",
+      "UPDATE department_receipts",
+      "INSERT splits (failed)",
+      "UPDATE department_receipts",
+      "DELETE splits",
+      "INSERT splits",
+    ]);
+    expect(admin.state()).toEqual({ amount: 5000, splits: [2000, 3000] });
+  });
+
+  it("keeps the existing order when splits are replaced without changing the amount", async () => {
+    const ops: Op[] = [];
+    adminHolder.admin = orderedAdmin(ops);
+    const res = await recode(req({ splits: [{ amountCents: 2500 }, { amountCents: 2500 }] }, "PATCH"), { params: Promise.resolve({ id: R1 }) });
+    expect(res.status).toBe(200);
+    expect(writes(ops)).toEqual(["DELETE splits", "INSERT splits"]);
+  });
+});
