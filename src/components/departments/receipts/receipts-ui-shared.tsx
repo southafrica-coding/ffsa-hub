@@ -134,3 +134,15 @@ export function formatShortDate(iso: string | null | undefined): string {
   if (Number.isNaN(d.getTime())) return iso;
   return d.toLocaleDateString("en-ZA", { day: "numeric", month: "short", year: "numeric" });
 }
+
+/** Card-receipt reconciliation copy (live Xero audit, 24 Dec 2026: card spend is reconciled from the bank feed). */
+export const CARD_RECONCILIATION_COPY =
+  "Approved Base bank card receipts stay coded in the Hub for bank-feed reconciliation, which avoids duplicate entries in Xero.";
+
+export function CardReconciliationNote({ className = "" }: { className?: string }) {
+  return (
+    <p className={`text-xs text-ink/70 ${className}`} data-testid="card-reconciliation-note">
+      {CARD_RECONCILIATION_COPY}
+    </p>
+  );
+}

@@ -21,7 +21,7 @@ import {
   type ReceiptDto545,
   type UploadResponse,
 } from "@/lib/finance/base-receipts-client";
-import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
+import { BTN, BTN_PRIMARY, CARD, CardReconciliationNote, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
 import NeedsInfoCompletion from "./needs-info-completion";
 import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 
@@ -37,6 +37,8 @@ export interface BaseReceiptsPanelProps {
   initialShowFinanceLink?: boolean;
   /** Start with these receipts' previews expanded (tests / previews). */
   initialPreviewOpenIds?: string[];
+  /** Test/preview hook: preselect a payment method on the upload details step. */
+  initialPaymentMethod?: PaymentMethod | "";
 }
 
 type Step = "pick" | "reading" | "details" | "done";
@@ -53,6 +55,7 @@ export default function BaseReceiptsPanel({
   initialLines,
   initialCards,
   initialPreviewOpenIds,
+  initialPaymentMethod = "",
 }: BaseReceiptsPanelProps) {
   const [receipts, setReceipts] = useState<ReceiptDto545[]>(initialReceipts ?? []);
   const [loading, setLoading] = useState(initialReceipts === undefined);
@@ -73,7 +76,7 @@ export default function BaseReceiptsPanel({
   const [amount, setAmount] = useState(randInputFromCents(initialUpload?.ocr?.totalCents));
   const [tax, setTax] = useState(randInputFromCents(initialUpload?.ocr?.taxCents));
   const [budgetLineId, setBudgetLineId] = useState<string>("");
-  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">("");
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod | "">(initialPaymentMethod);
   const [paymentCardId, setPaymentCardId] = useState<string>("");
   const [purchaseKind, setPurchaseKind] = useState(initialUpload?.ocr?.purchaseKind ?? "");
   const [notes, setNotes] = useState("");
@@ -368,6 +371,7 @@ export default function BaseReceiptsPanel({
                       ))}
                     </select>
                     {cards.length === 0 ? <p className="mt-1 text-xs text-ink/60">No Base cards are set up yet. Ask Finance to add one.</p> : null}
+                    <CardReconciliationNote className="mt-2" />
                   </div>
                 ) : null}
                 {paymentMethod === "personal_reimbursement" ? (
@@ -542,6 +546,7 @@ export default function BaseReceiptsPanel({
                     <div className="min-w-0"><dt className="inline text-ink/55">Paid with: </dt><dd className="inline">{paymentMethodLabel(r.paymentMethod)}</dd></div>
                     <div className="min-w-0"><dt className="inline text-ink/55">For: </dt><dd className="inline break-words">{r.purchaseKind || r.category || "—"}</dd></div>
                   </dl>
+                  {r.paymentMethod === "base_card" ? <CardReconciliationNote className="mt-2" /> : null}
                   {r.status === "rejected" && r.decisionNote ? (
                     <p className="mt-2 text-sm text-rose-900">Returned: {r.decisionNote}</p>
                   ) : null}

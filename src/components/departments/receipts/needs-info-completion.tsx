@@ -13,7 +13,7 @@ import {
   type PaymentMethod,
   type ReceiptDto545,
 } from "@/lib/finance/base-receipts-client";
-import { BTN, BTN_PRIMARY, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
+import { BTN, BTN_PRIMARY, CardReconciliationNote, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
 import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 
 /** Submitter completes a needs_info receipt (often from #receipts on Slack) via PATCH /api/departments/[slug]/receipts/[id]. */
@@ -141,6 +141,7 @@ export default function NeedsInfoCompletion({
             </div>
             {method === "base_card" ? (
               <div className="min-w-0">
+              <div className="min-w-0">
                 <label htmlFor={`${id}-card`} className={LABEL}>Which card?</label>
                 <select id={`${id}-card`} className={INPUT} value={cardId} onChange={(e) => setCardId(e.target.value)}>
                   <option value="">Choose a card</option>
@@ -148,6 +149,8 @@ export default function NeedsInfoCompletion({
                     <option key={c.id} value={c.id}>{c.label}{c.last4 ? ` ···· ${c.last4}` : ""}</option>
                   ))}
                 </select>
+              </div>
+              <CardReconciliationNote className="mt-2" />
               </div>
             ) : null}
             <div className="min-w-0">
