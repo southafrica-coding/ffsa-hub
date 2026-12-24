@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { BANK_FEED_SKIP_REASON, BANK_FEED_SKIP_STATUS } from "@/lib/finance/xero-receipt-drafts";
 import { badRequest, notFound, readJson, serverError } from "@/lib/departments/http";
 import { isOpened, openDepartment } from "@/lib/departments/internal/open";
 import {
@@ -62,8 +63,19 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
   let updated = ((claimed ?? []) as DepartmentReceiptRow[])[0];
   if (!updated) return NextResponse.json({ error: "Receipt was just decided by someone else" }, { status: 409 });
 
+  const baseCard = await isBaseCardReceipt(opened.admin, id);
   const xero =
-    decision === "approve"
+    decision === "approve" && syncToXero && baseCard
+      ? {
+          attempted: false,
+          synced: false,
+          skipped: BANK_FEED_SKIP_STATUS,
+          xeroRef: null,
+          xeroSyncStatus: BANK_FEED_SKIP_STATUS,
+          xeroSkippedReason: BANK_FEED_SKIP_REASON,
+          xeroSynced: false,
+        }
+      : decision === "approve"
       ? await maybeCreateXeroReceiptDraft({
           receipt: receiptRow,
           departmentSlug: opened.department.slug,
@@ -88,4 +100,15 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
     decision: { action: decision, decidedBy: opened.userId, decidedAt, note },
     xero,
   });
+}
+
+/** True when the receipt was paid with a base card (545 payment_method). Missing column/schema -> false. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function isBaseCardReceipt(admin: { from: (t: string) => any }, receiptId: string): Promise<boolean> {
+  try {
+    const { data, error } = await admin.from("department_receipts").select("payment_method").eq("id", receiptId).maybeSingle();
+    return !error && data?.payment_method === "base_card";
+  } catch {
+    return false;
+  }
 }

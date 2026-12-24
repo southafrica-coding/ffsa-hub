@@ -3,7 +3,8 @@ import type { Db } from "@/lib/departments/receipts-545";
 
 // Draft Xero documents for approved Base receipts.
 //   personal_reimbursement -> draft Bill (ACCPAY invoice, Status DRAFT)
-//   base_card / cash       -> Spend Money (BankTransactions Type SPEND)
+//   cash                   -> Spend Money (BankTransactions Type SPEND, Status DRAFT) on 5160 CASHBOOK
+//   base_card              -> never created: card spend is reconciled from the FNB bank feeds in Xero
 // Only called when the approver passed syncToXero: true AND
 // DEPARTMENT_RECEIPTS_XERO_DRAFT_ENABLED === "true".
 
@@ -33,6 +34,16 @@ export interface XeroDraftRequest {
 export type XeroDraftResult =
   | { ok: true; xeroRef: string; kind: "bill" | "spend_money" }
   | { ok: false; error: string; skipped?: "feature_disabled" | "not_connected" | "token" };
+
+export const BANK_FEED_SKIP_STATUS = "skipped_bank_feed";
+export const BANK_FEED_SKIP_REASON =
+  "Card spend is reconciled from FNB bank feeds in Xero; kept coded in Hub to avoid duplicate transactions.";
+export const DEFAULT_CASH_ACCOUNT_CODE = "5160";
+
+/** Xero bank account code used for cash receipts (5160 CASHBOOK unless overridden). */
+export function cashAccountCode(env: Readonly<Record<string, string | undefined>> = process.env): string {
+  return env.DEPARTMENT_RECEIPTS_XERO_CASH_ACCOUNT_CODE?.trim() || DEFAULT_CASH_ACCOUNT_CODE;
+}
 
 export function xeroDraftsEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   return env.DEPARTMENT_RECEIPTS_XERO_DRAFT_ENABLED === "true";

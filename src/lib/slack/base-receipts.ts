@@ -574,6 +574,7 @@ export async function handleReceiptsInteraction(admin: Db, payload: ReceiptsInte
       budgetLineId: (patch.budget_line_id as string | undefined) ?? receipt.budget_line_id,
       purchaseKind: (patch.purchase_kind as string | undefined) ?? receipt.purchase_kind,
       vendor: nextDetails.merchant,
+      paymentCardId: method === "base_card" ? ((patch.payment_card_id as string | null | undefined) ?? null) : null,
     });
     const m = mapping.mapping;
     if (m) {

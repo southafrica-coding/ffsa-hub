@@ -13,7 +13,14 @@ import {
   type SplitRow,
 } from "@/lib/departments/receipts-545";
 import { isFinanceOpen, openFinance } from "@/lib/finance/receipts-access";
-import { createXeroReceiptDraft, xeroDraftsEnabled, type XeroDraftLine } from "@/lib/finance/xero-receipt-drafts";
+import {
+  BANK_FEED_SKIP_REASON,
+  BANK_FEED_SKIP_STATUS,
+  cashAccountCode,
+  createXeroReceiptDraft,
+  xeroDraftsEnabled,
+  type XeroDraftLine,
+} from "@/lib/finance/xero-receipt-drafts";
 import { financeDbError } from "../_lib";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +31,17 @@ interface ItemResult {
   status: string | null;
   approved: boolean;
   error?: string;
-  xero?: { attempted: boolean; synced: boolean; kind?: "bill" | "spend_money"; xeroRef?: string | null; skipped?: string; error?: string };
+  xero?: {
+    attempted: boolean;
+    synced: boolean;
+    kind?: "bill" | "spend_money";
+    xeroRef?: string | null;
+    skipped?: string;
+    error?: string;
+    xeroSyncStatus?: string;
+    xeroSkippedReason?: string;
+    xeroSynced?: boolean;
+  };
 }
 
 /**
@@ -110,11 +127,26 @@ export async function POST(request: Request) {
 }
 
 async function syncOne(admin: Parameters<typeof loadSplits>[0], r: ReceiptRow545, splits: SplitRow[], actor: string): Promise<NonNullable<ItemResult["xero"]>> {
+  // Base-card spend is reconciled from the FNB bank feeds in Xero, so never create a Spend Money for it.
+  if (r.payment_method === "base_card") {
+    return {
+      attempted: false,
+      synced: false,
+      xeroSynced: false,
+      skipped: BANK_FEED_SKIP_STATUS,
+      xeroSyncStatus: BANK_FEED_SKIP_STATUS,
+      xeroSkippedReason: BANK_FEED_SKIP_REASON,
+      xeroRef: null,
+    };
+  }
   if (!xeroDraftsEnabled()) return { attempted: false, synced: false, skipped: "feature_disabled", xeroRef: null };
   const kind: "bill" | "spend_money" = r.payment_method === "personal_reimbursement" ? "bill" : "spend_money";
   let bankAccountCode: string | null = null;
   let bankAccountId: string | null = null;
-  if (kind === "spend_money" && r.payment_card_id) {
+  if (kind === "spend_money" && r.payment_method === "cash") {
+    // Cash has no card: post to 5160 CASHBOOK (or the configured cash account).
+    bankAccountCode = cashAccountCode();
+  } else if (kind === "spend_money" && r.payment_card_id) {
     const { data: card } = await admin.from("base_payment_cards").select("xero_bank_account_code, xero_bank_account_id").eq("id", r.payment_card_id).maybeSingle();
     bankAccountCode = card?.xero_bank_account_code ?? null;
     bankAccountId = card?.xero_bank_account_id ?? null;
