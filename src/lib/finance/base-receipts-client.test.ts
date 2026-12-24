@@ -201,3 +201,96 @@ describe("needs_info completion", () => {
     expect(body).not.toHaveProperty("submit");
   });
 });
+
+describe("receipt file preview URLs (follow-up contract)", () => {
+  const okBody = { url: "https://signed.example/receipt.jpg?token=abc", mimeType: "image/jpeg", fileName: "receipt.jpg", expiresInSeconds: 60 };
+
+  it("matches the contract URLs verbatim", async () => {
+    const { urls: u } = await import("./base-receipts-client");
+    expect(u.financeFileUrl("r 1")).toBe("/api/finance/receipts/r%201/file-url");
+    expect(u.deptFileUrl("pw", "r1")).toBe("/api/departments/pw/receipts/r1/file-url");
+    expect(u.financeReturn("r1")).toBe("/api/finance/receipts/r1/return");
+  });
+
+  it("GETs the finance file-url endpoint with no-store and returns the signed URL shape", async () => {
+    const { fetchFinanceReceiptFileUrl } = await import("./base-receipts-client");
+    const spy = vi.fn(async () => new Response(JSON.stringify(okBody), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await fetchFinanceReceiptFileUrl("r1");
+    const [url, init] = spy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/finance/receipts/r1/file-url");
+    expect(init.cache).toBe("no-store");
+    expect(res.ok && res.data).toEqual(okBody);
+  });
+
+  it("GETs the department file-url endpoint", async () => {
+    const { fetchDepartmentReceiptFileUrl } = await import("./base-receipts-client");
+    const spy = vi.fn(async () => new Response(JSON.stringify({ ...okBody, mimeType: "application/pdf", fileName: "scan.pdf" }), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await fetchDepartmentReceiptFileUrl("pw", "r1");
+    expect((spy.mock.calls[0] as unknown as [string])[0]).toBe("/api/departments/pw/receipts/r1/file-url");
+    expect(res.ok && res.data.mimeType).toBe("application/pdf");
+  });
+
+  it("maps 404 and 403 preview errors to calm plain-English copy", async () => {
+    const { fetchFinanceReceiptFileUrl, fetchDepartmentReceiptFileUrl } = await import("./base-receipts-client");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "raw server detail" }), { status: 404 })));
+    const missing = await fetchFinanceReceiptFileUrl("r1");
+    expect(!missing.ok && missing.message).toBe("No receipt file is attached, or you can't view it.");
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 })));
+    const denied = await fetchDepartmentReceiptFileUrl("pw", "r1");
+    expect(!denied.ok && denied.message).toBe("You don't have access to view this receipt file.");
+  });
+
+  it("classifies files by mime type, falling back to the extension", async () => {
+    const { receiptFileKind } = await import("./base-receipts-client");
+    expect(receiptFileKind("image/png", null)).toBe("image");
+    expect(receiptFileKind("image/heic", "x")).toBe("image");
+    expect(receiptFileKind("application/pdf", "x")).toBe("pdf");
+    expect(receiptFileKind(null, "Scan.PDF")).toBe("pdf");
+    expect(receiptFileKind(null, "photo.JPG")).toBe("image");
+    expect(receiptFileKind("application/octet-stream", "data.bin")).toBe("other");
+  });
+});
+
+describe("finance return / reject (POST /api/finance/receipts/[id]/return)", () => {
+  it("POSTs action needs_info with the trimmed reason", async () => {
+    const { returnFinanceReceipt } = await import("./base-receipts-client");
+    const spy = vi.fn(async () => new Response(JSON.stringify({ receipt: { id: "r1", status: "needs_info" }, action: "needs_info", reason: "Please upload a clearer photo" }), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await returnFinanceReceipt("r1", { action: "needs_info", reason: "  Please upload a clearer photo  " });
+    const [url, init] = spy.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toBe("/api/finance/receipts/r1/return");
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ action: "needs_info", reason: "Please upload a clearer photo" });
+    expect(res.ok && res.data.action).toBe("needs_info");
+  });
+
+  it("POSTs action reject", async () => {
+    const { returnFinanceReceipt } = await import("./base-receipts-client");
+    const spy = vi.fn(async () => new Response(JSON.stringify({ receipt: { id: "r1", status: "rejected" }, action: "reject", reason: "Duplicate receipt" }), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    const res = await returnFinanceReceipt("r1", { action: "reject", reason: "Duplicate receipt" });
+    expect(JSON.parse(String((spy.mock.calls[0] as unknown as [string, RequestInit])[1].body))).toEqual({ action: "reject", reason: "Duplicate receipt" });
+    expect(res.ok && res.data.receipt.status).toBe("rejected");
+  });
+
+  it("maps 403, 409 and 400 to calm copy without raw server strings", async () => {
+    const { returnFinanceReceipt } = await import("./base-receipts-client");
+    for (const [status, fragment] of [[403, "submitted yourself"], [409, "no longer waiting for review"], [400, "1 and 500"]] as const) {
+      vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "RAW_SERVER_ERROR" }), { status })));
+      const res = await returnFinanceReceipt("r1", { action: "reject", reason: "x" });
+      expect(res.ok).toBe(false);
+      expect(!res.ok && res.message).toContain(fragment);
+      expect(!res.ok && res.message).not.toContain("RAW_SERVER_ERROR");
+    }
+  });
+
+  it("requires a note of 1 to 500 characters", async () => {
+    const { validateReturnReason } = await import("./base-receipts-client");
+    expect(validateReturnReason("")).toBeTruthy();
+    expect(validateReturnReason("   ")).toBeTruthy();
+    expect(validateReturnReason("x".repeat(501))).toBeTruthy();
+    expect(validateReturnReason("Duplicate receipt")).toBeNull();
+  });
+});

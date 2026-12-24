@@ -401,7 +401,9 @@ export type ErrorContext =
   | "xero"
   | "cards"
   | "rules"
-  | "settings";
+  | "settings"
+  | "preview"
+  | "return";
 
 export function friendlyError(status: number, context: ErrorContext = "load"): string {
   if (status === 0) return "Couldn't reach the Hub right now. Check your connection and try again.";
@@ -465,6 +467,9 @@ export const urls = {
   deptReceipts: (slug: string) => `/api/departments/${enc(slug)}/receipts`,
   deptUpload: (slug: string) => `/api/departments/${enc(slug)}/receipts/upload`,
   deptReceipt: (slug: string, id: string) => `/api/departments/${enc(slug)}/receipts/${enc(id)}`,
+  deptFileUrl: (slug: string, id: string) => `/api/departments/${enc(slug)}/receipts/${enc(id)}/file-url`,
+  financeFileUrl: (id: string) => `/api/finance/receipts/${enc(id)}/file-url`,
+  financeReturn: (id: string) => `/api/finance/receipts/${enc(id)}/return`,
   deptDecision: (slug: string, id: string) => `/api/departments/${enc(slug)}/receipts/${enc(id)}/decision`,
   budgets: (slug: string) => `/api/departments/${enc(slug)}/budgets`,
   budget: (slug: string, budgetId: string) => `/api/departments/${enc(slug)}/budgets/${enc(budgetId)}`,
@@ -758,4 +763,63 @@ export function activeBudgetLines(budgets: BudgetsResponse["budgets"]): (BudgetL
   return budgets
     .filter((b) => b.status !== "closed")
     .flatMap((b) => (b.lines ?? []).filter((l) => l.isActive).map((l) => ({ ...l, budgetName: b.name })));
+}
+
+/* ── Receipt file preview + finance return (follow-up contract) ── */
+
+export interface ReceiptFileUrlResponse {
+  url: string;
+  mimeType: string | null;
+  fileName: string;
+  expiresInSeconds: number;
+}
+
+export type ReceiptFileFetcher = () => Promise<ApiResult<ReceiptFileUrlResponse>>;
+
+async function previewRequest(url: string): Promise<ApiResult<ReceiptFileUrlResponse>> {
+  const res = await request<ReceiptFileUrlResponse>(url, { cache: "no-store" }, "preview");
+  if (!res.ok) {
+    if (res.status === 404) return { ...res, message: "No receipt file is attached, or you can't view it." };
+    if (res.status === 403) return { ...res, message: "You don't have access to view this receipt file." };
+  }
+  return res;
+}
+
+export const fetchFinanceReceiptFileUrl = (id: string) => previewRequest(urls.financeFileUrl(id));
+export const fetchDepartmentReceiptFileUrl = (slug: string, id: string) => previewRequest(urls.deptFileUrl(slug, id));
+
+export type ReceiptFileKind = "image" | "pdf" | "other";
+
+export function receiptFileKind(mimeType: string | null | undefined, fileName: string | null | undefined): ReceiptFileKind {
+  const mime = (mimeType ?? "").toLowerCase();
+  if (mime === "application/pdf") return "pdf";
+  if (mime.startsWith("image/")) return "image";
+  const name = (fileName ?? "").toLowerCase();
+  if (/\.pdf$/.test(name)) return "pdf";
+  if (/\.(jpe?g|png|webp|heic|heif)$/.test(name)) return "image";
+  return "other";
+}
+
+export type FinanceReturnAction = "needs_info" | "reject";
+export const MAX_RETURN_REASON_LENGTH = 500;
+
+export function validateReturnReason(reason: string): string | null {
+  const t = reason.trim();
+  if (!t) return "Add a short note so the person knows what to do.";
+  if (t.length > MAX_RETURN_REASON_LENGTH) return `Keep the note to ${MAX_RETURN_REASON_LENGTH} characters or fewer.`;
+  return null;
+}
+
+export async function returnFinanceReceipt(id: string, input: { action: FinanceReturnAction; reason: string }) {
+  const res = await request<{ receipt: ReceiptDto545; action: FinanceReturnAction; reason: string }>(
+    urls.financeReturn(id),
+    json("POST", { action: input.action, reason: input.reason.trim() }),
+    "return"
+  );
+  if (!res.ok) {
+    if (res.status === 403) return { ...res, message: "You can't return or reject a receipt you submitted yourself, or you don't have finance access." };
+    if (res.status === 409) return { ...res, message: "This receipt is no longer waiting for review, so it can't be returned or rejected. Refresh to see its latest status." };
+    if (res.status === 400) return { ...res, message: "Add a note between 1 and 500 characters, then try again." };
+  }
+  return res;
 }

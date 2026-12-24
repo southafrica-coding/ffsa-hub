@@ -4,6 +4,9 @@ import BaseReceiptsPanel from "./base-receipts-panel";
 import BudgetsPanel from "../budgets/budgets-panel";
 import { ConfirmDelete, DepartmentMoneyNav } from "./receipts-ui-shared";
 import FinanceControlCenter from "@/components/finance/receipts-control-center/finance-control-center";
+import FinanceReturnActions from "@/components/finance/receipts-control-center/finance-return-actions";
+import ReceiptFilePreview from "./receipt-file-preview";
+import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 import type {
   BudgetLineDto,
   BudgetsResponse,
@@ -12,6 +15,7 @@ import type {
   PaymentCardDto,
   ReceiptDto545,
   ReimbursementsResponse,
+  ReceiptFileUrlResponse,
   UploadResponse,
   XeroAccountsResponse,
 } from "@/lib/finance/base-receipts-client";
@@ -366,43 +370,177 @@ describe("Batch approve eligibility", () => {
   });
 });
 
-describe("Reject as duplicate permission (M1)", () => {
-  const dup = {
-    ...receipt({ id: "f2", merchant: "Builders Warehouse", submittedBy: "u2", status: "submitted", potentialDuplicateOfId: "f0" }),
+describe("Finance return for info / reject", () => {
+  const mk = (over: Partial<FinanceReceiptDto>): FinanceReceiptDto => ({
+    ...receipt({}),
     departmentSlug: "pw",
     departmentName: "PW",
     reimbursementOwedToName: null,
-    flagged: true,
+    flagged: false,
     budgetImpact: null,
-  } as FinanceReceiptDto;
-  const funnel: FunnelResponse = {
+    ...over,
+  });
+  const dup = mk({ id: "f2", merchant: "Builders Warehouse", submittedBy: "u2", status: "submitted", potentialDuplicateOfId: "f0", flagged: true });
+  const funnel = (r: FinanceReceiptDto, canApprove = true): FunnelResponse => ({
     stage: "submitted",
     counts: {},
-    receipts: [dup],
+    receipts: [r],
     page: { limit: 100, offset: 0, total: 1 },
     truncated: false,
-    canApprove: true,
-  };
-  const render = (extra: { canDecideAllReceipts?: boolean; decidableDepartmentIds?: string[] }) =>
+    canApprove,
+  });
+  const render = (r: FinanceReceiptDto, extra: Record<string, unknown> = {}, viewerId = "finance-admin-1", canApprove = true) =>
     renderToStaticMarkup(
-      <FinanceControlCenter viewerId="finance-1" initialFunnel={funnel} initialSelectedId="f2" initialLines={{ pw: [] }} initialCards={[]} {...extra} />
+      <FinanceControlCenter viewerId={viewerId} initialFunnel={funnel(r, canApprove)} initialSelectedId={r.id} initialLines={{ pw: [] }} initialCards={[]} {...extra} />
     );
 
-  it("hides the reject action from finance_admin without department decision permission", () => {
-    const html = render({});
+  it("shows 'Reject as duplicate', 'Return for info' and 'Reject' to finance staff (incl. finance_admin) without admin/leader props", () => {
+    const html = render(dup);
     expect(html).toContain("Possible duplicate");
-    expect(html).not.toContain("Reject as duplicate");
-    expect(html).not.toContain("Return as duplicate");
-  });
-
-  it("shows 'Reject as duplicate' to an admin", () => {
-    const html = render({ canDecideAllReceipts: true });
     expect(html).toContain("Reject as duplicate");
-    expect(html).not.toContain("Return as duplicate");
+    expect(html).toContain("Return for info");
+    expect(html).toContain(">Reject<");
+    expect(html).not.toContain("/decision");
   });
 
-  it("shows 'Reject as duplicate' to a leader of that receipt's department only", () => {
-    expect(render({ decidableDepartmentIds: ["d1"] })).toContain("Reject as duplicate");
-    expect(render({ decidableDepartmentIds: ["other-dept"] })).not.toContain("Reject as duplicate");
+  it("hides return/reject on the viewer's own receipt", () => {
+    const html = render(dup, {}, "u2");
+    expect(html).not.toContain("Reject as duplicate");
+    expect(html).not.toContain("Return for info");
+    expect(html).toContain("You submitted this receipt");
+  });
+
+  it("hides return/reject when the viewer is not finance staff", () => {
+    const html = render(dup, {}, "finance-admin-1", false);
+    expect(html).not.toContain("Return for info");
+    expect(html).not.toContain("Reject as duplicate");
+  });
+
+  it("hides return/reject for receipts that are not submitted", () => {
+    const html = render(mk({ id: "a1", submittedBy: "u2", status: "approved" }));
+    expect(html).not.toContain("Return for info");
+    expect(html).not.toContain(">Reject<");
+  });
+
+  it("replaces the filename-only placeholder with the inline receipt preview", () => {
+    const html = render(dup);
+    expect(html).toContain("Loading receipt");
+    expect(html).not.toContain("Stored privately");
+  });
+
+  it("renders the Return for info form with a required note input", () => {
+    const html = renderToStaticMarkup(<FinanceReturnActions receiptId="f2" onDone={() => {}} initialMode="needs_info" />);
+    expect(html).toContain("What does the submitter need to fix? (required)");
+    expect(html).toContain('placeholder="Please upload a clearer photo or confirm the amount"');
+    expect(html).toContain("Confirm return");
+    expect(html).toContain("Cancel");
+    expect(html).toContain("min-h-[44px]");
+  });
+
+  it("renders the Reject form with a required reason input", () => {
+    const html = renderToStaticMarkup(<FinanceReturnActions receiptId="f2" onDone={() => {}} initialMode="reject" />);
+    expect(html).toContain("Reason for rejecting (required)");
+    expect(html).toContain("Confirm reject");
+    expect(html).not.toContain('value="Duplicate receipt"');
+  });
+
+  it("prefills 'Duplicate receipt' when rejecting from the duplicate banner", () => {
+    const actions = renderToStaticMarkup(<FinanceReturnActions receiptId="f2" onDone={() => {}} duplicate initialMode="reject_duplicate" />);
+    expect(actions).toContain('value="Duplicate receipt"');
+    expect(actions).toContain("Confirm reject");
+    const panel = render(dup, { returnInitialMode: "reject_duplicate" });
+    expect(panel).toContain('value="Duplicate receipt"');
+    expect(panel).toContain("Return for info");
+  });
+});
+
+describe("Inline receipt file preview", () => {
+  const noop = async () => ({ ok: false as const, status: 0, message: "" });
+  const file = (over: Partial<ReceiptFileUrlResponse> = {}): ReceiptFileUrlResponse => ({
+    url: "https://signed.example/r.jpg?token=t",
+    mimeType: "image/jpeg",
+    fileName: "woolworths.jpg",
+    expiresInSeconds: 60,
+    ...over,
+  });
+
+  it("renders an inline image with zoom and an open-in-new-tab link", () => {
+    const html = renderToStaticMarkup(<ReceiptFilePreview fetchFile={noop} initialState={{ kind: "ready", file: file() }} />);
+    expect(html).toContain("<img");
+    expect(html).toContain('src="https://signed.example/r.jpg?token=t"');
+    expect(html).toContain("Zoom in");
+    expect(html).toContain("Open in new tab");
+    expect(html).toContain('target="_blank"');
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).not.toContain("overflow-x-hidden");
+  });
+
+  it("renders an embedded PDF viewer with an Open PDF link", () => {
+    const html = renderToStaticMarkup(
+      <ReceiptFilePreview fetchFile={noop} initialState={{ kind: "ready", file: file({ mimeType: "application/pdf", fileName: "scan.pdf", url: "https://signed.example/scan.pdf" }) }} />
+    );
+    expect(html).toContain("<iframe");
+    expect(html).toContain("Open PDF");
+    expect(html).toContain('rel="noopener noreferrer"');
+    expect(html).not.toContain("<img");
+  });
+
+  it("shows a calm expired state with Refresh preview", () => {
+    const html = renderToStaticMarkup(
+      <ReceiptFilePreview fetchFile={noop} initialState={{ kind: "error", message: "This preview link has expired. Refresh it to see the receipt again.", retryLabel: "Refresh preview" }} />
+    );
+    expect(html).toContain("This preview link has expired");
+    expect(html).toContain("Refresh preview");
+    expect(html).toContain("min-h-[44px]");
+  });
+
+  it("shows a Try again state after a fetch error", () => {
+    const html = renderToStaticMarkup(
+      <ReceiptFilePreview fetchFile={noop} initialState={{ kind: "error", message: "Couldn't reach the Hub right now. Check your connection and try again.", retryLabel: "Try again" }} />
+    );
+    expect(html).toContain("Try again");
+  });
+
+  it("shows the no-file state without a retry when nothing is attached", () => {
+    const html = renderToStaticMarkup(<ReceiptFilePreview fetchFile={noop} hasFile={false} autoLoad />);
+    expect(html).toContain("No receipt file is attached to this receipt.");
+    expect(html).not.toContain("Try again");
+  });
+
+  it("offers a View receipt button when not auto-loading", () => {
+    const html = renderToStaticMarkup(<ReceiptFilePreview fetchFile={noop} />);
+    expect(html).toContain("View receipt");
+  });
+});
+
+describe("Department receipts View receipt", () => {
+  it("adds a View receipt toggle on Needs info rows next to Complete details", () => {
+    const html = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={[]} initialReceipts={[receipt({ id: "n", status: "needs_info", merchant: "Unknown vendor", amountCents: 1 })]} />
+    );
+    expect(html).toContain("Complete details");
+    expect(html).toContain("View receipt");
+    expect(html).not.toContain("Hide receipt");
+  });
+
+  it("expands the inline preview on a Needs info row", () => {
+    const html = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={[]} initialPreviewOpenIds={["n"]} initialReceipts={[receipt({ id: "n", status: "needs_info" })]} />
+    );
+    expect(html).toContain("Hide receipt");
+    expect(html).toContain("Loading receipt");
+    expect(html).toContain("Complete details");
+  });
+
+  it("adds a View receipt toggle on submitted list rows", () => {
+    const html = renderToStaticMarkup(
+      <BaseReceiptsPanel slug="pw" departmentName="PW" viewerId="u1" canEditBudget={false} initialLines={[]} initialCards={[]} initialReceipts={[receipt({ id: "s", status: "submitted" })]} />
+    );
+    expect(html).toContain("View receipt");
+  });
+
+  it("shows the no-file state in an expanded preview when nothing is attached", () => {
+    const html = renderToStaticMarkup(<DepartmentReceiptPreviewToggle slug="pw" receiptId="n" hasFile={false} defaultOpen />);
+    expect(html).toContain("No receipt file is attached to this receipt.");
   });
 });

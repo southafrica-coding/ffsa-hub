@@ -4,13 +4,15 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   FUNNEL_STAGES,
+  type FinanceReturnAction,
+  type ReceiptDto545,
   activeBudgetLines,
   batchApprove,
   budgetImpactCopy,
   centsFromRandInput,
   createPaymentCard,
   createXeroRule,
-  decideDepartmentReceipt,
+  fetchFinanceReceiptFileUrl,
   deleteXeroRule,
   fetchBudgets,
   fetchFinanceSettings,
@@ -44,6 +46,8 @@ import {
   type XeroAccountsResponse,
   type XeroRuleDto,
 } from "@/lib/finance/base-receipts-client";
+import ReceiptFilePreview from "@/components/departments/receipts/receipt-file-preview";
+import FinanceReturnActions, { type FinanceReturnMode } from "./finance-return-actions";
 import {
   BTN,
   BTN_PRIMARY,
@@ -75,6 +79,8 @@ export interface FinanceControlCenterProps {
   initialReimbursements?: ReimbursementsResponse;
   initialRules?: XeroRuleDto[];
   initialSettings?: { settings: FinanceSettings; canEdit: boolean };
+  /** Test/preview hook: open a return/reject form in the review panel. */
+  returnInitialMode?: FinanceReturnMode | null;
 }
 
 const CHECK = "h-6 w-6 shrink-0";
@@ -118,7 +124,7 @@ export default function FinanceControlCenter(props: FinanceControlCenterProps) {
 
 /* ═══════════════ Funnel ═══════════════ */
 
-function FunnelTab({ viewerId, canDecideAllReceipts, decidableDepartmentIds, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
+function FunnelTab({ viewerId, returnInitialMode, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
   const [stage, setStage] = useState<FunnelStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
   const [data, setData] = useState<FunnelResponse | null>(initialFunnel ?? null);
   const [loading, setLoading] = useState(initialFunnel === undefined);
@@ -331,7 +337,8 @@ function FunnelTab({ viewerId, canDecideAllReceipts, decidableDepartmentIds, ini
             accounts={accounts}
             onClose={() => setOpenId(null)}
             onSaved={() => void load(stage)}
-            canDecide={Boolean(canDecideAllReceipts) || (decidableDepartmentIds ?? []).includes(open.departmentId)}
+            canReturn={canApprove}
+            returnInitialMode={returnInitialMode}
           />
         ) : null}
       </div>
@@ -357,7 +364,8 @@ function CodingPanel({
   accounts,
   onClose,
   onSaved,
-  canDecide,
+  canReturn,
+  returnInitialMode,
 }: {
   receipt: FinanceReceiptDto;
   viewerId: string;
@@ -366,8 +374,9 @@ function CodingPanel({
   accounts: XeroAccountsResponse | null;
   onClose: () => void;
   onSaved: () => void;
-  /** Viewer may reject this receipt via the department decision endpoint (admin or department leader). */
-  canDecide: boolean;
+  /** Viewer is finance staff (funnel canApprove): may return for info / reject via POST /api/finance/receipts/[id]/return. */
+  canReturn: boolean;
+  returnInitialMode?: FinanceReturnMode | null;
 }) {
   const [account, setAccount] = useState(receipt.xeroAccountCode ?? "");
   const [tracking, setTracking] = useState(receipt.xeroTrackingOption ?? "");
@@ -393,7 +402,6 @@ function CodingPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const locked = receipt.status === "synced_xero";
-  const isPdf = /\.pdf$/i.test(receipt.storagePath);
 
   const splitCents = splits.map((s) => ({ amountCents: centsFromRandInput(s.amount) ?? 0 }));
   const editedCents = centsFromRandInput(detailAmount);
@@ -450,19 +458,13 @@ function CodingPanel({
     onSaved();
   };
 
-  const returnReceipt = async () => {
-    setSaving(true);
-    const res = await decideDepartmentReceipt(receipt.departmentSlug, receipt.id, { decision: "reject", note: "Returned by Finance" });
-    setSaving(false);
-    if (!res.ok) {
-      setError(res.message);
-      return;
-    }
-    setNotice("Receipt returned.");
+  const onReturned = (_r: ReceiptDto545, action: FinanceReturnAction) => {
+    setError(null);
+    setNotice(action === "needs_info" ? "Sent back to the submitter as Needs info." : "Receipt rejected.");
     onSaved();
   };
 
-  const fileLabel = receipt.storagePath.split("/").pop() ?? "receipt";
+  const canAct = canReturn && receipt.status === "submitted" && receipt.submittedBy !== viewerId;
 
   return (
     <aside aria-label={`Review ${receipt.merchant}`} className="min-w-0 border border-ink bg-white">
@@ -478,11 +480,11 @@ function CodingPanel({
       </header>
 
       <div className="flex flex-col gap-4 px-4 py-4">
-        <div className="flex min-h-[120px] flex-col items-center justify-center gap-1 border border-dashed border-ink/30 bg-bone/10 px-4 py-6 text-center">
-          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ink/60">{isPdf ? "PDF receipt" : "Receipt photo"}</span>
-          <span className="max-w-full break-all text-sm text-ink">{fileLabel}</span>
-          <span className="text-xs text-ink/55">Stored privately. The details read from it are shown below.</span>
-        </div>
+        <ReceiptFilePreview
+          fetchFile={() => fetchFinanceReceiptFileUrl(receipt.id)}
+          hasFile={Boolean(receipt.storagePath)}
+          autoLoad
+        />
 
         <div className={`border px-4 py-3 text-sm ${receipt.budgetImpact?.wouldExceedBudget ? "border-rose-700/40 bg-rose-50 text-rose-950" : "border-ink/15 bg-bone/10 text-ink"}`}>
           <span className="font-semibold">Budget impact: </span>
@@ -497,8 +499,8 @@ function CodingPanel({
               <button type="button" className={BTN} disabled={saving || locked} onClick={() => void save({ dismissDuplicate: true })}>
                 Not a duplicate
               </button>
-              {canDecide && receipt.status === "submitted" && receipt.submittedBy !== viewerId ? (
-                <ConfirmDelete label="Reject as duplicate" confirmLabel="Confirm reject" question="Reject this receipt?" onConfirm={returnReceipt} busy={saving} />
+              {canAct ? (
+                <FinanceReturnActions receiptId={receipt.id} duplicate onDone={onReturned} initialMode={returnInitialMode === "reject_duplicate" ? "reject_duplicate" : null} />
               ) : null}
             </div>
           </div>
@@ -678,6 +680,18 @@ function CodingPanel({
           </button>
           <span className="inline-flex min-h-[44px] items-center text-sm text-ink/60">Status: {receiptStatusLabel(receipt.status)}</span>
         </div>
+        {canAct ? (
+          <div className="border-t border-ink/10 pt-3">
+            <p className="mb-2 text-sm text-ink/70">Something wrong with this receipt?</p>
+            <FinanceReturnActions
+              receiptId={receipt.id}
+              onDone={onReturned}
+              initialMode={returnInitialMode && returnInitialMode !== "reject_duplicate" ? returnInitialMode : null}
+            />
+          </div>
+        ) : canReturn && receipt.status === "submitted" && receipt.submittedBy === viewerId ? (
+          <p className="text-sm text-ink/60">You submitted this receipt, so another finance team member needs to return or reject it.</p>
+        ) : null}
       </div>
     </aside>
   );
