@@ -101,6 +101,8 @@ function shape(rows: Row[], filters: Filter[]): Row[] {
   }
   const limit = filters.find((f) => f.op === "limit");
   if (limit) out = out.slice(0, limit.args[0] as number);
+  const range = filters.find((f) => f.op === "range");
+  if (range) out = out.slice(range.args[0] as number, (range.args[1] as number) + 1);
   return out;
 }
 
@@ -208,7 +210,7 @@ export function createMemoryDb(
           return b;
         };
       }
-      for (const op of ["eq", "neq", "is", "not", "in", "gte", "lte", "order", "limit"]) {
+      for (const op of ["eq", "neq", "is", "not", "in", "gte", "lte", "order", "limit", "range"]) {
         b[op] = (...args: unknown[]) => {
           q.filters.push({ op, args });
           return b;
