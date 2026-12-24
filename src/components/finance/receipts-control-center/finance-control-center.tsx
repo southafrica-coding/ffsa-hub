@@ -981,7 +981,7 @@ function SetupTab({
       </section>
 
       <RulesSection rules={rules} canManage={canManageRules} accounts={accounts} onChanged={reloadRules} />
-      <TrackingMappingsSection initialData={initialTrackingMappings} />
+      <TrackingMappingsSection initialData={initialTrackingMappings} readOnly={!canEditSettings} />
       <CardsSection cards={cards} canManage={canManageCards} onChanged={reloadCards} />
       <SettingsSection settings={settings} canEdit={canEditSettings} onSaved={setSettings} />
     </div>

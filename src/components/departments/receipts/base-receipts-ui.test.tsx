@@ -10,6 +10,7 @@ import FinanceReturnActions from "@/components/finance/receipts-control-center/f
 import ReceiptFilePreview from "./receipt-file-preview";
 import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 import { groupTrackingOptions } from "@/components/finance/receipts-control-center/coding-declutter";
+import TrackingMappingsSection from "@/components/finance/receipts-control-center/tracking-mappings-section";
 import type { TrackingMappingsResponse } from "@/components/finance/receipts-control-center/tracking-mappings-client";
 import { bankFeedSkippedNote, countBankFeedSkipped } from "@/components/finance/receipts-control-center/coding-declutter";
 import type {
@@ -861,5 +862,70 @@ describe("Department Needs info completion plain-English card copy", () => {
     );
     expect(html).toContain("Finance matches Base card receipts directly to the bank statement.");
     expect(html).not.toContain("bank-feed reconciliation");
+  });
+});
+
+describe("Tracking mappings read-only for finance readers (PR #916 B1)", () => {
+  const opt = (id: string, trackingCategoryName: string, optionName: string) => ({ id, trackingCategoryId: "tc-" + trackingCategoryName, trackingCategoryName, optionId: "o-" + id, optionName, departmentId: null });
+  const mappings: TrackingMappingsResponse = {
+    trackingCategories: ["Ministries", "Schools"],
+    trackingOptions: [opt("s1", "Schools", "FFBX 26"), opt("m1", "Ministries", "Worship & Prayer"), opt("m3", "Ministries", "HULC")],
+    departments: [
+      { id: "d-pw", slug: "pw", name: "Prayer & Worship", mappedTracking: [], suggestedTracking: { trackingCategoryName: "Ministries", optionName: "Worship & Prayer", source: "audit" } },
+      { id: "d-hulk", slug: "hulk", name: "HULC", mappedTracking: [opt("m3", "Ministries", "HULC")], suggestedTracking: null },
+    ],
+    cards: [],
+    suggestedMappings: [],
+  };
+  const settings = (canEdit: boolean) => ({ settings: { autoApproveEnabled: false } as never, canEdit });
+  const renderSetup = (canEdit: boolean) =>
+    renderToStaticMarkup(
+      <FinanceControlCenter viewerId="finance-1" initialTab="setup" initialRules={[]} initialCards={[]} initialSettings={settings(canEdit)} initialTrackingMappings={mappings} />
+    );
+  const selects = (html: string) => {
+    const start = html.indexOf('data-testid="tracking-mappings-section"');
+    const end = html.indexOf("Base cards and Xero bank accounts", start);
+    const section = html.slice(start, end > start ? end : undefined);
+    return section.match(/<select[^>]*>/g) ?? [];
+  };
+
+  it("disables the Schools/Ministries pickers and hides Apply/Save controls for read-only finance viewers", () => {
+    const html = renderSetup(false);
+    expect(html).toContain("Department → Xero tracking");
+    expect(html).toContain("Prayer &amp; Worship");
+    const all = selects(html);
+    expect(all.length).toBe(4);
+    for (const s of all) expect(s).toContain('disabled=""');
+    expect(html).not.toContain("Apply suggestion");
+    expect(html).not.toContain("Apply all suggestions");
+    expect(html).not.toContain("Save mappings");
+    expect(html).not.toContain("Undo changes");
+  });
+
+  it("keeps the pickers enabled and shows Apply/Save for finance staff who can edit settings", () => {
+    const html = renderSetup(true);
+    const all = selects(html);
+    expect(all.length).toBe(4);
+    for (const s of all) expect(s).not.toContain('disabled=""');
+    expect(html).toContain("Apply suggestion");
+    expect(html).toContain("Apply all suggestions (1)");
+    expect(html).toContain("Save mappings");
+  });
+
+  it("renders TrackingMappingsSection readOnly with disabled pickers and no write buttons", () => {
+    const html = renderToStaticMarkup(<TrackingMappingsSection initialData={mappings} readOnly />);
+    const all = html.match(/<select[^>]*>/g) ?? [];
+    expect(all.length).toBe(4);
+    for (const s of all) expect(s).toContain('disabled=""');
+    expect(html).not.toContain("Apply suggestion");
+    expect(html).not.toContain("Apply all suggestions");
+    expect(html).not.toContain("Save mappings");
+  });
+
+  it("does not send a PATCH while merely rendering the read-only section", () => {
+    const spy = vi.fn(async () => new Response(JSON.stringify(mappings), { status: 200 }));
+    vi.stubGlobal("fetch", spy);
+    renderSetup(false);
+    expect(spy.mock.calls.filter((c) => ((c as unknown as [string, RequestInit?])[1]?.method ?? "GET") === "PATCH")).toHaveLength(0);
   });
 });
