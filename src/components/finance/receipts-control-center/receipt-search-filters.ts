@@ -31,6 +31,14 @@ export const PAYMENT_FILTER_OPTIONS: { value: PaymentMethod | ""; label: string 
 
 export const SEARCH_DEBOUNCE_MS = 300;
 
+/** The search API rejects q longer than 100 characters, so the UI never sends more. */
+export const MAX_SEARCH_LENGTH = 100;
+
+export function clampSearchQuery(q: string): string {
+  const t = q.trim();
+  return t.length > MAX_SEARCH_LENGTH ? t.slice(0, MAX_SEARCH_LENGTH).trim() : t;
+}
+
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function params(stage: SearchStage, f: ReceiptFilters, q: string): URLSearchParams {
@@ -40,7 +48,8 @@ function params(stage: SearchStage, f: ReceiptFilters, q: string): URLSearchPara
   if (ISO_DATE.test(f.from)) p.set("from", f.from);
   if (ISO_DATE.test(f.to)) p.set("to", f.to);
   if (f.paymentMethod) p.set("paymentMethod", f.paymentMethod);
-  if (q.trim()) p.set("q", q.trim());
+  const sq = clampSearchQuery(q);
+  if (sq) p.set("q", sq);
   return p;
 }
 
@@ -102,7 +111,7 @@ export interface SearchLookups {
   cardLabel?: (cardId: string | null | undefined) => string | null;
 }
 
-/** Instant client-side match across vendor, notes, submitter, department, card label and amount. */
+/** Instant client-side match across vendor, notes, decision note, submitter, department, card label and amount. */
 export function receiptMatchesQuery(r: FinanceReceiptDto, query: string, lookups: SearchLookups = {}): boolean {
   const q = norm(query);
   if (!q) return true;
@@ -110,6 +119,7 @@ export function receiptMatchesQuery(r: FinanceReceiptDto, query: string, lookups
   const hay = [
     r.merchant,
     r.notes,
+    r.decisionNote,
     extra.submitterNote,
     r.submittedByName,
     extra.submittedByEmail,
@@ -130,13 +140,31 @@ export function receiptMatchesQuery(r: FinanceReceiptDto, query: string, lookups
   return false;
 }
 
+/**
+ * True when the loaded funnel response says the server already searched for the current query.
+ * The search-enabled backend echoes the applied q (a trimmed string, or null when there was no
+ * search). Older backends omit q, and then the client-side fallback keeps filtering.
+ */
+export function serverAppliedQuery(data: unknown, currentQ: string): boolean {
+  if (!data || typeof data !== "object") return false;
+  const echoed = (data as { q?: unknown }).q;
+  if (typeof echoed !== "string") return false;
+  const current = clampSearchQuery(currentQ);
+  return Boolean(current) && echoed.trim() === current;
+}
+
+export interface ClientFilterOptions extends SearchLookups {
+  /** Skip the q match because the server already applied it (keeps server-only matches, e.g. submitter email). */
+  skipQuery?: boolean;
+}
+
 /** Client-side fallback for every filter, so results are right even before the server filters on q. */
-export function applyClientFilters(receipts: FinanceReceiptDto[], f: ReceiptFilters, lookups: SearchLookups = {}): FinanceReceiptDto[] {
+export function applyClientFilters(receipts: FinanceReceiptDto[], f: ReceiptFilters, lookups: ClientFilterOptions = {}): FinanceReceiptDto[] {
   return receipts.filter((r) => {
     if (f.departmentId && r.departmentId !== f.departmentId) return false;
     if (f.paymentMethod && r.paymentMethod !== f.paymentMethod) return false;
     if (ISO_DATE.test(f.from) && r.receiptDate < f.from) return false;
     if (ISO_DATE.test(f.to) && r.receiptDate > f.to) return false;
-    return receiptMatchesQuery(r, f.q, lookups);
+    return lookups.skipQuery ? true : receiptMatchesQuery(r, f.q, lookups);
   });
 }

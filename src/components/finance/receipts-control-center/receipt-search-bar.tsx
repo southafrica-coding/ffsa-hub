@@ -3,6 +3,7 @@
 import { useId } from "react";
 import { BTN, INPUT, LABEL } from "@/components/departments/receipts/receipts-ui-shared";
 import {
+  MAX_SEARCH_LENGTH,
   PAYMENT_FILTER_OPTIONS,
   activeFilterCount,
   hasActiveSearchOrFilters,
@@ -42,6 +43,7 @@ export default function ReceiptSearchBar({ filters, onChange, onClear, departmen
             id={uid + "-q"}
             type="search"
             inputMode="search"
+            maxLength={MAX_SEARCH_LENGTH}
             autoComplete="off"
             className={INPUT + " pr-12 [&::-webkit-search-cancel-button]:hidden"}
             placeholder="Search vendor, note, person, or amount…"

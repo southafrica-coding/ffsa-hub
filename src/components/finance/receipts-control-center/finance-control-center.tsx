@@ -55,6 +55,8 @@ import ReceiptSearchBar, { type DepartmentOption } from "./receipt-search-bar";
 import {
   EMPTY_FILTERS,
   SEARCH_DEBOUNCE_MS,
+  clampSearchQuery,
+  serverAppliedQuery,
   applyClientFilters,
   exportSearchUrl,
   fetchFunnelSearch,
@@ -169,7 +171,7 @@ function allCount(data: FunnelResponse | null): { count: number; amountCents: nu
 function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingInitialSplitOpen, initialFilters, initialFiltersOpen, initialDepartments, initialStage, initialFunnel, initialSelectedId, initialLines, initialCards, initialAccounts }: FinanceControlCenterProps) {
   const [stage, setStage] = useState<SearchStage>(initialStage ?? (!initialFunnel || initialFunnel.stage === "all" ? "submitted" : initialFunnel.stage));
   const [filters, setFilters] = useState<ReceiptFilters>({ ...EMPTY_FILTERS, ...(initialFilters ?? {}) });
-  const [debouncedQ, setDebouncedQ] = useState((initialFilters?.q ?? "").trim());
+  const [debouncedQ, setDebouncedQ] = useState(clampSearchQuery(initialFilters?.q ?? ""));
   const [filtersOpen, setFiltersOpen] = useState(Boolean(initialFiltersOpen));
   const [departments, setDepartments] = useState<DepartmentOption[]>(initialDepartments ?? []);
   const requestSeq = useRef(0);
@@ -205,7 +207,7 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
 
   // Debounce the search text (~300ms) before asking the server.
   useEffect(() => {
-    const t = setTimeout(() => setDebouncedQ(filters.q.trim()), SEARCH_DEBOUNCE_MS);
+    const t = setTimeout(() => setDebouncedQ(clampSearchQuery(filters.q)), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(t);
   }, [filters.q]);
 
@@ -239,8 +241,15 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
     },
     [cards]
   );
+  // If the server already searched for the current query, trust its rows (it also matches
+  // submitter email, which the row payload doesn't carry). Otherwise filter q on the client,
+  // including while a newly typed query is still waiting for its debounced response.
+  const serverSearched = serverAppliedQuery(data, filters.q) && debouncedQ === clampSearchQuery(filters.q);
   // Instant client-side filtering (also the fallback while the server doesn't filter on q yet).
-  const receipts = useMemo(() => applyClientFilters(loadedReceipts, filters, { cardLabel }), [loadedReceipts, filters, cardLabel]);
+  const receipts = useMemo(
+    () => applyClientFilters(loadedReceipts, filters, { cardLabel, skipQuery: serverSearched }),
+    [loadedReceipts, filters, cardLabel, serverSearched]
+  );
   const searchActive = hasActiveSearchOrFilters(filters);
   const clearFilters = () => {
     setFilters(EMPTY_FILTERS);
