@@ -33,3 +33,23 @@ export function groupTrackingOptions(options: XeroTrackingOptionDto[] | null | u
 }
 
 export { CARD_RECONCILIATION_COPY } from "@/components/departments/receipts/receipts-ui-shared";
+
+/** Batch-approve item whose Xero step was skipped because card spend is reconciled from the bank feed (#915). */
+export function isBankFeedSkipped(result: { approved: boolean; xero?: { skipped?: string; xeroSyncStatus?: string } | undefined }): boolean {
+  return Boolean(result.approved) && (result.xero?.xeroSyncStatus === "skipped_bank_feed" || result.xero?.skipped === "skipped_bank_feed");
+}
+
+export function countBankFeedSkipped(
+  results: { approved: boolean; xero?: { skipped?: string; xeroSyncStatus?: string } | undefined }[]
+): number {
+  return results.filter(isBankFeedSkipped).length;
+}
+
+/** Calm info copy (never an error): the receipt stays approved and coded in the Hub. */
+export function bankFeedSkippedNote(count: number): string | null {
+  if (count <= 0) return null;
+  return (
+    (count === 1 ? "1 Base bank card receipt was" : `${count} Base bank card receipts were`) +
+    " kept in Hub for FNB bank-feed reconciliation, so Xero doesn't get a duplicate entry."
+  );
+}

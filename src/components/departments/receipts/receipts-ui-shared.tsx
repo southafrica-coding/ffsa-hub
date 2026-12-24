@@ -139,10 +139,13 @@ export function formatShortDate(iso: string | null | undefined): string {
 export const CARD_RECONCILIATION_COPY =
   "Approved Base bank card receipts stay coded in the Hub for bank-feed reconciliation, which avoids duplicate entries in Xero.";
 
+/** Plain-English copy for department submitters (first-time staff), no finance jargon. */
+export const DEPARTMENT_CARD_COPY = "Finance matches Base card receipts directly to the bank statement.";
+
 export function CardReconciliationNote({ className = "" }: { className?: string }) {
   return (
     <p className={`text-xs text-ink/70 ${className}`} data-testid="card-reconciliation-note">
-      {CARD_RECONCILIATION_COPY}
+      {DEPARTMENT_CARD_COPY}
     </p>
   );
 }

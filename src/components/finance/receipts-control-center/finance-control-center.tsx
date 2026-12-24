@@ -48,7 +48,9 @@ import {
 } from "@/lib/finance/base-receipts-client";
 import ReceiptFilePreview from "@/components/departments/receipts/receipt-file-preview";
 import FinanceReturnActions, { type FinanceReturnMode } from "./finance-return-actions";
-import { CARD_RECONCILIATION_COPY, groupTrackingOptions } from "./coding-declutter";
+import { CARD_RECONCILIATION_COPY, bankFeedSkippedNote, countBankFeedSkipped, groupTrackingOptions } from "./coding-declutter";
+import TrackingMappingsSection from "./tracking-mappings-section";
+import type { TrackingMappingsResponse } from "./tracking-mappings-client";
 import {
   BTN,
   BTN_PRIMARY,
@@ -85,6 +87,8 @@ export interface FinanceControlCenterProps {
   /** Test/preview hook: start with "More options" / "Split this receipt" expanded in the review panel. */
   codingInitialMoreOpen?: boolean;
   codingInitialSplitOpen?: boolean;
+  /** Test/preview hook: tracking mappings data for the Settings tab. */
+  initialTrackingMappings?: TrackingMappingsResponse;
 }
 
 const CHECK = "h-6 w-6 shrink-0";
@@ -120,7 +124,7 @@ export default function FinanceControlCenter(props: FinanceControlCenterProps) {
       {tab === "funnel" ? <FunnelTab {...props} /> : null}
       {tab === "reimbursements" ? <ReimbursementsTab initial={props.initialReimbursements} /> : null}
       {tab === "setup" ? (
-        <SetupTab initialRules={props.initialRules} initialCards={props.initialCards} initialAccounts={props.initialAccounts} initialSettings={props.initialSettings} />
+        <SetupTab initialRules={props.initialRules} initialCards={props.initialCards} initialAccounts={props.initialAccounts} initialSettings={props.initialSettings} initialTrackingMappings={props.initialTrackingMappings} />
       ) : null}
     </div>
   );
@@ -134,6 +138,7 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
   const [loading, setLoading] = useState(initialFunnel === undefined);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [bankFeedNote, setBankFeedNote] = useState<string | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [syncToXero, setSyncToXero] = useState(false);
   const [approving, setApproving] = useState(false);
@@ -182,6 +187,7 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
     if (ids.length === 0) return;
     setApproving(true);
     setNotice(null);
+    setBankFeedNote(null);
     const res = await batchApprove({ receiptIds: ids, syncToXero });
     setApproving(false);
     if (!res.ok) {
@@ -191,6 +197,8 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
     setError(null);
     const failed = res.data.results.filter((r) => !r.approved).length;
     const xeroNote = syncToXero && !res.data.xeroDraftsEnabled ? " Xero drafts are switched off, so nothing was sent to Xero." : "";
+    const bankFeed = countBankFeedSkipped(res.data.results);
+    setBankFeedNote(bankFeedSkippedNote(bankFeed));
     setNotice(
       `Approved ${res.data.approvedCount} receipt${res.data.approvedCount === 1 ? "" : "s"}${
         res.data.syncedCount ? `, ${res.data.syncedCount} synced to Xero` : ""
@@ -256,6 +264,7 @@ function FunnelTab({ viewerId, returnInitialMode, codingInitialMoreOpen, codingI
         </Notice>
       ) : null}
       {notice ? <Notice tone="success">{notice}</Notice> : null}
+      {bankFeedNote ? <Notice tone="info">{bankFeedNote}</Notice> : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
 
       <div className={`grid min-w-0 gap-5 ${open ? "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]" : ""}`}>
@@ -378,7 +387,7 @@ function CodingPanel({
   canReturn,
   returnInitialMode,
   moreInitialOpen = false,
-  splitInitialOpen = false,
+  splitInitialOpen,
 }: {
   receipt: FinanceReceiptDto;
   viewerId: string;
@@ -425,12 +434,14 @@ function CodingPanel({
   const splitError = validateSplits(splitTotalCents, splitCents);
   const hadSplits = (receipt.splits ?? []).length > 0;
   // Existing splits are never hidden silently: the section starts open when the receipt already has splits.
-  const [splitOpen, setSplitOpen] = useState(splitInitialOpen || hadSplits);
+  const [splitOpen, setSplitOpen] = useState(splitInitialOpen ?? hadSplits);
   const [moreOpen, setMoreOpen] = useState(moreInitialOpen);
   const trackingGroups = groupTrackingOptions(accounts?.trackingOptions);
 
   const save = async (extra: { dismissDuplicate?: boolean } = {}) => {
     if (splits.length > 0 && splitError) {
+      // Reopen a collapsed split editor so the split problem is visible.
+      setSplitOpen(true);
       setError(splitError);
       return;
     }
@@ -711,7 +722,7 @@ function CodingPanel({
           >
             <span aria-hidden className="mr-2">{moreOpen ? "▾" : "▸"}</span>
             {moreOpen ? "Hide more options" : "More options"}
-            {!moreOpen ? <span className="ml-2 font-normal text-ink/60">· Tax {taxType || "NONE"}</span> : null}
+            {!moreOpen ? <span className="ml-2 font-normal text-ink/60">· Tax {taxType || "NONE"}{receipt.notes?.trim() ? " · Has note" : ""}</span> : null}
           </button>
           {moreOpen ? (
             <div id="cd-more-panel" className="mt-2 grid min-w-0 gap-3 border border-ink/15 p-3 sm:grid-cols-2">
@@ -737,7 +748,7 @@ function CodingPanel({
         {notice ? <Notice tone="success">{notice}</Notice> : null}
 
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={BTN_PRIMARY} disabled={saving || locked || (splits.length > 0 && Boolean(splitError))} onClick={() => void save()}>
+          <button type="button" className={BTN_PRIMARY} disabled={saving || locked || (splitOpen && splits.length > 0 && Boolean(splitError))} onClick={() => void save()}>
             {saving ? "Saving…" : "Save coding"}
           </button>
           <span className="inline-flex min-h-[44px] items-center text-sm text-ink/60">Status: {receiptStatusLabel(receipt.status)}</span>
@@ -890,11 +901,13 @@ function SetupTab({
   initialCards,
   initialAccounts,
   initialSettings,
+  initialTrackingMappings,
 }: {
   initialRules?: XeroRuleDto[];
   initialCards?: PaymentCardDto[];
   initialAccounts?: XeroAccountsResponse;
   initialSettings?: { settings: FinanceSettings; canEdit: boolean };
+  initialTrackingMappings?: TrackingMappingsResponse;
 }) {
   const [accounts, setAccounts] = useState<XeroAccountsResponse | null>(initialAccounts ?? null);
   const [rules, setRules] = useState<XeroRuleDto[]>(initialRules ?? []);
@@ -968,6 +981,7 @@ function SetupTab({
       </section>
 
       <RulesSection rules={rules} canManage={canManageRules} accounts={accounts} onChanged={reloadRules} />
+      <TrackingMappingsSection initialData={initialTrackingMappings} readOnly={!canEditSettings} />
       <CardsSection cards={cards} canManage={canManageCards} onChanged={reloadCards} />
       <SettingsSection settings={settings} canEdit={canEditSettings} onSaved={setSettings} />
     </div>
