@@ -19,6 +19,7 @@ import {
 import { cashAccountCode } from "@/lib/finance/xero-receipt-drafts";
 import { isFinanceOpen, openFinance } from "@/lib/finance/receipts-access";
 import { applyFilters } from "../_lib";
+import { loadSubmitterInfo, matchesReceiptSearch, parseSearchQuery } from "../_search";
 
 export const dynamic = "force-dynamic";
 
@@ -47,7 +48,7 @@ const PAYMENT_LABEL: Record<string, string> = { base_card: "Base card", cash: "C
 
 const rand = (cents: number | null | undefined) => (cents === null || cents === undefined ? "" : (Number(cents) / 100).toFixed(2));
 
-/** GET /api/finance/receipts/export.csv?from=&to=&departmentId=&status=&paymentMethod=&xeroSync=synced|not_synced */
+/** GET /api/finance/receipts/export.csv?from=&to=&departmentId=&status=&paymentMethod=&xeroSync=synced|not_synced&q= */
 export async function GET(request: Request) {
   const fin = await openFinance("read");
   if (!isFinanceOpen(fin)) return fin.response;
@@ -65,11 +66,19 @@ export async function GET(request: Request) {
   const xeroSync = url.searchParams.get("xeroSync");
   if (xeroSync && xeroSync !== "synced" && xeroSync !== "not_synced") return badRequest("xeroSync must be synced or not_synced");
 
+  const search = parseSearchQuery(url.searchParams.get("q"));
+  if (!search.ok) return badRequest(search.error);
+
   let q = admin.from("department_receipts").select(RECEIPT_COLUMNS_545).order("receipt_date", { ascending: true }).limit(10000);
   q = applyFilters(q, { from, to, departmentId, status, paymentMethod, xeroSync });
   const { data, error } = await q;
   if (error) return isMissingSchemaError(error) ? NextResponse.json({ error: NOT_SET_UP }, { status: 503 }) : serverError(error);
-  const rows = (data ?? []) as ReceiptRow545[];
+  let rows = (data ?? []) as ReceiptRow545[];
+  if (search.q) {
+    const submitters = await loadSubmitterInfo(admin, rows.map((r) => r.submitted_by));
+    const needle = search.q;
+    rows = rows.filter((r) => matchesReceiptSearch(r, needle, submitters.get(r.submitted_by)));
+  }
   const ids = rows.map((r) => r.id);
   const empty = { data: [], error: null };
 

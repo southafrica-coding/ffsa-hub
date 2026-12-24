@@ -5,6 +5,7 @@ import { badRequest } from "@/lib/departments/http";
 import { isIsoDate, isPaymentMethod, isReceiptStatus545, isUuid, type ReceiptRow545 } from "@/lib/departments/receipts-545";
 import { isFinanceOpen, openFinance } from "@/lib/finance/receipts-access";
 import { RECEIPT_COLUMNS_545, applyFilters, decorateReceipts, financeDbError } from "../_lib";
+import { loadSubmitterInfo, matchesReceiptSearch, parseSearchQuery } from "../_search";
 
 export const dynamic = "force-dynamic";
 
@@ -13,7 +14,9 @@ type Stage = (typeof STAGES)[number];
 const MAX_ROWS = 2000;
 
 /**
- * GET /api/finance/receipts/funnel?stage=&departmentId=&from=&to=&paymentMethod=&limit=&offset=
+ * GET /api/finance/receipts/funnel?stage=&departmentId=&from=&to=&paymentMethod=&q=&limit=&offset=
+ * stage=all returns every stage, newest first (receipt_date DESC, created_at DESC).
+ * q searches (case-insensitive, in memory) vendor, notes, decision note, submitter name/email and amount.
  * Stage counts across the funnel plus the filtered list with a budget-impact preview per receipt.
  * "flagged" = potential duplicate (not dismissed) or budget line over plan, among needs_info/submitted/approved.
  */
@@ -33,6 +36,8 @@ export async function GET(request: Request) {
   if (paymentMethod && !isPaymentMethod(paymentMethod)) return badRequest("paymentMethod must be base_card, cash, or personal_reimbursement");
   const status = url.searchParams.get("status");
   if (status && !isReceiptStatus545(status)) return badRequest("status is not valid");
+  const search = parseSearchQuery(url.searchParams.get("q"));
+  if (!search.ok) return badRequest(search.error);
   const limit = Math.min(Math.max(Number(url.searchParams.get("limit") ?? 100) || 100, 1), 500);
   const offset = Math.max(Number(url.searchParams.get("offset") ?? 0) || 0, 0);
 
@@ -40,7 +45,12 @@ export async function GET(request: Request) {
   q = applyFilters(q, { departmentId, from, to, paymentMethod, status });
   const { data, error } = await q;
   if (error) return financeDbError(error);
-  const rows = (data ?? []) as ReceiptRow545[];
+  let rows = (data ?? []) as ReceiptRow545[];
+  if (search.q) {
+    const submitters = await loadSubmitterInfo(admin, rows.map((r) => r.submitted_by));
+    const q = search.q;
+    rows = rows.filter((r) => matchesReceiptSearch(r, q, submitters.get(r.submitted_by)));
+  }
   const dec = await decorateReceipts(admin, rows);
   if (dec.error) return financeDbError(dec.error);
 
@@ -71,7 +81,8 @@ export async function GET(request: Request) {
   });
   return NextResponse.json({
     stage,
-    counts,
+    q: search.q,
+    counts: { ...counts, all: { count: rows.length, amountCents: rows.reduce((t, r) => t + Number(r.amount_cents), 0) } },
     receipts: filtered.slice(offset, offset + limit),
     page: { limit, offset, total: filtered.length },
     truncated: rows.length >= MAX_ROWS,
