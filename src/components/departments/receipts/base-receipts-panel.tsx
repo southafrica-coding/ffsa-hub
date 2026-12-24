@@ -23,6 +23,7 @@ import {
 } from "@/lib/finance/base-receipts-client";
 import { BTN, BTN_PRIMARY, CARD, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
 import NeedsInfoCompletion from "./needs-info-completion";
+import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 
 export interface BaseReceiptsPanelProps {
   slug: string;
@@ -34,6 +35,8 @@ export interface BaseReceiptsPanelProps {
   initialLines?: (BudgetLineDto & { budgetName: string })[];
   initialCards?: PaymentCardDto[];
   initialShowFinanceLink?: boolean;
+  /** Start with these receipts' previews expanded (tests / previews). */
+  initialPreviewOpenIds?: string[];
 }
 
 type Step = "pick" | "reading" | "details" | "done";
@@ -49,6 +52,7 @@ export default function BaseReceiptsPanel({
   initialUpload = null,
   initialLines,
   initialCards,
+  initialPreviewOpenIds,
 }: BaseReceiptsPanelProps) {
   const [receipts, setReceipts] = useState<ReceiptDto545[]>(initialReceipts ?? []);
   const [loading, setLoading] = useState(initialReceipts === undefined);
@@ -466,6 +470,7 @@ export default function BaseReceiptsPanel({
                 lines={lines}
                 cards={cards}
                 onDone={() => void load()}
+                previewOpen={initialPreviewOpenIds?.includes(r.id) ?? false}
               />
             ))}
           </ul>
@@ -543,6 +548,12 @@ export default function BaseReceiptsPanel({
                   {r.potentialDuplicateOfId && !r.isDuplicateDismissed ? (
                     <p className="mt-2 text-sm text-amber-900">Flagged as a possible duplicate.</p>
                   ) : null}
+                  <DepartmentReceiptPreviewToggle
+                    slug={slug}
+                    receiptId={r.id}
+                    hasFile={Boolean(r.storagePath)}
+                    defaultOpen={initialPreviewOpenIds?.includes(r.id) ?? false}
+                  />
                   {canReview && r.status === "submitted" && !own ? (
                     <div className="mt-3 flex flex-wrap gap-2">
                       <button

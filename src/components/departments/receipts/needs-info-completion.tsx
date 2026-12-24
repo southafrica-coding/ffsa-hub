@@ -14,6 +14,7 @@ import {
   type ReceiptDto545,
 } from "@/lib/finance/base-receipts-client";
 import { BTN, BTN_PRIMARY, INPUT, LABEL, Notice, StatusPill, formatShortDate } from "./receipts-ui-shared";
+import DepartmentReceiptPreviewToggle from "./department-receipt-preview-toggle";
 
 /** Submitter completes a needs_info receipt (often from #receipts on Slack) via PATCH /api/departments/[slug]/receipts/[id]. */
 export default function NeedsInfoCompletion({
@@ -23,6 +24,7 @@ export default function NeedsInfoCompletion({
   lines,
   cards,
   onDone,
+  previewOpen = false,
 }: {
   slug: string;
   receipt: ReceiptDto545;
@@ -30,6 +32,8 @@ export default function NeedsInfoCompletion({
   lines: (BudgetLineDto & { budgetName: string })[];
   cards: PaymentCardDto[];
   onDone: () => void;
+  /** Start with the receipt preview expanded (tests / previews). */
+  previewOpen?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const placeholderVendor = receipt.merchant === "Unknown vendor";
@@ -91,6 +95,9 @@ export default function NeedsInfoCompletion({
             {open ? "Close" : "Complete details"}
           </button>
         </span>
+      </div>
+      <div className="px-3 pb-2">
+        <DepartmentReceiptPreviewToggle slug={slug} receiptId={receipt.id} hasFile={Boolean(receipt.storagePath)} defaultOpen={previewOpen} />
       </div>
       {open ? (
         <div className="flex flex-col gap-4 border-t border-ink/10 px-3 py-4">
