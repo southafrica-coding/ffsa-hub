@@ -5,8 +5,11 @@ import {
   RECEIPT_COLUMNS_545,
   SPLIT_COLUMNS,
   isPaymentMethod,
+  isIsoDate,
   isUuid,
   loadSplits,
+  MAX_RECEIPT_AMOUNT_CENTS_545,
+  withDetailsConfirmed,
   optionalText,
   optionalUuid,
   pick,
@@ -15,9 +18,11 @@ import {
   type Db,
   type ReceiptRow545,
   type SplitRow,
+  safeDuplicate,
 } from "@/lib/departments/receipts-545";
 import { parseSplits, type SplitInput } from "@/app/api/departments/[slug]/receipts/_extras";
 import { isFinanceOpen, openFinance } from "@/lib/finance/receipts-access";
+import { findPotentialDuplicate } from "@/lib/departments/receipt-files";
 import { findMatchingRule, RULE_COLUMNS } from "@/app/api/finance/xero/rules/_lib";
 import { financeDbError } from "../../_lib";
 
@@ -82,6 +87,34 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
 
   const patch: Record<string, unknown> = {};
   let codingChanged = false;
+  let contentChanged = false;
+  let newAmount = Number(receipt.amount_cents);
+
+  // M1: finance may correct amount / merchant / receipt date (not once synced to Xero).
+  const amt = pick<unknown>(b, "amountCents", "amount_cents");
+  if (amt !== undefined) {
+    const n = Number(amt);
+    if (!Number.isInteger(n) || n <= 0 || n > MAX_RECEIPT_AMOUNT_CENTS_545) return badRequest("amountCents must be a positive integer in cents");
+    patch.amount_cents = n;
+    newAmount = n;
+    contentChanged = true;
+  }
+  if (b.merchant !== undefined) {
+    const m = typeof b.merchant === "string" ? b.merchant.trim() : "";
+    if (!m || m.length > 160) return badRequest("merchant is required and must be 160 characters or fewer");
+    patch.merchant = m;
+    contentChanged = true;
+  }
+  const rd = pick<unknown>(b, "receiptDate", "receipt_date");
+  if (rd !== undefined) {
+    if (!isIsoDate(rd)) return badRequest("receiptDate must be a valid YYYY-MM-DD date");
+    patch.receipt_date = rd;
+    contentChanged = true;
+  }
+  if (contentChanged) {
+    if (receipt.status === "synced_xero") return NextResponse.json({ error: "A receipt synced to Xero cannot be edited" }, { status: 409 });
+    patch.ocr_extracted_json = withDetailsConfirmed(receipt.ocr_extracted_json);
+  }
   for (const [camel, snake, max] of [
     ["xeroAccountCode", "xero_account_code", 50],
     ["xeroTrackingCategory", "xero_tracking_category", 200],
@@ -146,7 +179,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     if (receipt.status === "synced_xero") return NextResponse.json({ error: "Splits cannot change after the receipt is synced to Xero" }, { status: 409 });
     if (b.splits === null) splits = [];
     else {
-      const s = parseSplits(b.splits, Number(receipt.amount_cents), receipt.department_id);
+      const s = parseSplits(b.splits, newAmount, receipt.department_id);
       if (!s.ok) return badRequest(s.error);
       splits = s.data;
     }
@@ -155,6 +188,14 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
         const { data: line } = await admin.from("department_budget_lines").select("id, department_id").eq("id", s.budgetLineId).maybeSingle();
         if (!line || line.department_id !== s.departmentId) return badRequest("Each split's budgetLineId must belong to that split's department");
       }
+    }
+  }
+  // Amount changed while splits exist and no new split set was supplied: existing splits must still add up.
+  if (splits === undefined && newAmount !== Number(receipt.amount_cents)) {
+    const existingSplits = (await loadSplits(admin, [id])).splits.get(id) ?? [];
+    const sum = existingSplits.reduce((t, x) => t + Number(x.amount_cents), 0);
+    if (existingSplits.length && sum !== newAmount) {
+      return badRequest("Split amounts (" + sum + ") must add up to the new receipt amount (" + newAmount + "); send splits[] with the new amount");
     }
   }
   const remember = pick<unknown>(b, "rememberRule", "remember_rule") === true;
@@ -207,6 +248,21 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     });
   }
   if (patch.is_duplicate_dismissed === true) await writeReceiptAudit(admin, id, fin.userId, "duplicate_dismissed", {});
+  if (contentChanged) {
+    await writeReceiptAudit(admin, id, fin.userId, "updated", {
+      amount_cents: { from: receipt.amount_cents, to: updated.amount_cents },
+      merchant: { from: receipt.merchant, to: updated.merchant },
+      receipt_date: { from: receipt.receipt_date, to: updated.receipt_date },
+    });
+    if (!updated.is_duplicate_dismissed) {
+      const dup = await safeDuplicate(() => findPotentialDuplicate(admin, { fileSha256: null, merchant: updated.merchant, amountCents: Number(updated.amount_cents), receiptDate: updated.receipt_date, excludeId: id }));
+      const dupId = dup.match?.id ?? null;
+      if (!dup.error && dupId !== (updated.potential_duplicate_of_id ?? null) && (dupId || updated.potential_duplicate_of_id)) {
+        const { data: d2 } = await admin.from("department_receipts").update({ potential_duplicate_of_id: dupId }).eq("id", id).select(RECEIPT_COLUMNS_545);
+        if ((d2 ?? [])[0]) updated = (d2 as ReceiptRow545[])[0];
+      }
+    }
+  }
 
   const splitRows = (await loadSplits(admin, [id])).splits.get(id) ?? [];
   void SPLIT_COLUMNS;

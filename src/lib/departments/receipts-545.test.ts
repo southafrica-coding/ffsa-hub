@@ -88,3 +88,30 @@ describe("545 v2 storage_path ownership", () => {
     expect(slackReceiptPathOwned(moved, D)).toBe(false);
   });
 });
+
+describe("CSV export: formula after leading whitespace (PR #910 S3)", () => {
+  it("prefixes an apostrophe when whitespace or control chars precede a formula character", () => {
+    expect(csvCell(" =1+1")).toBe("' =1+1");
+    expect(csvCell("\t+cmd")).toBe("'\t+cmd");
+    expect(csvCell("\n=1+1")).toBe('"\'\n=1+1"');
+    expect(csvCell("\r\n@SUM(A1)")).toBe('"\'\r\n@SUM(A1)"');
+    expect(csvCell("  -2+3")).toBe("'  -2+3");
+    expect(csvCell(" |pipe")).toBe("' |pipe");
+    expect(csvCell(" \u0000=1")).toBe("' \u0000=1");
+  });
+  it("leaves ordinary text with leading spaces alone", () => {
+    expect(csvCell(" Woolworths")).toBe(" Woolworths");
+    expect(csvCell("123")).toBe("123");
+  });
+});
+
+describe("needs_info placeholder rules (PR #910 M1)", () => {
+  it("flags unedited failed-OCR placeholders but allows confirmed or OCR-read values", async () => {
+    const { unconfirmedPlaceholderFields } = await import("./receipts-545");
+    expect(unconfirmedPlaceholderFields({ merchant: "Unknown vendor", amount_cents: 1, ocr_status: "failed", ocr_extracted_json: null })).toEqual(["merchant", "amountCents"]);
+    expect(unconfirmedPlaceholderFields({ merchant: "Engen", amount_cents: 1, ocr_status: "skipped", ocr_extracted_json: null })).toEqual(["amountCents"]);
+    expect(unconfirmedPlaceholderFields({ merchant: "Engen", amount_cents: 1, ocr_status: "skipped", ocr_extracted_json: { _detailsConfirmed: true } })).toEqual([]);
+    expect(unconfirmedPlaceholderFields({ merchant: "Engen", amount_cents: 1, ocr_status: "done", ocr_extracted_json: {} })).toEqual([]);
+    expect(unconfirmedPlaceholderFields({ merchant: "Unknown vendor", amount_cents: 500, ocr_status: "done", ocr_extracted_json: { _detailsConfirmed: true } })).toEqual(["merchant"]);
+  });
+});

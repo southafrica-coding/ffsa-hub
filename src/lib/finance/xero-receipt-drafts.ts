@@ -110,6 +110,8 @@ export function buildXeroDraftPayload(req: XeroDraftRequest): { endpoint: string
       BankTransactions: [
         {
           Type: "SPEND",
+          // Always a draft: Xero would otherwise default bank transactions to AUTHORISED.
+          Status: "DRAFT",
           Contact: { Name: req.contactName },
           Date: req.date,
           Reference: req.reference,

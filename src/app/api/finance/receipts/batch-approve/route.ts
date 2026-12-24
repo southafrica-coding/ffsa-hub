@@ -29,7 +29,8 @@ interface ItemResult {
 
 /**
  * POST /api/finance/receipts/batch-approve { receiptIds: string[], syncToXero?: boolean, note?: string }
- * Finance staff approve submitted / needs_info receipts straight from the Coreen queue.
+ * Finance staff approve submitted receipts straight from the Coreen queue.
+ * needs_info receipts are not approvable (per-item error "needs_info"); they must be completed and resubmitted first.
  * If any selected receipt was submitted by the approver the whole batch is refused (403).
  */
 export async function POST(request: Request) {
@@ -65,7 +66,11 @@ export async function POST(request: Request) {
       results.push({ receiptId: id, status: null, approved: false, error: "not_found" });
       continue;
     }
-    if (r.status !== "submitted" && r.status !== "needs_info") {
+    if (r.status === "needs_info") {
+      results.push({ receiptId: id, status: r.status, approved: false, error: "needs_info" });
+      continue;
+    }
+    if (r.status !== "submitted") {
       results.push({ receiptId: id, status: r.status, approved: false, error: `already_${r.status}` });
       continue;
     }
@@ -74,7 +79,7 @@ export async function POST(request: Request) {
       .from("department_receipts")
       .update({ status: "approved", reviewed_by: fin.userId, reviewed_at: decidedAt, decision_note: note })
       .eq("id", id)
-      .in("status", ["submitted", "needs_info"])
+      .eq("status", "submitted")
       .select(RECEIPT_COLUMNS_545);
     if (claimErr) {
       results.push({ receiptId: id, status: r.status, approved: false, error: "update_failed" });

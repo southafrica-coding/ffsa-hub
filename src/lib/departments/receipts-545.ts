@@ -27,6 +27,7 @@ export type ReimbursementStatus = (typeof REIMBURSEMENT_STATUSES)[number];
 export const BUDGET_PERIOD_TYPES = ["annual", "quarterly", "monthly", "event"] as const;
 export const BUDGET_STATUSES = ["draft", "active", "closed"] as const;
 
+export const MAX_RECEIPT_AMOUNT_CENTS_545 = 100_000_000; // R1,000,000.00, same as #903
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const SHA256_RE = /^[0-9a-f]{64}$/;
 
@@ -281,11 +282,52 @@ export async function writeReceiptAudit(
 export function csvCell(value: unknown): string {
   if (value === null || value === undefined) return "";
   let s = typeof value === "string" ? value : typeof value === "object" ? JSON.stringify(value) : String(value);
-  if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+  // Leading whitespace/newlines/control chars before a formula character are ignored by spreadsheets.
+  if (/^[\s\u0000-\u001f]*[=+\-@|]/.test(s) || /^[\t\r]/.test(s)) s = "'" + s;
   if (/[",\n\r]/.test(s)) s = '"' + s.replace(/"/g, '""') + '"';
   return s;
 }
 
 export function toCsv(header: readonly string[], rows: readonly (readonly unknown[])[]): string {
   return [header.map(csvCell).join(","), ...rows.map((r) => r.map(csvCell).join(","))].join("\r\n") + "\r\n";
+}
+
+// ── needs_info placeholder rules (PR #910 review M1) ─────────────────────
+// Slack intake stores placeholders when OCR reads nothing:
+export const PLACEHOLDER_MERCHANT = "Unknown vendor";
+/** amount_cents stored when OCR found no total. */
+export const PLACEHOLDER_AMOUNT_CENTS = 1;
+/** ocr_extracted_json key set once a person confirms or edits amount / merchant / date. */
+export const DETAILS_CONFIRMED_KEY = "_detailsConfirmed";
+
+export function detailsConfirmed(ocr: unknown): boolean {
+  return !!ocr && typeof ocr === "object" && !Array.isArray(ocr) && (ocr as Record<string, unknown>)[DETAILS_CONFIRMED_KEY] === true;
+}
+
+export function withDetailsConfirmed(ocr: unknown): Record<string, unknown> {
+  const base = ocr && typeof ocr === "object" && !Array.isArray(ocr) ? (ocr as Record<string, unknown>) : {};
+  return { ...base, [DETAILS_CONFIRMED_KEY]: true };
+}
+
+/**
+ * Fields that still look like unconfirmed OCR placeholders:
+ * - merchant is "Unknown vendor" (always blocks until changed);
+ * - amount is 1 cent, OCR did not succeed (failed/skipped/pending) and nobody confirmed the details.
+ *   A real R0.01 receipt can be confirmed by sending amountCents (even 1) in an edit.
+ */
+export function unconfirmedPlaceholderFields(r: { merchant: string; amount_cents: number; ocr_status: string; ocr_extracted_json: unknown }): string[] {
+  const out: string[] = [];
+  if ((r.merchant ?? "").trim().toLowerCase() === PLACEHOLDER_MERCHANT.toLowerCase()) out.push("merchant");
+  const ocrOk = r.ocr_status === "done";
+  if (Number(r.amount_cents) === PLACEHOLDER_AMOUNT_CENTS && !ocrOk && !detailsConfirmed(r.ocr_extracted_json)) out.push("amountCents");
+  return out;
+}
+
+/** Duplicate lookup that never throws (e.g. when 545 is partly applied); a failed lookup leaves the flag unchanged. */
+export async function safeDuplicate<T>(run: () => Promise<{ match: T | null; error: unknown }>): Promise<{ match: T | null; error: unknown }> {
+  try {
+    return await run();
+  } catch (error) {
+    return { match: null, error: error ?? new Error("duplicate lookup failed") };
+  }
 }

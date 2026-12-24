@@ -17,6 +17,11 @@ import {
   type PaymentMethod,
   type ReceiptRow545,
   RECEIPT_COLUMNS_545,
+  isIsoDate,
+  unconfirmedPlaceholderFields,
+  withDetailsConfirmed,
+  PLACEHOLDER_MERCHANT,
+  safeDuplicate,
 } from "@/lib/departments/receipts-545";
 import {
   slackReceiptPath,
@@ -36,6 +41,9 @@ export const ACTION_PAYMENT = "receipts_payment";
 export const ACTION_CARD = "receipts_card";
 export const ACTION_KIND = "receipts_purchase_kind";
 export const ACTION_SUBMIT = "receipts_submit";
+export const ACTION_VENDOR = "receipts_vendor";
+export const ACTION_AMOUNT = "receipts_amount";
+export const ACTION_DATE = "receipts_date";
 
 export function receiptsChannelId(env: Readonly<Record<string, string | undefined>> = process.env): string {
   return env.SLACK_RECEIPTS_CHANNEL_ID || RECEIPTS_SLACK_CHANNEL_ID;
@@ -83,6 +91,17 @@ const APP_URL = () => (process.env.NEXT_PUBLIC_APP_URL || process.env.NEXT_PUBLI
 
 export function hubReceiptLink(slug: string | null): string {
   return slug ? `${APP_URL()}/departments/${slug}/receipts` : `${APP_URL()}/departments`;
+}
+
+/** Parse a rand amount typed in Slack ("125.50", "R 1 250,00", "1,250.00") into cents, or null. */
+export function parseRandToCents(input: string | undefined | null): number | null {
+  if (!input) return null;
+  let t = input.trim().replace(/^r\s*/i, "").replace(/\s+/g, "");
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(t)) t = t.replace(/,/g, "");
+  else t = t.replace(",", ".");
+  if (!/^\d+(\.\d{1,2})?$/.test(t)) return null;
+  const cents = Math.round(Number(t) * 100);
+  return cents > 0 && cents <= 100_000_000 ? cents : null;
 }
 
 const money = (cents: number | null | undefined, currency = "ZAR") =>
@@ -327,6 +346,32 @@ export async function buildReceiptForm(
     elements.push({ type: "static_select", action_id: ACTION_CARD, placeholder: { type: "plain_text", text: "Which base card?" }, options: cardOpts });
   }
   blocks.push({ type: "actions", block_id: `receipts_fields_${rid}`, elements });
+  const missing = unconfirmedPlaceholderFields(receipt);
+  if (missing.length) {
+    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: ":warning: I couldn't read " + missing.map((f) => (f === "merchant" ? "the vendor" : "the amount")).join(" and ") + " — please fill in the vendor, amount and date below." }] });
+  }
+  const vendorKnown = receipt.merchant && receipt.merchant !== PLACEHOLDER_MERCHANT;
+  blocks.push({
+    type: "input",
+    block_id: `receipts_vendor_${rid}`,
+    optional: true,
+    label: { type: "plain_text", text: "Vendor" },
+    element: { type: "plain_text_input", action_id: ACTION_VENDOR, max_length: 160, ...(vendorKnown ? { initial_value: receipt.merchant } : {}) },
+  });
+  blocks.push({
+    type: "input",
+    block_id: `receipts_amount_${rid}`,
+    optional: true,
+    label: { type: "plain_text", text: "Amount (R)" },
+    element: { type: "plain_text_input", action_id: ACTION_AMOUNT, max_length: 16, ...(missing.includes("amountCents") ? {} : { initial_value: (Number(receipt.amount_cents) / 100).toFixed(2) }) },
+  });
+  blocks.push({
+    type: "input",
+    block_id: `receipts_date_${rid}`,
+    optional: true,
+    label: { type: "plain_text", text: "Receipt date" },
+    element: { type: "datepicker", action_id: ACTION_DATE, ...(receipt.receipt_date ? { initial_date: receipt.receipt_date } : {}) },
+  });
   blocks.push({
     type: "input",
     block_id: `receipts_kind_${rid}`,
@@ -356,7 +401,7 @@ export interface ReceiptsInteraction {
     value?: string;
     selected_option?: { value: string } | null;
   }>;
-  state?: { values?: Record<string, Record<string, { value?: string | null; selected_option?: { value: string } | null }>> };
+  state?: { values?: Record<string, Record<string, { value?: string | null; selected_option?: { value: string } | null; selected_date?: string | null }>> };
 }
 
 async function ephemeral(responseUrl: string | undefined, text: string) {
@@ -374,6 +419,14 @@ function stateValue(p: ReceiptsInteraction, actionId: string): { selected?: stri
     if (el) return { selected: el.selected_option?.value, text: el.value ?? undefined };
   }
   return {};
+}
+
+function stateSelectedDate(p: ReceiptsInteraction, actionId: string): string | undefined {
+  for (const block of Object.values(p.state?.values ?? {})) {
+    const el = block[actionId] as { selected_date?: string | null } | undefined;
+    if (el) return el.selected_date ?? undefined;
+  }
+  return undefined;
 }
 
 const splitValue = (v: string | undefined) => {
@@ -467,12 +520,60 @@ export async function handleReceiptsInteraction(admin: Db, payload: ReceiptsInte
   const kind = stateValue(payload, ACTION_KIND).text?.trim();
   if (kind) patch.purchase_kind = kind.slice(0, 64);
 
+  // M1: vendor / amount / date typed in the thread form.
+  let detailsTouched = false;
+  const vendor = stateValue(payload, ACTION_VENDOR).text?.trim();
+  if (vendor && vendor !== receipt.merchant) {
+    if (vendor.length > 160) return ephemeral(payload.response_url, "Vendor must be 160 characters or fewer.");
+    patch.merchant = vendor;
+    detailsTouched = true;
+  }
+  const amountText = stateValue(payload, ACTION_AMOUNT).text?.trim();
+  if (amountText) {
+    const cents = parseRandToCents(amountText);
+    if (cents === null) return ephemeral(payload.response_url, "Please enter the amount in rand, e.g. 125.50.");
+    patch.amount_cents = cents;
+    detailsTouched = true; // typing the amount confirms it, even if it really is R0.01
+  }
+  const dateSel = stateSelectedDate(payload, ACTION_DATE);
+  if (dateSel && dateSel !== receipt.receipt_date) {
+    if (!isIsoDate(dateSel)) return ephemeral(payload.response_url, "Please pick a valid receipt date.");
+    patch.receipt_date = dateSel;
+    detailsTouched = true;
+  }
+  if (detailsTouched) patch.ocr_extracted_json = withDetailsConfirmed(receipt.ocr_extracted_json);
+  const nextDetails = {
+    merchant: (patch.merchant as string | undefined) ?? receipt.merchant,
+    amount_cents: (patch.amount_cents as number | undefined) ?? Number(receipt.amount_cents),
+    ocr_status: receipt.ocr_status,
+    ocr_extracted_json: (patch.ocr_extracted_json as unknown) ?? receipt.ocr_extracted_json,
+  };
+  const stillMissing = unconfirmedPlaceholderFields(nextDetails);
+  if (stillMissing.length) {
+    const { data: d } = await admin.from("staff_ministries").select("slug").eq("id", receipt.department_id).maybeSingle();
+    return ephemeral(
+      payload.response_url,
+      "This receipt still needs " + stillMissing.map((f) => (f === "merchant" ? "the vendor" : "the amount")).join(" and ") +
+        ". Fill it in above (enter the amount even if it is R0.01) or edit it in the Hub: " + hubReceiptLink(d?.slug ?? null)
+    );
+  }
+  if (detailsTouched && !receipt.is_duplicate_dismissed) {
+    const dup = await safeDuplicate(() => findPotentialDuplicate(admin, {
+      fileSha256: receipt.file_sha256,
+      merchant: nextDetails.merchant,
+      amountCents: nextDetails.amount_cents,
+      receiptDate: (patch.receipt_date as string | undefined) ?? receipt.receipt_date,
+      excludeId: rid,
+    }));
+    if (!dup.error) patch.potential_duplicate_of_id = dup.match?.id ?? null;
+  }
+
   if (receipt.xero_mapping_source !== "manual") {
     const mapping = await suggestXeroMapping(admin, {
       departmentId: receipt.department_id,
       budgetLineId: (patch.budget_line_id as string | undefined) ?? receipt.budget_line_id,
       purchaseKind: (patch.purchase_kind as string | undefined) ?? receipt.purchase_kind,
-      vendor: receipt.merchant,
+      vendor: nextDetails.merchant,
     });
     const m = mapping.mapping;
     if (m) {

@@ -33,7 +33,7 @@ describe("Xero draft payloads", () => {
     const p = buildXeroDraftPayload({ kind: "spend_money", contactName: "Engen", date: "2026-12-20", reference: "HUB-2", bankAccountCode: "090", lines });
     const bt = (p.body as { BankTransactions: Array<Record<string, unknown>> }).BankTransactions[0];
     expect(p.endpoint).toBe("BankTransactions");
-    expect(bt).toMatchObject({ Type: "SPEND", BankAccount: { Code: "090" } });
+    expect(bt).toMatchObject({ Type: "SPEND", Status: "DRAFT", BankAccount: { Code: "090" } });
   });
 });
 
