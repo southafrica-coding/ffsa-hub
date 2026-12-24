@@ -42,6 +42,7 @@ DROP TABLE IF EXISTS public.finance_receipt_settings;
 -- 545 policies and triggers on department_receipts
 DROP POLICY IF EXISTS "Department receipts submitter needs_info update" ON public.department_receipts;
 DROP TRIGGER IF EXISTS department_receipts_intake_guard_trg ON public.department_receipts;
+DROP TRIGGER IF EXISTS department_receipts_storage_path_guard_trg ON public.department_receipts;
 
 -- Restore the 537 SELECT policy
 DROP POLICY IF EXISTS "Department receipts select" ON public.department_receipts;
@@ -234,6 +235,8 @@ DROP FUNCTION IF EXISTS public.department_receipt_splits_sum_check();
 DROP FUNCTION IF EXISTS public.department_receipt_splits_guard();
 DROP FUNCTION IF EXISTS public.finance_receipt_settings_no_delete();
 DROP FUNCTION IF EXISTS public.department_receipts_intake_guard();
+DROP FUNCTION IF EXISTS public.department_receipts_storage_path_guard();
+DROP FUNCTION IF EXISTS public.dept_receipt_storage_path_owned(text, uuid, uuid, text);
 DROP FUNCTION IF EXISTS public.dept_can_read_receipt(uuid);
 DROP FUNCTION IF EXISTS public.dept_can_review_receipt_id(uuid);
 DROP FUNCTION IF EXISTS public.dept_receipt_submitter_can_split(uuid);

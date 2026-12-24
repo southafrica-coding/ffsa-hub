@@ -298,10 +298,12 @@ DECLARE
   r1 uuid; r2 uuid; r3 uuid; r4 uuid; r5 uuid; r6 uuid; r7 uuid; r8 uuid; rs uuid; rs2 uuid;
   v text; n bigint; rc integer;
   rec record;
+  victim text;
 BEGIN
   -- Clean leftovers from an earlier phase (receipts survive the 545 rollback).
   DELETE FROM public.department_receipts WHERE id::text LIKE '80000000-0000-4000-8000-%';
   DELETE FROM storage.objects WHERE bucket_id = 'department-receipts';
+  DELETE FROM public.department_receipts WHERE merchant IN ('Probe', 'Server mismatch', 'Personal', 'S');
   DELETE FROM public.department_budgets WHERE id::text LIKE '70000000-0000-4000-8000-%';
   DELETE FROM public.base_payment_cards WHERE id::text LIKE '60000000-0000-4000-8000-%';
   DELETE FROM public.base_payment_cards WHERE label = 'Sneaky';
@@ -509,15 +511,15 @@ BEGIN
   r1 := '80000000-0000-4000-8000-000000000001';
   PERFORM t545.ok('E1 member submits a base_card receipt with a card');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, payment_card_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'cash', %L)$q$, d_ops, u_member, card_a));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, payment_card_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'cash', %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', card_a));
   ASSERT v = '23514', 'card on cash: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_owed_to_user_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'cash', %L)$q$, d_ops, u_member, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_owed_to_user_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'cash', %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', u_member));
   ASSERT v = '23514', 'owed_to on cash: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'crypto')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'crypto')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '23514', 'bad method: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E2 payment-method consistency CHECKs enforced');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES ('80000000-0000-4000-8000-000000000002', %L, %L, 20000, 'Pick n Pay', '2026-12-21', 'p2', 'personal_reimbursement')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES ('80000000-0000-4000-8000-000000000002', %L, %L, 20000, 'Pick n Pay', '2026-12-21', %L, 'personal_reimbursement')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p2.jpg'));
   ASSERT v IS NULL, 'reimb insert: ' || coalesce(v, '');
   r2 := '80000000-0000-4000-8000-000000000002';
   ASSERT (SELECT reimbursement_status FROM public.department_receipts WHERE id = r2) = 'owed'
@@ -525,26 +527,26 @@ BEGIN
   ASSERT (SELECT reimbursement_status FROM public.department_receipts WHERE id = r1) = 'not_applicable', 'card not applicable';
   PERFORM t545.ok('E3 personal_reimbursement defaults to owed to the submitter; card receipts not_applicable');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_status) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'personal_reimbursement', 'paid')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_status) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'personal_reimbursement', 'paid')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '42501', 'submitter insert paid: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, is_duplicate_dismissed) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', true)$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, is_duplicate_dismissed) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, true)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '42501', 'submitter insert dismissed: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E4 submitter cannot insert a receipt already paid or duplicate-dismissed');
 
   -- Slack intake (service_role session, auth.uid() NULL)
-  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id, slack_user_id) VALUES ('80000000-0000-4000-8000-000000000003', %L, %L, 15000, 'Builders', '2026-12-22', 's1', 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001', 'U123')$q$, d_ops, u_member));
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id, slack_user_id) VALUES ('80000000-0000-4000-8000-000000000003', %L, %L, 15000, 'Builders', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001', 'U123')$q$, d_ops, u_member, 'slack/' || d_ops || '/s1.jpg'));
   ASSERT v IS NULL, 'slack insert: ' || coalesce(v, '');
   r3 := '80000000-0000-4000-8000-000000000003';
-  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 15000, 'Builders', '2026-12-22', 's1', 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001')$q$, d_ops, u_member));
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 15000, 'Builders', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001')$q$, d_ops, u_member, 'slack/' || d_ops || '/s1.jpg'));
   ASSERT v = '23505', 'slack retry dedup: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 's2', 'slack', 'C08EPVA4T0A', '1766500000.000200', 'F002')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000200', 'F002')$q$, d_ops, u_member, 'slack/' || d_ops || '/s2.jpg'));
   ASSERT v = '42501', 'client slack insert: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, slack_channel_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 's3', 'C08EPVA4T0A')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, slack_channel_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, 'C08EPVA4T0A')$q$, d_ops, u_member, d_ops || '/' || u_member || '/s3.jpg'));
   ASSERT v = '23514', 'hub row with slack id: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E5 Slack intake idempotent on retry; clients cannot forge Slack receipts');
 
   -- ===== F. budget_line_id department validation =====
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, budget_line_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 'p', %L)$q$, d_ops, u_member, l_pw1));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, budget_line_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', l_pw1));
   ASSERT v = '23514', 'cross-department budget line on insert: ' || coalesce(v, 'ok');
   v := t545.try('authenticated', u_fin, format($q$UPDATE public.department_receipts SET budget_line_id = %L WHERE id = %L$q$, l_pw1, r1));
   ASSERT v = '23514', 'cross-department budget line on update: ' || coalesce(v, 'ok');
@@ -578,7 +580,7 @@ BEGIN
   PERFORM t545.ok('G3 reviewer approval works; forged reviewed_by rejected; reviewed_by pinned');
 
   -- leader submits own receipt then tries to approve
-  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES ('80000000-0000-4000-8000-000000000004', %L, %L, 5000, 'Own', '2026-12-22', 'p4')$q$, d_ops, u_leader));
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES ('80000000-0000-4000-8000-000000000004', %L, %L, 5000, 'Own', '2026-12-22', %L)$q$, d_ops, u_leader, d_ops || '/' || u_leader || '/p4.jpg'));
   ASSERT v IS NULL, 'leader submits: ' || coalesce(v, '');
   r4 := '80000000-0000-4000-8000-000000000004';
   v := t545.try('authenticated', u_leader, format($q$UPDATE public.department_receipts SET status = 'approved' WHERE id = %L$q$, r4));
@@ -796,14 +798,17 @@ BEGIN
   ASSERT EXISTS (SELECT 1 FROM public.department_receipt_audit_log WHERE receipt_id = rs AND action = 'split_updated'), 'split logged';
   PERFORM t545.ok('N1 audit log records upload, recode, approval, sync, needs_info, resubmit, reimbursement, duplicates, splits');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action) VALUES (%L, %L, 'updated')$q$, r6, u_fin));
-  ASSERT v IS NULL, 'member appends audit: ' || coalesce(v, '');
-  ASSERT (SELECT actor_user_id FROM public.department_receipt_audit_log WHERE receipt_id = r6 AND action = 'updated' ORDER BY created_at DESC LIMIT 1) = u_member, 'actor pinned';
-  v := t545.try('authenticated', u_other, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'updated')$q$, r6));
-  ASSERT v = '42501', 'outsider appends audit: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'deleted_everything')$q$, r6));
-  ASSERT v = '23514', 'bad action: ' || coalesce(v, 'ok');
-  PERFORM t545.ok('N2 audit insert: receipt readers append, actor pinned, outsiders denied, action CHECK');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action, changes_json) VALUES (%L, %L, 'approved', '{"forged":true}')$q$, r6, u_member));
+  ASSERT v = '42501', 'member forges audit approved: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'approved')$q$, r6));
+  ASSERT v = '42501', 'leader forges audit approved: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_fin, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'approved')$q$, r6));
+  ASSERT v = '42501', 'finance forges audit approved: ' || coalesce(v, 'ok');
+  ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'INSERT'), 'authenticated audit INSERT grant';
+  ASSERT NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'department_receipt_audit_log' AND cmd = 'INSERT'), 'no audit INSERT policy';
+  v := t545.try('service_role', NULL, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action) VALUES (%L, %L, 'updated')$q$, r6, u_fin));
+  ASSERT v IS NULL, 'service_role appends audit: ' || coalesce(v, '');
+  PERFORM t545.ok('N2 audit insert: authenticated member/leader/finance cannot forge audit rows (42501); service_role can; triggers still log');
 
   ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'UPDATE'), 'audit update grant';
   ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'DELETE'), 'audit delete grant';
@@ -851,10 +856,82 @@ BEGIN
   ASSERT t545.affect('authenticated', u_fin, format($q$DELETE FROM storage.objects WHERE name = %L$q$, u_member || '/personal.jpg')) = 1, 'finance deletes';
   PERFORM t545.ok('O3 storage delete: finance/admin only');
 
+  -- ===== Q. Hub Review #909 regressions: M1, S1, S2 =====
+  victim := d_pw || '/' || u_fin || '/f.jpg';
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', victim, u_fin, u_fin::text);
+
+  -- M1 repro step 2: Ops leader cannot see the PW/finance object.
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader sees victim before';
+  -- M1 repro step 3: Ops leader files an Ops receipt pointing at the victim path -> rejected.
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_leader, victim));
+  ASSERT v = '42501', 'leader foreign storage_path insert: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, u_leader || '/x.jpg'));
+  ASSERT v = '42501', 'member foreign personal path insert: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, d_pw || '/' || u_member || '/x.jpg'));
+  ASSERT v = '42501', 'member other department prefix insert: ' || coalesce(v, 'ok');
+  -- M1 repro step 4: victim stays hidden.
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader sees victim after';
+  PERFORM t545.ok('Q1 M1: leader/member cannot point storage_path at another user''s or department''s file; victim object stays hidden');
+
+  -- Traversal rejected for every writer, including service role and finance.
+  FOREACH v IN ARRAY ARRAY[u_member || '/../' || u_fin || '/f.jpg', '/' || u_member || '/a.jpg', u_member || '//a.jpg', u_member || '/a\b.jpg'] LOOP
+    ASSERT t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, v)) = '23514', 'member traversal ' || v;
+    ASSERT t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, v)) = '23514', 'server traversal ' || v;
+  END LOOP;
+  PERFORM t545.ok('Q2 M1: path traversal (.., leading /, //, backslash) rejected for clients and server');
+
+  -- Even if the server inserted a mismatched path, the read rule does not grant access.
+  INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES ('80000000-0000-4000-8000-000000000010', d_ops, u_leader, 4200, 'Server mismatch', '2026-12-22', victim);
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader reads victim via server-inserted mismatched row';
+  ASSERT NOT public.dept_receipt_storage_path_owned(victim, d_ops, u_leader, 'hub'), 'owned hub mismatch';
+  DELETE FROM public.department_receipts WHERE id = '80000000-0000-4000-8000-000000000010';
+  PERFORM t545.ok('Q3 M1: server-inserted receipt with mismatched storage_path grants no storage read');
+
+  -- Legit personal-path upload stays readable by the department leader through the receipt.
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', u_member || '/personal2.jpg', u_member, u_member::text);
+  INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES ('80000000-0000-4000-8000-000000000011', d_ops, u_member, 4200, 'Personal', '2026-12-22', u_member || '/personal2.jpg');
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, u_member || '/personal2.jpg')) = 1, 'leader reads member personal upload via receipt';
+  ASSERT t545.count_as('authenticated', u_pw_lead, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, u_member || '/personal2.jpg')) = 0, 'other leader reads personal upload';
+  PERFORM t545.ok('Q4 M1: department leader still reads the submitter''s own personal-path upload; other leaders do not');
+
+  -- Submitter cannot re-point storage_path while needs_info.
+  UPDATE public.department_receipts SET status = 'needs_info' WHERE id = '80000000-0000-4000-8000-000000000011';
+  v := t545.try('authenticated', u_member, format($q$UPDATE public.department_receipts SET storage_path = %L WHERE id = '80000000-0000-4000-8000-000000000011'$q$, victim));
+  ASSERT v = '42501', 'needs_info repoint: ' || coalesce(v, 'ok');
+  ASSERT (SELECT storage_path FROM public.department_receipts WHERE id = '80000000-0000-4000-8000-000000000011') = u_member || '/personal2.jpg', 'path unchanged';
+  PERFORM t545.ok('Q5 M1: submitter cannot re-point storage_path to a foreign file while needs_info');
+
+  -- Slack prefixes.
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000900', 'F900')$q$, d_ops, u_member, victim));
+  ASSERT v = '23514', 'slack foreign path: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts) VALUES ('80000000-0000-4000-8000-000000000012', %L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901')$q$, d_ops, u_member, 'slack/' || d_ops || '/F901.jpg'));
+  ASSERT v IS NULL, 'slack prefix insert: ' || coalesce(v, '');
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', 'slack/' || d_ops || '/F901.jpg', NULL, NULL);
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, 'slack/' || d_ops || '/F901.jpg')) = 1, 'leader reads slack upload';
+  ASSERT t545.count_as('authenticated', u_pw_lead, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, 'slack/' || d_ops || '/F901.jpg')) = 0, 'other leader reads slack upload';
+  PERFORM t545.ok('Q6 M1: Slack storage_path must be under <department_id>/ or slack/<department_id>/; Ops leader reads slack/<ops>/ file');
+
+  -- S2
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901')$q$, d_ops, u_member, 'slack/' || d_ops || '/F901b.jpg'));
+  ASSERT v = '23505', 'slack dup with NULL file id: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901', 'F902')$q$, d_ops, u_member, 'slack/' || d_ops || '/F902.jpg'));
+  ASSERT v IS NULL, 'slack same message different file: ' || coalesce(v, '');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack')$q$, d_ops, u_member, 'slack/' || d_ops || '/noid.jpg'));
+  ASSERT v = '23514', 'slack without ids: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A')$q$, d_ops, u_member, 'slack/' || d_ops || '/noids2.jpg'));
+  ASSERT v = '23514', 'slack without ts: ' || coalesce(v, 'ok');
+  ASSERT (SELECT indexdef FROM pg_indexes WHERE indexname = 'department_receipts_slack_dedup_uidx') LIKE '%COALESCE(slack_file_id%', 'dedup index v2';
+  PERFORM t545.ok('Q7 S2: duplicate Slack message with NULL slack_file_id rejected; Slack row without channel/ts rejected; different files of one message allowed');
+
   -- ===== P. Inactive users =====
   ASSERT t545.count_as('authenticated', u_inact, 'SELECT count(*) FROM public.department_receipts') = 0, 'inactive receipts';
   ASSERT t545.count_as('authenticated', u_inact, 'SELECT count(*) FROM public.finance_receipt_settings') = 0, 'inactive settings';
-  v := t545.try('authenticated', u_inact, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 100, 'X', '2026-12-22', 'p')$q$, d_ops, u_inact));
+  v := t545.try('authenticated', u_inact, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 100, 'X', '2026-12-22', %L)$q$, d_ops, u_inact, d_ops || '/' || u_inact || '/p.jpg'));
   ASSERT v = '42501', 'inactive insert: ' || coalesce(v, 'ok');
   PERFORM t545.ok('P1 inactive users cannot read or submit');
 END
@@ -989,10 +1066,12 @@ DECLARE
   r1 uuid; r2 uuid; r3 uuid; r4 uuid; r5 uuid; r6 uuid; r7 uuid; r8 uuid; rs uuid; rs2 uuid;
   v text; n bigint; rc integer;
   rec record;
+  victim text;
 BEGIN
   -- Clean leftovers from an earlier phase (receipts survive the 545 rollback).
   DELETE FROM public.department_receipts WHERE id::text LIKE '80000000-0000-4000-8000-%';
   DELETE FROM storage.objects WHERE bucket_id = 'department-receipts';
+  DELETE FROM public.department_receipts WHERE merchant IN ('Probe', 'Server mismatch', 'Personal', 'S');
   DELETE FROM public.department_budgets WHERE id::text LIKE '70000000-0000-4000-8000-%';
   DELETE FROM public.base_payment_cards WHERE id::text LIKE '60000000-0000-4000-8000-%';
   DELETE FROM public.base_payment_cards WHERE label = 'Sneaky';
@@ -1200,15 +1279,15 @@ BEGIN
   r1 := '80000000-0000-4000-8000-000000000001';
   PERFORM t545.ok('E1 member submits a base_card receipt with a card');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, payment_card_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'cash', %L)$q$, d_ops, u_member, card_a));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, payment_card_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'cash', %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', card_a));
   ASSERT v = '23514', 'card on cash: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_owed_to_user_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'cash', %L)$q$, d_ops, u_member, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_owed_to_user_id) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'cash', %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', u_member));
   ASSERT v = '23514', 'owed_to on cash: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'crypto')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'crypto')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '23514', 'bad method: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E2 payment-method consistency CHECKs enforced');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES ('80000000-0000-4000-8000-000000000002', %L, %L, 20000, 'Pick n Pay', '2026-12-21', 'p2', 'personal_reimbursement')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method) VALUES ('80000000-0000-4000-8000-000000000002', %L, %L, 20000, 'Pick n Pay', '2026-12-21', %L, 'personal_reimbursement')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p2.jpg'));
   ASSERT v IS NULL, 'reimb insert: ' || coalesce(v, '');
   r2 := '80000000-0000-4000-8000-000000000002';
   ASSERT (SELECT reimbursement_status FROM public.department_receipts WHERE id = r2) = 'owed'
@@ -1216,26 +1295,26 @@ BEGIN
   ASSERT (SELECT reimbursement_status FROM public.department_receipts WHERE id = r1) = 'not_applicable', 'card not applicable';
   PERFORM t545.ok('E3 personal_reimbursement defaults to owed to the submitter; card receipts not_applicable');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_status) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', 'personal_reimbursement', 'paid')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, payment_method, reimbursement_status) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, 'personal_reimbursement', 'paid')$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '42501', 'submitter insert paid: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, is_duplicate_dismissed) VALUES (%L, %L, 1000, 'X', '2026-12-20', 'p', true)$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, is_duplicate_dismissed) VALUES (%L, %L, 1000, 'X', '2026-12-20', %L, true)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg'));
   ASSERT v = '42501', 'submitter insert dismissed: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E4 submitter cannot insert a receipt already paid or duplicate-dismissed');
 
   -- Slack intake (service_role session, auth.uid() NULL)
-  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id, slack_user_id) VALUES ('80000000-0000-4000-8000-000000000003', %L, %L, 15000, 'Builders', '2026-12-22', 's1', 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001', 'U123')$q$, d_ops, u_member));
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id, slack_user_id) VALUES ('80000000-0000-4000-8000-000000000003', %L, %L, 15000, 'Builders', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001', 'U123')$q$, d_ops, u_member, 'slack/' || d_ops || '/s1.jpg'));
   ASSERT v IS NULL, 'slack insert: ' || coalesce(v, '');
   r3 := '80000000-0000-4000-8000-000000000003';
-  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 15000, 'Builders', '2026-12-22', 's1', 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001')$q$, d_ops, u_member));
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 15000, 'Builders', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000100', 'F001')$q$, d_ops, u_member, 'slack/' || d_ops || '/s1.jpg'));
   ASSERT v = '23505', 'slack retry dedup: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 's2', 'slack', 'C08EPVA4T0A', '1766500000.000200', 'F002')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000200', 'F002')$q$, d_ops, u_member, 'slack/' || d_ops || '/s2.jpg'));
   ASSERT v = '42501', 'client slack insert: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, slack_channel_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 's3', 'C08EPVA4T0A')$q$, d_ops, u_member));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, slack_channel_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, 'C08EPVA4T0A')$q$, d_ops, u_member, d_ops || '/' || u_member || '/s3.jpg'));
   ASSERT v = '23514', 'hub row with slack id: ' || coalesce(v, 'ok');
   PERFORM t545.ok('E5 Slack intake idempotent on retry; clients cannot forge Slack receipts');
 
   -- ===== F. budget_line_id department validation =====
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, budget_line_id) VALUES (%L, %L, 100, 'X', '2026-12-22', 'p', %L)$q$, d_ops, u_member, l_pw1));
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, budget_line_id) VALUES (%L, %L, 100, 'X', '2026-12-22', %L, %L)$q$, d_ops, u_member, d_ops || '/' || u_member || '/p.jpg', l_pw1));
   ASSERT v = '23514', 'cross-department budget line on insert: ' || coalesce(v, 'ok');
   v := t545.try('authenticated', u_fin, format($q$UPDATE public.department_receipts SET budget_line_id = %L WHERE id = %L$q$, l_pw1, r1));
   ASSERT v = '23514', 'cross-department budget line on update: ' || coalesce(v, 'ok');
@@ -1269,7 +1348,7 @@ BEGIN
   PERFORM t545.ok('G3 reviewer approval works; forged reviewed_by rejected; reviewed_by pinned');
 
   -- leader submits own receipt then tries to approve
-  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES ('80000000-0000-4000-8000-000000000004', %L, %L, 5000, 'Own', '2026-12-22', 'p4')$q$, d_ops, u_leader));
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES ('80000000-0000-4000-8000-000000000004', %L, %L, 5000, 'Own', '2026-12-22', %L)$q$, d_ops, u_leader, d_ops || '/' || u_leader || '/p4.jpg'));
   ASSERT v IS NULL, 'leader submits: ' || coalesce(v, '');
   r4 := '80000000-0000-4000-8000-000000000004';
   v := t545.try('authenticated', u_leader, format($q$UPDATE public.department_receipts SET status = 'approved' WHERE id = %L$q$, r4));
@@ -1487,14 +1566,17 @@ BEGIN
   ASSERT EXISTS (SELECT 1 FROM public.department_receipt_audit_log WHERE receipt_id = rs AND action = 'split_updated'), 'split logged';
   PERFORM t545.ok('N1 audit log records upload, recode, approval, sync, needs_info, resubmit, reimbursement, duplicates, splits');
 
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action) VALUES (%L, %L, 'updated')$q$, r6, u_fin));
-  ASSERT v IS NULL, 'member appends audit: ' || coalesce(v, '');
-  ASSERT (SELECT actor_user_id FROM public.department_receipt_audit_log WHERE receipt_id = r6 AND action = 'updated' ORDER BY created_at DESC LIMIT 1) = u_member, 'actor pinned';
-  v := t545.try('authenticated', u_other, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'updated')$q$, r6));
-  ASSERT v = '42501', 'outsider appends audit: ' || coalesce(v, 'ok');
-  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'deleted_everything')$q$, r6));
-  ASSERT v = '23514', 'bad action: ' || coalesce(v, 'ok');
-  PERFORM t545.ok('N2 audit insert: receipt readers append, actor pinned, outsiders denied, action CHECK');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action, changes_json) VALUES (%L, %L, 'approved', '{"forged":true}')$q$, r6, u_member));
+  ASSERT v = '42501', 'member forges audit approved: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'approved')$q$, r6));
+  ASSERT v = '42501', 'leader forges audit approved: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_fin, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, action) VALUES (%L, 'approved')$q$, r6));
+  ASSERT v = '42501', 'finance forges audit approved: ' || coalesce(v, 'ok');
+  ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'INSERT'), 'authenticated audit INSERT grant';
+  ASSERT NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'department_receipt_audit_log' AND cmd = 'INSERT'), 'no audit INSERT policy';
+  v := t545.try('service_role', NULL, format($q$INSERT INTO public.department_receipt_audit_log (receipt_id, actor_user_id, action) VALUES (%L, %L, 'updated')$q$, r6, u_fin));
+  ASSERT v IS NULL, 'service_role appends audit: ' || coalesce(v, '');
+  PERFORM t545.ok('N2 audit insert: authenticated member/leader/finance cannot forge audit rows (42501); service_role can; triggers still log');
 
   ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'UPDATE'), 'audit update grant';
   ASSERT NOT has_table_privilege('authenticated', 'public.department_receipt_audit_log', 'DELETE'), 'audit delete grant';
@@ -1542,10 +1624,82 @@ BEGIN
   ASSERT t545.affect('authenticated', u_fin, format($q$DELETE FROM storage.objects WHERE name = %L$q$, u_member || '/personal.jpg')) = 1, 'finance deletes';
   PERFORM t545.ok('O3 storage delete: finance/admin only');
 
+  -- ===== Q. Hub Review #909 regressions: M1, S1, S2 =====
+  victim := d_pw || '/' || u_fin || '/f.jpg';
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', victim, u_fin, u_fin::text);
+
+  -- M1 repro step 2: Ops leader cannot see the PW/finance object.
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader sees victim before';
+  -- M1 repro step 3: Ops leader files an Ops receipt pointing at the victim path -> rejected.
+  v := t545.try('authenticated', u_leader, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_leader, victim));
+  ASSERT v = '42501', 'leader foreign storage_path insert: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, u_leader || '/x.jpg'));
+  ASSERT v = '42501', 'member foreign personal path insert: ' || coalesce(v, 'ok');
+  v := t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, d_pw || '/' || u_member || '/x.jpg'));
+  ASSERT v = '42501', 'member other department prefix insert: ' || coalesce(v, 'ok');
+  -- M1 repro step 4: victim stays hidden.
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader sees victim after';
+  PERFORM t545.ok('Q1 M1: leader/member cannot point storage_path at another user''s or department''s file; victim object stays hidden');
+
+  -- Traversal rejected for every writer, including service role and finance.
+  FOREACH v IN ARRAY ARRAY[u_member || '/../' || u_fin || '/f.jpg', '/' || u_member || '/a.jpg', u_member || '//a.jpg', u_member || '/a\b.jpg'] LOOP
+    ASSERT t545.try('authenticated', u_member, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, v)) = '23514', 'member traversal ' || v;
+    ASSERT t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 4200, 'Probe', '2026-12-22', %L)$q$, d_ops, u_member, v)) = '23514', 'server traversal ' || v;
+  END LOOP;
+  PERFORM t545.ok('Q2 M1: path traversal (.., leading /, //, backslash) rejected for clients and server');
+
+  -- Even if the server inserted a mismatched path, the read rule does not grant access.
+  INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES ('80000000-0000-4000-8000-000000000010', d_ops, u_leader, 4200, 'Server mismatch', '2026-12-22', victim);
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, victim)) = 0, 'leader reads victim via server-inserted mismatched row';
+  ASSERT NOT public.dept_receipt_storage_path_owned(victim, d_ops, u_leader, 'hub'), 'owned hub mismatch';
+  DELETE FROM public.department_receipts WHERE id = '80000000-0000-4000-8000-000000000010';
+  PERFORM t545.ok('Q3 M1: server-inserted receipt with mismatched storage_path grants no storage read');
+
+  -- Legit personal-path upload stays readable by the department leader through the receipt.
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', u_member || '/personal2.jpg', u_member, u_member::text);
+  INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path)
+  VALUES ('80000000-0000-4000-8000-000000000011', d_ops, u_member, 4200, 'Personal', '2026-12-22', u_member || '/personal2.jpg');
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, u_member || '/personal2.jpg')) = 1, 'leader reads member personal upload via receipt';
+  ASSERT t545.count_as('authenticated', u_pw_lead, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, u_member || '/personal2.jpg')) = 0, 'other leader reads personal upload';
+  PERFORM t545.ok('Q4 M1: department leader still reads the submitter''s own personal-path upload; other leaders do not');
+
+  -- Submitter cannot re-point storage_path while needs_info.
+  UPDATE public.department_receipts SET status = 'needs_info' WHERE id = '80000000-0000-4000-8000-000000000011';
+  v := t545.try('authenticated', u_member, format($q$UPDATE public.department_receipts SET storage_path = %L WHERE id = '80000000-0000-4000-8000-000000000011'$q$, victim));
+  ASSERT v = '42501', 'needs_info repoint: ' || coalesce(v, 'ok');
+  ASSERT (SELECT storage_path FROM public.department_receipts WHERE id = '80000000-0000-4000-8000-000000000011') = u_member || '/personal2.jpg', 'path unchanged';
+  PERFORM t545.ok('Q5 M1: submitter cannot re-point storage_path to a foreign file while needs_info');
+
+  -- Slack prefixes.
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000900', 'F900')$q$, d_ops, u_member, victim));
+  ASSERT v = '23514', 'slack foreign path: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (id, department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts) VALUES ('80000000-0000-4000-8000-000000000012', %L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901')$q$, d_ops, u_member, 'slack/' || d_ops || '/F901.jpg'));
+  ASSERT v IS NULL, 'slack prefix insert: ' || coalesce(v, '');
+  INSERT INTO storage.objects (bucket_id, name, owner, owner_id)
+  VALUES ('department-receipts', 'slack/' || d_ops || '/F901.jpg', NULL, NULL);
+  ASSERT t545.count_as('authenticated', u_leader, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, 'slack/' || d_ops || '/F901.jpg')) = 1, 'leader reads slack upload';
+  ASSERT t545.count_as('authenticated', u_pw_lead, format($q$SELECT count(*) FROM storage.objects WHERE bucket_id = 'department-receipts' AND name = %L$q$, 'slack/' || d_ops || '/F901.jpg')) = 0, 'other leader reads slack upload';
+  PERFORM t545.ok('Q6 M1: Slack storage_path must be under <department_id>/ or slack/<department_id>/; Ops leader reads slack/<ops>/ file');
+
+  -- S2
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901')$q$, d_ops, u_member, 'slack/' || d_ops || '/F901b.jpg'));
+  ASSERT v = '23505', 'slack dup with NULL file id: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id, slack_message_ts, slack_file_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A', '1766500000.000901', 'F902')$q$, d_ops, u_member, 'slack/' || d_ops || '/F902.jpg'));
+  ASSERT v IS NULL, 'slack same message different file: ' || coalesce(v, '');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack')$q$, d_ops, u_member, 'slack/' || d_ops || '/noid.jpg'));
+  ASSERT v = '23514', 'slack without ids: ' || coalesce(v, 'ok');
+  v := t545.try('postgres', NULL, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path, source_channel, slack_channel_id) VALUES (%L, %L, 100, 'S', '2026-12-22', %L, 'slack', 'C08EPVA4T0A')$q$, d_ops, u_member, 'slack/' || d_ops || '/noids2.jpg'));
+  ASSERT v = '23514', 'slack without ts: ' || coalesce(v, 'ok');
+  ASSERT (SELECT indexdef FROM pg_indexes WHERE indexname = 'department_receipts_slack_dedup_uidx') LIKE '%COALESCE(slack_file_id%', 'dedup index v2';
+  PERFORM t545.ok('Q7 S2: duplicate Slack message with NULL slack_file_id rejected; Slack row without channel/ts rejected; different files of one message allowed');
+
   -- ===== P. Inactive users =====
   ASSERT t545.count_as('authenticated', u_inact, 'SELECT count(*) FROM public.department_receipts') = 0, 'inactive receipts';
   ASSERT t545.count_as('authenticated', u_inact, 'SELECT count(*) FROM public.finance_receipt_settings') = 0, 'inactive settings';
-  v := t545.try('authenticated', u_inact, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 100, 'X', '2026-12-22', 'p')$q$, d_ops, u_inact));
+  v := t545.try('authenticated', u_inact, format($q$INSERT INTO public.department_receipts (department_id, submitted_by, amount_cents, merchant, receipt_date, storage_path) VALUES (%L, %L, 100, 'X', '2026-12-22', %L)$q$, d_ops, u_inact, d_ops || '/' || u_inact || '/p.jpg'));
   ASSERT v = '42501', 'inactive insert: ' || coalesce(v, 'ok');
   PERFORM t545.ok('P1 inactive users cannot read or submit');
 END

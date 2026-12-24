@@ -88,9 +88,11 @@ RLS for the three Xero tables: active staff SELECT; finance staff INSERT/UPDATE/
 
 \`status\` CHECK is now \`needs_info|submitted|approved|synced_xero|rejected\`.
 
-Indexes: \`department_receipts_slack_dedup_uidx\` UNIQUE (\`slack_channel_id\`, \`slack_message_ts\`, \`slack_file_id\`) WHERE all three NOT NULL; \`department_receipts_budget_line_idx\`; \`department_receipts_payment_card_idx\`; \`department_receipts_reimb_owed_to_idx\`; \`department_receipts_dept_status_idx\` (\`department_id\`, \`status\`); \`department_receipts_file_sha256_idx\`; \`department_receipts_potential_duplicate_idx\`; \`department_receipts_reimbursed_by_idx\`; \`department_receipts_reimb_owed_idx\` WHERE \`reimbursement_status = 'owed'\`.
+Indexes: \`department_receipts_slack_dedup_uidx\` UNIQUE (\`slack_channel_id\`, \`slack_message_ts\`, COALESCE(\`slack_file_id\`, '')) WHERE \`source_channel = 'slack'\` (v2; replaces the v1 definition on re-apply); \`department_receipts_budget_line_idx\`; \`department_receipts_payment_card_idx\`; \`department_receipts_reimb_owed_to_idx\`; \`department_receipts_dept_status_idx\` (\`department_id\`, \`status\`); \`department_receipts_file_sha256_idx\`; \`department_receipts_potential_duplicate_idx\`; \`department_receipts_reimbursed_by_idx\`; \`department_receipts_reimb_owed_idx\` WHERE \`reimbursement_status = 'owed'\`.
 
-Slack retry: insert with \`ON CONFLICT (slack_channel_id, slack_message_ts, slack_file_id) WHERE slack_channel_id IS NOT NULL AND slack_message_ts IS NOT NULL AND slack_file_id IS NOT NULL DO NOTHING\`.
+Slack rows must carry \`slack_channel_id\` and \`slack_message_ts\` (CHECK \`department_receipts_slack_ids_required_check\`). A Slack message without a file is deduplicated too, because NULL \`slack_file_id\` is treated as \`''\`.
+
+Slack retry: insert with \`ON CONFLICT (slack_channel_id, slack_message_ts, COALESCE(slack_file_id, '')) WHERE source_channel = 'slack' DO NOTHING\`.
 
 ### Receipt RLS and guards
 - SELECT: submitter, 537 budget readers of the department (leader, finance), and finance readers. Active caller.
@@ -117,8 +119,8 @@ Seeded row \`id = 'default'\`. RLS: active staff SELECT; finance staff UPDATE. N
 
 ### \`public.department_receipt_audit_log\` (append-only)
 \`id uuid PK\`, \`receipt_id uuid NOT NULL -> department_receipts CASCADE\`, \`actor_user_id uuid NULL -> users SET NULL\` (pinned to \`auth.uid()\`), \`action text NOT NULL\` (\`uploaded|updated|recoded|split_updated|needs_info_requested|resubmitted|approved|rejected|synced_xero|reimbursed|duplicate_flagged|duplicate_dismissed\`), \`changes_json jsonb NOT NULL DEFAULT '{}'\` (object), \`created_at\`.
-Triggers write entries automatically for receipt insert/status/coding/payout/duplicate changes and split changes. Clients may also append.
-RLS: SELECT for anyone who can read the receipt. INSERT for active users who can read the receipt, \`actor_user_id\` NULL or self. authenticated has no UPDATE/DELETE grant; a trigger blocks UPDATE and blocks DELETE unless the parent receipt is being deleted (cascade).
+Triggers write entries automatically for receipt insert/status/coding/payout/duplicate changes and split changes. Clients cannot append (Hub Review #909 S1).
+RLS: SELECT for anyone who can read the receipt. There is no INSERT policy and no INSERT grant for \`authenticated\`, so a client insert fails with 42501. Only the SECURITY DEFINER audit triggers and \`service_role\` write rows. authenticated has no UPDATE/DELETE grant; a trigger blocks UPDATE and blocks DELETE unless the parent receipt is being deleted (cascade).
 
 ## Views (security_invoker)
 
@@ -140,15 +142,32 @@ Object paths:
 
 \`storage.objects\` policies (bucket \`department-receipts\`, authenticated):
 - INSERT: active user; personal path under own uid, or department path where the second segment is own uid and the caller is an active member/leader of that department or finance staff. Paths with \`..\`, \`//\`, leading \`/\`, trailing \`/\`, backslash or control characters are rejected.
-- SELECT: uploader (\`owner\`/\`owner_id\` or own uid in the path), department leaders/finance reviewers of the department in the path, finance readers, or a reviewer of a receipt whose \`storage_path\` equals the object name.
+- SELECT: uploader (\`owner\`/\`owner_id\` or own uid in the path), department leaders/finance reviewers of the department in the path, finance readers, or a reviewer of a receipt whose \`storage_path\` equals the object name **and** whose path is owned by that receipt (see path ownership below).
 - DELETE: finance staff only.
 Slack intake uploads with the service role.
 
-## Verification
+### storage_path ownership (Hub Review #909 M1)
 
+Safe path (all writers, including service role, finance and admin): 1-500 chars, no \`..\`, no leading or trailing \`/\`, no \`//\`, no backslash, no control characters. Anything else is rejected with 23514 by trigger \`department_receipts_storage_path_guard_trg\` (BEFORE INSERT OR UPDATE).
+
+Write rules for \`department_receipts.storage_path\`:
+- Hub receipts written by a non-finance authenticated user (submitter on insert, or submitter while \`needs_info\`): must be \`<department_id>/<submitted_by>/<file...>\` or \`<submitted_by>/<file...>\`, using the receipt's own \`department_id\` and \`submitted_by\`. Otherwise 42501.
+- Hub receipts written by finance, admin or the service role: any safe path. The read rule below still refuses to grant access through a mismatched path.
+- Slack receipts (any writer): must be \`<department_id>/<file...>\` or \`slack/<department_id>/<file...>\`, where \`<department_id>\` is the receipt's department. Otherwise 23514.
+
+**Slack storage prefix for Hub Backend:** upload Slack files to \`slack/<department_id>/<slack_file_id or message ts>-<filename>\` (or anywhere under \`<department_id>/\`). \`<department_id>\` is the Hub \`staff_ministries.id\` uuid of the receipt's department; lowercase is fine.
+
+Read rule through a receipt (\`dept_receipt_storage_can_read\`, the EXISTS branch): a reviewer of the receipt's department can read an object named by \`r.storage_path\` only if \`dept_receipt_storage_path_owned(path, r.department_id, r.submitted_by, r.source_channel)\` is true:
+- \`hub\`: path starts with \`<r.submitted_by>/\` or \`<r.department_id>/<r.submitted_by>/\`.
+- \`slack\`: path starts with \`<r.department_id>/\` or \`slack/<r.department_id>/\`.
+
+So pointing a receipt at another user's or department's file never grants access, even if the row was written by the service role.
+
+Note for Hub Backend: the existing POST \`/api/departments/[slug]/receipts\` writes through the admin client, which bypasses RLS but not this trigger. It currently accepts paths such as \`receipts/pw/rec-1.jpg\`. If it inserts with the service role those still pass the safe-path check, but reviewers will not get storage read through the receipt unless the path uses the prefixes above. Prefer uploading to \`<department_id>/<submitted_by>/...\`.
+
+## Verification
 \`\`\`
 psql -X -v ON_ERROR_STOP=1 -f supabase/scripts/tests/base_receipts_budgets_545.sql
 \`\`\`
 on a fresh empty PG 17 database, from the repo root. Expected:
-\`ALL 141 CHECKS PASSED (phase 1: 70, phase 2 after rollback + re-apply: 70); rollback symmetry verified\`.
-
+\`ALL 155 CHECKS PASSED (phase 1: 77, phase 2 after rollback + re-apply: 77); rollback symmetry verified\`.

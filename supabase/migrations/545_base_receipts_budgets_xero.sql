@@ -581,6 +581,8 @@ BEGIN
        'CHECK (source_channel IN (''hub'', ''slack''))'),
       ('department_receipts_slack_source_check',
        'CHECK (source_channel = ''slack'' OR (slack_channel_id IS NULL AND slack_message_ts IS NULL AND slack_thread_ts IS NULL AND slack_file_id IS NULL AND slack_user_id IS NULL))'),
+      ('department_receipts_slack_ids_required_check',
+       'CHECK (source_channel <> ''slack'' OR (slack_channel_id IS NOT NULL AND slack_message_ts IS NOT NULL))'),
       ('department_receipts_xero_mapping_source_check',
        'CHECK (xero_mapping_source IS NULL OR xero_mapping_source IN (''auto'', ''manual'', ''budget_line''))'),
       ('department_receipts_ocr_status_check',
@@ -628,10 +630,24 @@ BEGIN
 END
 $c$;
 
--- Slack retries are idempotent.
+-- Slack retries are idempotent, including messages without a file
+-- (slack_file_id NULL collapses to ''). Replaces the v1 definition if present.
+DO $idx$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_indexes
+     WHERE schemaname = 'public'
+       AND indexname = 'department_receipts_slack_dedup_uidx'
+       AND indexdef NOT LIKE '%COALESCE(slack_file_id%'
+  ) THEN
+    DROP INDEX public.department_receipts_slack_dedup_uidx;
+  END IF;
+END
+$idx$;
+
 CREATE UNIQUE INDEX IF NOT EXISTS department_receipts_slack_dedup_uidx
-  ON public.department_receipts (slack_channel_id, slack_message_ts, slack_file_id)
-  WHERE slack_channel_id IS NOT NULL AND slack_message_ts IS NOT NULL AND slack_file_id IS NOT NULL;
+  ON public.department_receipts (slack_channel_id, slack_message_ts, COALESCE(slack_file_id, ''))
+  WHERE source_channel = 'slack';
 
 CREATE INDEX IF NOT EXISTS department_receipts_budget_line_idx
   ON public.department_receipts (budget_line_id) WHERE budget_line_id IS NOT NULL;
@@ -651,6 +667,107 @@ CREATE INDEX IF NOT EXISTS department_receipts_reimb_owed_idx
   ON public.department_receipts (reimbursement_status) WHERE reimbursement_status = 'owed';
 
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.department_receipts FROM authenticated;
+
+-- ── 5a-0. storage_path helpers (M1, Hub Review #909) ──
+CREATE OR REPLACE FUNCTION public.dept_receipt_storage_path_safe(p_name text)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+SET search_path = ''
+AS $$
+  SELECT p_name IS NOT NULL
+     AND char_length(p_name) BETWEEN 1 AND 500
+     AND left(p_name, 1) <> '/'
+     AND position('..' IN p_name) = 0
+     AND position('//' IN p_name) = 0
+     AND position(chr(92) IN p_name) = 0
+     AND p_name !~ '[[:cntrl:]]'
+     AND right(p_name, 1) <> '/';
+$$;
+
+-- True when p_path sits under one of the prefixes allowed for a receipt.
+--   hub:   <submitted_by>/...  or  <department_id>/<submitted_by>/...
+--   slack: <department_id>/... or  slack/<department_id>/...
+--   any source written by the server: slack/<department_id>/...
+CREATE OR REPLACE FUNCTION public.dept_receipt_storage_path_owned(
+  p_path text, p_department_id uuid, p_submitted_by uuid, p_source text)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+SET search_path = ''
+AS $$
+  SELECT public.dept_receipt_storage_path_safe(p_path)
+     AND (
+       (p_source = 'hub' AND (
+            starts_with(lower(p_path), lower(p_submitted_by::text) || '/')
+         OR starts_with(lower(p_path), lower(p_department_id::text) || '/' || lower(p_submitted_by::text) || '/')))
+       OR (p_source = 'slack' AND (
+            starts_with(lower(p_path), lower(p_department_id::text) || '/')
+         OR starts_with(lower(p_path), 'slack/' || lower(p_department_id::text) || '/')))
+     );
+$$;
+
+REVOKE ALL ON FUNCTION public.dept_receipt_storage_path_safe(text) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.dept_receipt_storage_path_owned(text, uuid, uuid, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.dept_receipt_storage_path_safe(text) TO authenticated, service_role;
+
+-- storage_path guard on INSERT and UPDATE.
+--   * Every writer (including service role, finance, admin): no traversal.
+--   * Non-finance authenticated writers: hub receipts must point at
+--     <department_id>/<submitted_by>/... or <submitted_by>/...; slack receipts
+--     are not written by them (intake guard), but if seen must use the slack
+--     prefixes.
+--   * Finance / admin / service role: any safe path, except slack receipts
+--     must use <department_id>/... or slack/<department_id>/... so a reviewer
+--     reading through the receipt can never reach another department.
+CREATE OR REPLACE FUNCTION public.department_receipts_storage_path_guard()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = ''
+AS $$
+DECLARE
+  v_uid uuid := (SELECT auth.uid());
+  v_trusted boolean;
+BEGIN
+  IF TG_OP = 'UPDATE'
+     AND NEW.storage_path IS NOT DISTINCT FROM OLD.storage_path
+     AND NEW.department_id IS NOT DISTINCT FROM OLD.department_id
+     AND NEW.submitted_by IS NOT DISTINCT FROM OLD.submitted_by
+     AND NEW.source_channel IS NOT DISTINCT FROM OLD.source_channel THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT public.dept_receipt_storage_path_safe(NEW.storage_path) THEN
+    RAISE EXCEPTION 'storage_path must be a safe relative object path'
+      USING ERRCODE = '23514';
+  END IF;
+
+  v_trusted := v_uid IS NULL OR public.is_admin() OR public.dept_is_finance_staff();
+
+  IF NEW.source_channel = 'slack' THEN
+    IF NOT (starts_with(lower(NEW.storage_path), lower(NEW.department_id::text) || '/')
+            OR starts_with(lower(NEW.storage_path), 'slack/' || lower(NEW.department_id::text) || '/')) THEN
+      RAISE EXCEPTION 'Slack receipt storage_path must be under <department_id>/ or slack/<department_id>/'
+        USING ERRCODE = '23514';
+    END IF;
+  ELSIF NOT v_trusted THEN
+    IF NOT public.dept_receipt_storage_path_owned(NEW.storage_path, NEW.department_id, NEW.submitted_by, 'hub') THEN
+      RAISE EXCEPTION 'storage_path must be under <department_id>/<submitted_by>/ or <submitted_by>/'
+        USING ERRCODE = '42501';
+    END IF;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.department_receipts_storage_path_guard() FROM PUBLIC, anon, authenticated;
+
+DROP TRIGGER IF EXISTS department_receipts_storage_path_guard_trg ON public.department_receipts;
+CREATE TRIGGER department_receipts_storage_path_guard_trg
+  BEFORE INSERT OR UPDATE ON public.department_receipts
+  FOR EACH ROW EXECUTE FUNCTION public.department_receipts_storage_path_guard();
 
 -- ── 5a. Insert guard: normalise reimbursement, block forged payout/duplicate
 --        state by non-finance submitters. Runs on INSERT only.
@@ -1611,7 +1728,8 @@ CREATE TRIGGER department_receipt_splits_audit_trg
 
 ALTER TABLE public.department_receipt_audit_log ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON TABLE public.department_receipt_audit_log FROM PUBLIC, anon, authenticated;
-GRANT SELECT, INSERT ON TABLE public.department_receipt_audit_log TO authenticated;
+GRANT SELECT ON TABLE public.department_receipt_audit_log TO authenticated;
+REVOKE INSERT, UPDATE, DELETE ON TABLE public.department_receipt_audit_log FROM authenticated;
 GRANT SELECT, INSERT ON TABLE public.department_receipt_audit_log TO service_role;
 REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.department_receipt_audit_log FROM authenticated;
 
@@ -1620,14 +1738,9 @@ CREATE POLICY "Receipt audit log select"
   ON public.department_receipt_audit_log FOR SELECT TO authenticated
   USING ((SELECT public.dept_can_read_receipt(receipt_id)));
 
+-- No client INSERT: audit rows are written only by the SECURITY DEFINER
+-- audit triggers and by service_role (S1, Hub Review #909).
 DROP POLICY IF EXISTS "Receipt audit log insert" ON public.department_receipt_audit_log;
-CREATE POLICY "Receipt audit log insert"
-  ON public.department_receipt_audit_log FOR INSERT TO authenticated
-  WITH CHECK (
-    (SELECT public.dept_caller_is_active())
-    AND (actor_user_id IS NULL OR actor_user_id = (SELECT auth.uid()))
-    AND (SELECT public.dept_can_read_receipt(receipt_id))
-  );
 
 -- ============================================================================
 -- 10. Budget actuals rollup views (splits replace the parent amount)
@@ -1823,10 +1936,15 @@ BEGIN
       IF public.dept_is_finance_reader() THEN
         RETURN true;
       END IF;
+      -- Reviewers may read a personal upload (<submitted_by>/...) or a Slack
+      -- upload through the receipt row, but only when the path is owned by
+      -- that receipt (M1, Hub Review #909). A receipt pointing at someone
+      -- else's object never grants access.
       RETURN EXISTS (
         SELECT 1 FROM public.department_receipts r
          WHERE r.storage_path = p_name
            AND public.dept_can_review_receipt(r.department_id)
+           AND public.dept_receipt_storage_path_owned(p_name, r.department_id, r.submitted_by, r.source_channel)
       );
     END;
     $b$;
