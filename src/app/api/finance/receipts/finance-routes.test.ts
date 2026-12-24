@@ -74,7 +74,7 @@ describe("finance batch approve", () => {
     const body = await res.json();
     expect(body.approvedCount).toBe(1);
     expect(updates[0].patch).toMatchObject({ status: "approved", reviewed_by: "coreen" });
-    expect(body.results[0].xero.skipped).toBe("feature_disabled");
+    expect(body.results[0].xero.skipped).toBe("skipped_bank_feed"); // base_card: reconciled from bank feeds, never posted
     expect(inserts.some((i) => i.table === "department_receipt_audit_log")).toBe(true);
   });
 
@@ -140,7 +140,7 @@ describe("CSV export", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("text/csv");
     const text = await res.text();
-    expect(text.split("\r\n")[0]).toContain("receipt_id,department");
+    expect(text.split("\r\n")[0]).toBe("Date,Vendor,Amount,Currency,Payment Method,Card / Bank Account,Department,Xero Account Code,Xero Account Name,Tracking Category,Tracking Option,Tax Type,Budget Line,Reference,Status,Submitted By,Receipt ID");
     expect(text).toContain("'=HYPERLINK(1)");
   });
   it("rejects bad date filters", async () => {

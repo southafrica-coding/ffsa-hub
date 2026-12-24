@@ -173,6 +173,7 @@ export async function POST(request: Request, { params }: Ctx) {
     purchaseKind: extras.purchaseKind ?? null,
     vendor: validated.data.merchant,
     category: validated.data.category,
+    paymentCardId: (extras.paymentMethod ?? "base_card") === "base_card" ? extras.paymentCardId ?? null : null,
   });
   if (suggestion.error) return receiptsDbError(suggestion.error);
   const m = suggestion.mapping;

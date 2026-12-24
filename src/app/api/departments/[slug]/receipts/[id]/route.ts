@@ -192,6 +192,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ sl
       purchaseKind: merged.purchase_kind,
       vendor: merged.merchant,
       category: merged.category,
+      paymentCardId: merged.payment_method === "base_card" ? merged.payment_card_id : null,
     });
     if (sug.mapping) {
       patch.xero_account_code = sug.mapping.xeroAccountCode;
