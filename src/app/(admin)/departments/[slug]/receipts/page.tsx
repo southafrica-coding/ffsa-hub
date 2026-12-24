@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { Masthead } from "@/components/ffsa";
-import DepartmentReceiptsPanel from "@/components/departments/receipts/department-receipts-panel";
+import BaseReceiptsPanel from "@/components/departments/receipts/base-receipts-panel";
+import DepartmentMoneyNavWithFinance from "@/components/departments/receipts/department-money-nav";
 import { loadDepartmentHomeForViewer } from "@/lib/departments";
 import { isHulcFieldOnly } from "@/lib/departments/hulc-access";
 import { sessionClient, settleViewerResult } from "@/lib/departments/load";
@@ -33,20 +33,10 @@ export default async function DepartmentReceiptsPage({
 
   return (
     <div className="min-w-0 pb-10">
-      <Masthead
-        context={`${home.department.name} · Base Receipts`}
-        title="Receipts"
-        actions={
-          <Link
-            href={`/departments/${encodeURIComponent(home.department.slug)}`}
-            className="inline-flex min-h-11 shrink-0 items-center border border-ink bg-bone px-3 py-2 font-mono text-[9px] font-bold uppercase tracking-[0.14em] text-ink hover:bg-bone-2"
-          >
-            Back to department
-          </Link>
-        }
-      />
-      <div className="px-5 py-6 md:px-8 md:py-7">
-        <DepartmentReceiptsPanel
+      <Masthead context={`${home.department.name} · Base Receipts`} title="Receipts" />
+      <DepartmentMoneyNavWithFinance slug={home.department.slug} current="receipts" />
+      <div className="min-w-0 px-5 py-6 md:px-8 md:py-7">
+        <BaseReceiptsPanel
           slug={home.department.slug}
           departmentName={home.department.name}
           viewerId={user.id}
