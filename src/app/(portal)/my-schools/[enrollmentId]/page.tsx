@@ -19,6 +19,7 @@ import { TranscriptButton } from "./transcript-button";
 import { ClassroomSection } from "./classroom-section";
 import { AssignmentsSection } from "./assignments-section";
 import { StudentMyGrades } from "@/components/schools/lms/student-my-grades";
+import { StudentWaveBNav } from "@/components/schools/lms-wave-b/wave-b-shell";
 import { listAssignmentsForProgram, listAttemptsForEnrollment } from "@/services/lms-assignments";
 import { buildStudentItems, type StudentAssignmentItem } from "@/lib/schools/lms-assignments";
 import { getProgramClassroom } from "@/services/lms-content";
@@ -260,6 +261,9 @@ export default async function EnrollmentDetailPage({
       </div>
       </div>
 
+      {classroom && (
+        <StudentWaveBNav enrollmentId={enrollmentId} active="classroom" />
+      )}
       {classroom && <ClassroomSection enrollmentId={enrollmentId} courses={classroom} assignments={assignmentItems ?? []} />}
       {assignmentItems && <AssignmentsSection enrollmentId={enrollmentId} items={assignmentItems} />}
       {assignmentItems && <StudentMyGrades enrollmentId={enrollmentId} items={assignmentItems} />}

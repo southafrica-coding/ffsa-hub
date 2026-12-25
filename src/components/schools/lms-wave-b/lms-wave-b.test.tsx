@@ -523,7 +523,8 @@ describe("PR #908 v2 review fixes", () => {
     expect(hrefs).toContain("/departments/training/lms/courses/c1/builder");
     expect(hrefs).toContain("/departments/training/lms/courses/c1/quizzes");
     expect(hrefs).toContain("/departments/training/lms/courses/c1/progress");
-    expect(hrefs).not.toContain("/departments/training/lms");
+    // #898 has since merged, so the back link now returns to Classroom & LMS.
+    expect(hrefs).toContain("/departments/training/lms");
   });
 
   it("M3: student quiz runner links to My progress, and My progress links to the student's published quiz", async () => {
@@ -769,5 +770,82 @@ describe("PR #908 v3 timed quiz expiry (M1)", () => {
     expect(submitCalls(fetchSpy)).toBe(1);
     expect(view.textContent).toContain("Tap Submit quiz before the timer reaches 0:00");
     expect(buttonsByText(view, "Submit quiz")[0]?.disabled).toBe(false);
+  });
+});
+
+describe("PR #908 review nit 1: auto-submit lock survives the reset effect", () => {
+  it("keeps timeExpired, the almost-up banner and the locked fieldset while the auto-submit is in flight", async () => {
+    let release: ((value: unknown) => void) | null = null;
+    const fetchSpy = vi.fn((url: string) => {
+      if (String(url).endsWith("/submit")) {
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      return Promise.resolve(jsonResponse({}));
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - (10 * 60_000 - 8_000)).toISOString());
+    const props = {
+      enrollmentId: "enr1",
+      quizId: "qz1",
+      initialQuiz: v2Quiz,
+      initialQuestions: v2StudentQuestions,
+      initialAttempts: [attempt],
+      initialActiveAttempt: attempt,
+    };
+    const view = renderNode(<StudentQuizRunner {...props} />);
+    await flush();
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).endsWith("/submit")).length).toBe(1);
+    expect(view.textContent).toContain("Time is almost up");
+    expect(view.querySelector("fieldset")?.disabled).toBe(true);
+
+    // Re-render (and re-run effects) while the submit is still pending.
+    act(() => {
+      root?.render(<StudentQuizRunner {...props} programLabel="SOW · School of Worship" />);
+    });
+    await flush();
+    expect(view.textContent).toContain("Time is almost up");
+    expect(view.querySelector("fieldset")?.disabled).toBe(true);
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).endsWith("/submit")).length).toBe(1);
+
+    await act(async () => {
+      release?.(
+        jsonResponse({
+          attempt: v2Attempt("submitted"),
+          autoGrade: { attemptId: "att1", status: "submitted", scorePoints: 2, maxPoints: 7, percentage: 28, passed: false, autoGradedCount: 1, pendingManualCount: 1 },
+          answers: [],
+        })
+      );
+    });
+    await flush();
+    expect(view.textContent).toContain("submitted automatically");
+  });
+
+  it("keeps the lock when the in-progress attempt loads client-side after mount", async () => {
+    let release: ((value: unknown) => void) | null = null;
+    const attempt = v2Attempt("in_progress", new Date(Date.now() - (10 * 60_000 - 8_000)).toISOString());
+    const fetchSpy = vi.fn((url: string) => {
+      const u = String(url);
+      if (u.endsWith("/submit")) {
+        return new Promise((resolve) => {
+          release = resolve;
+        });
+      }
+      if (/\/attempts\/att1$/.test(u)) return Promise.resolve(jsonResponse({ attempt, answers: [] }));
+      if (/\/attempts$/.test(u)) return Promise.resolve(jsonResponse({ attempts: [attempt] }));
+      return Promise.resolve(jsonResponse({ quiz: v2Quiz, questions: v2StudentQuestions }));
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+    const view = renderNode(<StudentQuizRunner enrollmentId="enr1" quizId="qz1" />);
+    await flush();
+    await flush();
+    await flush();
+    expect(fetchSpy.mock.calls.filter((c) => String(c[0]).endsWith("/submit")).length).toBe(1);
+    expect(view.textContent).toContain("Time is almost up");
+    expect(view.querySelector("fieldset")?.disabled).toBe(true);
+    await act(async () => {
+      release?.(jsonResponse({ error: "server_error", message: "Something went wrong." }, 500));
+    });
   });
 });

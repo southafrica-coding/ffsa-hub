@@ -7,6 +7,7 @@ import { isClassroomEnrollment } from "@/lib/schools/lms-content";
 import { buildStudentItems, type StudentAssignmentItem } from "@/lib/schools/lms-assignments";
 import { Masthead } from "@/components/ffsa";
 import { StudentMyGrades } from "@/components/schools/lms/student-my-grades";
+import { StudentWaveBNav } from "@/components/schools/lms-wave-b/wave-b-shell";
 
 export const dynamic = "force-dynamic";
 
@@ -75,6 +76,7 @@ export default async function StudentMyGradesPage({
         </Link>
       </div>
       <Masthead context={`${program.code} · Classroom`} title="My grades" />
+      <StudentWaveBNav enrollmentId={enrollmentId} active="grades" />
       <div className="pt-2">
         <StudentMyGrades enrollmentId={enrollmentId} items={assignmentItems} showSectionBar={false} />
       </div>

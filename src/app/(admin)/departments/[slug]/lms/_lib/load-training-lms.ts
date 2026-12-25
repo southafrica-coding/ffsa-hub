@@ -74,12 +74,20 @@ export interface LmsGradebookRpcRow {
   percentage: number | string | null;
 }
 
+export interface TrainingSchoolCourseLink {
+  id: string;
+  title: string;
+  published: boolean;
+}
+
 export interface TrainingSchoolClassroomSummary {
   programId: string;
   programName: string;
   programCode: string;
   status: string;
   courseCount: number;
+  /** Courses in this school, for links into the course builder, quizzes and progress. */
+  courses: TrainingSchoolCourseLink[];
   assignmentCount: number;
   studentCount: number;
   needsGradingCount: number;
@@ -225,6 +233,7 @@ export async function loadTrainingLmsOverview(
         programCode: prog.code,
         status: prog.status,
         courseCount: progCourses.length,
+        courses: progCourses.map((c) => ({ id: c.id, title: c.title, published: c.published })),
         assignmentCount: progAssignments.length,
         studentCount: uniqueStudents.size,
         needsGradingCount,
@@ -387,6 +396,7 @@ export async function loadTrainingLmsOverview(
       programCode: prog.code,
       status: prog.status,
       courseCount: progCourses.length,
+      courses: progCourses.map((c) => ({ id: c.id, title: c.title, published: c.published })),
       assignmentCount: progAssignments.length,
       studentCount: roster.length,
       needsGradingCount,

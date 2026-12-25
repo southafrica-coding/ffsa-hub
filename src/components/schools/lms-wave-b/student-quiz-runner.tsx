@@ -254,7 +254,17 @@ export function StudentQuizRunner({
   }, [inAutoSubmitWindow, activeAttempt]);
 
   const activeAttemptId = activeAttempt?.id ?? null;
+  // Only reset the timer flags when the attempt actually changes. This effect
+  // also runs on mount and right after the auto-submit effect in the same
+  // commit, so clearing unconditionally wiped `timeExpired` while the
+  // automatic submit was still in flight (banner hidden, answers unlocked).
+  const resetForAttemptRef = useRef<string | null | undefined>(undefined);
   useEffect(() => {
+    const previousAttemptId = resetForAttemptRef.current;
+    resetForAttemptRef.current = activeAttemptId;
+    if (previousAttemptId === activeAttemptId) return;
+    // The attempt arrived (or changed) and the auto-submit already started for it.
+    if (activeAttemptId !== null && autoSubmitForRef.current === activeAttemptId) return;
     setPastDeadline(false);
     setTimeExpired(false);
   }, [activeAttemptId]);
