@@ -145,7 +145,7 @@ export const CONNECT = {
   prayerHint: "Only your follow-up person and your captain can read this.",
   adultQuestion: "Are you 18 or older?",
   consent:
-    "I agree that Groot Universities may WhatsApp me to follow up, and keep my name and number in the Fire & Fragrance contact system. My answers stay private and I can ask to be removed at any time.",
+    "I consent to Fire & Fragrance South Africa (HULC) contacting me on WhatsApp to follow up and storing my details securely in the FFSA contact system for ministry follow-up. My answers stay private, and I can withdraw consent or ask for my details to be deleted at any time.",
   consentDraftNote: "",
   send: "Send",
   sendUnder18: "Send my name",
@@ -158,8 +158,8 @@ export const CONNECT = {
   guardianName: "Parent or guardian’s name",
   guardianWhatsapp: "Parent or guardian’s WhatsApp number",
   guardianRelationship: "They are my…",
-  /** PLACEHOLDER: provisional until POPIA sign-off. Optional tick, never required. */
-  guardianAware: "My parent or guardian knows I’m filling this in",
+  /** Optional tick, never required. */
+  guardianAware: "My parent or legal guardian knows I am sharing their name and number with Fire & Fragrance South Africa (HULC) so a leader can contact them about follow-up.",
   guardianAwareDraftNote: "",
   honeypot: "Leave this empty",
   /** Above the Cloudflare Turnstile widget. */
@@ -613,22 +613,19 @@ export const SETUP = {
 };
 
 /**
- * The HULC volunteer confidentiality step. PLACEHOLDER: PROVISIONAL wording, pending Jack
- * and POPIA sign-off. Shown for whatever version GET agreement just returned; the version
+ * The HULC volunteer confidentiality step. Wording is signed off by Jack.
+ * Shown for whatever version GET agreement just returned; the version
  * string is never hardcoded here. An empty version (required: false) means no gate, and a
  * missing version after a 403 shows AGREEMENT.unknownTitle / unknownBody (ask your captain).
- *
- * TODO(sign-off): wording is a PLACEHOLDER pending Jack and POPIA sign-off
  */
-export const AGREEMENT_WORDING: Readonly<{ title: string; lines: readonly string[]; status: typeof PLACEHOLDER }> = {
-  status: PLACEHOLDER,
+export const AGREEMENT_WORDING: Readonly<{ title: string; lines: readonly string[] }> = {
   title: "Keeping people’s details private",
   lines: [
-    "You’ll see the names, numbers and stories of people who came to a HULC night.",
-    "Use them only to follow people up for HULC. Don’t copy them, share them or keep them anywhere else.",
-    "Prayer needs and anything someone tells you stay between you, your captain and FFSA.",
-    "If you stop serving with HULC, delete any messages or notes you made about people.",
-    "If something goes wrong, tell your captain straight away.",
+    "You’ll see personal details (names, numbers, and prayer needs) of people who attended a HULC night.",
+    "Use these details only for HULC follow-up. Don’t copy, export, screenshot, or share them outside HULC.",
+    "Keep prayer needs and personal conversations confidential between you, your campus captain, and FFSA leadership.",
+    "If someone asks to be removed or not contacted, mark them right away and stop messaging them.",
+    "If you step down from HULC, delete any personal notes or chats from your device. If a device is lost or details are exposed, report it to your captain immediately.",
   ],
 };
 

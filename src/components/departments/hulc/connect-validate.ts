@@ -101,7 +101,7 @@ export interface ConnectDraft {
   guardianName: string;
   guardianWhatsapp: string;
   guardianRelationship: HulcGuardianRelationship | "";
-  /** "My parent / guardian is aware". Optional, never required. PROVISIONAL wording. */
+  /** "My parent / guardian is aware". Optional, never required. */
   guardianAware: boolean;
   /** Honeypot. A person never sees it, so it stays empty. */
   website: string;

@@ -114,7 +114,7 @@ export function createAgreementClient({ fetch: injected }: { fetch?: FetchLike }
   };
 }
 
-/** The placeholder wording for any non-empty version GET returned; null means "ask your captain". */
+/** The signed-off wording for any non-empty version GET returned; null means "ask your captain". */
 export function agreementWording(version: string | null | undefined) {
   if (!version) return null;
   return AGREEMENT_WORDING;

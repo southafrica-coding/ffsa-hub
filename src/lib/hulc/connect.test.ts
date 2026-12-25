@@ -550,7 +550,10 @@ describe("submitHulcConnect: what is stored", () => {
       consent: null,
       awarenessWording: HULC_MINOR_GUARDIAN_AWARE_WORDING,
     });
-    expect(HULC_MINOR_GUARDIAN_AWARE_WORDING).toMatch(/PLACEHOLDER/);
+    expect(HULC_MINOR_GUARDIAN_AWARE_WORDING).toBe(
+      "My parent or legal guardian knows I am sharing their name and number with Fire & Fragrance South Africa (HULC) so a leader can contact them about follow-up."
+    );
+    expect(HULC_MINOR_GUARDIAN_AWARE_WORDING).not.toMatch(/PLACEHOLDER|PROVISIONAL/);
   });
 
   it("an under-18 with no guardian contact is still saved, with no awareness wording", async () => {
@@ -565,7 +568,7 @@ describe("submitHulcConnect: what is stored", () => {
     });
   });
 
-  it("the aware tick without a contact still snapshots the placeholder wording, not consent", async () => {
+  it("the aware tick without a contact still snapshots the signed-off wording, not consent", async () => {
     expect(await submitHulcConnect({ adminClient: admin.createAdminClient, body: minorBody({ guardianAware: true }), ip: "1.2.3.4" })).toEqual({ ok: true });
     expect(payload()).toMatchObject({ guardianName: null, awarenessWording: HULC_MINOR_GUARDIAN_AWARE_WORDING, consent: null });
   });
