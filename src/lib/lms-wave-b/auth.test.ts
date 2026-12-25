@@ -17,6 +17,7 @@ const ENROLLMENT_ID = "44444444-4444-4444-8444-444444444444";
 function makeMockSupabase(opts: {
   course?: { id: string; program_id: string; published: boolean } | null;
   trainingMember?: boolean;
+  trainingMinistryActive?: boolean;
   trainingManageRpc?: boolean;
   trainingViewRpc?: boolean;
   isLeader?: boolean;
@@ -30,9 +31,13 @@ function makeMockSupabase(opts: {
       return { data: false, error: null };
     }),
     from: vi.fn((table: string) => {
+      const eqs: Array<[string, unknown]> = [];
       const chain = {
         select: () => chain,
-        eq: () => chain,
+        eq: (col: string, val: unknown) => {
+          eqs.push([col, val]);
+          return chain;
+        },
         is: () => chain,
         order: () => chain,
         limit: async () => {
@@ -41,7 +46,13 @@ function makeMockSupabase(opts: {
         },
         maybeSingle: async () => {
           if (table === "lms_courses") return { data: opts.course ?? null, error: null };
-          if (table === "staff_ministries") return { data: { id: "min-training" }, error: null };
+          if (table === "staff_ministries") {
+            // Model the DB filter: an inactive Training department matches no row
+            // once the query requires is_active = true.
+            const requiresActive = eqs.some(([c, v]) => c === "is_active" && v === true);
+            if (opts.trainingMinistryActive === false && requiresActive) return { data: null, error: null };
+            return { data: { id: "min-training" }, error: null };
+          }
           if (table === "staff_ministry_members") {
             return { data: opts.trainingMember ? { staff_ministry_id: "min-training" } : null, error: null };
           }
@@ -84,6 +95,39 @@ describe("lms-wave-b auth", () => {
       expect(res.access.canGrade).toBe(true);
       expect(res.access.canViewStaff).toBe(true);
       expect(res.access.isEnrolledStudent).toBe(false);
+    }
+  });
+
+  it("S6: denies Training-member access when the Training department itself is inactive (matches 540)", async () => {
+    vi.mocked(getAccessibleSchoolsProgramIds).mockResolvedValue([]);
+    const supabase = makeMockSupabase({
+      course: { id: COURSE_ID, program_id: PROGRAM_ID, published: true },
+      trainingMember: true,
+      trainingMinistryActive: false,
+    });
+
+    const res = await resolveCourseAccess(supabase, USER_ID, COURSE_ID);
+    expect(res.status).toBe("ok");
+    if (res.status === "ok") {
+      expect(res.access.canManage).toBe(false);
+      expect(res.access.canGrade).toBe(false);
+      expect(res.access.canViewStaff).toBe(false);
+    }
+  });
+
+  it("S6: grants Training-member access when the Training department is active", async () => {
+    vi.mocked(getAccessibleSchoolsProgramIds).mockResolvedValue([]);
+    const supabase = makeMockSupabase({
+      course: { id: COURSE_ID, program_id: PROGRAM_ID, published: true },
+      trainingMember: true,
+      trainingMinistryActive: true,
+    });
+
+    const res = await resolveCourseAccess(supabase, USER_ID, COURSE_ID);
+    expect(res.status).toBe("ok");
+    if (res.status === "ok") {
+      expect(res.access.canManage).toBe(true);
+      expect(res.access.canGrade).toBe(true);
     }
   });
 

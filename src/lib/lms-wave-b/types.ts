@@ -12,6 +12,7 @@ export type WaveBResult<T> =
   | { status: "forbidden"; message?: string }
   | { status: "bad_request"; message: string }
   | { status: "conflict"; message: string }
+  | { status: "time_limit_exceeded"; message: string }
   | { status: "error"; error: WaveBError };
 
 export type StudentProfile = {

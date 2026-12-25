@@ -296,6 +296,7 @@ describe("lms-wave-b quizzes — N1 compliance & grading", () => {
           },
           update: () => chain,
           eq: () => chain,
+          in: () => chain,
           order: () => chain,
           maybeSingle: async () => {
             if (table === "lms_quizzes") {
@@ -330,6 +331,8 @@ describe("lms-wave-b quizzes — N1 compliance & grading", () => {
               });
             } else if (table === "lms_quiz_answers") {
               resolveFn({ data: [{ id: "ans-2" }], error: null });
+            } else if (table === "lms_quiz_question_keys") {
+              resolveFn({ data: [], error: null });
             } else if (table === "lms_quiz_answers_view") {
               resolveFn({
                 data: [
