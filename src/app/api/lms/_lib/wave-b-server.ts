@@ -130,7 +130,19 @@ export function waveBResultToResponse<T>(
     case "bad_request":
       return NextResponse.json({ error: "bad_request", message: result.message }, { status: 400 });
     case "conflict":
-      return NextResponse.json({ error: "conflict", message: result.message }, { status: 409 });
+      return NextResponse.json(
+        {
+          error: "conflict",
+          message: result.message,
+          ...(result.pendingManualCount !== undefined
+            ? { pendingManualCount: result.pendingManualCount }
+            : {}),
+          ...(result.pendingQuestionIds !== undefined
+            ? { pendingQuestionIds: result.pendingQuestionIds }
+            : {}),
+        },
+        { status: 409 }
+      );
     case "time_limit_exceeded":
       return NextResponse.json(
         { error: "time_limit_exceeded", message: result.message },

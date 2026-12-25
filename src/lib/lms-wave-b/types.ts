@@ -11,7 +11,12 @@ export type WaveBResult<T> =
   | { status: "not_found"; message?: string }
   | { status: "forbidden"; message?: string }
   | { status: "bad_request"; message: string }
-  | { status: "conflict"; message: string }
+  | {
+      status: "conflict";
+      message: string;
+      pendingManualCount?: number;
+      pendingQuestionIds?: string[];
+    }
   | { status: "time_limit_exceeded"; message: string }
   | { status: "error"; error: WaveBError };
 
