@@ -189,8 +189,11 @@ describe("closeExpiredQuizAttempt (PR #906 S3 / PR #908 nit 2)", () => {
     expect(del?.table).toBe("lms_quiz_attempts");
     expect(del?.filters).toContainEqual(["eq", "status", "in_progress"]);
     expect(del?.filters).toContainEqual(["is", "submitted_at", null]);
-    // Reads used the staff session client, never the service role.
-    expect(calls.filter((c) => c.client === "admin")).toHaveLength(1);
+    // Reads used the staff session client; the service role only deletes and writes the audit row.
+    expect(calls.filter((c) => c.client === "admin").map((c) => [c.table, c.op])).toEqual([
+      ["lms_quiz_attempts", "delete"],
+      ["audit_logs", "insert"],
+    ]);
   });
 
   it("after a reset the student is no longer blocked from starting a new attempt", async () => {
@@ -475,8 +478,10 @@ describe("gradeQuizAttempt manual grading edge cases (PR #906 S1/S2)", () => {
     expect(res.status).toBe("conflict");
     if (res.status === "conflict") {
       expect(res.message).toContain("Cannot finalize");
-      expect(res.message).toContain(Q3_ID);
-      expect(res.message).not.toContain(Q2_ID + ",");
+      expect(res.message).toContain("1 manual question still needs grading");
+      expect(res.message.length).toBeLessThanOrEqual(160);
+      expect(res.pendingQuestionIds).toEqual([Q3_ID]);
+      expect(res.pendingManualCount).toBe(1);
     }
     // The attempt row was never updated to graded.
     expect(calls.some((c) => c.table === "lms_quiz_attempts" && c.op === "update")).toBe(false);
@@ -494,8 +499,10 @@ describe("gradeQuizAttempt manual grading edge cases (PR #906 S1/S2)", () => {
     });
     expect(res.status).toBe("conflict");
     if (res.status === "conflict") {
-      expect(res.message).toContain(Q2_ID);
-      expect(res.message).toContain(Q3_ID);
+      expect(res.pendingQuestionIds).toEqual([Q2_ID, Q3_ID]);
+      expect(res.pendingManualCount).toBe(2);
+      expect(res.message.length).toBeLessThanOrEqual(160);
+      expect(res.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
     }
   });
 
@@ -566,5 +573,126 @@ describe("gradeQuizAttempt manual grading edge cases (PR #906 S1/S2)", () => {
     });
     expect(res.status).toBe("bad_request");
     expect(calls.some((c) => c.table === "lms_quiz_answers")).toBe(false);
+  });
+});
+
+describe("audit logging for service-role close/reset (PR #921 N2)", () => {
+  function setupAudit(opts: { auditError?: boolean; auditThrows?: boolean } = {}) {
+    const calls: Call[] = [];
+    const session = makeClient((call) => {
+      if (call.table === "lms_quizzes") return { data: { id: QUIZ_ID, time_limit_minutes: 30 }, error: null };
+      if (call.table === "lms_quiz_attempts") return { data: attemptRow(), error: null };
+      return { data: null, error: null };
+    }, "session", calls, () => ({ data: { attempt_id: ATTEMPT_ID, status: "submitted" }, error: null }));
+    const admin = makeClient((call) => {
+      if (call.table === "audit_logs") {
+        if (opts.auditThrows) throw new Error("audit down");
+        if (opts.auditError) return { data: null, error: { code: "42501", message: "denied" } };
+        return { data: null, error: null };
+      }
+      return { data: [{ id: ATTEMPT_ID }], error: null };
+    }, "admin", calls);
+    return { calls, session, admin };
+  }
+  const base = { quizId: QUIZ_ID, attemptId: ATTEMPT_ID, actorUserId: GRADER_ID, isAdmin: false };
+
+  it("records an audit_logs row on service-role reset with staff, quiz, attempt and student ids", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const { calls, session, admin } = setupAudit();
+    const res = await closeExpiredQuizAttempt(session, admin, { ...base, action: "reset" });
+    expect(res.status).toBe("ok");
+    const audit = calls.find((c) => c.table === "audit_logs");
+    expect(audit?.client).toBe("admin");
+    expect(audit?.op).toBe("insert");
+    expect(audit?.payload).toMatchObject({
+      user_id: GRADER_ID,
+      action: "lms_quiz_attempt_reset",
+      resource_type: "lms_quiz_attempts",
+      resource_id: ATTEMPT_ID,
+      changes: {
+        action: "reset",
+        quizId: QUIZ_ID,
+        attemptId: ATTEMPT_ID,
+        studentUserId: STUDENT_ID,
+        staffUserId: GRADER_ID,
+      },
+    });
+    expect(typeof (audit?.payload as { created_at: string }).created_at).toBe("string");
+    // Audit is written after the delete succeeded.
+    const delIdx = calls.findIndex((c) => c.op === "delete");
+    const auditIdx = calls.findIndex((c) => c.table === "audit_logs");
+    expect(auditIdx).toBeGreaterThan(delIdx);
+    const logged = info.mock.calls.map((c) => String(c[0])).find((l) => l.includes("lms_quiz_attempt_reset"));
+    expect(logged).toBeTruthy();
+    expect(JSON.parse(logged!)).toMatchObject({ staffUserId: GRADER_ID, quizId: QUIZ_ID, attemptId: ATTEMPT_ID, studentUserId: STUDENT_ID, action: "reset" });
+    info.mockRestore();
+  });
+
+  it("records an audit_logs row when staff close an expired attempt as submitted", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const { calls, session, admin } = setupAudit();
+    await closeExpiredQuizAttempt(session, admin, { ...base, action: "submit" });
+    const audit = calls.find((c) => c.table === "audit_logs");
+    expect(audit?.payload).toMatchObject({ user_id: GRADER_ID, action: "lms_quiz_attempt_closed", resource_id: ATTEMPT_ID });
+    info.mockRestore();
+  });
+
+  it("does not write an audit row when the reset is rejected", async () => {
+    const { calls, session, admin } = setupAudit();
+    const res = await closeExpiredQuizAttempt(session, admin, { ...base, actorUserId: STUDENT_ID, action: "reset" });
+    expect(res.status).toBe("forbidden");
+    expect(calls.some((c) => c.table === "audit_logs")).toBe(false);
+  });
+
+  it("still succeeds when the audit insert fails or throws", async () => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    for (const opts of [{ auditError: true }, { auditThrows: true }]) {
+      const { session, admin } = setupAudit(opts);
+      const res = await closeExpiredQuizAttempt(session, admin, { ...base, action: "reset" });
+      expect(res.status).toBe("ok");
+    }
+    expect(err).toHaveBeenCalled();
+    info.mockRestore();
+    err.mockRestore();
+  });
+});
+
+describe("finalize 409 message length (PR #921 N3)", () => {
+  it("stays <= 160 chars with many pending manual questions and no UUIDs", async () => {
+    const ids = Array.from({ length: 40 }, (_, i) =>
+      "33333333-3333-4333-8333-" + String(100000000000 + i)
+    );
+    const calls: Call[] = [];
+    const submitted = attemptRow({ status: "submitted", submitted_at: minutesAgo(5) });
+    const session = makeClient((call, mode) => {
+      if (call.table === "lms_quizzes") return { data: { id: QUIZ_ID, passing_score_pct: 50 }, error: null };
+      if (call.table === "lms_quiz_attempts") {
+        if (mode === "single") return { data: submitted, error: null };
+        return { data: submitted, error: null };
+      }
+      if (call.table === "lms_quiz_questions") {
+        return { data: ids.map((id) => ({ id, points: 5, question_type: "short_answer" })), error: null };
+      }
+      if (call.table === "lms_quiz_question_keys") return { data: [], error: null };
+      if (call.table === "lms_quiz_answers_view") return { data: [], error: null };
+      return { data: [], error: null };
+    }, "session", calls);
+    const res = await gradeQuizAttempt(session, {
+      quizId: QUIZ_ID,
+      attemptId: ATTEMPT_ID,
+      graderUserId: GRADER_ID,
+      isAdmin: false,
+      body: { finalize: true },
+    });
+    expect(res.status).toBe("conflict");
+    if (res.status === "conflict") {
+      expect(res.message.length).toBeLessThanOrEqual(160);
+      expect(res.message).toContain("40 manual questions");
+      expect(res.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/);
+      expect(res.pendingManualCount).toBe(40);
+      expect(res.pendingQuestionIds).toEqual(ids);
+    }
+    expect(calls.some((c) => c.table === "lms_quiz_attempts" && c.op === "update")).toBe(false);
   });
 });

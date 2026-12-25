@@ -90,8 +90,22 @@ describe("POST /api/lms/quizzes/[quizId]/attempts/[attemptId]/close", () => {
     expect(closeExpiredQuizAttempt).not.toHaveBeenCalled();
   });
 
-  it("defaults to action reset when no body is sent", async () => {
-    const res = await closeAttempt(closeReq(), ctx);
+  it.each([
+    ["no body", undefined],
+    ["empty body", ""],
+    ["{}", "{}"],
+    ["null action", JSON.stringify({ action: null })],
+  ])("returns 400 and never resets when action is missing (%s)", async (_label, body) => {
+    const res = await closeAttempt(closeReq(body as string | undefined), ctx);
+    expect(res.status).toBe(400);
+    const json = await res.json();
+    expect(json.error).toBe("bad_request");
+    expect(json.message).toMatch(/action is required/);
+    expect(closeExpiredQuizAttempt).not.toHaveBeenCalled();
+  });
+
+  it("accepts explicit action reset", async () => {
+    const res = await closeAttempt(closeReq(JSON.stringify({ action: "reset" })), ctx);
     expect(res.status).toBe(200);
     expect(closeExpiredQuizAttempt).toHaveBeenCalledWith(
       expect.anything(),
@@ -126,7 +140,7 @@ describe("POST /api/lms/quizzes/[quizId]/attempts/[attemptId]/close", () => {
 
   it("maps a conflict result to 409", async () => {
     vi.mocked(closeExpiredQuizAttempt).mockResolvedValue({ status: "conflict", message: "still within its time limit" });
-    const res = await closeAttempt(closeReq(), ctx);
+    const res = await closeAttempt(closeReq(JSON.stringify({ action: "reset" })), ctx);
     expect(res.status).toBe(409);
   });
 });
@@ -164,5 +178,26 @@ describe("student submit time-limit mapping", () => {
 
     const mapped = waveBResultToResponse({ status: "time_limit_exceeded", message: "x" }, "quiz submission");
     expect(mapped.status).toBe(409);
+  });
+});
+
+describe("finalize 409 conflict carries structured pending fields", () => {
+  it("includes pendingManualCount and pendingQuestionIds in the 409 body", async () => {
+    const res = waveBResultToResponse(
+      { status: "conflict", message: "Cannot finalize: 2 manual questions still need grading.", pendingManualCount: 2, pendingQuestionIds: ["a", "b"] },
+      "quiz grading"
+    );
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({
+      error: "conflict",
+      message: "Cannot finalize: 2 manual questions still need grading.",
+      pendingManualCount: 2,
+      pendingQuestionIds: ["a", "b"],
+    });
+  });
+
+  it("leaves other conflicts unchanged", async () => {
+    const res = waveBResultToResponse({ status: "conflict", message: "x" }, "quiz");
+    expect(await res.json()).toEqual({ error: "conflict", message: "x" });
   });
 });

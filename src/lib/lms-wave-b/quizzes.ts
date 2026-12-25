@@ -1288,9 +1288,15 @@ export async function gradeQuizAttempt(
     // Grades submitted in this request are already saved. Keep the attempt
     // un-finalized (status stays 'submitted', or 'graded' if it already was)
     // and tell the grader exactly what is left.
+    // PR #921 N3: keep <= 160 chars so the Wave B client shows it verbatim
+    // (formatFriendlyWaveBError replaces longer 409 messages). No raw UUIDs;
+    // the pending IDs go in structured fields instead.
+    const n = pendingQuestionIds.length;
     return {
       status: "conflict",
-      message: `Cannot finalize: ${pendingQuestionIds.length} manual question(s) still need grading (${pendingQuestionIds.join(", ")}). Any grades sent in this request were saved and the attempt was not finalized. Grade the remaining questions, or send finalize: false to save without finalizing.`,
+      message: `Cannot finalize: ${n} manual question${n === 1 ? "" : "s"} still need${n === 1 ? "s" : ""} grading. Grades sent were saved. Grade the rest, or save without finalizing.`,
+      pendingManualCount: n,
+      pendingQuestionIds,
     };
   }
   const nextStatus: QuizAttemptStatus = finalize ? "graded" : attempt.status;
@@ -1467,6 +1473,15 @@ export async function closeExpiredQuizAttempt(
     if (!Array.isArray(deleted) || deleted.length === 0) {
       return { status: "conflict", message: "Attempt changed before it could be reset. Reload and try again." };
     }
+    await recordAttemptCloseAudit(adminClient, {
+      actorUserId: params.actorUserId,
+      quizId,
+      attemptId,
+      studentUserId: attempt.student_user_id,
+      attemptNo: attempt.attempt_no,
+      startedAt: attempt.started_at,
+      action: "reset",
+    });
     return {
       status: "ok",
       data: {
@@ -1491,6 +1506,15 @@ export async function closeExpiredQuizAttempt(
   if (!Array.isArray(closed) || closed.length === 0) {
     return { status: "conflict", message: "Attempt changed before it could be closed. Reload and try again." };
   }
+  await recordAttemptCloseAudit(adminClient, {
+    actorUserId: params.actorUserId,
+    quizId,
+    attemptId,
+    studentUserId: attempt.student_user_id,
+    attemptNo: attempt.attempt_no,
+    startedAt: attempt.started_at,
+    action: "submit",
+  });
 
   // Auto-grade objective questions as the staff caller (542 allows graders).
   let autoGrade: AutoGradeSummaryDto | null = null;
@@ -1534,4 +1558,59 @@ export async function closeExpiredQuizAttempt(
       autoGradeError,
     },
   };
+}
+
+/**
+ * PR #921 N2: audit trail for service-role close/reset of expired attempts.
+ * Writes to the existing public.audit_logs table (001; service role bypasses
+ * its RLS) and emits a structured console.info JSON line. Best-effort: a
+ * failed audit write is logged and never fails the close/reset itself,
+ * matching the repo convention of logging audit insert errors.
+ */
+async function recordAttemptCloseAudit(
+  adminClient: Client,
+  entry: {
+    actorUserId: string;
+    quizId: string;
+    attemptId: string;
+    studentUserId: string;
+    attemptNo: number;
+    startedAt: string;
+    action: CloseExpiredAttemptAction;
+  }
+): Promise<void> {
+  const at = new Date().toISOString();
+  const changes = {
+    action: entry.action,
+    quizId: entry.quizId,
+    attemptId: entry.attemptId,
+    studentUserId: entry.studentUserId,
+    attemptNo: entry.attemptNo,
+    startedAt: entry.startedAt,
+    staffUserId: entry.actorUserId,
+    via: "service_role",
+    at,
+  };
+  console.info(
+    JSON.stringify({
+      audit: "lms_quiz_attempt_" + (entry.action === "reset" ? "reset" : "closed"),
+      ...changes,
+    })
+  );
+  try {
+    const { error } = await adminClient.from("audit_logs").insert({
+      user_id: entry.actorUserId,
+      action: entry.action === "reset" ? "lms_quiz_attempt_reset" : "lms_quiz_attempt_closed",
+      resource_type: "lms_quiz_attempts",
+      resource_id: entry.attemptId,
+      changes,
+      created_at: at,
+    });
+    if (error) {
+      const pgErr = extractPgError(error);
+      console.error("[lms-wave-b] audit_logs insert failed for attempt close:", pgErr.code ?? "", pgErr.message);
+    }
+  } catch (e) {
+    console.error("[lms-wave-b] audit_logs insert threw for attempt close:", e instanceof Error ? e.message : String(e));
+  }
 }
