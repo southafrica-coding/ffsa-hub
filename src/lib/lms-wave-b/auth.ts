@@ -112,6 +112,9 @@ async function isActiveTrainingMember(supabase: Client, userId: string): Promise
     .from("staff_ministries")
     .select("id")
     .eq("slug", TRAINING_DEPARTMENT_SLUG)
+    // Match migration 540 lms_training_ministry_id(): a deactivated Training
+    // department grants no Training-member access (PR #906 S6).
+    .eq("is_active", true)
     .maybeSingle();
   if (minErr || !ministry?.id) return false;
 

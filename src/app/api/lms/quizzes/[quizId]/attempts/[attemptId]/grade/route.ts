@@ -49,6 +49,8 @@ export async function POST(request: Request, context: RouteContext) {
     graderUserId: auth.userId,
     isAdmin: accessRes.access.isAdmin,
     body: parsed.body,
+    // Service role is used only to record a grade on a blank (unanswered) question.
+    adminClient: admin,
   });
   return waveBResultToResponse(result, "quiz grading");
 }

@@ -87,6 +87,16 @@ export function waveBErrorResponse(
       { status: 409 }
     );
   }
+  if (/quiz time limit exceeded/i.test(err?.message ?? "")) {
+    return NextResponse.json(
+      {
+        error: "time_limit_exceeded",
+        message:
+          "The quiz time limit has expired, so this attempt could not be submitted. Your saved answers are kept. Ask your instructor to close or reset this attempt.",
+      },
+      { status: 409 }
+    );
+  }
   if (code === "22023" || code === "23514" || code === "23503" || code === "22P02") {
     return NextResponse.json(
       { error: "invalid_request", message: "Request violated a data constraint." },
@@ -121,6 +131,11 @@ export function waveBResultToResponse<T>(
       return NextResponse.json({ error: "bad_request", message: result.message }, { status: 400 });
     case "conflict":
       return NextResponse.json({ error: "conflict", message: result.message }, { status: 409 });
+    case "time_limit_exceeded":
+      return NextResponse.json(
+        { error: "time_limit_exceeded", message: result.message },
+        { status: 409 }
+      );
     case "error":
       return waveBErrorResponse(result.error, context);
   }

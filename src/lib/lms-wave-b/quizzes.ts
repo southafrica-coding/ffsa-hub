@@ -12,6 +12,7 @@ import {
   type QuizQuestionType,
   type QuizStatus,
   type StudentLookup,
+  type WaveBError,
   type WaveBResult,
 } from "./types";
 import { chunk, extractPgError, fetchAllPages, isUuid } from "./auth";
@@ -1007,7 +1008,13 @@ export async function submitQuizAttempt(
     .eq("quiz_id", params.quizId)
     .select(ATTEMPT_COLUMNS)
     .single();
-  if (subErr) return { status: "error", error: extractPgError(subErr) };
+  if (subErr) {
+    const pgErr = extractPgError(subErr);
+    if (isQuizTimeLimitError(pgErr)) {
+      return { status: "time_limit_exceeded", message: QUIZ_TIME_LIMIT_EXCEEDED_MESSAGE };
+    }
+    return { status: "error", error: pgErr };
+  }
 
   // Run 542 SECURITY DEFINER auto-grading RPC
   const { data: agRaw, error: agErr } = await supabase.rpc("lms_auto_grade_quiz_attempt", {
@@ -1067,8 +1074,22 @@ export async function gradeQuizAttempt(
     graderUserId: string;
     isAdmin: boolean;
     body: Record<string, unknown>;
+    /**
+     * Service-role client, used ONLY to insert a graded placeholder row for a
+     * question the student left blank (542 lets only the attempt student insert
+     * answers, and only while in_progress). Callers must authorize canGrade first.
+     */
+    adminClient?: Client;
   }
-): Promise<WaveBResult<{ attempt: QuizAttemptDto; answers: QuizAnswerDto[] }>> {
+): Promise<
+  WaveBResult<{
+    attempt: QuizAttemptDto;
+    answers: QuizAnswerDto[];
+    pendingManualCount: number;
+    pendingQuestionIds: string[];
+    finalized: boolean;
+  }>
+> {
   const { quizId, attemptId, graderUserId, isAdmin, body } = params;
 
   const [quizRes, attemptRes, questionsRes] = await Promise.all([
@@ -1081,7 +1102,7 @@ export async function gradeQuizAttempt(
       .maybeSingle(),
     supabase
       .from("lms_quiz_questions")
-      .select("id, points")
+      .select("id, points, question_type")
       .eq("quiz_id", quizId),
   ]);
 
@@ -1102,10 +1123,16 @@ export async function gradeQuizAttempt(
   }
 
   const pointsByQuestion = new Map<string, number>();
+  const typeByQuestion = new Map<string, QuizQuestionType>();
   let totalMaxPoints = 0;
-  for (const q of (questionsRes.data ?? []) as Array<{ id: string; points: number | string }>) {
+  for (const q of (questionsRes.data ?? []) as Array<{
+    id: string;
+    points: number | string;
+    question_type?: QuizQuestionType;
+  }>) {
     const pts = Number(q.points);
     pointsByQuestion.set(q.id, pts);
+    if (q.question_type) typeByQuestion.set(q.id, q.question_type);
     totalMaxPoints += pts;
   }
 
@@ -1115,6 +1142,14 @@ export async function gradeQuizAttempt(
       return { status: "bad_request", message: "grades must be an array" };
     }
     const nowIso = new Date().toISOString();
+    // Validate every entry before writing anything, so a bad entry never leaves
+    // a partially applied grade batch behind.
+    const parsedGrades: Array<{
+      questionId: string;
+      pointsAwarded: number;
+      isCorrect: boolean;
+      feedback: string | null;
+    }> = [];
     for (const entry of grades) {
       if (!entry || typeof entry !== "object") {
         return { status: "bad_request", message: "Each grade entry must be an object" };
@@ -1146,20 +1181,74 @@ export async function gradeQuizAttempt(
             ? g.feedback.trim() || null
             : null;
 
+      parsedGrades.push({
+        questionId: questionId as string,
+        pointsAwarded,
+        isCorrect,
+        feedback,
+      });
+    }
+
+    for (const g of parsedGrades) {
+      const gradePatch = {
+        is_correct: g.isCorrect,
+        points_awarded: g.pointsAwarded,
+        feedback: g.feedback,
+        graded_by: graderUserId,
+        graded_at: nowIso,
+      };
       // N1: explicit safe columns on UPDATE (never .select() or .select("*"))
-      const { error: updErr } = await supabase
+      const { data: updRows, error: updErr } = await supabase
         .from("lms_quiz_answers")
-        .update({
-          is_correct: isCorrect,
-          points_awarded: pointsAwarded,
-          feedback,
-          graded_by: graderUserId,
-          graded_at: nowIso,
-        })
+        .update(gradePatch)
         .eq("attempt_id", attemptId)
-        .eq("question_id", questionId)
+        .eq("question_id", g.questionId)
         .select(LMS_QUIZ_ANSWERS_SAFE_COLUMNS);
       if (updErr) return { status: "error", error: extractPgError(updErr) };
+
+      if (!Array.isArray(updRows) || updRows.length === 0) {
+        // PR #906 S2: the student left this question blank, so no answer row
+        // exists and the UPDATE matched nothing. Insert a graded blank row so
+        // the grade is recorded instead of silently dropped.
+        if (!params.adminClient) {
+          return {
+            status: "conflict",
+            message: `Question ${g.questionId} has no answer from the student and could not be graded. Please try again or contact an administrator.`,
+          };
+        }
+        // N1: explicit safe columns on INSERT ... RETURNING (never .select("*"))
+        const { data: insRows, error: insErr } = await params.adminClient
+          .from("lms_quiz_answers")
+          .insert({ attempt_id: attemptId, question_id: g.questionId, answer_json: null, ...gradePatch })
+          .select(LMS_QUIZ_ANSWERS_SAFE_COLUMNS);
+        if (insErr) {
+          const pgErr = extractPgError(insErr);
+          if (pgErr.code === "23505") {
+            // Row appeared concurrently: grade it with the session client.
+            const { data: retryRows, error: retryErr } = await supabase
+              .from("lms_quiz_answers")
+              .update(gradePatch)
+              .eq("attempt_id", attemptId)
+              .eq("question_id", g.questionId)
+              .select(LMS_QUIZ_ANSWERS_SAFE_COLUMNS);
+            if (retryErr) return { status: "error", error: extractPgError(retryErr) };
+            if (!Array.isArray(retryRows) || retryRows.length === 0) {
+              return {
+                status: "conflict",
+                message: `Grade for question ${g.questionId} could not be saved. Please reload and try again.`,
+              };
+            }
+            continue;
+          }
+          return { status: "error", error: pgErr };
+        }
+        if (!Array.isArray(insRows) || insRows.length === 0) {
+          return {
+            status: "conflict",
+            message: `Grade for question ${g.questionId} could not be saved. Please reload and try again.`,
+          };
+        }
+      }
     }
   }
 
@@ -1180,7 +1269,30 @@ export async function gradeQuizAttempt(
   const passingPct = toNum(quiz.passing_score_pct);
   const passed = passingPct !== null ? percentage >= passingPct : null;
 
+  // PR #906 S1: never finalize while a manual question is still ungraded.
+  // Manual = short_answer, or an objective question without an answer key
+  // (same rule as 542 lms_auto_grade_quiz_attempt). A manual question counts as
+  // graded only when its answer row has graded_at and points_awarded set.
+  const pending = await findPendingManualQuestions(
+    supabase,
+    attemptId,
+    [...pointsByQuestion.keys()],
+    typeByQuestion,
+    (viewRows ?? []) as DbAnswerViewRow[]
+  );
+  if (pending.error) return { status: "error", error: pending.error };
+  const pendingQuestionIds = pending.ids;
+
   const finalize = body.finalize !== false;
+  if (finalize && pendingQuestionIds.length > 0) {
+    // Grades submitted in this request are already saved. Keep the attempt
+    // un-finalized (status stays 'submitted', or 'graded' if it already was)
+    // and tell the grader exactly what is left.
+    return {
+      status: "conflict",
+      message: `Cannot finalize: ${pendingQuestionIds.length} manual question(s) still need grading (${pendingQuestionIds.join(", ")}). Any grades sent in this request were saved and the attempt was not finalized. Grade the remaining questions, or send finalize: false to save without finalizing.`,
+    };
+  }
   const nextStatus: QuizAttemptStatus = finalize ? "graded" : attempt.status;
 
   const { data: updatedAttempt, error: finalErr } = await supabase
@@ -1200,11 +1312,226 @@ export async function gradeQuizAttempt(
     .single();
   if (finalErr) return { status: "error", error: extractPgError(finalErr) };
 
+  const finalAttempt = mapAttempt(updatedAttempt as DbAttemptRow);
   return {
     status: "ok",
     data: {
-      attempt: mapAttempt(updatedAttempt as DbAttemptRow),
+      attempt: finalAttempt,
       answers,
+      pendingManualCount: pendingQuestionIds.length,
+      pendingQuestionIds,
+      finalized: finalAttempt.status === "graded",
+    },
+  };
+}
+
+async function findPendingManualQuestions(
+  supabase: Client,
+  attemptId: string,
+  questionIds: string[],
+  typeByQuestion: Map<string, QuizQuestionType>,
+  viewRows: DbAnswerViewRow[]
+): Promise<{ ids: string[]; error: null } | { ids: string[]; error: WaveBError }> {
+  void attemptId;
+  if (questionIds.length === 0) return { ids: [], error: null };
+  const { data: keyRows, error: keyErr } = await supabase
+    .from("lms_quiz_question_keys")
+    .select("question_id, correct_answer_json")
+    .in("question_id", questionIds);
+  if (keyErr) return { ids: [], error: extractPgError(keyErr) };
+  const keyed = new Set(
+    ((keyRows ?? []) as Array<{ question_id: string; correct_answer_json: unknown }>)
+      .filter((k) => k.correct_answer_json !== null && k.correct_answer_json !== undefined)
+      .map((k) => k.question_id)
+  );
+
+  const byQuestion = new Map<string, DbAnswerViewRow>();
+  for (const row of viewRows) byQuestion.set(row.question_id, row);
+
+  const ids: string[] = [];
+  for (const qid of questionIds) {
+    const type = typeByQuestion.get(qid);
+    const objective =
+      type === "multiple_choice" || type === "multi_select" || type === "true_false";
+    const manual = !objective || !keyed.has(qid);
+    if (!manual) continue;
+    const row = byQuestion.get(qid);
+    const graded =
+      Boolean(row) &&
+      row!.graded_at !== null &&
+      row!.graded_at !== undefined &&
+      row!.points_awarded !== null &&
+      row!.points_awarded !== undefined;
+    if (!graded) ids.push(qid);
+  }
+  return { ids, error: null };
+}
+
+export const QUIZ_TIME_LIMIT_EXCEEDED_MESSAGE =
+  "The quiz time limit has expired, so this attempt could not be submitted. Your saved answers are kept. Ask your instructor to close or reset this attempt.";
+
+/** 542 lms_quiz_attempts_guard raises 'quiz time limit exceeded' (ERRCODE 23514). */
+export function isQuizTimeLimitError(error: WaveBError | null | undefined): boolean {
+  if (!error) return false;
+  return /quiz time limit exceeded/i.test(error.message ?? "");
+}
+
+export type CloseExpiredAttemptAction = "reset" | "submit";
+
+/**
+ * Instructor/staff closes an expired in_progress timed attempt (PR #906 S3,
+ * PR #908 nit 2). 542's attempts guard refuses any grader UPDATE of an
+ * unsubmitted attempt ("cannot grade an unsubmitted attempt"), so the write
+ * runs on the service-role client AFTER the route has verified canGrade.
+ *
+ * - action "reset" (default): deletes the expired attempt (answers cascade),
+ *   so it no longer blocks a new attempt and no longer counts toward
+ *   max_attempts. The student can start again.
+ * - action "submit": marks the attempt submitted with the answers saved so
+ *   far (submitted_at = now) so staff can grade it. It still counts toward
+ *   max_attempts.
+ */
+export async function closeExpiredQuizAttempt(
+  supabase: Client,
+  adminClient: Client,
+  params: {
+    quizId: string;
+    attemptId: string;
+    actorUserId: string;
+    isAdmin: boolean;
+    action: CloseExpiredAttemptAction;
+  }
+): Promise<
+  WaveBResult<
+    | { action: "reset"; quizId: string; attemptId: string; studentUserId: string; deleted: true }
+    | {
+        action: "submit";
+        quizId: string;
+        attempt: QuizAttemptDto;
+        autoGrade: AutoGradeSummaryDto | null;
+        autoGradeError: string | null;
+      }
+  >
+> {
+  const { quizId, attemptId } = params;
+  const [quizRes, attemptRes] = await Promise.all([
+    supabase.from("lms_quizzes").select("id, time_limit_minutes").eq("id", quizId).maybeSingle(),
+    supabase
+      .from("lms_quiz_attempts")
+      .select(ATTEMPT_COLUMNS)
+      .eq("id", attemptId)
+      .eq("quiz_id", quizId)
+      .maybeSingle(),
+  ]);
+  if (quizRes.error) return { status: "error", error: extractPgError(quizRes.error) };
+  if (attemptRes.error) return { status: "error", error: extractPgError(attemptRes.error) };
+  if (!quizRes.data) return { status: "not_found", message: "Quiz not found" };
+  if (!attemptRes.data) return { status: "not_found", message: "Attempt not found" };
+
+  const quiz = quizRes.data as { id: string; time_limit_minutes: number | null };
+  const attempt = attemptRes.data as DbAttemptRow;
+
+  if (!params.isAdmin && attempt.student_user_id === params.actorUserId) {
+    return { status: "forbidden", message: "Staff cannot close or reset their own quiz attempt" };
+  }
+  if (attempt.status !== "in_progress" || attempt.submitted_at !== null) {
+    return {
+      status: "conflict",
+      message: "Only an in-progress attempt can be closed or reset; this attempt is already submitted",
+    };
+  }
+  if (quiz.time_limit_minutes === null || quiz.time_limit_minutes === undefined) {
+    return {
+      status: "conflict",
+      message: "This quiz has no time limit, so the attempt cannot be expired",
+    };
+  }
+  const deadline = Date.parse(attempt.started_at) + quiz.time_limit_minutes * 60_000;
+  if (!Number.isFinite(deadline) || Date.now() <= deadline) {
+    return {
+      status: "conflict",
+      message: "This attempt is still within its time limit and cannot be closed or reset yet",
+    };
+  }
+
+  if (params.action === "reset") {
+    const { data: deleted, error: delErr } = await adminClient
+      .from("lms_quiz_attempts")
+      .delete()
+      .eq("id", attemptId)
+      .eq("quiz_id", quizId)
+      .eq("status", "in_progress")
+      .is("submitted_at", null)
+      .select("id");
+    if (delErr) return { status: "error", error: extractPgError(delErr) };
+    if (!Array.isArray(deleted) || deleted.length === 0) {
+      return { status: "conflict", message: "Attempt changed before it could be reset. Reload and try again." };
+    }
+    return {
+      status: "ok",
+      data: {
+        action: "reset",
+        quizId,
+        attemptId,
+        studentUserId: attempt.student_user_id,
+        deleted: true,
+      },
+    };
+  }
+
+  const { data: closed, error: closeErr } = await adminClient
+    .from("lms_quiz_attempts")
+    .update({ status: "submitted", submitted_at: new Date().toISOString() })
+    .eq("id", attemptId)
+    .eq("quiz_id", quizId)
+    .eq("status", "in_progress")
+    .is("submitted_at", null)
+    .select(ATTEMPT_COLUMNS);
+  if (closeErr) return { status: "error", error: extractPgError(closeErr) };
+  if (!Array.isArray(closed) || closed.length === 0) {
+    return { status: "conflict", message: "Attempt changed before it could be closed. Reload and try again." };
+  }
+
+  // Auto-grade objective questions as the staff caller (542 allows graders).
+  let autoGrade: AutoGradeSummaryDto | null = null;
+  let autoGradeError: string | null = null;
+  const { data: agRaw, error: agErr } = await supabase.rpc("lms_auto_grade_quiz_attempt", {
+    p_attempt_id: attemptId,
+  });
+  if (agErr) {
+    const pgErr = extractPgError(agErr);
+    console.error("[lms-wave-b] auto-grade after closing expired attempt:", pgErr.code ?? "", pgErr.message);
+    autoGradeError = "Attempt was closed, but automatic grading did not run. Grade it manually.";
+  } else {
+    const ag = (agRaw ?? {}) as Record<string, unknown>;
+    autoGrade = {
+      attemptId: String(ag.attempt_id ?? attemptId),
+      status: (ag.status as QuizAttemptStatus) ?? "submitted",
+      scorePoints: Number(ag.score_points ?? 0),
+      maxPoints: Number(ag.max_points ?? 0),
+      percentage: Number(ag.percentage ?? 0),
+      passed: typeof ag.passed === "boolean" ? ag.passed : null,
+      autoGradedCount: Number(ag.auto_graded_count ?? 0),
+      pendingManualCount: Number(ag.pending_manual_count ?? 0),
+    };
+  }
+
+  const { data: reloaded, error: reloadErr } = await supabase
+    .from("lms_quiz_attempts")
+    .select(ATTEMPT_COLUMNS)
+    .eq("id", attemptId)
+    .eq("quiz_id", quizId)
+    .maybeSingle();
+  if (reloadErr) return { status: "error", error: extractPgError(reloadErr) };
+
+  return {
+    status: "ok",
+    data: {
+      action: "submit",
+      quizId,
+      attempt: mapAttempt((reloaded ?? closed[0]) as DbAttemptRow),
+      autoGrade,
+      autoGradeError,
     },
   };
 }
