@@ -109,3 +109,51 @@ describe("GET /api/email/unsubscribe", () => {
     expect(state.admin).toBeNull();
   });
 });
+
+describe("POST /api/email/unsubscribe token location and age", () => {
+  it("accepts the token in the urlencoded body when the query string lost it", async () => {
+    const t = signPrefsToken("c-1", "cmp-1");
+    const res = await POST(
+      new Request("https://www.ffsahub.com/api/email/unsubscribe", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: `List-Unsubscribe=One-Click&t=${encodeURIComponent(t)}`,
+      })
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("accepts the workflow parameter name token=", async () => {
+    const t = signPrefsToken("c-1", null);
+    const res = await POST(
+      new Request(`https://www.ffsahub.com/api/email/unsubscribe?token=${encodeURIComponent(t)}`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "List-Unsubscribe=One-Click",
+      })
+    );
+    expect(res.status).toBe(200);
+  });
+
+  it("a legacy token older than 30 days still unsubscribes", async () => {
+    const crypto = await import("crypto");
+    const b64 = (b: Buffer) => b.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const body = b64(Buffer.from(JSON.stringify({ c: "c-old", cmp: null, exp: Math.floor(Date.now() / 1000) - 60 * 86400 })));
+    const sig = b64(crypto.createHmac("sha256", "test-secret-not-real").update(body).digest());
+    const res = await POST(oneClick(`${body}.${sig}`));
+    expect(res.status).toBe(200);
+  });
+
+  it("a tampered body token is rejected", async () => {
+    const t = signPrefsToken("c-1", null);
+    const res = await POST(
+      new Request("https://www.ffsahub.com/api/email/unsubscribe", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: `List-Unsubscribe=One-Click&t=${encodeURIComponent(t.slice(0, -2) + "zz")}`,
+      })
+    );
+    expect(res.status).toBe(400);
+    expect(state.admin).toBeNull();
+  });
+});

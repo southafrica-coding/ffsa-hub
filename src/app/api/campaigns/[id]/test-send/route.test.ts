@@ -13,8 +13,14 @@ const state = vi.hoisted(() => ({
 }));
 
 vi.mock("server-only", () => ({}));
+const chain = () => {
+  const q: Record<string, unknown> = {};
+  for (const m of ["select", "ilike", "eq", "limit"]) q[m] = () => q;
+  q.maybeSingle = async () => ({ data: null });
+  return q;
+};
 vi.mock("@/lib/supabase/server", () => ({
-  createClient: async () => ({}),
+  createClient: async () => ({ from: () => chain() }),
 }));
 vi.mock("@/lib/supabase/admin", () => ({
   createAdminClient: () => ({}),
@@ -27,7 +33,7 @@ vi.mock("@/lib/api-auth", () => ({
 vi.mock("@/services/campaigns", () => ({
   getCampaignById: async () => ({ data: state.campaign, error: null }),
 }));
-vi.mock("@/services/brand", () => ({
+vi.mock("@/services/brand", async (orig) => ({ ...(await orig<typeof import("@/services/brand")>()),
   getEffectiveBrand: async () => ({}),
 }));
 vi.mock("@/lib/email/resend-send", () => ({
@@ -67,7 +73,7 @@ describe("POST /api/campaigns/[id]/test-send placeholder signature", () => {
     const res = await POST(
       new Request("https://www.ffsahub.com/api/campaigns/cmp-1/test-send", {
         method: "POST",
-        body: JSON.stringify({ to: "ada@example.com" }),
+        body: JSON.stringify({ to: "jackery.kilman@gmail.com" }),
       }),
       { params: Promise.resolve({ id: "cmp-1" }) }
     );
@@ -81,11 +87,50 @@ describe("POST /api/campaigns/[id]/test-send placeholder signature", () => {
     const res = await POST(
       new Request("https://www.ffsahub.com/api/campaigns/cmp-1/test-send", {
         method: "POST",
-        body: JSON.stringify({ to: "ada@example.com" }),
+        body: JSON.stringify({ to: "jackery.kilman@gmail.com" }),
       }),
       { params: Promise.resolve({ id: "cmp-1" }) }
     );
     expect(res.status).toBe(400);
     expect(state.sent).toBe(0);
   });
+});
+
+describe("POST /api/campaigns/[id]/test-send preview recipient allowlist", () => {
+  const call = (body: unknown) =>
+    POST(
+      new Request("https://www.ffsahub.com/api/campaigns/cmp-1/test-send", {
+        method: "POST",
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ id: "cmp-1" }) }
+    );
+
+  beforeEach(() => {
+    const c = plain({ name: "Ada", role: "Producer" });
+    (c.body_source as { design: unknown }).design = { layout: "newsletter" };
+    state.campaign = c;
+  });
+
+  it("allows jackery.kilman@gmail.com (case-insensitive)", async () => {
+    const res = await call({ to: "Jackery.Kilman@Gmail.com" });
+    expect(res.status).toBe(200);
+    expect(state.sent).toBe(1);
+  });
+
+  it("defaults a missing recipient to the allowlisted address", async () => {
+    const res = await call({});
+    expect(res.status).toBe(200);
+    expect((await res.json()).to).toBe("jackery.kilman@gmail.com");
+    expect(state.sent).toBe(1);
+  });
+
+  it.each(["ada@example.com", "jack@ffsouthafrica.com", "jackery.kilman+x@gmail.com", "jackery.kilman@gmail.com.evil.com"])(
+    "blocks %s with 403 and does not send",
+    async (to) => {
+      const res = await call({ to });
+      expect(res.status).toBe(403);
+      expect(state.sent).toBe(0);
+    }
+  );
 });
