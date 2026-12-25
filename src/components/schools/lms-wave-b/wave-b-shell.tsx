@@ -5,6 +5,40 @@ import { useState } from "react";
 import { ArrowLeft, AlertTriangle, RefreshCw, Trash2 } from "lucide-react";
 import { Masthead } from "@/components/ffsa";
 
+/**
+ * Staff links back to the Wave A Training Classroom screens (Classrooms,
+ * Needs grading, Gradebook) so the course builder, quizzes and student
+ * progress screens are never a dead end. Staff-only: rendered solely by
+ * CourseWaveBHeader on /departments/[slug]/lms/courses/* pages.
+ */
+export function TrainingLmsSectionLinks({ slug }: { slug: string }) {
+  const base = `/departments/${encodeURIComponent(slug)}/lms`;
+  const links = [
+    { label: "Classrooms", href: base },
+    { label: "Needs grading", href: `${base}/grading` },
+    { label: "Gradebook", href: `${base}/gradebook` },
+  ];
+  return (
+    <nav
+      aria-label="Training Classroom sections"
+      className="flex flex-wrap items-center gap-x-1 gap-y-0 border-b border-rule bg-bone px-5 md:px-8"
+    >
+      <span className="mr-1 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
+        Go to
+      </span>
+      {links.map((link) => (
+        <Link
+          key={link.href}
+          href={link.href}
+          className="inline-flex min-h-11 items-center px-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-ink underline decoration-rule underline-offset-4 hover:decoration-ink"
+        >
+          {link.label}
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
 export type CourseWaveBTab = "builder" | "quizzes" | "progress";
 
 export function CourseWaveBHeader({
@@ -33,14 +67,15 @@ export function CourseWaveBHeader({
     <>
       <div className="border-b border-rule bg-bone px-5 py-2 md:px-8">
         <Link
-          href={`/departments/${encodeURIComponent(slug)}`}
+          href={`/departments/${encodeURIComponent(slug)}/lms`}
           className="inline-flex min-h-11 items-center gap-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)] hover:text-ink"
         >
           <ArrowLeft className="h-3.5 w-3.5" aria-hidden />
-          Training Department
+          Classroom &amp; LMS
         </Link>
       </div>
       <Masthead context={context} title={title} actions={actions} />
+      <TrainingLmsSectionLinks slug={slug} />
       <nav
         aria-label="Course workspace navigation"
         className="flex flex-wrap items-end gap-1 border-b border-ink bg-white px-5 pt-3 md:px-8"
@@ -216,27 +251,33 @@ export function ConfirmDeleteButton({
   );
 }
 
-/** Student cross-navigation between My progress and the quiz runner (>= 44px targets). */
+export type StudentClassroomTab = "classroom" | "grades" | "progress" | "quiz";
+
+/**
+ * Student cross-navigation between Classroom, My grades (Wave A) and
+ * My progress / Quiz (Wave B). Every student classroom screen shows the
+ * same four destinations (>= 44px targets), so none of them is a dead end.
+ */
 export function StudentWaveBNav({
   enrollmentId,
   active,
   quizId,
 }: {
   enrollmentId: string;
-  active: "progress" | "quiz";
-  /** When on My progress, the quiz to jump back to (if known). */
+  active: StudentClassroomTab;
+  /** The quiz to link to, when known (the runner passes its own quizId). */
   quizId?: string | null;
 }) {
   const base = `/my-schools/${encodeURIComponent(enrollmentId)}`;
-  const items: Array<{ key: "progress" | "quiz"; label: string; href: string }> = [
+  const items: Array<{ key: StudentClassroomTab; label: string; href: string }> = [
+    { key: "classroom", label: "Classroom", href: base },
+    { key: "grades", label: "My grades", href: `${base}/grades` },
     { key: "progress", label: "My progress", href: `${base}/progress` },
   ];
-  if (active === "quiz" || quizId) {
-    items.push({
-      key: "quiz",
-      label: "Quiz",
-      href: quizId ? `${base}/quizzes/${encodeURIComponent(quizId)}` : "#",
-    });
+  if (quizId) {
+    items.push({ key: "quiz", label: "Quiz", href: `${base}/quizzes/${encodeURIComponent(quizId)}` });
+  } else if (active === "quiz") {
+    items.push({ key: "quiz", label: "Quiz", href: "#" });
   }
   return (
     <nav

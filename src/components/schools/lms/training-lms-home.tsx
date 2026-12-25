@@ -5,6 +5,60 @@ import { TrainingLmsHeader } from "./training-lms-nav";
 import { trainingLmsPaths } from "@/app/(admin)/departments/[slug]/lms/has-training-lms";
 import type { TrainingLmsOverview } from "@/app/(admin)/departments/[slug]/lms/_lib/load-training-lms";
 
+const COURSE_TOOL_LINK =
+  "inline-flex min-h-11 items-center border border-rule bg-white px-3 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-ink hover:border-ink";
+
+/**
+ * Entry points from the Wave A Classrooms home into the Wave B course
+ * screens (Modules & lessons builder, Quizzes, Student progress).
+ */
+export function SchoolCourseTools({
+  slug,
+  courses,
+}: {
+  slug: string;
+  courses: Array<{ id: string; title: string; published: boolean }>;
+}) {
+  const base = `/departments/${encodeURIComponent(slug)}/lms/courses`;
+  return (
+    <div className="mt-3 border-t border-rule pt-3">
+      <p className="font-mono text-[9px] font-bold uppercase tracking-[0.12em] text-[color:var(--text-secondary)]">
+        Course tools
+      </p>
+      {courses.length === 0 ? (
+        <p className="mt-1.5 text-xs text-[color:var(--text-secondary)]">
+          No courses yet. Add a course in the school classroom to build modules, lessons and quizzes.
+        </p>
+      ) : (
+        <ul className="mt-2 space-y-3">
+          {courses.map((course) => {
+            const courseBase = `${base}/${encodeURIComponent(course.id)}`;
+            return (
+              <li key={course.id} className="min-w-0">
+                <p className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-semibold text-ink">
+                  <span className="min-w-0 break-words">{course.title}</span>
+                  {course.published ? null : <StatusPill tone="quiet">Draft</StatusPill>}
+                </p>
+                <div className="mt-1.5 flex flex-wrap gap-2">
+                  <Link href={`${courseBase}/builder`} className={COURSE_TOOL_LINK} aria-label={`Modules & lessons for ${course.title}`}>
+                    Modules &amp; lessons
+                  </Link>
+                  <Link href={`${courseBase}/quizzes`} className={COURSE_TOOL_LINK} aria-label={`Quizzes for ${course.title}`}>
+                    Quizzes
+                  </Link>
+                  <Link href={`${courseBase}/progress`} className={COURSE_TOOL_LINK} aria-label={`Student progress for ${course.title}`}>
+                    Student progress
+                  </Link>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function TrainingLmsHome({
   slug,
   overview,
@@ -163,6 +217,8 @@ export function TrainingLmsHome({
                     Classroom
                   </Link>
                 </div>
+
+                <SchoolCourseTools slug={slug} courses={school.courses ?? []} />
               </article>
             ))}
           </div>
