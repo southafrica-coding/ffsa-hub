@@ -122,7 +122,7 @@ describe("agreement client", () => {
     expect(JSON.stringify(failed)).not.toContain("exploded");
   });
 
-  it("wording is the single placeholder for any non-empty version; empty or missing has none", () => {
+  it("wording is the signed-off text for any non-empty version; empty or missing has none", () => {
     expect(agreementWording(KNOWN)).toBe(AGREEMENT_WORDING);
     expect(agreementWording("v1")).toBe(AGREEMENT_WORDING);
     expect(agreementWording("v-current")).toBe(AGREEMENT_WORDING);
@@ -189,7 +189,7 @@ describe("AgreementGate", () => {
     expect(load).toHaveBeenCalledTimes(1);
   });
 
-  it("required and not accepted: the screen shows (PROVISIONAL wording, 44px button) and no children, no data", async () => {
+  it("required and not accepted: the screen shows (signed-off wording, 44px button) and no children, no data", async () => {
     const client = fakeClient([status(false)]);
     const load = vi.fn(async () => ({ ok: true, data: null }));
     const host = render(

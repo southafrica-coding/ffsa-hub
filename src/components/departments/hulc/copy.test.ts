@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as COPY from "./copy";
 import { HULC_COUNT_KINDS, HULC_ERROR_CODES, HULC_GAP_REASONS, HULC_RESPONSES } from "@/lib/hulc/contract";
+import { HULC_MINOR_GUARDIAN_AWARE_WORDING } from "@/lib/hulc/connect";
 import { hulcErrorMessage, HULC_CLIENT_CODES } from "./errors";
 
 /** Every string in a copy object, calling functions with sample arguments. */
@@ -41,12 +42,26 @@ describe("copy", () => {
     expect(COPY.SENT.title("Lerato")).toBe("Thank you, Lerato.");
   });
 
-  it("the agreement wording is a single PLACEHOLDER (provisional), not keyed by a hardcoded version", () => {
-    expect(COPY.AGREEMENT_WORDING.status).toBe(COPY.PLACEHOLDER);
-    expect(COPY.AGREEMENT_WORDING.lines.length).toBeGreaterThan(0);
+  it("the agreement wording is signed off, not keyed by a hardcoded version", () => {
+    expect(COPY.AGREEMENT_WORDING).not.toHaveProperty("status");
+    expect(JSON.stringify(COPY.AGREEMENT_WORDING)).not.toMatch(/PLACEHOLDER|PROVISIONAL/);
+    expect(COPY.AGREEMENT_WORDING.lines).toEqual([
+      "You’ll see personal details (names, numbers, and prayer needs) of people who attended a HULC night.",
+      "Use these details only for HULC follow-up. Don’t copy, export, screenshot, or share them outside HULC.",
+      "Keep prayer needs and personal conversations confidential between you, your campus captain, and FFSA leadership.",
+      "If someone asks to be removed or not contacted, mark them right away and stop messaging them.",
+      "If you step down from HULC, delete any personal notes or chats from your device. If a device is lost or details are exposed, report it to your captain immediately.",
+    ]);
     expect(COPY.AGREEMENT.draftNote).not.toMatch(/PROVISIONAL|Draft wording/i);
     expect(COPY.AGREEMENT.draftNote).toBe("Volunteer privacy commitment");
     expect(JSON.stringify(COPY.AGREEMENT_WORDING)).not.toContain("2026-12-draft-1");
+  });
+
+  it("the connect card uses the signed-off POPIA consent and guardian-aware wording", () => {
+    expect(COPY.CONNECT.consent).toBe(
+      "I consent to Fire & Fragrance South Africa (HULC) contacting me on WhatsApp to follow up and storing my details securely in the FFSA contact system for ministry follow-up. My answers stay private, and I can withdraw consent or ask for my details to be deleted at any time."
+    );
+    expect(COPY.CONNECT.guardianAware).toBe(HULC_MINOR_GUARDIAN_AWARE_WORDING);
   });
 
   it("names the gap the way the mockup does", () => {

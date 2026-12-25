@@ -2,8 +2,8 @@
 
 /**
  * The HULC volunteer confidentiality step: one screen, shown once, before any HULC data loads.
- * The wording is the single placeholder AGREEMENT_WORDING, shown for whatever version GET
- * just returned (never hardcoded). PLACEHOLDER: PROVISIONAL, pending Jack and POPIA sign-off.
+ * The wording is AGREEMENT_WORDING, shown for whatever version GET
+ * just returned (never hardcoded). Signed off by Jack.
  * A missing or empty version shows a plain "ask your captain" state with no button.
  */
 import { agreementWording } from "./agreement";

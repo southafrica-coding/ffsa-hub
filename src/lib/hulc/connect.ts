@@ -181,11 +181,10 @@ const minorSchema = z.object({
 });
 
 /**
- * PLACEHOLDER WORDING, PROVISIONAL RULE. Snapshotted on an under-18's
- * capture (consent_given stays false: this records awareness, not consent).
+ * Snapshotted on an under-18's capture (consent_given stays false: this records awareness, not consent).
  */
 export const HULC_MINOR_GUARDIAN_AWARE_WORDING =
-  "[PROVISIONAL PLACEHOLDER, pending POPIA sign-off] Under 18: my parent or guardian knows I am sharing their name and number with HULC so they can be contacted about follow-up.";
+  "My parent or legal guardian knows I am sharing their name and number with Fire & Fragrance South Africa (HULC) so a leader can contact them about follow-up.";
 
 const FIELDS = new Set<string>(HULC_CONNECT_FIELDS);
 
@@ -387,8 +386,8 @@ export async function submitHulcConnect(args: {
     // Under-18s answer no questions. Prayer text is kept only when "Need prayer" was ticked.
     responses,
     prayerNeed: value.kind === "adult" && responses.includes("need_prayer") ? (value.data.prayerNeed ?? null) : null,
-    // Adults tick consent on the card. An under-18 records the guardian-aware tick
-    // (PROVISIONAL, placeholder wording), not consent.
+    // Adults tick consent on the card. An under-18 records the guardian-aware tick,
+    // not consent.
     consent: value.kind === "adult" ? { textId: consent.data.id, wording: consent.data.body } : null,
     awarenessWording: value.kind === "minor" && value.data.guardianAware === true ? HULC_MINOR_GUARDIAN_AWARE_WORDING : null,
     contactId: null,
