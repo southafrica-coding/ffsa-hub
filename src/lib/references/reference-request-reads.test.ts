@@ -355,7 +355,20 @@ describe("migration 328 column grant", () => {
       if (/create\s+(or\s+replace\s+)?view[\s\S]{0,400}reference_requests/i.test(text)) {
         hits.push(`${name} view`);
       }
-      if (/from\s+public\.reference_requests/i.test(text)) hits.push(`${name} from`);
+      // A read of reference_requests is only a token risk when the SELECT list
+      // that feeds it asks for token or for every column. Migration 546 reads
+      // referee_email / referee_contact_id only (aggregate coverage view and
+      // admin-gated backfill counts), so it is not a hit. count(*) is fine.
+      for (const m of text.matchAll(/from\s+public\.reference_requests\b/gi)) {
+        const before = text.slice(0, m.index);
+        const sel = before.toLowerCase().lastIndexOf("select");
+        const list = sel === -1 ? "*" : before.slice(sel + "select".length);
+        const withoutCountStar = list.replace(/count\s*\(\s*\*\s*\)/gi, "");
+        if (/\*/.test(withoutCountStar) || /\btoken\b/i.test(list) || /;/.test(list)) {
+          hits.push(`${name} from`);
+          break;
+        }
+      }
     }
     expect(hits).toEqual([]);
   });
