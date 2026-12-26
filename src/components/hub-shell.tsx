@@ -1,4 +1,5 @@
 import { cookies } from "next/headers";
+import { loadMobileTabAccess } from "@/components/mobile-tab-access";
 import { AdminSidebar } from "@/components/admin-sidebar";
 import { MobileTabBar } from "@/components/mobile-tab-bar";
 import { shellVariantForRoles, type StaffSignals } from "@/components/shell-nav";
@@ -70,7 +71,11 @@ export async function HubShell({
           <ProfileCompletionGate>{children}</ProfileCompletionGate>
         </div>
       </main>
-      <MobileTabBar showDepartments={(departments?.length ?? 0) > 0} variant={resolvedVariant} />
+      <MobileTabBar
+        showDepartments={(departments?.length ?? 0) > 0}
+        variant={resolvedVariant}
+        access={await loadMobileTabAccess()}
+      />
       <AssistantMount userRoles={userRoles} />
     </div>
   );

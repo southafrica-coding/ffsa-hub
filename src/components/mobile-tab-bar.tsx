@@ -1,7 +1,8 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
 import {
   BookOpen,
   Building2,
@@ -41,6 +42,35 @@ const TABS: MobileTab[] = [
 const PORTAL_TABS: MobileTab[] = PORTAL_SHELL_LINKS;
 
 const ME_TAB: MobileTab = { id: "me", label: "Me", href: "/profile", icon: User };
+
+/** What one department lets this viewer open. */
+export interface MobileDepartmentAccess {
+  slug: string;
+  /** canSeeDepartmentDetail: Overview, People and L10 are open. */
+  detail: boolean;
+  /** canSeeBudget. */
+  budget: boolean;
+  /** HULC field-only viewer (core team, host, helper): only Follow-up is open. */
+  hulcFieldOnly: boolean;
+}
+
+/**
+ * The viewer's access, passed down from the shell. Section tabs whose page
+ * would refuse the viewer (Schedule, Budgets, Visas) only show when the
+ * matching flag is true, so a missing flag hides the tab.
+ */
+export interface MobileTabAccess {
+  departments?: MobileDepartmentAccess[];
+  /** canManagePrayerSets: may open /prayer-room/scheduling. */
+  prayerScheduler?: boolean;
+  /** Full finance, project edit, or Xero read: may open /finance/projects. */
+  financeBudgets?: boolean;
+  /** getVisaAccess().open: may open /schools/visas. */
+  visas?: boolean;
+}
+
+/** HULC Follow-up, the only HULC page a field-only viewer can open. */
+const HULC_FOLLOW_UP = "/departments/hulk/follow-up";
 
 export type MobileTabContext =
   | { kind: "department"; slug: string }
@@ -84,12 +114,15 @@ export function mobileTabsFor({
   showDepartments = false,
   variant = "staff",
   departments,
+  access,
 }: {
   pathname: string | null | undefined;
   showDepartments?: boolean;
   variant?: "staff" | "portal";
   /** When passed, department tabs only appear for departments in this list. */
   departments?: { id: string; href: string }[];
+  /** The viewer's access. Without it, gated section tabs stay hidden. */
+  access?: MobileTabAccess;
 }): MobileTab[] {
   const portal = variant === "portal";
   const homeTab: MobileTab = portal
@@ -101,10 +134,31 @@ export function mobileTabsFor({
   switch (context.kind) {
     case "department": {
       const slug = context.slug;
+      const base = "/departments/" + encodeURIComponent(slug);
+      if (access?.departments) {
+        const mine = access.departments.find((d) => d.slug === slug);
+        // Not one of the viewer's departments, or nothing in it is open to them.
+        if (!mine) return fallback;
+        if (mine.hulcFieldOnly) {
+          return [
+            { id: "dept-follow-up", label: "Follow-up", href: HULC_FOLLOW_UP, icon: ClipboardList, match: [base + "/follow-up"] },
+            ...(showDepartments ? [{ id: "departments", label: "Depts", href: "/departments", icon: LayoutGrid }] : []),
+            ME_TAB,
+          ];
+        }
+        if (!mine.detail) {
+          if (!mine.budget) return fallback;
+          // Budget-only viewer: the department page shows only the Budget tab.
+          return [
+            { id: "dept-budget", label: "Budget", href: base + "?tab=budget", icon: Wallet },
+            { id: "departments", label: "Depts", href: "/departments", icon: LayoutGrid },
+            ME_TAB,
+          ];
+        }
+      }
       if (departments && !departments.some((d) => d.id === slug || d.href === "/departments/" + slug || d.href === "/departments/" + encodeURIComponent(slug))) {
         return fallback;
       }
-      const base = "/departments/" + encodeURIComponent(slug);
       return [
         { id: "dept-overview", label: "Overview", href: base, icon: Building2 },
         { id: "dept-l10", label: "L10", href: base + "/l10", icon: CalendarDays, match: [base + "/l10"] },
@@ -118,7 +172,7 @@ export function mobileTabsFor({
       return [
         { id: "finance", label: "Finance", href: "/finance", icon: Wallet },
         { id: "receipts", label: "Receipts", href: "/finance/receipts", icon: Receipt },
-        { id: "projects", label: "Budgets", href: "/finance/projects", icon: Target },
+        ...(access?.financeBudgets ? [{ id: "projects", label: "Budgets", href: "/finance/projects", icon: Target }] : []),
         homeTab,
         ME_TAB,
       ];
@@ -133,7 +187,7 @@ export function mobileTabsFor({
       if (portal) return fallback;
       return [
         { id: "schools", label: "Schools", href: "/schools", icon: GraduationCap },
-        { id: "visas", label: "Visas", href: "/schools/visas", icon: ClipboardList },
+        ...(access?.visas ? [{ id: "visas", label: "Visas", href: "/schools/visas", icon: ClipboardList }] : []),
         homeTab,
         ME_TAB,
       ];
@@ -147,7 +201,7 @@ export function mobileTabsFor({
     case "prayer":
       return [
         { id: "prayer", label: "Prayer", href: "/prayer-room", icon: Heart, match: ["/prayer"] },
-        ...(portal ? [] : [{ id: "schedule", label: "Schedule", href: "/prayer-room/scheduling", icon: CalendarDays }]),
+        ...(portal || !access?.prayerScheduler ? [] : [{ id: "schedule", label: "Schedule", href: "/prayer-room/scheduling", icon: CalendarDays }]),
         homeTab,
         ME_TAB,
       ];
@@ -168,9 +222,53 @@ function pathOf(href: string): string {
   return href.split("?")[0] ?? href;
 }
 
-/** Picks the single most specific tab that matches the path. */
-export function activeMobileTabId(tabs: MobileTab[], pathname: string | null | undefined): string | null {
-  const path = pathname ?? "";
+function queryOf(href: string): string {
+  const at = href.indexOf("?");
+  return at === -1 ? "" : href.slice(at + 1);
+}
+
+function tabParam(query: string | null | undefined): string | null {
+  if (!query) return null;
+  return new URLSearchParams(query.startsWith("?") ? query.slice(1) : query).get("tab");
+}
+
+/**
+ * Picks the single most specific tab that matches the path. `search` is the
+ * query string (usePathname drops it), so department ?tab= pages highlight
+ * the matching tab.
+ */
+export function activeMobileTabId(
+  tabs: MobileTab[],
+  pathname: string | null | undefined,
+  search?: string | null
+): string | null {
+  const raw = pathname ?? "";
+  const path = pathOf(raw);
+  const query = queryOf(raw) || (search ?? "");
+  const context = mobileTabContext(path);
+
+  if (context.kind === "department") {
+    const base = "/departments/" + encodeURIComponent(context.slug);
+    const has = (id: string) => tabs.some((tab) => tab.id === id);
+    const under = (prefix: string) => path === prefix || path.startsWith(prefix + "/");
+    if (under(base + "/follow-up")) return has("dept-follow-up") ? "dept-follow-up" : null;
+    if (under(base + "/l10")) return has("dept-l10") ? "dept-l10" : null;
+    if (under(base + "/people-manager")) return has("dept-people") ? "dept-people" : null;
+    if (path === base) {
+      const tab = tabParam(query);
+      if (tab === "people") return has("dept-people") ? "dept-people" : null;
+      if (tab === "budget") {
+        if (has("dept-budget")) return "dept-budget";
+        return null;
+      }
+      if (tab === "rocks" || tab === "okrs") return null;
+      if (tab === null || tab === "overview" || tab === "services") return has("dept-overview") ? "dept-overview" : null;
+      return null;
+    }
+    // Other department sub-pages (songwriting, LMS, ...): no department tab is current.
+    return null;
+  }
+
   let best: { id: string; length: number } | null = null;
   for (const tab of tabs) {
     const candidates = [pathOf(tab.href), ...(tab.match ?? [])];
@@ -182,23 +280,50 @@ export function activeMobileTabId(tabs: MobileTab[], pathname: string | null | u
   return best?.id ?? null;
 }
 
-export function MobileTabBar({
-  showDepartments = false,
-  variant = "staff",
-  departments,
-  pathname: pathnameProp,
-}: {
+interface MobileTabBarProps {
   showDepartments?: boolean;
   variant?: "staff" | "portal";
   /** Optional: the viewer's departments. When passed, department tabs only show for these. */
   departments?: { id: string; href: string }[];
   /** Optional fixed path (previews/tests). Defaults to the current route. */
   pathname?: string;
-}) {
+  /** Optional fixed query string (previews/tests). Defaults to the current query. */
+  search?: string;
+  /** The viewer's access, from the shell. Gated tabs stay hidden without it. */
+  access?: MobileTabAccess;
+}
+
+/**
+ * Reads the query string so ?tab= department pages highlight the right tab.
+ * Sits inside <Suspense> because useSearchParams needs a boundary when a page
+ * is prerendered.
+ */
+function MobileTabBarWithSearch(props: MobileTabBarProps) {
+  const params = useSearchParams();
+  return <MobileTabBarView {...props} search={props.search ?? params?.toString() ?? ""} />;
+}
+
+export function MobileTabBar(props: MobileTabBarProps) {
+  return (
+    <Suspense fallback={<MobileTabBarView {...props} search={props.search ?? ""} />}>
+      <MobileTabBarWithSearch {...props} />
+    </Suspense>
+  );
+}
+
+function MobileTabBarView({
+  showDepartments = false,
+  variant = "staff",
+  departments,
+  pathname: pathnameProp,
+  search = "",
+  access,
+}: MobileTabBarProps) {
   const currentPathname = usePathname();
   const pathname = pathnameProp ?? currentPathname;
-  const tabs = mobileTabsFor({ pathname, showDepartments, variant, departments });
-  const activeId = activeMobileTabId(tabs, pathname);
+  const tabs = mobileTabsFor({ pathname, showDepartments, variant, departments, access });
+  const activeId = activeMobileTabId(tabs, pathname, search);
+
   const columns =
     tabs.length === 5 ? "grid-cols-5" : tabs.length === 4 ? "grid-cols-4" : tabs.length === 2 ? "grid-cols-2" : "grid-cols-3";
 
