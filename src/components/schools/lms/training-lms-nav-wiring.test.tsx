@@ -145,7 +145,12 @@ describe("Training LMS Wave A <-> Wave B navigation (student)", () => {
     (active) => {
       const view = renderNode(<StudentWaveBNav enrollmentId="enr1" active={active} />);
       const hrefs = hrefsOf(view);
-      expect(hrefs).toEqual(["/my-schools/enr1", "/my-schools/enr1/grades", "/my-schools/enr1/progress"]);
+      expect(hrefs).toEqual([
+        "/my-schools/enr1",
+        "/my-schools/enr1/grades",
+        "/my-schools/enr1/progress",
+        "/my-schools/enr1/quizzes",
+      ]);
       const current = view.querySelector('a[aria-current="page"]');
       const expected = { classroom: "/my-schools/enr1", grades: "/my-schools/enr1/grades", progress: "/my-schools/enr1/progress" }[active];
       expect(current?.getAttribute("href")).toBe(expected);
@@ -157,18 +162,19 @@ describe("Training LMS Wave A <-> Wave B navigation (student)", () => {
     }
   );
 
-  it("quiz runner nav links to Classroom, My grades, My progress and the current quiz", () => {
+  it("quiz runner nav links to Classroom, My grades, My progress and the Quizzes list", () => {
     const view = renderNode(<StudentWaveBNav enrollmentId="enr1" active="quiz" quizId="qz1" />);
     expect(hrefsOf(view)).toEqual([
       "/my-schools/enr1",
       "/my-schools/enr1/grades",
       "/my-schools/enr1/progress",
-      "/my-schools/enr1/quizzes/qz1",
+      "/my-schools/enr1/quizzes",
     ]);
+    expect(view.querySelector('a[aria-current="page"]')?.textContent).toBe("Quizzes");
   });
 
-  it("progress screen links to a known quiz when one is available", () => {
-    const view = renderNode(<StudentWaveBNav enrollmentId="enr 1" active="progress" quizId="qz/1" />);
-    expect(hrefsOf(view)).toContain("/my-schools/enr%201/quizzes/qz%2F1");
+  it("Quizzes tab is shown on every student screen and links to the encoded Quizzes list", () => {
+    const view = renderNode(<StudentWaveBNav enrollmentId="enr 1" active="progress" />);
+    expect(hrefsOf(view)).toContain("/my-schools/enr%201/quizzes");
   });
 });

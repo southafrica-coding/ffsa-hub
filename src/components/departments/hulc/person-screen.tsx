@@ -559,9 +559,11 @@ function LogContactSheet({
           <span className={styles.checkText}>{PERSON.logMarkContacted}</span>
         </label>
         {errorCode ? <ErrorBanner code={errorCode} /> : null}
-        <button type="submit" className={styles.primary} disabled={saving}>
-          {saving ? PERSON.saving : PERSON.save}
-        </button>
+        <div className={styles.sheetFooter} data-testid="sheet-footer">
+          <button type="submit" className={styles.primary} disabled={saving}>
+            {saving ? PERSON.saving : PERSON.save}
+          </button>
+        </div>
       </form>
     </Sheet>
   );
@@ -622,9 +624,11 @@ function StageSheet({
           </select>
         </div>
         {errorCode ? <ErrorBanner code={errorCode} /> : null}
-        <button type="submit" className={styles.primary} disabled={saving}>
-          {saving ? PERSON.saving : PERSON.save}
-        </button>
+        <div className={styles.sheetFooter} data-testid="sheet-footer">
+          <button type="submit" className={styles.primary} disabled={saving}>
+            {saving ? PERSON.saving : PERSON.save}
+          </button>
+        </div>
       </form>
     </Sheet>
   );
@@ -674,9 +678,11 @@ function NextStepSheet({
           <input id={`${uid}-when`} type="datetime-local" className={styles.input} value={when} onChange={(e) => setWhen(e.target.value)} />
         </div>
         {errorCode ? <ErrorBanner code={errorCode} /> : null}
-        <button type="submit" className={styles.primary} disabled={saving}>
-          {saving ? PERSON.saving : PERSON.save}
-        </button>
+        <div className={styles.sheetFooter} data-testid="sheet-footer">
+          <button type="submit" className={styles.primary} disabled={saving}>
+            {saving ? PERSON.saving : PERSON.save}
+          </button>
+        </div>
         {person.nextStep ? (
           <button type="button" className={styles.link} disabled={saving} onClick={() => void save({ nextStep: null, nextStepAt: null })}>
             {PERSON.nextStepClear}
@@ -754,9 +760,11 @@ function ReverseSheet({
           errorCode={error}
         />
         {errorCode ? <ErrorBanner code={errorCode} /> : null}
-        <button type="submit" className={styles.primary} disabled={saving}>
-          {saving ? PERSON.saving : PERSON.reverse}
-        </button>
+        <div className={styles.sheetFooter} data-testid="sheet-footer">
+          <button type="submit" className={styles.primary} disabled={saving}>
+            {saving ? PERSON.saving : PERSON.reverse}
+          </button>
+        </div>
       </form>
     </Sheet>
   );

@@ -40,6 +40,11 @@ function SignOutForm({ className, children }: { className?: string; children: Re
   );
 }
 
+/** Training LMS pages (staff /departments/<slug>/lms and student /my-schools classroom pages). */
+export function isLmsRoute(pathname: string): boolean {
+  return /^\/departments\/[^/]+\/lms(\/|$)/.test(pathname) || /^\/my-schools\/[^/]+(\/|$)/.test(pathname);
+}
+
 function isActive(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(href + "/");
 }
@@ -256,7 +261,9 @@ function SidebarBody({
           <>
             {nav.home ? <NavLink item={nav.home} pathname={pathname} collapsed={collapsed} onNavigate={onNavigate} /> : null}
             {nav.inbox ? <NavLink item={nav.inbox} pathname={pathname} collapsed={collapsed} onNavigate={onNavigate} /> : null}
-            {!collapsed ? <StoreNavEntry pathname={pathname} onNavClick={onNavigate} /> : null}
+            {!collapsed ? (
+              <StoreNavEntry pathname={pathname} onNavClick={onNavigate} showCopy={!isLmsRoute(pathname)} />
+            ) : null}
             <Group id="services" label="Services" items={nav.services} pathname={pathname} collapsed={collapsed} open={groupsOpen.services !== false} onToggle={() => toggleGroup("services")} onNavigate={onNavigate} />
             <Group id="departments" label="My departments" items={nav.departments} pathname={pathname} collapsed={collapsed} open={groupsOpen.departments !== false} onToggle={() => toggleGroup("departments")} onNavigate={onNavigate} />
             <Group id="work" label="Work tools" items={nav.work} pathname={pathname} collapsed={collapsed} open={groupsOpen.work !== false} onToggle={() => toggleGroup("work")} onNavigate={onNavigate} />

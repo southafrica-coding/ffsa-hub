@@ -19,7 +19,15 @@
  */
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { HULC_FOLLOW_UP_HREF, type HulcPersonDetail, type HulcPersonState } from "@/lib/hulc/contract";
+import {
+  HULC_FOLLOW_UP_HREF,
+  type HulcContactLogBody,
+  type HulcNextStepBody,
+  type HulcPersonDetail,
+  type HulcPersonState,
+  type HulcStageBody,
+  type HulcTimelineEntry,
+} from "@/lib/hulc/contract";
 import { AccessLost, useHulcAccess } from "./access";
 import { createHulcApi, type ApiResult, type HulcApi } from "./api";
 import { COMMON, PERSON } from "./copy";
@@ -68,6 +76,46 @@ export function mergePersonState(detail: HulcPersonDetail, state: HulcPersonStat
   };
 }
 
+function storyEntry(kind: string, from: string | null, to: string | null, at: string): HulcTimelineEntry {
+  return { kind, from, to, at, actorName: null, fromName: null, toName: null };
+}
+
+/**
+ * "Their story" is the person's timeline, which write responses don't return. After a save,
+ * add the matching story entries locally so the story updates straight away, without a
+ * second GET (each GET writes an access-log row). Newest first, like the server's order.
+ */
+export function appendStoryEntries(
+  detail: HulcPersonDetail,
+  entries: HulcTimelineEntry[]
+): HulcPersonDetail {
+  if (!detail.timeline || entries.length === 0) return detail;
+  return { ...detail, timeline: [...entries].reverse().concat(detail.timeline) };
+}
+
+export function stageStoryEntries(before: HulcPersonDetail, body: HulcStageBody, at: string): HulcTimelineEntry[] {
+  const entries: HulcTimelineEntry[] = [];
+  if (body.stage !== before.stage) entries.push(storyEntry("stage_changed", before.stage, body.stage, at));
+  if (body.sideState !== undefined && body.sideState !== null) {
+    const next = body.sideState === "clear" ? null : body.sideState;
+    if (next !== before.sideState) entries.push(storyEntry("side_state_changed", before.sideState, next, at));
+  }
+  return entries;
+}
+
+export function nextStepStoryEntries(before: HulcPersonDetail, body: HulcNextStepBody, at: string): HulcTimelineEntry[] {
+  const nextStep = body.nextStep ?? null;
+  const nextAt = body.nextStepAt ?? null;
+  if ((nextStep ?? "") === (before.nextStep ?? "") && (nextAt ?? null) === (before.nextStepAt ?? null)) return [];
+  return [storyEntry("next_step_changed", before.nextStep, nextStep, at)];
+}
+
+export function contactStoryEntries(before: HulcPersonDetail, after: HulcPersonState, body: HulcContactLogBody, at: string): HulcTimelineEntry[] {
+  const entries: HulcTimelineEntry[] = [storyEntry("contact_logged", null, body.channel, at)];
+  if (after.stage !== before.stage) entries.push(storyEntry("stage_changed", before.stage, after.stage, at));
+  return entries;
+}
+
 export function PersonFlow({ personId, isCaptain, userId = null, api: injected, clear }: PersonFlowProps) {
   const { api, accessLost } = useHulcAccess<Api>(injected, () => createHulcApi(), { clear });
   const [person, setPerson] = useState<HulcPersonDetail | null>(null);
@@ -88,17 +136,26 @@ export function PersonFlow({ personId, isCaptain, userId = null, api: injected, 
 
   async function act(
     run: () => Promise<ApiResult<HulcPersonState | null>>,
-    mapCode: (code: HulcUiCode) => HulcUiCode = (code) => code
+    mapCode: (code: HulcUiCode) => HulcUiCode = (code) => code,
+    story?: (before: HulcPersonDetail, after: HulcPersonState, at: string) => HulcTimelineEntry[]
   ): Promise<boolean> {
     setErrorCode(null);
     setNotice(null);
+    const before = person;
     const result = await run();
     if (!result.ok) {
       setErrorCode(mapCode(result.code));
       return false;
     }
     const next = result.data;
-    if (next) setPerson((current) => (current ? mergePersonState(current, next) : current));
+    const at = new Date().toISOString();
+    if (next) {
+      setPerson((current) => {
+        if (!current) return current;
+        const merged = mergePersonState(current, next);
+        return story ? appendStoryEntries(merged, story(before ?? current, next, at)) : merged;
+      });
+    }
     setNotice(PERSON.saved);
     return true;
   }
@@ -138,13 +195,29 @@ export function PersonFlow({ personId, isCaptain, userId = null, api: injected, 
       viewerUserId={userId}
       errorCode={errorCode ?? undefined}
       notice={notice}
-      onStage={(body) => act(() => api.setStage(personId, body))}
-      onNextStep={(body) => act(() => api.setNextStep(personId, body))}
+      onStage={(body) =>
+        act(
+          () => api.setStage(personId, body),
+          (code) => code,
+          (before, _after, at) => stageStoryEntries(before, body, at)
+        )
+      }
+      onNextStep={(body) =>
+        act(
+          () => api.setNextStep(personId, body),
+          (code) => code,
+          (before, _after, at) => nextStepStoryEntries(before, body, at)
+        )
+      }
       onLogContact={(body) =>
-        act(async () => {
-          const result = await api.logContact(personId, body);
-          return result.ok ? { ok: true, data: result.data.person } : result;
-        })
+        act(
+          async () => {
+            const result = await api.logContact(personId, body);
+            return result.ok ? { ok: true, data: result.data.person } : result;
+          },
+          (code) => code,
+          (before, after, at) => contactStoryEntries(before, after, body, at)
+        )
       }
       onReverseOptOut={async (reason) => {
         // 409 opt_out_locked keeps its own copy; 404 is the neutral "can't open".

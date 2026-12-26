@@ -26,7 +26,7 @@ export function Masthead({
   small,
   level = 1,
 }: {
-  eyebrow: string;
+  eyebrow?: string;
   title: string;
   lede?: ReactNode;
   small?: boolean;
@@ -35,7 +35,7 @@ export function Masthead({
   const Heading = level === 1 ? "h1" : "h2";
   return (
     <header>
-      <p className={styles.eyebrow}>{eyebrow}</p>
+      {eyebrow ? <p className={styles.eyebrow}>{eyebrow}</p> : null}
       <Heading className={cx(styles.title, small && styles.titleSm)}>{title}</Heading>
       {lede ? <p className={styles.lede}>{lede}</p> : null}
     </header>
@@ -94,7 +94,7 @@ export function TextField({
     maxLength,
     "aria-invalid": errorCode ? true : undefined,
     "aria-describedby": describedBy(hint && hintId, errorCode && errorId),
-    className: cx(styles.input, multiline && styles.textarea, errorCode && styles.inputError),
+    className: cx(styles.input, "min-h-11", multiline && styles.textarea, errorCode && styles.inputError),
   };
   return (
     <div className={styles.field}>
@@ -184,7 +184,7 @@ export function PhoneField({
           disabled={disabled}
           aria-invalid={errorCode ? true : undefined}
           aria-describedby={describedBy(hint && hintId, errorCode && errorId)}
-          className={cx(styles.input, errorCode && styles.inputError)}
+          className={cx(styles.input, "min-h-11", errorCode && styles.inputError)}
           onChange={(e) => onChange(e.target.value)}
         />
       </div>

@@ -255,17 +255,16 @@ export type StudentClassroomTab = "classroom" | "grades" | "progress" | "quiz";
 
 /**
  * Student cross-navigation between Classroom, My grades (Wave A) and
- * My progress / Quiz (Wave B). Every student classroom screen shows the
+ * My progress / Quizzes (Wave B). Every student classroom screen shows the
  * same four destinations (>= 44px targets), so none of them is a dead end.
  */
 export function StudentWaveBNav({
   enrollmentId,
   active,
-  quizId,
 }: {
   enrollmentId: string;
   active: StudentClassroomTab;
-  /** The quiz to link to, when known (the runner passes its own quizId). */
+  /** Accepted for compatibility with earlier callers; the Quizzes tab always links to the list. */
   quizId?: string | null;
 }) {
   const base = `/my-schools/${encodeURIComponent(enrollmentId)}`;
@@ -274,11 +273,9 @@ export function StudentWaveBNav({
     { key: "grades", label: "My grades", href: `${base}/grades` },
     { key: "progress", label: "My progress", href: `${base}/progress` },
   ];
-  if (quizId) {
-    items.push({ key: "quiz", label: "Quiz", href: `${base}/quizzes/${encodeURIComponent(quizId)}` });
-  } else if (active === "quiz") {
-    items.push({ key: "quiz", label: "Quiz", href: "#" });
-  }
+  // Always shown, on every student classroom screen, and always pointing at the
+  // student's Quizzes list so the tab never depends on knowing a quiz id.
+  items.push({ key: "quiz", label: "Quizzes", href: `${base}/quizzes` });
   return (
     <nav
       aria-label="My classroom navigation"

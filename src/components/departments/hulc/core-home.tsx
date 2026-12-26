@@ -9,6 +9,7 @@
  * a plain count and no capacity panel.
  */
 import Link from "next/link";
+import { useId, useState } from "react";
 import { HULC_CORE_TEAM_CAP, type HulcMyPerson } from "@/lib/hulc/contract";
 import { isMyPersonOverdue48h, safeWhatsAppHref, type HulcMyPersonWave4 } from "./wave4-types";
 import { COMMON, CORE, SIDE_STATE_LABEL, STAGE_LABEL } from "./copy";
@@ -49,6 +50,26 @@ export function sortMyPeople<T extends HulcMyPerson>(people: readonly T[], now: 
   });
 }
 
+/**
+ * Instant, case-insensitive search over the loaded "Your people" rows: name, next step,
+ * summary, stage and status labels. Every word typed must match somewhere.
+ */
+export function matchesMyPeopleSearch(person: HulcMyPerson, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const haystack = [
+    person.displayName,
+    person.nextStep ?? "",
+    person.summary ?? "",
+    STAGE_LABEL[person.stage] ?? person.stage,
+    person.sideState ? SIDE_STATE_LABEL[person.sideState] ?? person.sideState : "",
+    person.isMinor ? COMMON.under18 : "",
+  ]
+    .join(" ")
+    .toLowerCase();
+  return words.every((w) => haystack.includes(w));
+}
+
 export interface CoreHomeProps {
   state: CoreHomeState;
   people: readonly HulcMyPersonWave4[];
@@ -59,11 +80,39 @@ export interface CoreHomeProps {
   now?: number;
 }
 
+function PeopleSearch({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+  const id = useId();
+  return (
+    <div className={styles.searchRow} role="search">
+      <label htmlFor={id} className={styles.visuallyHidden}>
+        Search your people
+      </label>
+      <input
+        id={id}
+        type="search"
+        className={styles.input}
+        placeholder="Search by name, next step, stage or status…"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        autoComplete="off"
+        enterKeyHint="search"
+        data-testid="my-people-search"
+      />
+      {value ? (
+        <button type="button" className={styles.searchClear} onClick={() => onChange("")} aria-label="Clear search">
+          Clear
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date.now() }: CoreHomeProps) {
+  const [query, setQuery] = useState("");
   if (state === "loading") {
     return (
       <section className={styles.stackTight} aria-busy="true" data-testid="my-people">
-        <Masthead eyebrow={CORE.eyebrow} title={CORE.title} level={2} />
+        <Masthead title={CORE.title} level={2} />
         <p className={styles.visuallyHidden} role="status">
           {COMMON.loading}
         </p>
@@ -77,7 +126,7 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
   if (state === "error") {
     return (
       <section className={styles.stackTight} data-testid="my-people">
-        <Masthead eyebrow={CORE.eyebrow} title={CORE.title} level={2} />
+        <Masthead title={CORE.title} level={2} />
         <ErrorBanner code={errorCode} onRetry={onRetry} />
       </section>
     );
@@ -88,15 +137,18 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
   const overdue = sorted.filter((p) => dueKind(p, now) === "overdue" || isMyPersonOverdue48h(p)).length;
   const today = sorted.filter((p) => dueKind(p, now) === "today").length;
   const active = people.filter(isActive).length;
+  const visible = sorted.filter((p) => matchesMyPeopleSearch(p, query));
 
   return (
     <section className={styles.stackTight} data-testid="my-people">
-      <Masthead eyebrow={CORE.eyebrow} title={CORE.title} level={2} />
+      <Masthead title={CORE.title} level={2} />
       <div className={styles.tiles}>
         <Tile value={overdue} label={CORE.overdue} alert={overdue > 0} />
         <Tile value={today} label={CORE.today} />
         <Tile value={capped ? CORE.activeOf(active, HULC_CORE_TEAM_CAP) : active} label={CORE.active} />
       </div>
+
+      {people.length > 0 ? <PeopleSearch value={query} onChange={setQuery} /> : null}
 
       {sorted.length === 0 ? (
         <div className={styles.empty}>
@@ -104,8 +156,23 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
           <p className={styles.muted}>{CORE.emptyBody}</p>
         </div>
       ) : (
+        visible.length === 0 ? (
+          <div className={styles.empty} data-testid="my-people-no-match" role="status">
+            <h3 className={styles.sectionTitle}>No one matches “{query.trim()}”</h3>
+            <p className={styles.muted}>Try part of a name, a next step, a stage or a status.</p>
+            <button type="button" className={styles.secondary} onClick={() => setQuery("")}>
+              Clear search
+            </button>
+          </div>
+        ) : (
+        <>
+        {query.trim() ? (
+          <p className={styles.muted} role="status" data-testid="my-people-match-count">
+            {visible.length} of {sorted.length} {sorted.length === 1 ? "person" : "people"}
+          </p>
+        ) : null}
         <ul className={styles.list}>
-          {sorted.map((person) => {
+          {visible.map((person) => {
             const due = dueKind(person, now);
             const overdue48 = isMyPersonOverdue48h(person);
             const showOverdueStyle = due === "overdue" || overdue48;
@@ -153,6 +220,8 @@ export function CoreHome({ state, people, capped, errorCode, onRetry, now = Date
             );
           })}
         </ul>
+        </>
+        )
       )}
 
       {capped ? (
