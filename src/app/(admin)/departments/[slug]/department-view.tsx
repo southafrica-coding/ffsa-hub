@@ -3,19 +3,20 @@ import Link from "next/link";
 import { formatDayRange } from "@/lib/format/sa-time";
 import { formatZarFromCents } from "@/lib/departments/money";
 import { currentQuarter } from "@/lib/departments/quarter";
-import { audienceLabel, serviceRoleLabel } from "@/lib/departments/data";
 import { statusLabel, statusTone } from "@/lib/okrs/progress";
 import type { DepartmentHome, HubService, RockStatus } from "@/lib/departments/ui-contract";
 import type { DepartmentTab } from "@/lib/departments/data";
 import { Masthead, MastheadAction, SectionBar, StatusPill, type Tone } from "@/components/ffsa";
-import { DataTable, EmptyNote, SectionHeading, StackLink } from "@/components/ffsa/department-ui";
+import { DataTable, EmptyNote, SectionHeading } from "@/components/ffsa/department-ui";
 import { l10Pages } from "@/components/departments/l10/api";
 import { songwritingHref } from "@/components/departments/songwriting/header";
 import { trainingLmsPaths } from "./lms/has-training-lms";
 import { pmPaths } from "@/components/departments/people-manager/client";
 import { PeopleSubnav } from "@/components/departments/people-manager/header";
 import { HUB_CONTEXT_LABEL, plainClusterLabel, plainClusterSubtitle } from "@/components/departments/department-helpers";
-import { LiveL10Summary, LiveRequestsLeaveCard } from "@/components/departments/department-overview-snapshot";
+import { LiveRequestsLeaveCard } from "@/components/departments/department-overview-snapshot";
+import { DepartmentServiceSwitcher, departmentServiceItems } from "@/components/departments/department-service-switcher";
+import { DepartmentCockpit } from "@/components/departments/department-cockpit";
 import { cn } from "@/lib/utils/cn";
 
 const ROCK_LABEL: Record<RockStatus, string> = {
@@ -71,6 +72,19 @@ export function DepartmentView({
   const paths = pmPaths(department.slug);
   const membership = department.viewerMembership;
 
+  // Hybrid department shell: services moved to the top switcher, so there is no Services tab.
+  // An old ?tab=services link lands on Overview. Weekly meetings (L10) get their own tab.
+  const currentTab: DepartmentTab = tab === "services" ? "overview" : tab;
+  const baseTabs = tabs.filter((item) => item.key !== "services");
+  const shownTabs =
+    hasL10Teams && access.canSeeDepartmentDetail && !baseTabs.some((item) => item.key === "l10")
+      ? (() => {
+          const l10Tab = { key: "l10", label: "L10", href: l10Pages(department.slug).teams };
+          const at = baseTabs.findIndex((item) => item.key === "budget");
+          return at === -1 ? [...baseTabs, l10Tab] : [...baseTabs.slice(0, at), l10Tab, ...baseTabs.slice(at)];
+        })()
+      : baseTabs;
+
   const runServices = (model.servicesRun ?? []).flatMap((run) => {
     const service = services.find((item) => item.id === run.serviceId);
     return service ? [{ ...service, role: run.role }] : [];
@@ -115,10 +129,26 @@ export function DepartmentView({
         </div>
       ) : null}
 
-      {tabs.length > 0 ? (
+      {access.canSeeDepartmentDetail ? (
+        <DepartmentServiceSwitcher
+          departmentName={department.name}
+          items={departmentServiceItems({
+            slug: department.slug,
+            servicesRun: model.servicesRun,
+            services,
+            hasSongwriting,
+            hasTrainingLms,
+            trainingLmsHref: trainingLmsPaths(department.slug).home,
+            peopleManager,
+            hasL10Teams,
+          })}
+        />
+      ) : null}
+
+      {shownTabs.length > 0 ? (
         <nav aria-label={department.name} className="flex flex-wrap gap-1.5 border-b border-border bg-white px-5 py-2.5 md:px-8">
-          {tabs.map((item) => {
-            const on = item.key === tab;
+          {shownTabs.map((item) => {
+            const on = item.key === currentTab;
             return (
               <Link
                 key={item.key}
@@ -136,7 +166,7 @@ export function DepartmentView({
         </nav>
       ) : null}
 
-      {tab === "overview" && access.canSeeDepartmentDetail ? (
+      {currentTab === "overview" && access.canSeeDepartmentDetail ? (
         <OverviewTab
           model={model}
           lead={lead}
@@ -148,7 +178,7 @@ export function DepartmentView({
         />
       ) : null}
 
-      {tab === "people" && access.canSeeDepartmentDetail && peopleManager?.canUse ? (
+      {currentTab === "people" && access.canSeeDepartmentDetail && peopleManager?.canUse ? (
         <PeopleSubnav
           slug={department.slug}
           active="roster"
@@ -156,17 +186,16 @@ export function DepartmentView({
           canManage={peopleManager.canManage}
         />
       ) : null}
-      {tab === "people" && access.canSeeDepartmentDetail ? (
+      {currentTab === "people" && access.canSeeDepartmentDetail ? (
         <PeopleTab
           model={model}
           canManageTeam={department.viewerMembership === "leader" || Boolean(peopleManager?.isAdmin)}
           canManageAccess={Boolean(peopleManager?.isAdmin)}
         />
       ) : null}
-      {tab === "okrs" && access.canSeeDepartmentDetail ? <OkrsTab model={model} /> : null}
-      {tab === "rocks" && access.canSeeDepartmentDetail ? <RocksTab model={model} hasL10Teams={Boolean(hasL10Teams)} /> : null}
-      {tab === "budget" && access.canSeeBudget ? <BudgetTab model={model} /> : null}
-      {tab === "services" && access.canSeeDepartmentDetail ? <ServicesTab model={model} services={services} /> : null}
+      {currentTab === "okrs" && access.canSeeDepartmentDetail ? <OkrsTab model={model} /> : null}
+      {currentTab === "rocks" && access.canSeeDepartmentDetail ? <RocksTab model={model} hasL10Teams={Boolean(hasL10Teams)} /> : null}
+      {currentTab === "budget" && access.canSeeBudget ? <BudgetTab model={model} /> : null}
     </div>
   );
 }
@@ -189,95 +218,36 @@ function OverviewTab({
   peopleManager?: { canUse: boolean; canRequest: boolean; canManage: boolean };
 }) {
   const { department } = model;
-  const rocks = model.rocks ?? [];
-  const quarter = currentQuarter();
   const hasTools = runServices.length > 0 || hasSongwriting || hasL10Teams || hasTrainingLms || Boolean(peopleManager?.canUse);
 
   return (
     <div>
-      {/* 1. Services */}
-      <SectionBar
-        title={runServices.length > 0 ? "Services owned by " + department.name : "Services & tools"}
-        meta={runServices.length > 0 ? runServices.length + (runServices.length === 1 ? " service" : " services") : undefined}
-      />
-      <div className="grid gap-3 px-5 py-4 md:grid-cols-2 md:px-8">
-        {runServices.map((service) => (
-          <Link key={service.id} href={service.href} className="flex min-h-11 flex-col justify-between border border-border bg-white p-4 hover:border-ink">
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-base font-semibold text-ink">{service.name}</h3>
-                <StatusPill tone="quiet">{serviceRoleLabel(service.role)}</StatusPill>
-              </div>
-              <p className="mt-1 text-sm text-[color:var(--text-secondary)]">{service.summary}</p>
-            </div>
-            <p className="mt-3 text-xs font-medium text-[color:var(--text-muted)]">
-              Owned by {department.name} · {audienceLabel(service.audience)}
-            </p>
-          </Link>
-        ))}
+      {/* 1. Cockpit: weekly scorecard + quarterly goals + team goals, at a glance */}
+      <DepartmentCockpit model={model} hasL10Teams={hasL10Teams} />
 
-        {hasL10Teams ? <L10HomeLinkView slug={department.slug} /> : null}
-        {peopleManager?.canUse ? <PeopleManagerHomeLinkView slug={department.slug} canManage={peopleManager.canManage} /> : null}
-        {hasSongwriting ? <SongwritingHomeLinkView slug={department.slug} /> : null}
-        {hasTrainingLms ? <TrainingLmsHomeLinkView slug={department.slug} /> : null}
+      {/* 2. Department tools (services themselves live in the top switcher) */}
+      {hasL10Teams || peopleManager?.canUse || hasSongwriting || !hasTools ? (
+        <>
+          <SectionBar title="Department tools" />
+          <div className="grid gap-3 px-5 py-4 md:grid-cols-2 md:px-8">
+            {hasL10Teams ? <L10HomeLinkView slug={department.slug} /> : null}
+            {peopleManager?.canUse ? <PeopleManagerHomeLinkView slug={department.slug} canManage={peopleManager.canManage} /> : null}
+            {hasSongwriting ? <SongwritingHomeLinkView slug={department.slug} /> : null}
 
-        {!hasTools ? (
-          <div className="border border-border bg-white p-4 md:col-span-2">
-            <p className="text-sm font-medium text-ink">This department doesn&apos;t run a base-wide service yet</p>
-            <p className="mt-1 text-sm text-[color:var(--text-secondary)]">
-              You can still book rooms and vehicles, ask for time off, and find other support under Services.
-            </p>
-            <Link href="/services" className={cn(BTN_OUTLINE, "mt-3")}>
-              Open Services
-            </Link>
-          </div>
-        ) : null}
-      </div>
-
-      {/* 2. L10 & Rocks snapshot */}
-      <SectionBar title="Weekly meetings & quarterly goals" meta={quarter} />
-      <p className="px-5 pt-3 text-sm text-[color:var(--text-secondary)] md:px-8">
-        L10 is your team&apos;s short weekly meeting. Quarterly goals, called rocks, are the big goals for the next 90 days.
-      </p>
-      <div className="px-5 py-4 md:px-8">
-        {rocks.length > 0 ? (
-          <div className="grid gap-2.5 md:grid-cols-2">
-            {rocks.slice(0, 4).map((rock) => (
-              <div key={rock.id} className="border border-border bg-white p-3.5">
-                <div className="flex flex-wrap items-start justify-between gap-2">
-                  <p className="text-sm font-medium text-ink">{rock.title}</p>
-                  <StatusPill tone={ROCK_TONE[rock.status]}>{ROCK_LABEL[rock.status]}</StatusPill>
-                </div>
-                <p className="mt-1.5 text-xs text-[color:var(--text-secondary)]">
-                  {rock.owner}
-                  {rock.dueOn ? " · Due " + formatDayRange(rock.dueOn) : ""}
+            {!hasTools ? (
+              <div className="border border-border bg-white p-4 md:col-span-2">
+                <p className="text-sm font-medium text-ink">This department doesn&apos;t run a base-wide service yet</p>
+                <p className="mt-1 text-sm text-[color:var(--text-secondary)]">
+                  You can still book rooms and vehicles, ask for time off, and find other support under Services.
                 </p>
+                <Link href="/services" className={cn(BTN_OUTLINE, "mt-3")}>
+                  Open Services
+                </Link>
               </div>
-            ))}
+            ) : null}
           </div>
-        ) : (
-          <div className="border border-border bg-white p-4">
-            <p className="text-sm font-medium text-ink">No quarterly rocks set for {quarter} yet</p>
-            <p className="mt-1 max-w-prose text-sm text-[color:var(--text-secondary)]">
-              Quarterly rocks are your team&apos;s most important goals for the next 90 days.
-              {hasL10Teams ? " Your team reviews them in its weekly L10 meeting (a short weekly check-in)." : ""}
-            </p>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {hasL10Teams ? (
-                <Link href={l10Pages(department.slug).teams} className={BTN_SOLID}>
-                  Open L10 meetings
-                </Link>
-              ) : null}
-              {model.okrs ? (
-                <Link href={model.okrs.href} className={BTN_QUIET}>
-                  View team goals
-                </Link>
-              ) : null}
-            </div>
-          </div>
-        )}
-        <LiveL10Summary slug={department.slug} enabled={hasL10Teams} />
-      </div>
+        </>
+      ) : null}
 
       {/* 3. Requests & Leave */}
       <SectionBar title="Requests & leave" />
@@ -548,10 +518,10 @@ function RocksTab({ model, hasL10Teams }: { model: DepartmentHome; hasL10Teams: 
   const quarter = currentQuarter();
   return (
     <>
-      <SectionHeading title="Quarterly goals (rocks)" meta={quarter} />
+      <SectionHeading title="Quarterly goals" meta={quarter} />
       {rocks.length === 0 ? (
-        <EmptyNote title={"No quarterly rocks for " + quarter + " yet"}>
-          <p>Rocks are the most important goals your department wants to finish this quarter, usually three to seven of them.</p>
+        <EmptyNote title={"No quarterly goals for " + quarter + " yet"}>
+          <p>Quarterly goals are the most important goals your department wants to finish this quarter, usually three to seven of them.</p>
           <div className="mt-3 flex flex-wrap gap-2">
             {hasL10Teams ? (
               <Link href={l10Pages(model.department.slug).teams} className={BTN_SOLID}>
@@ -582,8 +552,8 @@ function RocksTab({ model, hasL10Teams }: { model: DepartmentHome; hasL10Teams: 
           </div>
           <div className="hidden md:block">
             <DataTable
-              caption={"Rocks for " + model.department.name}
-              columns={["Rock", "Owner", "Status", "Due"]}
+              caption={"Quarterly goals for " + model.department.name}
+              columns={["Quarterly goal", "Owner", "Status", "Due"]}
               rows={rocks.map((rock) => [
                 rock.title,
                 rock.owner,
@@ -663,35 +633,6 @@ function Money({ label, cents }: { label: string; cents: number }) {
       <p className="text-[color:var(--text-muted)]">{label}</p>
       <p className="font-medium tabular-nums text-ink">{formatZarFromCents(cents)}</p>
     </div>
-  );
-}
-
-function ServicesTab({ model, services: catalogue }: { model: DepartmentHome; services: HubService[] }) {
-  const services = (model.servicesRun ?? []).flatMap((run) => {
-    const service = catalogue.find((item) => item.id === run.serviceId);
-    return service ? [{ ...service, role: run.role }] : [];
-  });
-  return (
-    <>
-      <SectionHeading title={"Services owned by " + model.department.name} />
-      {services.length === 0 ? (
-        <EmptyNote title="This department doesn't run a base-wide service">
-          <p>Open Services to book rooms and vehicles, ask for time off, or get help from other teams.</p>
-          <Link href="/services" className={cn(BTN_OUTLINE, "mt-3")}>
-            Browse all services
-          </Link>
-        </EmptyNote>
-      ) : (
-        services.map((service) => (
-          <StackLink
-            key={service.id}
-            href={service.href}
-            title={service.name}
-            meta={"Owned by " + model.department.name + " · " + serviceRoleLabel(service.role) + " · " + audienceLabel(service.audience)}
-          />
-        ))
-      )}
-    </>
   );
 }
 

@@ -10,7 +10,7 @@ import { DepartmentView } from "./department-view";
 import { departmentHasL10Teams } from "./l10/has-l10-teams";
 import { departmentHasSongwriting } from "./songwriting/has-songwriting";
 import { departmentHasTrainingLms } from "./lms/has-training-lms";
-import { NO_PEOPLE_MANAGER, peopleManagerAccess } from "./people-manager/_lib/access";
+import { peopleManagerAccess } from "./people-manager/_lib/access";
 
 export const metadata: Metadata = { title: "Department" };
 export const dynamic = "force-dynamic";
@@ -52,15 +52,14 @@ export default async function DepartmentPage({
   const keys = visibleTabs(model);
   const tab = isDepartmentTab(requested) && keys.includes(requested) ? requested : (keys[0] ?? "overview");
   const tabs = keys.map((key) => ({ key, label: tabLabel(key), href: tabHref(model.department.slug, key) }));
-  const [hasL10Teams, hasSongwriting] =
-    tab === "overview"
-      ? await Promise.all([
-          departmentHasL10Teams(supabase, model.department.slug),
-          departmentHasSongwriting(supabase, model.department.slug),
-        ])
-      : [false, false];
-  const peopleManager =
-    tab === "overview" || tab === "people" ? await peopleManagerAccess(supabase, model) : NO_PEOPLE_MANAGER;
+  // Loaded on every tab: the top service switcher and the L10 tab show on all department tabs.
+  const [[hasL10Teams, hasSongwriting], peopleManager] = await Promise.all([
+    Promise.all([
+      departmentHasL10Teams(supabase, model.department.slug),
+      departmentHasSongwriting(supabase, model.department.slug),
+    ]),
+    peopleManagerAccess(supabase, model),
+  ]);
 
   return (
     <DepartmentView

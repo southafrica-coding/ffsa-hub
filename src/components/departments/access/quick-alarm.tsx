@@ -217,7 +217,7 @@ export function QuickAlarm({ mode, initial, offline }: { mode: AccessMode; initi
           <p className="px-5 py-4 text-[13px] text-[color:var(--text-tertiary)]">
             {view.control === "mock" ? "Mock alarm: no real Olarm call is made. " : ""}
             Every press is checked on the server and logged under your name. One alarm call per 20 seconds for everyone.{" "}
-            <Link href={QUICK_ALARM_FULL_SCREEN} className="text-ink underline underline-offset-4">
+            <Link href={QUICK_ALARM_FULL_SCREEN} className="inline-flex min-h-11 items-center text-ink underline underline-offset-4">
               Full alarm screen
             </Link>
           </p>
