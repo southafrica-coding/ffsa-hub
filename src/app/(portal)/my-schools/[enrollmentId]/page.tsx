@@ -160,6 +160,9 @@ export default async function EnrollmentDetailPage({
 
   return (
     <div className="ffsa-screen">
+      {classroom && (
+        <StudentWaveBNav enrollmentId={enrollmentId} active="classroom" />
+      )}
       <Masthead
         context={`${program.code} · enrolled ${new Date(enrollment.enrolled_at).toLocaleDateString("en-ZA")}`}
         title={program.name}
@@ -261,9 +264,6 @@ export default async function EnrollmentDetailPage({
       </div>
       </div>
 
-      {classroom && (
-        <StudentWaveBNav enrollmentId={enrollmentId} active="classroom" />
-      )}
       {classroom && <ClassroomSection enrollmentId={enrollmentId} courses={classroom} assignments={assignmentItems ?? []} />}
       {assignmentItems && <AssignmentsSection enrollmentId={enrollmentId} items={assignmentItems} />}
       {assignmentItems && <StudentMyGrades enrollmentId={enrollmentId} items={assignmentItems} />}

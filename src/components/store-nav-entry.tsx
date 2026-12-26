@@ -23,9 +23,12 @@ export function StoreNavEntry({
   pathname,
   onNavClick,
   clipboard,
+  showCopy = true,
 }: {
   pathname: string;
   onNavClick?: () => void;
+  /** False hides the "Copy store link" action (e.g. on Training LMS pages). */
+  showCopy?: boolean;
   /** Injected in tests; defaults to navigator.clipboard. */
   clipboard?: Pick<Clipboard, "writeText"> | null;
 }) {
@@ -72,6 +75,8 @@ export function StoreNavEntry({
         <span>Store</span>
       </Link>
 
+      {showCopy ? (
+      <>
       <button
         type="button"
         onClick={onCopy}
@@ -103,6 +108,8 @@ export function StoreNavEntry({
           className="mt-1 min-h-[44px] w-full border border-ink bg-white px-2.5 font-mono text-[12px] text-ink"
         />
       )}
+      </>
+      ) : null}
     </div>
   );
 }

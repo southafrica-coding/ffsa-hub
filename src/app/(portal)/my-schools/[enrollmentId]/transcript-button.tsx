@@ -14,6 +14,7 @@ export function TranscriptButton({
     <Button
       variant="outline"
       size="sm"
+      className="min-h-11"
       onClick={() => {
         window.open(
           `/api/schools/transcript?userId=${userId}&programId=${programId}`,

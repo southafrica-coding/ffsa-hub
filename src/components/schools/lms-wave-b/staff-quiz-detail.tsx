@@ -377,8 +377,13 @@ export function StaffQuizDetail({
       return;
     }
     setAttemptDetail(res.data);
+    // Finalizing always grades the attempt; reflect it at once so the "Needs grading"
+    // count and the student list update without a reload, even if the response
+    // still reports the old status.
+    const gradedAttempt =
+      res.data.attempt.status === "submitted" ? { ...res.data.attempt, status: "graded" as const } : res.data.attempt;
     setAttempts((prev) =>
-      prev.map((a) => (a.id === res.data.attempt.id ? res.data.attempt : a))
+      prev.map((a) => (a.id === gradedAttempt.id ? { ...a, ...gradedAttempt } : a))
     );
     setNotice("Saved grades and finalized student score.");
   }
@@ -747,7 +752,12 @@ export function StaffQuizDetail({
           ) : (
             /* Attempts & Short-Answer Grading Tab */
             <div className="mx-5 mt-6 grid gap-6 lg:grid-cols-12 md:mx-8">
-              <div className="space-y-3 lg:col-span-5">
+              {/* Desktop: the student list stays in view and scrolls on its own while
+                  scoring short answers on the right. Mobile keeps the plain stacked list. */}
+              <div
+                className="space-y-3 lg:col-span-5 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:self-start lg:overflow-y-auto lg:pr-1"
+                data-testid="attempts-student-list"
+              >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[color:var(--text-secondary)]">
                     Student attempts

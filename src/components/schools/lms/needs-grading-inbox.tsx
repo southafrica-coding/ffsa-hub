@@ -108,6 +108,11 @@ export function NeedsGradingInbox({
 }) {
   const router = useRouter();
   const [queue, setQueue] = useState<GradingQueueItem[]>(initialQueue);
+  // Follow fresh server data after router.refresh(), so the "Needs grading" badge
+  // and queue stay in step with what was just graded.
+  useEffect(() => {
+    setQueue(initialQueue);
+  }, [initialQueue]);
   const [releasedIds, setReleasedIds] = useState<Record<string, boolean>>({});
   const [programFilter, setProgramFilter] = useState<string>(initialProgramId || "all");
   const [statusFilter, setStatusFilter] = useState<GradingQueueFilter>("all");
