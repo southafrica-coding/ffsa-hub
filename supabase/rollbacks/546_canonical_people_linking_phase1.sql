@@ -8,6 +8,8 @@ SET lock_timeout = '5s';
 DROP FUNCTION IF EXISTS public.backfill_canonical_contact_links(boolean, text[]);
 DROP VIEW IF EXISTS public.v_canonical_contact_link_coverage;
 
+-- idx_orders_buyer_contact_id is not created by 546 (duplicate of 057's
+-- idx_orders_buyer_contact). Dropped here only if an earlier copy of 546 made it.
 DROP INDEX IF EXISTS public.idx_orders_buyer_contact_id;
 DROP INDEX IF EXISTS public.idx_missio_serve_submissions_contact_id;
 DROP INDEX IF EXISTS public.idx_users_contact_id;

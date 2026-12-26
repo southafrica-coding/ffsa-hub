@@ -19,7 +19,8 @@
 --   2. Add missing partial indexes on existing contact link columns:
 --        - users.contact_id
 --        - missio_serve_submissions.contact_id
---        - orders.buyer_contact_id
+--      (orders.buyer_contact_id already has idx_orders_buyer_contact from 057;
+--       no duplicate index is created.)
 --   3. Create read-only aggregate view public.v_canonical_contact_link_coverage
 --      (security_invoker = true, aggregate counts only, zero PII).
 --   4. Create opt-in safe backfill RPC public.backfill_canonical_contact_links(
@@ -29,6 +30,12 @@
 --      - Strictly exact 1:1 normalized email matches via public.contact_emails
 --        (plus transitive user_id -> users.contact_id where applicable).
 --      - Skips ambiguous (>1 contact) emails and already-linked rows.
+--      - household_members: never links children (relationship = 'child') or
+--        rows whose date_of_birth is under 18 (POPIA minor invariant).
+--      - Dry run projects users.contact_id that the users step of the same call
+--        would set, so transitive counts match the real run.
+--      - Caller gate uses only unspoofable role state (session_user, the role
+--        GUC set by SET ROLE) or public.is_admin(); JWT claim GUCs are ignored.
 --      - Never creates, deletes, or merges contacts automatically.
 --
 -- Idempotent. No bare BEGIN/COMMIT.
@@ -107,8 +114,10 @@ CREATE INDEX IF NOT EXISTS idx_users_contact_id
 CREATE INDEX IF NOT EXISTS idx_missio_serve_submissions_contact_id
   ON public.missio_serve_submissions (contact_id) WHERE contact_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_orders_buyer_contact_id
-  ON public.orders (buyer_contact_id) WHERE buyer_contact_id IS NOT NULL;
+-- idx_orders_buyer_contact (057) already covers orders (buyer_contact_id)
+-- WHERE buyer_contact_id IS NOT NULL. Drop the duplicate if an earlier copy of
+-- this migration created it on a local/branch database.
+DROP INDEX IF EXISTS public.idx_orders_buyer_contact_id;
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 3. Read-only aggregate coverage view (security_invoker = true, ZERO PII)
@@ -229,8 +238,12 @@ SELECT
   count(*)::bigint,
   count(hm.contact_id)::bigint,
   count(*) FILTER (WHERE hm.contact_id IS NULL)::bigint,
-  count(*) FILTER (WHERE hm.contact_id IS NULL AND em.contact_count = 1)::bigint,
-  count(*) FILTER (WHERE hm.contact_id IS NULL AND em.contact_count > 1)::bigint
+  count(*) FILTER (WHERE hm.contact_id IS NULL AND em.contact_count = 1
+                     AND lower(btrim(coalesce(hm.relationship, ''))) <> 'child'
+                     AND (hm.date_of_birth IS NULL OR hm.date_of_birth <= (current_date - interval '18 years')::date))::bigint,
+  count(*) FILTER (WHERE hm.contact_id IS NULL AND em.contact_count > 1
+                     AND lower(btrim(coalesce(hm.relationship, ''))) <> 'child'
+                     AND (hm.date_of_birth IS NULL OR hm.date_of_birth <= (current_date - interval '18 years')::date))::bigint
 FROM public.household_members hm
 LEFT JOIN email_map em ON em.email_normalized = hm.email_normalized
 
@@ -278,8 +291,13 @@ SELECT
 FROM public.ffx_track_intent_surveys f
 LEFT JOIN email_map em ON em.email_normalized = lower(trim(f.email));
 
+-- F7: aggregate counts across all 14 tables are for service_role / direct admin
+-- SQL only. Default privileges would otherwise let every signed-in user read it.
+REVOKE ALL ON public.v_canonical_contact_link_coverage FROM PUBLIC, anon, authenticated;
+GRANT SELECT ON public.v_canonical_contact_link_coverage TO service_role;
+
 COMMENT ON VIEW public.v_canonical_contact_link_coverage IS
-  'Read-only aggregate contact link coverage across FFSAHUB modules (security_invoker = true, zero PII).';
+  'Read-only aggregate contact link coverage across FFSAHUB modules (security_invoker = true, zero PII). SELECT granted to service_role only.';
 
 -- ─────────────────────────────────────────────────────────────────────────────
 -- 4. Opt-in safe backfill RPC (NEVER auto-run on apply; admin/service_role only)
@@ -323,9 +341,20 @@ DECLARE
     'ffx_track_intent_surveys'
   ];
 BEGIN
-  v_caller_role := coalesce(nullif(current_setting('role', true), 'none'), session_user);
+  -- Unspoofable caller identity only:
+  --   * role GUC: 'none' unless SET ROLE ran; SET ROLE requires membership in
+  --     the target role, so it cannot be forged. PostgREST uses SET ROLE.
+  --   * session_user: the login role, used only when no SET ROLE is active.
+  -- request.jwt.claim.role / request.jwt.claims are deliberately NOT trusted:
+  -- any session can SET them.
+  v_caller_role := CASE
+    WHEN coalesce(current_setting('role', true), 'none') <> 'none' THEN current_setting('role', true)
+    ELSE session_user
+  END;
+  -- Effective role = the SET ROLE role when one is active, otherwise the login
+  -- role. session_user alone is NOT accepted: a superuser session that did
+  -- SET ROLE authenticated must be judged as authenticated.
   IF v_caller_role IN ('postgres', 'supabase_admin', 'service_role')
-     OR coalesce(current_setting('request.jwt.claim.role', true), '') = 'service_role'
      OR public.is_admin() THEN
     v_allowed := true;
   END IF;
@@ -570,13 +599,32 @@ BEGIN
         FROM public.contact_emails
         WHERE email_normalized IS NOT NULL AND email_normalized <> ''
         GROUP BY email_normalized
+      ), uem AS (
+        SELECT email_normalized, min(contact_id::text)::uuid AS cid
+        FROM public.contact_emails
+        WHERE email_normalized IS NOT NULL AND email_normalized <> ''
+        GROUP BY email_normalized
+        HAVING count(DISTINCT contact_id) = 1
       )
-      SELECT count(*) FILTER (WHERE em.cnt = 1 OR u.contact_id IS NOT NULL),
-             count(*) FILTER (WHERE em.cnt > 1 AND u.contact_id IS NULL)
+      -- Dry run: project the users.contact_id the users step of this same call
+      -- would set (exact 1:1 email match), so counts match the real run.
+      SELECT count(*) FILTER (WHERE em.cnt = 1 OR coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NOT NULL),
+             count(*) FILTER (WHERE em.cnt > 1 AND coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NULL)
       INTO v_exact, v_ambig
       FROM public.prayer_set_people t
       LEFT JOIN public.users u ON u.id = t.user_id
       LEFT JOIN em ON em.email_normalized = lower(trim(t.email))
+      LEFT JOIN uem ON uem.email_normalized = lower(trim(u.email))
       WHERE t.contact_id IS NULL;
 
       IF NOT p_dry_run AND v_exact > 0 THEN
@@ -598,21 +646,44 @@ BEGIN
       END IF;
 
     ELSIF v_tbl = 'household_members' THEN
-      -- Adults with linked_user_id -> users.contact_id OR exact 1:1 email match;
-      -- non-contact child rows (no linked_user_id, no email) remain NULL.
+      -- Adults with linked_user_id -> users.contact_id OR exact 1:1 email match.
+      -- POPIA: children (relationship = 'child') and anyone with a
+      -- date_of_birth under 18 stay contact_id NULL, even with an email or
+      -- linked_user_id.
       WITH em AS (
         SELECT email_normalized, count(DISTINCT contact_id) AS cnt
         FROM public.contact_emails
         WHERE email_normalized IS NOT NULL AND email_normalized <> ''
         GROUP BY email_normalized
+      ), uem AS (
+        SELECT email_normalized, min(contact_id::text)::uuid AS cid
+        FROM public.contact_emails
+        WHERE email_normalized IS NOT NULL AND email_normalized <> ''
+        GROUP BY email_normalized
+        HAVING count(DISTINCT contact_id) = 1
       )
-      SELECT count(*) FILTER (WHERE u.contact_id IS NOT NULL OR em.cnt = 1),
-             count(*) FILTER (WHERE u.contact_id IS NULL AND em.cnt > 1)
+      -- Dry run: project the users.contact_id the users step of this same call
+      -- would set (exact 1:1 email match), so counts match the real run.
+      SELECT count(*) FILTER (WHERE em.cnt = 1 OR coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NOT NULL),
+             count(*) FILTER (WHERE em.cnt > 1 AND coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NULL)
       INTO v_exact, v_ambig
       FROM public.household_members t
       LEFT JOIN public.users u ON u.id = t.linked_user_id
       LEFT JOIN em ON em.email_normalized = t.email_normalized
-      WHERE t.contact_id IS NULL;
+      LEFT JOIN uem ON uem.email_normalized = lower(trim(u.email))
+      WHERE t.contact_id IS NULL
+        AND lower(btrim(coalesce(t.relationship, ''))) <> 'child'
+        AND (t.date_of_birth IS NULL OR t.date_of_birth <= (current_date - interval '18 years')::date);
 
       IF NOT p_dry_run AND v_exact > 0 THEN
         WITH em AS (
@@ -628,6 +699,8 @@ BEGIN
           LEFT JOIN em ON em.email_normalized = t2.email_normalized
          WHERE t.id = t2.id
            AND t.contact_id IS NULL
+           AND lower(btrim(coalesce(t.relationship, ''))) <> 'child'
+           AND (t.date_of_birth IS NULL OR t.date_of_birth <= (current_date - interval '18 years')::date)
            AND coalesce(u.contact_id, em.cid) IS NOT NULL;
         GET DIAGNOSTICS v_updated = ROW_COUNT;
       END IF;
@@ -665,13 +738,32 @@ BEGIN
         FROM public.contact_emails
         WHERE email_normalized IS NOT NULL AND email_normalized <> ''
         GROUP BY email_normalized
+      ), uem AS (
+        SELECT email_normalized, min(contact_id::text)::uuid AS cid
+        FROM public.contact_emails
+        WHERE email_normalized IS NOT NULL AND email_normalized <> ''
+        GROUP BY email_normalized
+        HAVING count(DISTINCT contact_id) = 1
       )
-      SELECT count(*) FILTER (WHERE u.contact_id IS NOT NULL OR em.cnt = 1),
-             count(*) FILTER (WHERE u.contact_id IS NULL AND em.cnt > 1)
+      -- Dry run: project the users.contact_id the users step of this same call
+      -- would set (exact 1:1 email match), so counts match the real run.
+      SELECT count(*) FILTER (WHERE em.cnt = 1 OR coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NOT NULL),
+             count(*) FILTER (WHERE em.cnt > 1 AND coalesce(
+               u.contact_id,
+               CASE WHEN p_dry_run IS DISTINCT FROM false
+                      AND (p_tables IS NULL OR 'users' = ANY (p_tables))
+                    THEN uem.cid END
+             ) IS NULL)
       INTO v_exact, v_ambig
       FROM public.vehicle_booking_drivers t
       LEFT JOIN public.users u ON u.id = t.user_id
       LEFT JOIN em ON em.email_normalized = lower(trim(t.email))
+      LEFT JOIN uem ON uem.email_normalized = lower(trim(u.email))
       WHERE t.contact_id IS NULL;
 
       IF NOT p_dry_run AND v_exact > 0 THEN
