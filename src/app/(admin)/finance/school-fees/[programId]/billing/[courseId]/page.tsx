@@ -8,14 +8,15 @@ import {
 import { Masthead, SectionBar } from "@/components/ffsa";
 import { CourseDetailPanel } from "./course-detail-panel";
 import { CourseBillingClient } from "./course-billing-client";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { redirect } from "next/navigation";
+import {
+  hydrateStudentIdentities,
+  studentDisplayName,
+  viewerHasFullFinance,
+} from "@/lib/school-billing-hydration";
 
-const nameOf = (u: {
-  first_name: string | null;
-  last_name: string | null;
-  preferred_name: string | null;
-}) =>
-  `${u.first_name || ""} ${u.last_name || ""}`.trim() ||
-  "Unknown";
+const nameOf = studentDisplayName;
 
 export default async function CourseDetailPage({
   params,
@@ -24,6 +25,7 @@ export default async function CourseDetailPage({
 }) {
   const { programId, courseId } = await params;
   const supabase = await createClient();
+  if (!(await viewerHasFullFinance(supabase))) redirect("/finance");
 
   const [{ data: program }, { data: course }] = await Promise.all([
     getProgramById(supabase, programId),
@@ -67,10 +69,14 @@ export default async function CourseDetailPage({
       first_name: string | null;
       last_name: string | null;
       preferred_name: string | null;
-    };
+    } | null;
   };
+  const hydratedStudents = (await hydrateStudentIdentities(
+    createAdminClient(),
+    (students ?? []) as Student[]
+  )) as Student[];
   const studentByUser: Record<string, Student> = {};
-  for (const s of (students ?? []) as Student[]) studentByUser[s.user_id] = s;
+  for (const s of hydratedStudents) studentByUser[s.user_id] = s;
   const roster = ((plans ?? []) as {
     user_id: string;
     tier: string;
@@ -104,7 +110,7 @@ export default async function CourseDetailPage({
               hasArrivalDate={!!course.arrival_date}
               configuredTiers={configuredTiers as string[]}
               students={
-                (students ?? []) as Parameters<typeof CourseBillingClient>[0]["students"]
+                hydratedStudents as Parameters<typeof CourseBillingClient>[0]["students"]
               }
               plans={(plans ?? []) as Parameters<typeof CourseBillingClient>[0]["plans"]}
             />

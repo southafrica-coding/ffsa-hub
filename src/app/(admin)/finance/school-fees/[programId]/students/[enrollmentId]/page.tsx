@@ -11,14 +11,14 @@ import { getSchoolBalances } from "@/services/school-balances";
 import { StudentFeeDetail } from "@/components/finance/student-fee-detail";
 import { RefreshPaymentsButton } from "@/components/finance/refresh-payments-button";
 import { canManageFinance } from "@/lib/api-auth";
+import { redirect } from "next/navigation";
+import {
+  hydrateStudentIdentities,
+  studentDisplayName,
+  viewerHasFullFinance,
+} from "@/lib/school-billing-hydration";
 
-const studentName = (u: {
-  first_name: string | null;
-  last_name: string | null;
-  preferred_name: string | null;
-}) =>
-  `${u.first_name || ""} ${u.last_name || ""}`.trim() ||
-  "Unknown";
+const studentName = studentDisplayName;
 
 export default async function StudentBillingPage({
   params,
@@ -27,15 +27,24 @@ export default async function StudentBillingPage({
 }) {
   const { programId, enrollmentId } = await params;
   const supabase = await createClient();
+  if (!(await viewerHasFullFinance(supabase))) redirect("/finance");
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: enrollment } = await (supabase as any)
     .from("enrollments")
     .select(
-      "id, program_id, users!enrollments_user_id_fkey(id, first_name, last_name, preferred_name, nationality)"
+      "id, program_id, user_id, users!enrollments_user_id_fkey(id, first_name, last_name, preferred_name, nationality)"
     )
     .eq("id", enrollmentId)
     .single();
+
+  if (enrollment) {
+    // users embed is null for non-admin finance viewers (users RLS); hydrate it.
+    const [hydrated] = await hydrateStudentIdentities(createAdminClient(), [
+      enrollment as { user_id: string | null; users: unknown },
+    ]);
+    enrollment.users = (hydrated as { users: unknown }).users ?? null;
+  }
 
   const { data: program } = await getProgramById(supabase, programId);
 
