@@ -9,6 +9,8 @@ import {
 import { getXeroRegionForStudent } from "@/services/xero";
 import { canManageFinance } from "@/lib/api-auth";
 import { billingBlockedReason } from "@/services/school-billing";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { nationalityForEnrollment } from "@/lib/school-billing-hydration";
 import {
   buildSchedule,
   scheduleTotal,
@@ -80,11 +82,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: "Course not found" }, { status: 404 });
   }
 
+  // The users embed is null for non-admin finance viewers (users RLS), which
+  // silently fell back to Tier A / za. This route already requires
+  // canManageFinance, so look the nationality up with the service role when the
+  // embed is missing. Both preview and commit use this value.
+  const nationality = await nationalityForEnrollment(() => createAdminClient(), enrollment);
+
   // Resolve tier (explicit override → country tier → 'A')
   let tier: Tier = tierOverride ?? "A";
   if (!tierOverride) {
     const tierMap = await getCountryTierMap(supabase);
-    const nat = (enrollment.users?.nationality ?? "").toLowerCase().trim();
+    const nat = (nationality ?? "").toLowerCase().trim();
     tier = tierMap[nat] ?? "A";
   }
 
@@ -113,7 +121,7 @@ export async function POST(request: Request) {
     }
   );
 
-  const region = getXeroRegionForStudent(enrollment.users?.nationality ?? null);
+  const region = getXeroRegionForStudent(nationality);
 
   if (action === "preview") {
     return NextResponse.json({

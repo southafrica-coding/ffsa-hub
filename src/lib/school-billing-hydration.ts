@@ -1,3 +1,5 @@
+import "server-only";
+
 import { getFinanceHubAccess } from "@/lib/finance-access";
 
 // Student identity for school-fee pages.

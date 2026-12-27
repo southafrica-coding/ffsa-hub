@@ -87,7 +87,7 @@ type StudentFee = {
     preferred_name: string | null;
     email: string | null;
     nationality: string | null;
-  };
+  } | null;
   enrollments: { status: string };
 };
 
@@ -101,7 +101,7 @@ type EnrolledStudent = {
     last_name: string | null;
     preferred_name: string | null;
     nationality: string | null;
-  };
+  } | null;
 };
 
 type Payment = {
@@ -124,7 +124,7 @@ type Payment = {
       first_name: string | null;
       last_name: string | null;
       preferred_name: string | null;
-    };
+    } | null;
   };
 };
 
@@ -165,9 +165,9 @@ const studentName = (u: {
   first_name: string | null;
   last_name: string | null;
   preferred_name: string | null;
-}) => {
-  const first = u.first_name || "";
-  return `${first} ${u.last_name || ""}`.trim() || "Unknown";
+} | null | undefined) => {
+  const first = u?.first_name || "";
+  return `${first} ${u?.last_name || ""}`.trim() || "Unknown";
 };
 
 // ──────────────────────────────────��─────────────────────────
@@ -228,7 +228,7 @@ export function ProgramFeesDetail({
       enrollmentId: sf.enrollment_id,
       userId: sf.user_id,
       name: studentName(sf.users),
-      nationality: sf.users.nationality,
+      nationality: sf.users?.nationality ?? null,
       fee: sf as StudentFee | null,
     })),
     ...studentsWithoutFees
@@ -237,7 +237,7 @@ export function ProgramFeesDetail({
         enrollmentId: s.id,
         userId: s.user_id,
         name: studentName(s.users),
-        nationality: s.users.nationality,
+        nationality: s.users?.nationality ?? null,
         fee: null as StudentFee | null,
       })),
   ].sort((a, b) => a.name.localeCompare(b.name));

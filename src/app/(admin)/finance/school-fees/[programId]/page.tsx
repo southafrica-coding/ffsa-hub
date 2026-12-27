@@ -7,6 +7,9 @@ import {
   getPaymentsByProgram,
 } from "@/services/school-fees";
 import { ProgramFeesDetail } from "./program-fees-detail";
+import { redirect } from "next/navigation";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { hydrateStudentIdentities, viewerHasFullFinance } from "@/lib/school-billing-hydration";
 
 export default async function ProgramFeesPage({
   params,
@@ -15,6 +18,8 @@ export default async function ProgramFeesPage({
 }) {
   const { programId } = await params;
   const supabase = await createClient();
+  // Only full-finance viewers get student identities read with the service role.
+  if (!(await viewerHasFullFinance(supabase))) redirect("/finance");
 
   const { data: program, error: programError } = await getProgramById(
     supabase,
@@ -52,10 +57,27 @@ export default async function ProgramFeesPage({
     console.error("Failed to fetch enrollments:", enrollError.message);
   }
 
+  // users embeds are null for non-admin finance viewers (users RLS); hydrate them.
+  const admin = createAdminClient();
+  type WithUser = { user_id?: string | null; users?: unknown };
+  const hydratedEnrollments = await hydrateStudentIdentities(admin, (enrollments ?? []) as WithUser[]);
+  const hydratedFees = await hydrateStudentIdentities(admin, (studentFees ?? []) as WithUser[]);
+  type PaymentRow = { student_fees?: (WithUser & Record<string, unknown>) | null };
+  const paymentRows = (payments ?? []) as PaymentRow[];
+  const hydratedPaymentFees = await hydrateStudentIdentities(
+    admin,
+    paymentRows.map((p) => p.student_fees).filter((f): f is WithUser & Record<string, unknown> => !!f)
+  );
+  const feeList = paymentRows.map((p) => p.student_fees).filter(Boolean);
+  const hydratedByFee = new Map(feeList.map((f, i) => [f, hydratedPaymentFees[i]]));
+  const hydratedPayments = paymentRows.map((p) =>
+    p.student_fees ? { ...p, student_fees: hydratedByFee.get(p.student_fees) ?? p.student_fees } : p
+  );
+
   const feeEnrollmentIds = new Set(
     (studentFees ?? []).map((f: { enrollment_id: string }) => f.enrollment_id)
   );
-  const studentsWithoutFees = (enrollments ?? []).filter(
+  const studentsWithoutFees = ((hydratedEnrollments ?? []) as Array<{ id: string }>).filter(
     (e: { id: string }) => !feeEnrollmentIds.has(e.id)
   );
 
@@ -65,9 +87,9 @@ export default async function ProgramFeesPage({
     <ProgramFeesDetail
       program={program}
       feeStructures={feeStructures ?? []}
-      studentFees={studentFees ?? []}
+      studentFees={(hydratedFees ?? []) as typeof studentFees}
       countryTiers={[]}
-      payments={payments ?? []}
+      payments={hydratedPayments as typeof payments}
       studentsWithoutFees={studentsWithoutFees as unknown as Parameters<typeof ProgramFeesDetail>[0]["studentsWithoutFees"]}
       summary={summary}
     />
