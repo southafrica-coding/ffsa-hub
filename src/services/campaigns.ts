@@ -1,5 +1,6 @@
 import type { TablesInsert, TablesUpdate } from "@/types/database";
 import { isPreferencesLink } from "@/lib/campaigns/link-labels";
+import { countTerminalStatuses, type RecipientStatusRow } from "@/lib/campaigns/recipient-status";
 
 type CampaignInsert = TablesInsert<"campaigns">;
 type CampaignUpdate = TablesUpdate<"campaigns"> & {
@@ -410,40 +411,40 @@ export type CampaignStats = {
   unsubscribed: number;
 };
 
-/** Aggregate delivery metrics for a campaign, via head-count queries. */
+/**
+ * Aggregate delivery metrics for a campaign.
+ * delivered and bounced are mutually exclusive terminal statuses (migration 502
+ * recipient_terminal_status): a bounce followed by a delivery counts as delivered,
+ * a bounce after a delivery counts as bounced. Rows are read in pages and
+ * classified in TypeScript so the rule matches v_campaign_stats exactly.
+ */
 export async function getCampaignStats(
   supabase: Client,
   campaignId: string
 ): Promise<CampaignStats> {
-  const base = () =>
-    supabase
+  const PAGE = 1000;
+  const rows: Array<RecipientStatusRow & { id: string; opened_at: string | null; first_clicked_at: string | null; unsubscribed_at: string | null }> = [];
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await supabase
       .from("campaign_recipients")
-      .select("id", { count: "exact", head: true })
-      .eq("campaign_id", campaignId);
-
-  const [total, sent, delivered, opened, clicked, bounced, unsubscribed] =
-    await Promise.all([
-      base(),
-      base().not("sent_at", "is", null),
-      base().not("delivered_at", "is", null),
-      base().not("opened_at", "is", null),
-      base().not("first_clicked_at", "is", null),
-      // A message that was ultimately delivered is not a bounce. Transient
-      // bounces (e.g. Mailtrap "hourly_rate_exceeded") stamp bounced_at on the
-      // first attempt but later succeed and set delivered_at — exclude those so
-      // the count reflects genuinely undelivered recipients only.
-      base().not("bounced_at", "is", null).is("delivered_at", null),
-      base().not("unsubscribed_at", "is", null),
-    ]);
-
+      .select("id, sent_at, delivered_at, bounced_at, complained_at, opened_at, first_clicked_at, unsubscribed_at")
+      .eq("campaign_id", campaignId)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) break;
+    const page = (data ?? []) as typeof rows;
+    rows.push(...page);
+    if (page.length < PAGE) break;
+  }
+  const terminal = countTerminalStatuses(rows);
   return {
-    total: total.count ?? 0,
-    sent: sent.count ?? 0,
-    delivered: delivered.count ?? 0,
-    opened: opened.count ?? 0,
-    clicked: clicked.count ?? 0,
-    bounced: bounced.count ?? 0,
-    unsubscribed: unsubscribed.count ?? 0,
+    total: rows.length,
+    sent: rows.filter((r) => !!r.sent_at).length,
+    delivered: terminal.delivered,
+    opened: rows.filter((r) => !!r.opened_at).length,
+    clicked: rows.filter((r) => !!r.first_clicked_at).length,
+    bounced: terminal.bounced,
+    unsubscribed: rows.filter((r) => !!r.unsubscribed_at).length,
   };
 }
 

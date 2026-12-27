@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { verifyPrefsToken } from "@/lib/tokens/unsubscribe";
+import { oneClickTokenFrom } from "@/lib/tokens/one-click-request";
 import { recordConsentEvent, evidenceFromRequest } from "@/lib/consent/record";
 import { previewWritesDisabled } from "@/lib/preview-writes";
 import type { OneClickUnsubscribeResponse } from "@/lib/comms/contracts";
@@ -40,7 +41,7 @@ function isDuplicate(error: { code?: string } | null | undefined) {
 }
 
 export async function POST(request: Request) {
-  const v = verifyPrefsToken(tokenFrom(request));
+  const v = verifyPrefsToken(await oneClickTokenFrom(request));
   if (!v.valid || !v.contactId) {
     return NextResponse.json<OneClickUnsubscribeResponse>(
       { ok: false, error: "invalid_token" },

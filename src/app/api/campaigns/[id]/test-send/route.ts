@@ -10,6 +10,7 @@ import { getAuthedUser, canManageComms, COMMS_SEND_PERMS } from "@/lib/api-auth"
 import { createAdminClient } from "@/lib/supabase/admin";
 import { recordEmail, markSent, markFailed } from "@/lib/email/ledger";
 import { plainSignatureSendError } from "@/lib/campaigns/plain-letter";
+import { isPreviewSendRecipientAllowed, PREVIEW_SEND_ALLOWLIST } from "@/lib/email/preview-recipients";
 
 const APP_URL = process.env.NEXT_PUBLIC_APP_URL || "https://www.ffsahub.com";
 
@@ -44,11 +45,17 @@ export async function POST(
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const to = (body.to ?? user.email ?? "").trim();
-  if (!to || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
+  const to = (body.to ?? "").trim() || PREVIEW_SEND_ALLOWLIST[0];
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)) {
     return NextResponse.json(
       { error: "Provide a valid email address" },
       { status: 400 }
+    );
+  }
+  if (!isPreviewSendRecipientAllowed(to)) {
+    return NextResponse.json(
+      { error: "Preview sends can only go to " + PREVIEW_SEND_ALLOWLIST.join(", ") },
+      { status: 403 }
     );
   }
 
