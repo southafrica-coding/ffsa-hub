@@ -5,6 +5,8 @@ import { getCountryTierMap, type Tier } from "@/services/school-billing";
 import { getXeroRegionForStudent } from "@/services/xero";
 import { billingBlockedReason } from "@/services/school-billing";
 import { commitWholeProgramPlan, commitSegmentPlans } from "@/services/billing-plan-builder";
+import { createAdminClient } from "@/lib/supabase/admin";
+import { nationalityForEnrollment } from "@/lib/school-billing-hydration";
 import {
   buildSchedule,
   scheduleTotal,
@@ -68,13 +70,18 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: blocked }, { status: 409 });
   }
 
+  // The users embed is null for non-admin finance viewers (users RLS), which
+  // silently fell back to Tier A. This route already requires canManageFinance,
+  // so look the nationality up with the service role when the embed is missing.
+  const nationality = await nationalityForEnrollment(() => createAdminClient(), enrollment);
+
   let tier: Tier = tierOverride ?? "A";
   if (!tierOverride) {
     const tierMap = await getCountryTierMap(supabase);
-    const nat = (enrollment.users?.nationality ?? "").toLowerCase().trim();
+    const nat = (nationality ?? "").toLowerCase().trim();
     tier = tierMap[nat] ?? "A";
   }
-  const region = getXeroRegionForStudent(enrollment.users?.nationality ?? null);
+  const region = getXeroRegionForStudent(nationality);
   const acceptanceDate = (
     enrollment.enrolled_at ?? new Date().toISOString()
   ).split("T")[0];

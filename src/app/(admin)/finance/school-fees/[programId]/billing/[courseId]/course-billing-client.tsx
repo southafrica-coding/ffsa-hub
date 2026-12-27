@@ -48,7 +48,7 @@ type Student = {
     preferred_name: string | null;
     email: string | null;
     nationality: string | null;
-  };
+  } | null;
 };
 
 type ScheduleRow = {
@@ -75,8 +75,8 @@ type Plan = {
 
 type Preference = "standard" | "quarter_prepay" | "full_prepay";
 
-const studentName = (u: Student["users"]) =>
-  `${u.first_name || ""} ${u.last_name || ""}`.trim() ||
+const studentName = (u: Student["users"] | null | undefined) =>
+  (u ? `${u.first_name || ""} ${u.last_name || ""}`.trim() : "") ||
   "Unknown";
 
 const fmtDate = (d: string) =>
@@ -262,9 +262,9 @@ function StudentRow({
         </TableCell>
         <TableCell className="font-medium">
           {studentName(student.users)}
-          {student.users.nationality && (
+          {student.users?.nationality && (
             <span className="text-xs text-muted-foreground ml-2">
-              {student.users.nationality}
+              {student.users?.nationality}
             </span>
           )}
         </TableCell>

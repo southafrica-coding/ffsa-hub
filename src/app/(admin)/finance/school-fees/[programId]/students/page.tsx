@@ -16,14 +16,14 @@ import { getSchoolBalances } from "@/services/school-balances";
 import { FeeProgressBar } from "@/components/finance/fee-progress-bar";
 import { RefreshPaymentsButton } from "@/components/finance/refresh-payments-button";
 import { formatZAR } from "@/lib/finance/billing";
+import { redirect } from "next/navigation";
+import {
+  hydrateStudentIdentities,
+  studentDisplayName,
+  viewerHasFullFinance,
+} from "@/lib/school-billing-hydration";
 
-const studentName = (u: {
-  first_name: string | null;
-  last_name: string | null;
-  preferred_name: string | null;
-}) =>
-  `${u.first_name || ""} ${u.last_name || ""}`.trim() ||
-  "Unknown";
+const studentName = studentDisplayName;
 
 export default async function ProgramStudentsPage({
   params,
@@ -32,6 +32,8 @@ export default async function ProgramStudentsPage({
 }) {
   const { programId } = await params;
   const supabase = await createClient();
+  // Only full-finance viewers get student identities read with the service role.
+  if (!(await viewerHasFullFinance(supabase))) redirect("/finance");
 
   const { data: program } = await getProgramById(supabase, programId);
   if (!program) {
@@ -60,14 +62,19 @@ export default async function ProgramStudentsPage({
 
   type Student = {
     id: string;
+    user_id: string | null;
     users: {
       first_name: string | null;
       last_name: string | null;
       preferred_name: string | null;
       nationality: string | null;
-    };
+    } | null;
   };
-  const list = (students ?? []) as Student[];
+  // The users embed is null for non-admin finance viewers (users RLS); hydrate it.
+  const list = (await hydrateStudentIdentities(
+    createAdminClient(),
+    (students ?? []) as Student[]
+  )) as Student[];
 
   // Where every student stands (paid / overdue / invoiced / not invoiced).
   // Service-role read: the page is already behind the Finance module gate,
@@ -166,7 +173,7 @@ export default async function ProgramStudentsPage({
                         </div>
                       </TableCell>
                       <TableCell className="text-[13px] text-[color:var(--text-secondary)]">
-                        {s.users.nationality ?? "—"}
+                        {s.users?.nationality ?? "—"}
                       </TableCell>
                       <TableCell>
                         <StatusPill tone={n > 0 ? "good" : "quiet"}>
