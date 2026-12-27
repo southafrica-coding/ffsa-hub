@@ -130,6 +130,12 @@ These two share data, so they're built together.
 - **In charge:** one Hospitality person over all the base buildings (`ops_settings.hospitality_lead_user_id`, admins set it); a shared space can have its own (`ops_rooms.in_charge_user_id`). One person per block may come later.
 - **Room messages:** written fresh each time, sent only on a tap, one Slack message per person from the Hub. A kitchen's message goes to its kitchen parents and everyone whose room eats there. People Slack can't reach are listed, and their visiting team's host and the person in charge are told. Kept in `ops_room_messages` / `_recipients`.
 
+### Built 4 Dec 2026 (Gideon): room notes and photos (migration 466)
+
+- **Notes log:** `ops_room_notes`, one dated note per row, written by the operations team or Hospitality as themselves, never edited (admins can remove one).
+- **Photos:** `ops_photos` in the private `ops-photos` bucket at `<photo id>.<ext>`, no storage policies (as visa documents): the row is read or written as the user, then `src/lib/operations/photos.ts` uploads, signs a 5-minute link or removes the file with the service role. The type comes from the file's first bytes (JPEG, PNG, WebP, HEIC), up to 10 MB.
+- **Uploads** on a room's page; **request photos** (from the Slack form) are copied onto the request by the intake (`storeRequestPhoto`, the maintenance session's part) and show on whichever room the request is in.
+
 ## Events
 
 The existing Events module stays the home of an event. Operations adds the logistics view: setup and pack-down items, rooms, transport, equipment, linked to the event.
