@@ -520,8 +520,8 @@ export function OrdersTab({
                       <TableCell>
                         <div className="text-sm">{money(o.total_cents, o.currency)}</div>
                         {(o.donation_cents ?? 0) > 0 && (
-                          <div className="text-xs text-muted-foreground">
-                            + {money(o.donation_cents ?? 0, o.currency)} gift
+                          <div className="text-xs text-muted-foreground whitespace-nowrap">
+                            incl. {money(o.donation_cents ?? 0, o.currency)} gift
                           </div>
                         )}
                         {o.status === "invoiced" && !o.xero_invoice_number && (

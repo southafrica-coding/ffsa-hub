@@ -41,18 +41,18 @@ describe("event Orders tab donations", () => {
   it("shows a muted gift line under the total when the buyer added a donation", () => {
     const cell = totalCell({ ...order, donation_cents: 10000 });
     expect(cell.children[0].textContent).toBe(formatMoney(109999, "ZAR"));
-    const expected = "+ " + formatMoney(10000, "ZAR") + " gift";
-    expect(expected).toMatch(/^\+ R100[.,]00 gift$/);
+    const expected = "incl. " + formatMoney(10000, "ZAR") + " gift";
+    expect(expected).toMatch(/^incl\. R100[.,]00 gift$/);
     const gift = Array.from(cell.querySelectorAll("div")).find(
       (el) => el.textContent === expected
     );
     expect(gift).toBeDefined();
-    expect(gift?.className).toBe("text-xs text-muted-foreground");
+    expect(gift?.className).toBe("text-xs text-muted-foreground whitespace-nowrap");
   });
 
   it("formats the gift using the order currency", () => {
     const cell = totalCell({ ...order, currency: "USD", donation_cents: 10000 });
-    expect(cell.textContent).toContain("+ $100.00 gift");
+    expect(cell.textContent).toContain("incl. $100.00 gift");
   });
 
   it.each([
