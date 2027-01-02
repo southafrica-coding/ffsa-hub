@@ -94,7 +94,7 @@ export function RefundAllButton({
         variant="outline"
         size="sm"
         onClick={() => setOpen(true)}
-        className="text-destructive hover:text-destructive"
+        className="min-h-11 min-w-11 text-destructive hover:text-destructive"
       >
         <RotateCcw className="h-3.5 w-3.5" />
         Refund all

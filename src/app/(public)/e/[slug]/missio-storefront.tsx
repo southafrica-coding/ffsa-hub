@@ -636,7 +636,7 @@ export function MissioStorefront({
           </div>
           <div className="wo-field">
             <label className="wo-label" htmlFor="wo-gift">
-              {`[ ADD A GIFT — ${currency} ]`}
+              {`[ OPTIONAL DONATION — ${currency} ]`}
             </label>
             <div className="wo-money-wrap">
               <span className="wo-money-prefix">R</span>
