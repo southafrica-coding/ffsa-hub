@@ -29,6 +29,7 @@ import {
   type BuyerFieldConfig,
 } from "@/lib/ticketing/buyer-fields";
 import { formatMoney, providersForCurrency } from "@/lib/currencies";
+import { isPayfastEnabled } from "@/lib/payfast-enabled";
 import {
   TICKET_CONSENT_CHECKBOX_LABEL,
   TICKET_CONSENT_URL,
@@ -146,6 +147,7 @@ export function MissioStorefront({
   const currency = event.currency;
   const money = (cents: number) => formatMoney(cents, currency);
   const canUsePayfast = providersForCurrency(currency).includes("payfast");
+  const showPayfast = canUsePayfast && isPayfastEnabled();
   const now = useMemo(() => new Date(), []);
   // Only show tiers whose sales window is currently open. Tiers scheduled for
   // later (or already closed) stay hidden until/while they're in their window.
@@ -839,7 +841,7 @@ export function MissioStorefront({
           <p className="wo-pay-note">
             {isFreeOrder
               ? "Your code covers this in full — nothing to pay. "
-              : `Secure checkout via ${canUsePayfast ? "PayFast" : "Stripe"}. `}
+              : `Secure checkout via ${showPayfast ? "Stripe or PayFast" : "Stripe"}. `}
             {lineCount} pass
             {lineCount === 1 ? "" : "es"} held for you.
           </p>
@@ -864,43 +866,30 @@ export function MissioStorefront({
             </button>
           ) : (
             <>
-            {canUsePayfast && (
-              <button
-                type="button"
-                onClick={() => submit("payfast")}
-                disabled={submitting !== null || !buyerValid || !consentAccepted}
-                className="wo-paybtn"
-              >
-                {submitting === "payfast" ? "LOCKING IT IN…" : `PAY ${money(totalCents)}`}
-                {submitting !== "payfast" && <span className="wo-cta-arrow">&rarr;</span>}
-              </button>
-            )}
-            {/* Stripe is the alternative on a ZAR event and the only
-                option on any other currency, so it takes the primary
-                button styling when PayFast can't be offered. */}
-            <div className={canUsePayfast ? "wo-paybtn-alt-wrap" : undefined}>
-              <button
-                type="button"
-                onClick={() => submit("stripe")}
-                disabled={submitting !== null || !buyerValid || !consentAccepted}
-                className={canUsePayfast ? "wo-paybtn-alt" : "wo-paybtn"}
-              >
-                {submitting === "stripe"
-                  ? "LOCKING IT IN…"
-                  : canUsePayfast
-                    ? "PAY WITH INTERNATIONAL CARD"
-                    : `PAY ${money(totalCents)}`}
-                {submitting !== "stripe" && (
-                  <span className="wo-cta-arrow">&rarr;</span>
-                )}
-              </button>
-              {canUsePayfast && (
-                <p className="wo-paybtn-alt-note">
-                  Card declined on PayFast? Amex / Apple&nbsp;Pay / Google&nbsp;Pay?
-                  Use Stripe.
-                </p>
+            <button
+              type="button"
+              onClick={() => submit("stripe")}
+              disabled={submitting !== null || !buyerValid || !consentAccepted}
+              className="wo-paybtn"
+            >
+              {submitting === "stripe" ? "LOCKING IT IN…" : "PAY BY CARD"}
+              {submitting !== "stripe" && (
+                <span className="wo-cta-arrow">&rarr;</span>
               )}
-            </div>
+            </button>
+            {showPayfast && (
+              <div className="wo-paybtn-alt-wrap">
+                <button
+                  type="button"
+                  onClick={() => submit("payfast")}
+                  disabled={submitting !== null || !buyerValid || !consentAccepted}
+                  className="wo-paybtn-alt"
+                >
+                  {submitting === "payfast" ? "LOCKING IT IN…" : `PAY ${money(totalCents)} WITH PAYFAST`}
+                  {submitting !== "payfast" && <span className="wo-cta-arrow">&rarr;</span>}
+                </button>
+              </div>
+            )}
             {event.pay_later && (
               <div className="wo-paybtn-alt-wrap">
                 <PayLaterCountry value={invoiceCountry} onChange={setInvoiceCountry} disabled={submitting !== null} />
@@ -954,7 +943,7 @@ export function MissioStorefront({
           <button
             type="button"
             onClick={() =>
-              submit(canUsePayfast ? "payfast" : "stripe")
+              submit(isFreeOrder && canUsePayfast ? "payfast" : "stripe")
             }
             disabled={submitting !== null}
             className="wo-sticky-btn"

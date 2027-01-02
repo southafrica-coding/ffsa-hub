@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { X } from "lucide-react";
 import { cn } from "@/lib/utils/cn";
+import { isPayfastEnabled } from "@/lib/payfast-enabled";
 import { formatZar } from "@/lib/store/money";
 import { PROVIDER_MIN_CENTS } from "@/lib/store/coupons";
 import {
@@ -55,13 +56,13 @@ type Method = "payfast" | "eft" | "stripe";
 
 const MIN_COPY: Record<"payfast" | "stripe", string> = {
   payfast: `Card payments start at ${formatZar(PROVIDER_MIN_CENTS.payfast)}.`,
-  stripe: `International cards start at ${formatZar(PROVIDER_MIN_CENTS.stripe)}.`,
+  stripe: `Card payments start at ${formatZar(PROVIDER_MIN_CENTS.stripe)}.`,
 };
 
 const METHOD_COPY: Record<Method, { label: string; hint: string }> = {
   payfast: { label: "SA card", hint: "South African cards, through PayFast" },
   eft: { label: "EFT", hint: "Pay from a South African bank. We confirm it by hand." },
-  stripe: { label: "International card", hint: "Cards from outside South Africa, through Stripe. Charged in rand." },
+  stripe: { label: "PAY BY CARD", hint: "Pay securely through Stripe. Charged in rand." },
 };
 
 export function CheckoutForm({
@@ -78,7 +79,7 @@ export function CheckoutForm({
   const { lines, ready, remove, clear } = useCart();
   const [quote, setQuote] = useState<Quote | null>(null);
   const [buyer, setBuyer] = useState({ name: "", email: "", phone: "" });
-  const available = ([methods.card && "payfast", methods.eft && "eft", methods.stripe && "stripe"] as const).filter((m): m is Method => !!m);
+  const available = ([methods.stripe && "stripe", methods.card && isPayfastEnabled() && "payfast", methods.eft && "eft"] as const).filter((m): m is Method => !!m);
   const [method, setMethod] = useState<Method>(available[0] ?? "payfast");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -419,10 +420,10 @@ export function CheckoutForm({
                         disabled={small}
                         onClick={() => setMethod(m)}
                         aria-pressed={chosen === m}
-                        className={cn("min-h-16 border px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50", chosen === m ? "border-ink bg-bone" : "border-rule-strong hover:border-ink")}
+                        className={cn("min-h-16 border px-4 py-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-50", chosen === m ? (m === "stripe" ? "border-ink bg-ink text-white" : "border-ink bg-bone") : "border-rule-strong hover:border-ink")}
                       >
                         <span className="block font-mono text-[11px] font-bold uppercase tracking-[0.14em]">{METHOD_COPY[m].label}</span>
-                        <span className="mt-1 block font-sans text-[13px] normal-case tracking-normal text-[color:var(--text-secondary)]">
+                        <span className={cn("mt-1 block font-sans text-[13px] normal-case tracking-normal", chosen === m && m === "stripe" ? "text-white" : "text-[color:var(--text-secondary)]")}>
                           {small ? MIN_COPY[m as "payfast" | "stripe"] : METHOD_COPY[m].hint}
                         </span>
                       </button>
@@ -508,7 +509,7 @@ export function CheckoutForm({
                 : chosen === "eft"
                   ? "Place order, pay by EFT"
                   : chosen === "stripe"
-                    ? "Pay with international card"
+                    ? "PAY BY CARD"
                     : "Pay with SA card"}
           </PrimaryButton>
           <p className="text-center text-[11px] text-[color:var(--text-tertiary)]">Prices in rand. We check every price again before you pay.</p>
