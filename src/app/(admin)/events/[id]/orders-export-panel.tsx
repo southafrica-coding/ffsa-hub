@@ -200,6 +200,7 @@ export function OrdersExportPanel({ eventId }: { eventId: string }) {
 const pill: CSSProperties = {
   display: "inline-flex",
   alignItems: "center",
+  minHeight: 44,
   gap: "6px",
   fontFamily: "var(--font-mono-brand)",
   fontSize: "10px",

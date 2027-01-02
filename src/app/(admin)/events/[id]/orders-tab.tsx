@@ -43,6 +43,7 @@ type Order = {
   contact_resolution: string;
   custom_answers?: unknown;
   discount_cents?: number;
+  donation_cents?: number;
   // Promo code as redeemed (migration 269).
   promo_code?: string | null;
   // Issued tickets + their per-ticket answers (migration 137). Present
@@ -408,16 +409,16 @@ export function OrdersTab({
       </div>
 
       <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0">
+        <CardHeader className="flex flex-col items-start gap-3 space-y-0 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle className="text-base">Orders</CardTitle>
           {canManageOrders && orders.length > 0 && (
-            <div className="flex items-center gap-2">
+            <div className="flex w-full flex-wrap items-center gap-2 max-sm:[&_button]:whitespace-nowrap sm:w-auto">
               {pendingStripe.length > 0 && (
                 <button
                   type="button"
                   onClick={reconcilePending}
                   disabled={reconciling}
-                  className="inline-flex items-center border px-3 py-1.5 text-sm font-medium hover:bg-accent disabled:opacity-50"
+                  className="inline-flex items-center border px-3 py-1.5 text-sm font-medium hover:bg-accent disabled:opacity-50 min-h-11 min-w-11"
                   title={`${pendingStripe.length} card order${pendingStripe.length === 1 ? "" : "s"} pending — check Stripe and settle any that were paid`}
                 >
                   {reconciling
@@ -486,7 +487,7 @@ export function OrdersTab({
                             onClick={() =>
                               setExpandedId(expanded ? null : o.id)
                             }
-                            className="inline-flex items-center gap-1 hover:text-foreground"
+                            className="inline-flex items-center gap-1 hover:text-foreground min-h-11 min-w-11"
                             aria-expanded={expanded}
                             title={[
                               answers.length > 0
@@ -518,6 +519,11 @@ export function OrdersTab({
                       </TableCell>
                       <TableCell>
                         <div className="text-sm">{money(o.total_cents, o.currency)}</div>
+                        {(o.donation_cents ?? 0) > 0 && (
+                          <div className="text-xs text-muted-foreground whitespace-nowrap">
+                            incl. {money(o.donation_cents ?? 0, o.currency)} gift
+                          </div>
+                        )}
                         {o.status === "invoiced" && !o.xero_invoice_number && (
                           <div className="text-xs font-semibold text-amber">
                             Invoice on hold — not created yet. Seats held; fix the cause, then Retry invoice.
@@ -580,7 +586,7 @@ export function OrdersTab({
                               disabled={
                                 resendingId === o.id || busyId === o.id
                               }
-                              className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 disabled:no-underline normal-case tracking-normal"
+                              className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 disabled:no-underline normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                             >
                               {resendingId === o.id
                                 ? "Sending…"
@@ -595,7 +601,7 @@ export function OrdersTab({
                                 type="button"
                                 onClick={() => invoiceAction(o, "retry")}
                                 disabled={busyId === o.id}
-                                className="text-xs font-semibold text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal"
+                                className="text-xs font-semibold text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                               >
                                 {busyId === o.id ? "Working…" : "Retry invoice"}
                               </button>
@@ -603,7 +609,7 @@ export function OrdersTab({
                                 type="button"
                                 onClick={() => invoiceAction(o, "cancel")}
                                 disabled={busyId === o.id}
-                                className="text-xs text-destructive hover:underline disabled:opacity-50 normal-case tracking-normal"
+                                className="text-xs text-destructive hover:underline disabled:opacity-50 normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                               >
                                 Cancel
                               </button>
@@ -615,7 +621,7 @@ export function OrdersTab({
                                 type="button"
                                 onClick={() => invoiceAction(o, "check")}
                                 disabled={busyId === o.id}
-                                className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal"
+                                className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                               >
                                 {busyId === o.id ? "Working…" : "Check payment"}
                               </button>
@@ -623,7 +629,7 @@ export function OrdersTab({
                                 type="button"
                                 onClick={() => invoiceAction(o, "resend")}
                                 disabled={busyId === o.id}
-                                className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal"
+                                className="text-xs text-muted-foreground hover:text-foreground hover:underline disabled:opacity-50 normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                               >
                                 Resend invoice
                               </button>
@@ -632,7 +638,7 @@ export function OrdersTab({
                                   type="button"
                                   onClick={() => invoiceAction(o, "cancel")}
                                   disabled={busyId === o.id}
-                                  className="text-xs text-destructive hover:underline disabled:opacity-50 normal-case tracking-normal"
+                                  className="text-xs text-destructive hover:underline disabled:opacity-50 normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                                 >
                                   Cancel &amp; void
                                 </button>
@@ -649,7 +655,7 @@ export function OrdersTab({
                               disabled={
                                 busyId === o.id || resendingId === o.id
                               }
-                              className="text-xs text-destructive hover:underline disabled:text-[color:var(--text-quiet)] disabled:no-underline normal-case tracking-normal"
+                              className="text-xs text-destructive hover:underline disabled:text-[color:var(--text-quiet)] disabled:no-underline normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                             >
                               Refund
                             </button>
@@ -659,7 +665,7 @@ export function OrdersTab({
                               type="button"
                               onClick={() => syncRefunds(o)}
                               disabled={busyId === o.id}
-                              className="text-xs text-amber hover:underline disabled:opacity-50 disabled:no-underline normal-case tracking-normal"
+                              className="text-xs text-amber hover:underline disabled:opacity-50 disabled:no-underline normal-case tracking-normal inline-flex min-h-11 min-w-11 items-center"
                             >
                               {busyId === o.id
                                 ? "Checking…"
